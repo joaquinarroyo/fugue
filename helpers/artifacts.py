@@ -1,199 +1,172 @@
+"""Artifact management for benchmark results."""
+
+from __future__ import annotations
+
 import json
+import csv
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List
 
-import pandas as pd
+from helpers.utils import Utils
 
-from .utils import Utils
+
+# CSV column definitions aligned with benchmark methodology
+INDIVIDUAL_COLUMNS = [
+    "group_id", "job_id", "exp_id", "dataset", "model", 
+    "executor", "use_mps",
+    "total_time_s", "total_samples", "throughput_sps",
+    "gpu_util_mean", "gpu_util_max", "vram_peak_mb", "energy_j",
+]
+
+GROUP_COLUMNS = [
+    "group_id", "exp_id", "executor", "use_mps", "mode", "K",
+    "T_group", "total_samples", "throughput_group", "energy_group",
+    "timestamp",
+]
 
 
 class ArtifactManager:
-    """Handles saving artifacts and plotting standard charts for runs."""
+    """Handles saving artifacts for benchmark runs."""
 
     @staticmethod
-    def save_run_artifacts(
-        result: dict,
-        out_dir: str | Path,
-        also_append_master_csv: bool = True,
-    ) -> Dict[str, str]:
-        out_dir = Path(out_dir)
-        Utils.safe_mkdir(out_dir)
+    def save_run(run_dir: Path, result: Dict[str, Any]) -> None:
+        """
+        Save individual run artifacts.
+        
+        Creates:
+        - config.json: job configuration
+        - metrics.json: benchmark metrics
+        - gpu_samples.csv: GPU time series (optional, for detailed analysis)
+        """
+        run_dir = Path(run_dir)
+        Utils.safe_mkdir(run_dir)
 
-        with open(out_dir / "run.json", "w") as f:
-            json.dump(result, f, indent=2)
+        # Config
+        config = result.get("config", {})
+        config["job_id"] = result.get("job_id")
+        config["exp_id"] = result.get("exp_id")
+        config["seed"] = result.get("seed")
+        with open(run_dir / "config.json", "w") as f:
+            json.dump(config, f, indent=2)
 
-        epochs_df = pd.DataFrame(result.get("epochs", []))
-        epochs_df.to_csv(out_dir / "epochs.csv", index=False)
+        # Metrics (benchmark + validation)
+        metrics = {
+            # Benchmark metrics
+            "total_time_s": result.get("total_time_s"),
+            "total_samples": result.get("total_samples"),
+            "throughput_sps": result.get("throughput_sps"),
+            "gpu_util_mean": result.get("gpu_util_mean"),
+            "gpu_util_max": result.get("gpu_util_max"),
+            "vram_peak_mb": result.get("vram_peak_mb"),
+            "energy_j": result.get("energy_j"),
+            # Validation metrics (for CV/HPO realism)
+            "final_train_loss": result.get("final_train_loss"),
+            "final_train_acc": result.get("final_train_acc"),
+            "final_val_loss": result.get("final_val_loss"),
+            "final_val_acc": result.get("final_val_acc"),
+        }
+        with open(run_dir / "metrics.json", "w") as f:
+            json.dump(metrics, f, indent=2)
 
-        gpu_samples = result.get("gpu_samples", None)
-        if isinstance(gpu_samples, list) and len(gpu_samples) > 0:
-            pd.DataFrame(gpu_samples).to_csv(out_dir / "gpu_samples.csv", index=False)
+        # GPU samples time series
+        gpu_samples = result.get("gpu_samples", [])
+        if gpu_samples:
+            with open(run_dir / "gpu_samples.csv", "w", newline="") as f:
+                writer = csv.DictWriter(f, fieldnames=["t", "gpu_util_pct", "vram_mb", "power_w"])
+                writer.writeheader()
+                writer.writerows(gpu_samples)
 
-        cfg = result.get("config", {})
-        gpu_sum = result.get("gpu_monitor", {})
-        last_epoch = result.get("epochs", [])[-1] if result.get("epochs") else {}
-        env = result.get("env", {})
+    @staticmethod
+    def save_group(
+        group_dir: Path,
+        group_id: str,
+        group_metrics: Dict[str, Any],
+        individual_results: List[Dict[str, Any]],
+    ) -> None:
+        """
+        Save group-level summary.
+        
+        Creates group_summary.json with:
+        - Group metrics (T_group, throughput_group, energy_group)
+        - List of job_ids in the group
+        - Execution metadata
+        """
+        group_dir = Path(group_dir)
+        Utils.safe_mkdir(group_dir)
 
-        energy_j = gpu_sum.get("energy_j_approx", None)
-        train_samples_total = result.get("train_samples_total", None)
-        energy_per_sample_j = None
-        samples_per_j = None
-        if energy_j is not None and train_samples_total is not None:
-            try:
-                energy_j = float(energy_j)
-                train_samples_total = float(train_samples_total)
-                if energy_j > 0:
-                    energy_per_sample_j = train_samples_total / energy_j
-                    samples_per_j = train_samples_total / energy_j
-            except Exception:
-                energy_per_sample_j = None
-                samples_per_j = None
-
-        j_per_sample = None
-        if energy_j is not None and train_samples_total is not None:
-            try:
-                energy_j = float(energy_j)
-                train_samples_total = float(train_samples_total)
-                if train_samples_total > 0:
-                    j_per_sample = energy_j / train_samples_total
-            except Exception:
-                j_per_sample = None
-
-        summary_row = {
-            "experiment_id": result.get("experiment_id", ""),
-            "dataset": cfg.get("dataset", ""),
-            "model": cfg.get("model", ""),
-            "condition": result.get("condition", "sequential"),
-            "mps_group": result.get("mps_group", None),
-            "seed": result.get("seed", None),
-            "pid": result.get("pid", None),
-            "run_dir": out_dir.name,
-            "artifacts_dir": str(out_dir),
-            "batch_size": cfg.get("batch_size", None),
-            "epochs": cfg.get("epochs", None),
-            "lr": cfg.get("lr", None),
-            "amp": cfg.get("amp", None),
-            "num_workers": cfg.get("num_workers", None),
-            "train_size": result.get("train_size", None),
-            "val_size": result.get("val_size", None),
-            "train_samples_total": result.get("train_samples_total", None),
-            "total_time_s": result.get("total_time_s", None),
-            "final_train_loss": last_epoch.get("train_loss", None),
-            "final_train_acc": last_epoch.get("train_acc", None),
-            "final_val_loss": last_epoch.get("val_loss", None),
-            "final_val_acc": last_epoch.get("val_acc", None),
-            "final_train_throughput_sps": last_epoch.get("train_throughput_samples_s", None),
-            "final_val_throughput_sps": last_epoch.get("val_throughput_samples_s", None),
-            "final_gpu_max_mem_alloc_mb": last_epoch.get("gpu_max_mem_alloc_mb", None),
-            "final_gpu_max_mem_reserved_mb": last_epoch.get("gpu_max_mem_reserved_mb", None),
-            "gpu_util_pct_mean": gpu_sum.get("gpu_util_pct_mean", None),
-            "gpu_util_pct_p95": gpu_sum.get("gpu_util_pct_p95", None),
-            "gpu_util_pct_max": gpu_sum.get("gpu_util_pct_max", None),
-            "power_w_mean": gpu_sum.get("power_w_mean", None),
-            "power_w_p95": gpu_sum.get("power_w_p95", None),
-            "power_w_max": gpu_sum.get("power_w_max", None),
-            "energy_j_approx": gpu_sum.get("energy_j_approx", None),
-            "energy_j_per_sample": j_per_sample,
-            "samples_per_j": samples_per_j,
-            "gpu_mem_used_mb_mean": gpu_sum.get("gpu_mem_used_mb_mean", None),
-            "gpu_mem_used_mb_p95": gpu_sum.get("gpu_mem_used_mb_p95", None),
-            "gpu_mem_used_mb_max": gpu_sum.get("gpu_mem_used_mb_max", None),
-            "gpu_name": env.get("gpu_name", None),
-            "gpu_total_mem_mb": env.get("gpu_total_mem_mb", None),
-            "gpu_sm_count": env.get("gpu_sm_count", None),
-            "torch_version": env.get("torch_version", None),
-            "cuda_version": env.get("cuda_version", None),
-            "cudnn_version": env.get("cudnn_version", None),
-            "nv_driver_version": env.get("nv_driver_version", None),
+        summary = {
+            "group_id": group_id,
+            "exp_id": group_metrics.get("exp_id"),
+            "executor": group_metrics.get("executor"),
+            "use_mps": group_metrics.get("use_mps", False),
+            "mode": group_metrics.get("mode"),
+            "K": group_metrics.get("K"),
+            "T_group": group_metrics.get("T_group"),
+            "total_samples": group_metrics.get("total_samples"),
+            "throughput_group": group_metrics.get("throughput_group"),
+            "energy_group": group_metrics.get("energy_group"),
+            "timestamp": group_metrics.get("timestamp"),
+            "job_ids": [r.get("job_id") for r in individual_results],
+            "env": individual_results[0].get("env") if individual_results else {},
         }
 
-        summary_df = pd.DataFrame([summary_row])
-        summary_df.to_csv(out_dir / "summary_row.csv", index=False)
-
-        if also_append_master_csv:
-            master_path = out_dir.parent / "master_runs.csv"
-            if master_path.exists():
-                try:
-                    master_df = pd.read_csv(master_path)
-                except Exception:
-                    master_df = pd.DataFrame()
-            else:
-                master_df = pd.DataFrame()
-
-            if master_df.empty:
-                master_df = summary_df.copy()
-            else:
-                master_df = pd.concat([master_df, summary_df], ignore_index=True)
-
-            master_df.to_csv(master_path, index=False)
-
-        return {"out_dir": str(out_dir)}
+        with open(group_dir / "group_summary.json", "w") as f:
+            json.dump(summary, f, indent=2)
 
     @staticmethod
-    def plot_standard_charts(result: dict, out_dir: str | Path, save_png: bool = True) -> None:
-        if not save_png:
-            return
+    def append_individual(result: Dict[str, Any], group_id: str, executor: str, use_mps: bool) -> None:
+        """Append a row to runs/master_individual.csv."""
+        master_path = Path("runs") / "master_individual.csv"
+        Utils.safe_mkdir(master_path.parent)
 
-        import matplotlib.pyplot as plt
+        config = result.get("config", {})
+        row = {
+            "group_id": group_id,
+            "job_id": result.get("job_id"),
+            "exp_id": result.get("exp_id"),
+            "dataset": config.get("dataset"),
+            "model": config.get("model"),
+            "executor": executor,
+            "use_mps": use_mps,
+            "total_time_s": result.get("total_time_s"),
+            "total_samples": result.get("total_samples"),
+            "throughput_sps": result.get("throughput_sps"),
+            "gpu_util_mean": result.get("gpu_util_mean"),
+            "gpu_util_max": result.get("gpu_util_max"),
+            "vram_peak_mb": result.get("vram_peak_mb"),
+            "energy_j": result.get("energy_j"),
+        }
 
-        out_dir = Path(out_dir)
-        Utils.safe_mkdir(out_dir)
+        file_exists = master_path.exists()
+        with open(master_path, "a", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=INDIVIDUAL_COLUMNS)
+            if not file_exists:
+                writer.writeheader()
+            writer.writerow(row)
 
-        epochs = result.get("epochs", [])
-        if not epochs:
-            return
+    @staticmethod
+    def append_group(group_metrics: Dict[str, Any]) -> None:
+        """Append a row to runs/master_groups.csv."""
+        master_path = Path("runs") / "master_groups.csv"
+        Utils.safe_mkdir(master_path.parent)
 
-        df = pd.DataFrame(epochs)
-        x = df["epoch"] if "epoch" in df.columns else range(1, len(df) + 1)
+        row = {
+            "group_id": group_metrics.get("group_id"),
+            "exp_id": group_metrics.get("exp_id"),
+            "executor": group_metrics.get("executor"),
+            "use_mps": group_metrics.get("use_mps", False),
+            "mode": group_metrics.get("mode"),
+            "K": group_metrics.get("K"),
+            "T_group": group_metrics.get("T_group"),
+            "total_samples": group_metrics.get("total_samples"),
+            "throughput_group": group_metrics.get("throughput_group"),
+            "energy_group": group_metrics.get("energy_group"),
+            "timestamp": group_metrics.get("timestamp"),
+        }
 
-        def _finish(fig, name):
-            fig.savefig(out_dir / f"{name}.png", dpi=150, bbox_inches="tight")
-            plt.close(fig)
-
-        fig = plt.figure()
-        if "train_loss" in df:
-            plt.plot(x, df["train_loss"], label="train_loss")
-        if "val_loss" in df:
-            plt.plot(x, df["val_loss"], label="val_loss")
-        plt.xlabel("Epoch"); plt.ylabel("Loss"); plt.title("Loss vs Epoch"); plt.legend()
-        _finish(fig, "loss_vs_epoch")
-
-        fig = plt.figure()
-        if "train_acc" in df:
-            plt.plot(x, df["train_acc"], label="train_acc")
-        if "val_acc" in df:
-            plt.plot(x, df["val_acc"], label="val_acc")
-        plt.xlabel("Epoch"); plt.ylabel("Accuracy"); plt.title("Accuracy vs Epoch"); plt.legend()
-        _finish(fig, "acc_vs_epoch")
-
-        fig = plt.figure()
-        if "train_throughput_samples_s" in df:
-            plt.plot(x, df["train_throughput_samples_s"], label="train_samp/s")
-        if "val_throughput_samples_s" in df:
-            plt.plot(x, df["val_throughput_samples_s"], label="val_samp/s")
-        plt.xlabel("Epoch"); plt.ylabel("Samples/s"); plt.title("Throughput vs Epoch"); plt.legend()
-        _finish(fig, "throughput_vs_epoch")
-
-        if "gpu_max_mem_alloc_mb" in df.columns or "gpu_max_mem_reserved_mb" in df.columns:
-            fig = plt.figure()
-            if "gpu_max_mem_alloc_mb" in df:
-                plt.plot(x, df["gpu_max_mem_alloc_mb"], label="max_alloc_mb")
-            if "gpu_max_mem_reserved_mb" in df:
-                plt.plot(x, df["gpu_max_mem_reserved_mb"], label="max_reserved_mb")
-            plt.xlabel("Epoch"); plt.ylabel("MB"); plt.title("GPU VRAM (peak) vs Epoch"); plt.legend()
-            _finish(fig, "vram_vs_epoch")
-
-        gpu_samples = result.get("gpu_samples", None)
-        if isinstance(gpu_samples, list) and len(gpu_samples) > 0:
-            gdf = pd.DataFrame(gpu_samples)
-            if "t" in gdf.columns and "gpu_util_pct" in gdf.columns and gdf["gpu_util_pct"].notna().any():
-                fig = plt.figure()
-                plt.plot(gdf["t"], gdf["gpu_util_pct"])
-                plt.xlabel("t (s)"); plt.ylabel("GPU util (%)"); plt.title("GPU utilization over time")
-                _finish(fig, "gpu_util_over_time")
-
-            if "t" in gdf.columns and "power_w" in gdf.columns and gdf["power_w"].notna().any():
-                fig = plt.figure()
-                plt.plot(gdf["t"], gdf["power_w"])
-                plt.xlabel("t (s)"); plt.ylabel("Power (W)"); plt.title("GPU power over time")
-                _finish(fig, "gpu_power_over_time")
+        file_exists = master_path.exists()
+        with open(master_path, "a", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=GROUP_COLUMNS)
+            if not file_exists:
+                writer.writeheader()
+            writer.writerow(row)

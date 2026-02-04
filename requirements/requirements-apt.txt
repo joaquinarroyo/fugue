@@ -3,5 +3,4 @@
 
 git
 openssh-client
-task-spooler
 nvtop

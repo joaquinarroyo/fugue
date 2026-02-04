@@ -1,0 +1,150 @@
+"""CLI for running benchmark experiments."""
+
+from __future__ import annotations
+
+import argparse
+import warnings
+from datetime import datetime
+from pathlib import Path
+from typing import Dict, List
+
+from helpers.registries import Registries
+
+# Suppress noisy warnings
+warnings.filterwarnings("ignore", message=r".*dtype\(\):\s*align should be passed.*")
+
+
+def parse_trials(s: str) -> List[Dict]:
+    """
+    Parse trial specifications.
+    Format: "lr=1e-3;lr=3e-4,batch_size=128;lr=1e-4"
+    Returns list of dicts per trial.
+    """
+    trials = []
+    for chunk in s.split(";"):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        d = {}
+        for kv in chunk.split(","):
+            k, v = kv.split("=")
+            k, v = k.strip(), v.strip()
+            if any(c in v for c in [".", "e", "E"]):
+                d[k] = float(v)
+            else:
+                d[k] = int(v)
+        trials.append(d)
+    return trials
+
+
+def list_experiments():
+    """Display available experiments."""
+    print("\nAvailable experiments:")
+    for k, v in Registries.RUNS.items():
+        print(f"\n{k}: {v['dataset']} + {v['model']} ({v['type']})")
+        print(f"   batch_size={v['batch_size']}, epochs={v['epochs']}, lr={v['lr']}")
+
+
+def main():
+    p = argparse.ArgumentParser(description="GPU Concurrency Benchmark CLI")
+    p.add_argument("--list", action="store_true", help="List available experiments")
+    p.add_argument("--exp", type=str, help="Experiment ID (E01-E07)")
+    p.add_argument("--exec", dest="executor", type=str, default="seq",
+                   choices=["seq", "mp", "ray", "unifiednn"],
+                   help="Execution strategy")
+    p.add_argument("--k", type=int, default=3, help="K folds/repeats")
+    p.add_argument("--trials", type=str, default="", help="HPO trials spec")
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--gpu", type=int, default=0)
+    p.add_argument("--use-mps", action="store_true", help="Enable CUDA MPS (mp only)")
+    p.add_argument("--split-seed", type=int, default=0)
+
+    args = p.parse_args()
+
+    if args.list:
+        list_experiments()
+        return
+
+    if not args.exp:
+        raise SystemExit("Missing --exp (use --list to see options)")
+
+    # Import here to avoid slow startup for --list
+    from helpers.artifacts import ArtifactManager
+    from experiments.workloads import training_jobs, cv_jobs, hpo_jobs
+    from experiments.executors import exec_sequential, exec_multiproc, exec_ray, exec_unifiednn
+
+    exp_config = Registries.RUNS[args.exp]
+    mode = exp_config.get("type", "training")
+
+    # Build jobs based on experiment type
+    if mode == "training":
+        jobs = training_jobs(args.exp, repeats=args.k, split_seed=args.split_seed)
+    elif mode == "cv":
+        jobs = cv_jobs(args.exp, k=args.k, split_seed=args.split_seed)
+    elif mode == "hpo":
+        trials = parse_trials(args.trials) if args.trials else [{"lr": 1e-3}, {"lr": 3e-4}, {"lr": 1e-4}]
+        jobs = hpo_jobs(args.exp, trials=trials, split_seed=args.split_seed)
+    else:
+        raise ValueError(f"Unknown experiment type: {mode}")
+
+    print(f"\n[Benchmark] Running {args.exp} ({mode}) with {len(jobs)} jobs using {args.executor}")
+
+    # Execute
+    if args.executor == "seq":
+        results, group_metrics = exec_sequential(jobs, gpu_index=args.gpu, seed=args.seed)
+    elif args.executor == "mp":
+        results, group_metrics = exec_multiproc(jobs, gpu_index=args.gpu, seed=args.seed, use_mps=args.use_mps)
+    elif args.executor == "ray":
+        results, group_metrics = exec_ray(jobs, gpu_index=args.gpu, seed=args.seed)
+    elif args.executor == "unifiednn":
+        results, group_metrics = exec_unifiednn(jobs, gpu_index=args.gpu, seed=args.seed)
+    else:
+        raise ValueError(f"Unknown executor: {args.executor}")
+
+    # Add metadata to group_metrics
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    group_metrics["exp_id"] = args.exp
+    group_metrics["mode"] = mode
+    group_metrics["timestamp"] = timestamp
+    if args.executor == "mp":
+        group_metrics["use_mps"] = args.use_mps
+
+    group_id = group_metrics["group_id"]
+
+    # Create output directory: runs/{exp_id}/{timestamp}/
+    group_dir = Path("runs") / args.exp / timestamp
+
+    # Save individual run artifacts
+    for result in results:
+        if "error" in result:
+            print(f"  [ERROR] {result.get('job_id')}: {result.get('error')}")
+            continue
+            
+        job_id = result.get("job_id", "unknown")
+        run_dir = group_dir / job_id
+        
+        ArtifactManager.save_run(run_dir, result)
+        ArtifactManager.append_individual(
+            result, 
+            group_id=group_id,
+            executor=args.executor,
+            use_mps=args.use_mps if args.executor == "mp" else False,
+        )
+        print(f"  Saved: {job_id}")
+
+    # Save group summary
+    ArtifactManager.save_group(group_dir, group_id, group_metrics, results)
+    ArtifactManager.append_group(group_metrics)
+
+    # Print summary
+    print(f"\n{'='*50}")
+    print(f"Group: {group_id}")
+    print(f"T_group: {group_metrics['T_group']:.2f}s")
+    print(f"Throughput: {group_metrics['throughput_group']:.1f} samples/s")
+    print(f"Energy: {group_metrics['energy_group']:.1f} J")
+    print(f"Output: {group_dir}")
+    print(f"Master CSVs: runs/master_individual.csv, runs/master_groups.csv")
+
+
+if __name__ == "__main__":
+    main()

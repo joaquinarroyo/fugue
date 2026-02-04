@@ -1,0 +1,24 @@
+{
+  "group_id": "mp_72f8f8bd",
+  "exp_id": "E01",
+  "executor": "mp",
+  "use_mps": false,
+  "mode": "training",
+  "K": 3,
+  "T_group": 73.80852322700048,
+  "total_samples": 540000,
+  "throughput_group": 7316.228213091497,
+  "energy_group": 4891.142237488219,
+  "timestamp": "20260204_025814",
+  "job_ids": [
+    "E01_train_r1",
+    "E01_train_r2",
+    "E01_train_r0"
+  ],
+  "env": {
+    "torch_version": "2.10.0+cu126",
+    "cuda_version": "12.6",
+    "gpu_name": "Tesla T4",
+    "nv_driver_version": "550.163.01"
+  }
+}

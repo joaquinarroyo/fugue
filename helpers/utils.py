@@ -1,3 +1,13 @@
+"""
+Common utility functions for benchmark experiments.
+
+Provides:
+- Seed management for reproducibility
+- Filesystem helpers
+- Timestamp generation
+- Device selection (CPU/CUDA)
+"""
+
 import random
 import warnings
 from datetime import datetime
@@ -25,6 +35,11 @@ class Utils:
 
     @staticmethod
     def set_seed(seed: int = 42) -> None:
+        """
+        Set random seeds for reproducibility across all frameworks.
+        
+        Sets seeds for: random, numpy, torch (CPU), torch (CUDA).
+        """
         random.seed(seed)
         np.random.seed(seed)
         torch.manual_seed(seed)
@@ -33,6 +48,7 @@ class Utils:
 
     @staticmethod
     def safe_mkdir(p: Path) -> None:
+        """Create directory and parents if they don't exist."""
         p.mkdir(parents=True, exist_ok=True)
 
     @staticmethod

@@ -1,0 +1,11 @@
+{
+  "dataset": "flowers102",
+  "model": "resnet50",
+  "batch_size": 32,
+  "epochs": 5,
+  "lr": 0.001,
+  "amp": true,
+  "job_id": "E07_train_r2",
+  "exp_id": "E07",
+  "seed": 44
+}

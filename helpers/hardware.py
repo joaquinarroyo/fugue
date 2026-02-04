@@ -1,9 +1,12 @@
+"""Hardware monitoring utilities for GPU benchmarking."""
+
+from __future__ import annotations
+
 import os
 import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
-import pandas as pd
 import torch
 
 _NVML_OK = False
@@ -27,11 +30,10 @@ class HardwareInfo:
 
     @staticmethod
     def get_env_info(gpu_index: int = 0) -> Dict[str, Any]:
+        """Get basic environment info for reproducibility."""
         info: Dict[str, Any] = {
             "torch_version": getattr(torch, "__version__", None),
             "cuda_version": getattr(torch.version, "cuda", None),
-            "cudnn_version": torch.backends.cudnn.version() if hasattr(torch.backends, "cudnn") else None,
-            "python_pid": os.getpid(),
         }
 
         if torch.cuda.is_available():
@@ -39,17 +41,8 @@ class HardwareInfo:
                 info["gpu_name"] = torch.cuda.get_device_name(gpu_index)
             except Exception:
                 info["gpu_name"] = None
-            try:
-                props = torch.cuda.get_device_properties(gpu_index)
-                info["gpu_total_mem_mb"] = float(props.total_memory / (1024**2))
-                info["gpu_sm_count"] = int(getattr(props, "multi_processor_count", -1))
-            except Exception:
-                info["gpu_total_mem_mb"] = None
-                info["gpu_sm_count"] = None
         else:
             info["gpu_name"] = None
-            info["gpu_total_mem_mb"] = None
-            info["gpu_sm_count"] = None
 
         if _NVML_OK:
             try:
@@ -66,14 +59,19 @@ class HardwareInfo:
 
 
 class GPUMonitor:
-    """Samples GPU utilization, power, and memory using NVML when available."""
+    """
+    Samples GPU utilization, power, and memory using NVML.
+    
+    Captures (t, gpu_util_pct, vram_mb, power_w) and computes only essential summary stats.
+    """
 
     def __init__(self, interval_s: float = 0.2, gpu_index: int = 0):
         self.interval_s = interval_s
         self.gpu_index = gpu_index
         self._stop = threading.Event()
-        self.samples = []
+        self.samples: List[Dict[str, Any]] = []
         self._handle = None
+        self._t0: float = 0.0
 
         if _NVML_OK and torch.cuda.is_available():
             try:
@@ -82,59 +80,85 @@ class GPUMonitor:
                 self._handle = None
 
     def start(self) -> None:
+        """Start background sampling thread."""
         self._stop.clear()
+        self.samples = []
         self._t0 = time.time()
         self._thr = threading.Thread(target=self._run, daemon=True)
         self._thr.start()
 
     def stop(self) -> None:
+        """Stop sampling thread."""
         self._stop.set()
         if hasattr(self, "_thr"):
             self._thr.join(timeout=2)
 
     def _run(self) -> None:
+        """Background sampling loop."""
         while not self._stop.is_set():
             ts = time.time() - self._t0
 
             util = None
             pwr_w = None
-            mem_used_mb = None
+            mem_mb = None
 
             if self._handle is not None:
                 try:
                     util = pynvml.nvmlDeviceGetUtilizationRates(self._handle).gpu
                     pwr_w = pynvml.nvmlDeviceGetPowerUsage(self._handle) / 1000.0
                     mem = pynvml.nvmlDeviceGetMemoryInfo(self._handle)
-                    mem_used_mb = mem.used / (1024**2)
+                    mem_mb = mem.used / (1024**2)
                 except Exception:
                     pass
 
             self.samples.append({
                 "t": ts,
                 "gpu_util_pct": util,
+                "vram_mb": mem_mb,
                 "power_w": pwr_w,
-                "gpu_mem_used_mb": mem_used_mb,
             })
             time.sleep(self.interval_s)
 
     def summary(self) -> Dict[str, Any]:
-        df = pd.DataFrame(self.samples)
-        out: Dict[str, Any] = {"n_samples": int(len(df))}
-        if len(df) == 0:
-            return out
+        """
+        Compute summary statistics from samples.
+        
+        Returns metrics for benchmark:
+        - gpu_util_mean, gpu_util_max
+        - vram_peak_mb
+        - energy_j (approximated as mean_power * total_time)
+        """
+        if not self.samples:
+            return {
+                "gpu_util_mean": None,
+                "gpu_util_max": None,
+                "vram_peak_mb": None,
+                "energy_j": None,
+            }
 
-        for col in ["gpu_util_pct", "power_w", "gpu_mem_used_mb"]:
-            if col in df.columns and df[col].notna().any():
-                s = df[col].dropna()
-                out[f"{col}_mean"] = float(s.mean())
-                out[f"{col}_p95"] = float(s.quantile(0.95))
-                out[f"{col}_max"] = float(s.max())
+        # Extract non-null values
+        utils = [s["gpu_util_pct"] for s in self.samples if s["gpu_util_pct"] is not None]
+        vrams = [s["vram_mb"] for s in self.samples if s["vram_mb"] is not None]
+        powers = [s["power_w"] for s in self.samples if s["power_w"] is not None]
+        times = [s["t"] for s in self.samples]
 
-        if "power_w" in df.columns and df["power_w"].notna().any():
-            dfx = df.dropna(subset=["t", "power_w"]).sort_values("t")
-            if len(dfx) >= 2:
-                dt = dfx["t"].values[1:] - dfx["t"].values[:-1]
-                pw = (dfx["power_w"].values[1:] + dfx["power_w"].values[:-1]) * 0.5
-                out["energy_j_approx"] = float((pw * dt).sum())
+        # GPU utilization stats
+        gpu_util_mean = sum(utils) / len(utils) if utils else None
+        gpu_util_max = max(utils) if utils else None
 
-        return out
+        # VRAM peak
+        vram_peak_mb = max(vrams) if vrams else None
+
+        # Energy approximation: mean_power * total_time
+        energy_j = None
+        if powers and len(times) >= 2:
+            total_time = max(times) - min(times)
+            mean_power = sum(powers) / len(powers)
+            energy_j = mean_power * total_time
+
+        return {
+            "gpu_util_mean": gpu_util_mean,
+            "gpu_util_max": gpu_util_max,
+            "vram_peak_mb": vram_peak_mb,
+            "energy_j": energy_j,
+        }
