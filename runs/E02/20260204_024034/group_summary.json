@@ -2,7 +2,6 @@
   "group_id": "seq_e09b3831",
   "exp_id": "E02",
   "executor": "seq",
-  "use_mps": false,
   "mode": "cv",
   "K": 3,
   "T_group": 184.97097337300056,

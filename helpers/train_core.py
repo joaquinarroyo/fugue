@@ -60,6 +60,7 @@ def train_one(
     gpu_index: int = 0,
     seed: int = 42,
     monitor_interval_s: float = 0.2,
+    num_workers: int | None = None,
 ) -> Dict[str, Any]:
     """
     Train one job and return metrics for benchmark.
@@ -85,15 +86,16 @@ def train_one(
         torch.cuda.empty_cache()
     torch.backends.cudnn.benchmark = True
 
-    # Optimal num_workers (can be overridden via env var for multiproc)
-    num_workers_env = os.getenv("DATALOADER_NUM_WORKERS", None)
-    if num_workers_env is not None:
-        try:
-            num_workers = int(num_workers_env)
-        except Exception:
+    # num_workers priority: direct param > env var > auto-detect
+    if num_workers is None:
+        num_workers_env = os.getenv("DATALOADER_NUM_WORKERS", None)
+        if num_workers_env is not None:
+            try:
+                num_workers = int(num_workers_env)
+            except Exception:
+                num_workers = min(4, os.cpu_count() or 2)
+        else:
             num_workers = min(4, os.cpu_count() or 2)
-    else:
-        num_workers = min(4, os.cpu_count() or 2)
 
     # Get dataset
     train_ds, _, n_classes, in_shape = Registries.get_dataset(job.dataset)
@@ -110,20 +112,23 @@ def train_one(
     # Create model
     model = Registries.get_model(job.model, n_classes=n_classes, in_shape=in_shape).to(device)
 
-    # DataLoaders
+    # DataLoaders (pin_memory only when CUDA is actually available)
+    use_pin = device.type == "cuda"
     train_loader = DataLoader(
         train_subset,
         batch_size=job.batch_size,
         shuffle=True,
         num_workers=num_workers,
-        pin_memory=True,
+        pin_memory=use_pin,
+        persistent_workers=(num_workers > 0),
     )
     val_loader = DataLoader(
         val_subset,
         batch_size=job.batch_size,
         shuffle=False,
         num_workers=num_workers,
-        pin_memory=True,
+        pin_memory=use_pin,
+        persistent_workers=(num_workers > 0),
     )
 
     # Optimizer and scaler
@@ -202,5 +207,11 @@ def train_one(
         "env": env_info,
         "seed": seed,
     }
+
+    # Free GPU memory (helps sequential mode between jobs;
+    # in multiprocess mode the process exits immediately after)
+    del train_loader, val_loader, model, optimizer, scaler
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
 
     return result

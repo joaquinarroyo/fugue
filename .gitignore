@@ -211,3 +211,6 @@ data/
 
 # Nvidia Drivers
 *.run
+
+.claude/
+.claude/*

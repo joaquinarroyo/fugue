@@ -122,78 +122,125 @@ GPU: Tesla T4 (o tu GPU)
 
 Si todo muestra correctamente, la instalación está completa y lista para ejecutar experimentos.
 
-## Ejecución de Experimentos
+## Arquitectura
 
-### Ver Experimentos Disponibles
+### Módulos Principales
 
-```bash
-python -m experiments.cli --list
+```
+helpers/
+├── registries.py    # Registro de experimentos, modelos (ModelSpec) y datasets
+├── hardware.py      # Monitoreo GPU (GPUMonitor) y estimador de concurrencia
+├── train_core.py    # Lógica de entrenamiento (JobSpec, train_one)
+├── artifacts.py     # Persistencia de resultados (JSON, CSV)
+├── splitting.py     # Estrategias de partición (CV folds, holdout)
+├── mps.py           # Gestión del servicio CUDA MPS
+└── utils.py         # Utilidades (seeds, device, mkdir)
+
+experiments/
+├── cli.py           # Interfaz de línea de comandos
+├── executors.py     # Estrategias de ejecución (seq, mp)
+└── workloads.py     # Generadores de jobs (training, cv, hpo)
 ```
 
-Esto mostrará todos los experimentos configurados (E01-E07) con sus parámetros:
+### ModelSpec
 
-| ID  | Dataset    | Model            | Tipo     | Descripción                     |
-|-----|------------|------------------|----------|---------------------------------|
-| E01 | MNIST      | SimpleCNN        | training | Sanity check (modelo pequeño)   |
-| E02 | CIFAR-10   | MobileNetV3-Small| cv       | CV liviano y rápido             |
-| E03 | CIFAR-10   | ResNet18         | training | Baseline representativo         |
-| E04 | CIFAR-100  | ResNet18         | cv       | CV realista (más clases)        |
-| E05 | CIFAR-10   | ResNet18         | hpo      | HPO con pipeline-bound          |
-| E06 | CIFAR-10   | ResNet50         | hpo      | HPO pesado (saturación GPU)     |
-| E07 | Flowers102 | ResNet50         | training | Caso límite (compute-bound)     |
+`ModelSpec` es un wrapper de `nn.Module` que además lleva el perfil de recursos
+del modelo (VRAM y RAM estimados). Esto permite que el estimador de concurrencia
+tome decisiones informadas sin depender de valores hardcodeados externos:
 
-### Plan de Ejecución de Experimentos
+```python
+from helpers.registries import Registries
 
-#### Ejecución Secuencial (Baseline)
-
-Ejecuta los experimentos de forma secuencial en la GPU, estableciendo la línea base para el cálculo de speedup.
-
-```bash
-./scripts/run_baseline.sh
+model = Registries.get_model("resnet18", n_classes=10, in_shape=(3, 32, 32))
+model.vram_mb  # → 700   (VRAM estimada por job)
+model.ram_mb   # → 550   (RAM base estimada por job)
+model(x)       # funciona como nn.Module normal
 ```
 
-Características:
-- Un proceso a la vez
-- Utilización GPU sin contención
-- Referencia para cálculo de speedup
+### Estimador de Concurrencia
 
-#### Ejecución Paralela (Multiprocessing)
+`estimate_max_parallel()` en `hardware.py` evalúa dinámicamente cuántos
+procesos de entrenamiento pueden correr en paralelo sin OOM, considerando
+tres bottlenecks:
 
-Múltiples procesos ejecutándose simultáneamente en la misma GPU.
+1. **CPU cores** — con pesos por tipo de thread (main=0.5, DataLoader worker=0.25) y 2× oversubscription
+2. **RAM disponible** — proceso base + overhead de DataLoader workers
+3. **VRAM libre** — según perfil del modelo (de `ModelSpec`)
+
+Retorna el mínimo de los tres límites. Los jobs se ejecutan en batches de
+ese tamaño cuando K > max_parallel.
+
+### CUDA MPS
+
+La ejecución paralela siempre activa **CUDA Multi-Process Service (MPS)**,
+que permite a múltiples procesos compartir la GPU mediante time-slicing eficiente
+sin el overhead de contextos CUDA separados. MPS se gestiona automáticamente
+al inicio y fin de cada grupo de ejecución paralela.
+
+## Experimentos
+
+### Catálogo (E01-E12)
+
+| ID  | Dataset    | Modelo           | Tipo     | Descripción                          |
+|-----|------------|------------------|----------|--------------------------------------|
+| E01 | MNIST      | SimpleCNN        | training | Sanity check (modelo pequeño)        |
+| E02 | CIFAR-10   | MobileNetV3-Small| cv       | CV liviano y rápido                  |
+| E03 | CIFAR-10   | ResNet18         | training | Baseline representativo              |
+| E04 | CIFAR-100  | ResNet18         | cv       | CV realista (más clases)             |
+| E05 | CIFAR-10   | ResNet18         | hpo      | HPO con pipeline-bound               |
+| E06 | CIFAR-10   | ResNet50         | hpo      | HPO pesado (saturación GPU)          |
+| E07 | Flowers102 | ResNet50         | training | Caso límite (compute-bound)          |
+| E08 | CIFAR-100  | MobileNetV3-Small| cv       | CV 5-fold, modelo liviano, bs=64     |
+| E09 | CIFAR-10   | SimpleCNN        | hpo      | HPO 6 trials, modelo mínimo, bs=32   |
+| E10 | CIFAR-10   | ResNet18         | cv       | CV 5-fold, ResNet18, bs=32           |
+| E11 | CIFAR-100  | MobileNetV3-Small| hpo      | HPO 4 trials, epochs largos          |
+| E12 | CIFAR-100  | ResNet50         | cv       | CV 5-fold, modelo grande, bs=16      |
+
+**E01-E07** usan K=3 (3 repeats/folds/trials). Con valores bajos de K,
+el comportamiento depende de si K ≤ max_parallel (todos los jobs corren a la
+vez) o K > max_parallel (se requiere batching).
+
+**E08-E12** usan K=4-6 (valores más altos de K). Están diseñados para
+escenarios donde es más probable que K > max_parallel, lo que activa el
+batching y muestra beneficios reales del paralelismo, especialmente en modelos
+pesados con baja utilización GPU individual.
+
+> **Nota:** `max_parallel` depende del hardware disponible (CPU cores, RAM, VRAM)
+> y se calcula dinámicamente por el estimador. En nuestro entorno de pruebas
+> (Tesla T4, 4 vCPUs, ~12.5 GB RAM) el estimador determinó max_parallel=3 para
+> todos los experimentos; con ese valor, E01-E07 (K=3) corrieron en un solo
+> batch, mientras que E08-E12 (K=4-6) requirieron al menos 2 batches.
+> En hardware con más recursos, max_parallel podría ser mayor y el
+> comportamiento de cada grupo cambiaría acorde.
+
+### Ejecución
+
+#### Secuencial (Baseline)
+
+Establece T_seq para el cálculo de speedup. Un job a la vez.
 
 ```bash
-./scripts/run_parallel.sh        # Sin MPS
-./scripts/run_parallel.sh --mps  # Con CUDA MPS
+./scripts/run_baseline.sh           # E01-E12 completo
+./scripts/run_baseline.sh 8 10      # Solo E08-E10
+./scripts/run_baseline.sh 8         # E08 en adelante
 ```
 
-Características:
-- **Sin MPS:**
-    - Múltiples procesos simultáneos
-    - Contexto CUDA separado por proceso (mayor overhead)
-    - Permite medir contención de recursos
-- **Con MPS (Multi-Process Service):**
-    - Múltiples procesos simultáneos
-    - Contexto CUDA compartido (menor overhead)
-    - Mejor utilización de recursos GPU
-    - Gestión automática del servicio MPS
+#### Paralelo (Multiprocessing + MPS)
 
-#### Ray Distributed (en desarrollo)
+Múltiples jobs simultáneos en la misma GPU con CUDA MPS.
+La concurrencia se estima automáticamente según los recursos disponibles.
 
 ```bash
-./scripts/run_ray.sh
-```
-
-#### UnifiedNN (en desarrollo)
-
-```bash
-./scripts/run_unifiednn.sh
+./scripts/run_parallel.sh           # E01-E12 completo
+./scripts/run_parallel.sh 8 10      # Solo E08-E10
+./scripts/run_parallel.sh 8         # E08 en adelante
 ```
 
 ### Monitorear GPU Durante Experimentos
 
 ```bash
 # Terminal 1: Ejecutar experimentos
-./scripts/run_<experiment_type>.sh
+./scripts/run_parallel.sh
 
 # Terminal 2: Monitoreo continuo
 nvidia-smi dmon -s pucvmet -c 100
@@ -210,32 +257,32 @@ Después de ejecutar los experimentos, generar análisis comparativo:
 python scripts/plot_results.py
 ```
 
-Esto genera en `runs/plots/`:
-- `speedup.png` - Speedup vs baseline secuencial
-- `throughput.png` - Throughput por experimento
-- `energy_efficiency.png` - Eficiencia energética (samples/J)
-- `gpu_utilization.png` - Distribución de utilización GPU
+Genera en `runs/plots/`:
+- `speedup.png` — Speedup vs baseline secuencial
+- `throughput.png` — Throughput de grupo por experimento
+- `wallclock.png` — Tiempo wall-clock por experimento
+- `energy.png` — Consumo energético por experimento
+- `energy_efficiency.png` — Eficiencia energética (samples/J)
+- `gpu_utilization.png` — Distribución de utilización GPU (boxplot)
+- `vram_peak.png` — Pico de VRAM por experimento
+- `individual_throughput.png` — Throughput por job individual
 
 ## Estructura de Resultados
 
-### Estructura de Directorios
+### Directorios
 
 ```
 runs/
 ├── master_individual.csv          # Métricas de cada job individual
-├── master_groups.csv              # Métricas agregadas por grupo de ejecución
-├── plots/                         # Gráficos de comparación (generados)
-│   ├── speedup.png
-│   ├── throughput.png
-│   ├── energy_efficiency.png
-│   └── gpu_utilization.png
+├── master_groups.csv              # Métricas agregadas por grupo
+├── plots/                         # Gráficos generados
 ├── E01/
-│   └── 20260204_123456/           # Timestamp de ejecución
-│       ├── group_summary.json     # Resumen del grupo (T_group, throughput)
+│   └── 20260207_203110/           # Timestamp de ejecución
+│       ├── group_summary.json     # Resumen del grupo
 │       ├── E01_train_r0/          # Job individual
 │       │   ├── config.json        # Configuración del job
 │       │   ├── metrics.json       # Métricas de benchmark y validación
-│       │   └── gpu_samples.csv    # Serie temporal GPU (opcional)
+│       │   └── gpu_samples.csv    # Serie temporal GPU
 │       ├── E01_train_r1/
 │       └── E01_train_r2/
 ├── E02/
@@ -248,11 +295,10 @@ runs/
 |----------------|-------------------------------------------|
 | group_id       | ID único del grupo de ejecución           |
 | job_id         | ID del job individual                     |
-| exp_id         | Experimento (E01-E07)                     |
+| exp_id         | Experimento (E01-E12)                     |
 | dataset        | Dataset usado                             |
 | model          | Modelo entrenado                          |
-| executor       | `seq`, `mp`, `ray`, `unifiednn`           |
-| use_mps        | Si MPS estaba habilitado                  |
+| executor       | `seq`, `mp`                               |
 | total_time_s   | Tiempo de entrenamiento (segundos)        |
 | total_samples  | Muestras procesadas (train_size × epochs) |
 | throughput_sps | Throughput (samples/segundo)              |
@@ -266,11 +312,11 @@ runs/
 | Campo            | Descripción                                |
 |------------------|--------------------------------------------|
 | group_id         | ID único del grupo de ejecución            |
-| exp_id           | Experimento (E01-E07)                      |
-| executor         | `seq`, `mp`, `ray`, `unifiednn`            |
-| use_mps          | Si MPS estaba habilitado                   |
+| exp_id           | Experimento (E01-E12)                      |
+| executor         | `seq`, `mp`                                |
 | mode             | `training`, `cv`, `hpo`                    |
 | K                | Número de jobs en el grupo                 |
+| max_parallel     | Concurrencia efectiva (estimada)           |
 | T_group          | **Makespan**: tiempo wall-clock del grupo  |
 | total_samples    | Total de muestras procesadas               |
 | throughput_group | **total_samples / T_group** (samples/s)    |
@@ -279,5 +325,6 @@ runs/
 
 ### Métricas Derivadas (post-proceso)
 
-- **Speedup** = T_group_seq / T_group_parallel (calculado en `plot_results.py`)
+- **Speedup** = T_group_seq / T_group_mp (calculado en `plot_results.py`)
+- **Eficiencia** = Speedup / K (qué fracción del paralelismo ideal se logra)
 - **Eficiencia energética** = total_samples / energy_group (samples/J)

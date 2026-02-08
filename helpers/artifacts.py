@@ -13,13 +13,13 @@ from helpers.utils import Utils
 # CSV column definitions aligned with benchmark methodology
 INDIVIDUAL_COLUMNS = [
     "group_id", "job_id", "exp_id", "dataset", "model", 
-    "executor", "use_mps",
+    "executor",
     "total_time_s", "total_samples", "throughput_sps",
     "gpu_util_mean", "gpu_util_max", "vram_peak_mb", "energy_j",
 ]
 
 GROUP_COLUMNS = [
-    "group_id", "exp_id", "executor", "use_mps", "mode", "K",
+    "group_id", "exp_id", "executor", "mode", "K", "max_parallel",
     "T_group", "total_samples", "throughput_group", "energy_group",
     "timestamp",
 ]
@@ -87,7 +87,7 @@ class ArtifactManager:
         Save group-level summary.
         
         Creates group_summary.json with:
-        - Group metrics (T_group, throughput_group, energy_group)
+        - Group metrics (max_parallel, T_group, throughput_group, energy_group)
         - List of job_ids in the group
         - Execution metadata
         """
@@ -98,9 +98,9 @@ class ArtifactManager:
             "group_id": group_id,
             "exp_id": group_metrics.get("exp_id"),
             "executor": group_metrics.get("executor"),
-            "use_mps": group_metrics.get("use_mps", False),
             "mode": group_metrics.get("mode"),
             "K": group_metrics.get("K"),
+            "max_parallel": group_metrics.get("max_parallel"),
             "T_group": group_metrics.get("T_group"),
             "total_samples": group_metrics.get("total_samples"),
             "throughput_group": group_metrics.get("throughput_group"),
@@ -114,7 +114,7 @@ class ArtifactManager:
             json.dump(summary, f, indent=2)
 
     @staticmethod
-    def append_individual(result: Dict[str, Any], group_id: str, executor: str, use_mps: bool) -> None:
+    def append_individual(result: Dict[str, Any], group_id: str, executor: str) -> None:
         """Append a row to runs/master_individual.csv."""
         master_path = Path("runs") / "master_individual.csv"
         Utils.safe_mkdir(master_path.parent)
@@ -127,7 +127,6 @@ class ArtifactManager:
             "dataset": config.get("dataset"),
             "model": config.get("model"),
             "executor": executor,
-            "use_mps": use_mps,
             "total_time_s": result.get("total_time_s"),
             "total_samples": result.get("total_samples"),
             "throughput_sps": result.get("throughput_sps"),
@@ -154,9 +153,9 @@ class ArtifactManager:
             "group_id": group_metrics.get("group_id"),
             "exp_id": group_metrics.get("exp_id"),
             "executor": group_metrics.get("executor"),
-            "use_mps": group_metrics.get("use_mps", False),
             "mode": group_metrics.get("mode"),
             "K": group_metrics.get("K"),
+            "max_parallel": group_metrics.get("max_parallel"),
             "T_group": group_metrics.get("T_group"),
             "total_samples": group_metrics.get("total_samples"),
             "throughput_group": group_metrics.get("throughput_group"),

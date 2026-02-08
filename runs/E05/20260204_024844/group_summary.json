@@ -2,7 +2,6 @@
   "group_id": "seq_4743b11f",
   "exp_id": "E05",
   "executor": "seq",
-  "use_mps": false,
   "mode": "hpo",
   "K": 3,
   "T_group": 143.64227428599952,

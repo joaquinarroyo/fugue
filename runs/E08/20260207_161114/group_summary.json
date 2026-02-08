@@ -1,0 +1,25 @@
+{
+  "group_id": "seq_9d3e3e9d",
+  "exp_id": "E08",
+  "executor": "seq",
+  "mode": "cv",
+  "K": 5,
+  "T_group": 729.991975791,
+  "total_samples": 1600000,
+  "throughput_group": 2191.8049143845483,
+  "energy_group": 22810.919775726234,
+  "timestamp": "20260207_161114",
+  "job_ids": [
+    "E08_fold0",
+    "E08_fold1",
+    "E08_fold2",
+    "E08_fold3",
+    "E08_fold4"
+  ],
+  "env": {
+    "torch_version": "2.10.0+cu126",
+    "cuda_version": "12.6",
+    "gpu_name": "Tesla T4",
+    "nv_driver_version": "550.163.01"
+  }
+}

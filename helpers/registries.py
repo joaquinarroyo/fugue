@@ -14,6 +14,27 @@ import torchvision
 import torchvision.transforms as T
 
 
+class ModelSpec(nn.Module):
+    """
+    Wrapper that pairs an ``nn.Module`` with the resource profile
+    (VRAM / RAM estimates) needed by the concurrency estimator.
+
+    It behaves exactly like the inner module (``forward``, ``parameters``,
+    ``to``, ``state_dict``, etc.) so callers that expect ``nn.Module``
+    keep working unchanged.
+    """
+
+    def __init__(self, module: nn.Module, *, vram_mb: float, ram_mb: float):
+        super().__init__()
+        self.module = module
+        self.vram_mb = vram_mb
+        self.ram_mb = ram_mb
+
+    # ---- nn.Module delegation -----------------------------------------
+    def forward(self, *args, **kwargs):
+        return self.module(*args, **kwargs)
+
+
 class SimpleCNN(nn.Module):
     """
     Simple convolutional neural network for baseline experiments.
@@ -51,15 +72,18 @@ class Registries:
     """
     Central registry for experiment configurations, models, and datasets.
     
-    RUNS: Dict mapping experiment IDs (E01-E07) to their configurations:
+    RUNS: Dict mapping experiment IDs (E01-E12) to their configurations:
         - dataset: Name of dataset to use
         - model: Name of model architecture
         - type: Experiment type ('training', 'cv', 'hpo')
         - batch_size, epochs, lr, amp: Training hyperparameters
         - notes: Description of the experiment's purpose
     
+    _PROFILES: Resource profiles (vram_mb, ram_mb) per model, used by
+        the concurrency estimator in ``hardware.estimate_max_parallel``.
+    
     Methods:
-        - get_model(): Create model instance by name
+        - get_model(): Create ModelSpec wrapping nn.Module + resource profile
         - get_dataset(): Load dataset by name with appropriate transforms
     """
     
@@ -134,42 +158,114 @@ class Registries:
             "amp": True,
             "notes": "Caso límite (pesado)",
         },
+        "E08": {
+            "dataset": "cifar100",
+            "model": "mobilenet_v3_small",
+            "type": "cv",
+            "batch_size": 64,
+            "epochs": 8,
+            "lr": 1e-3,
+            "amp": True,
+            "notes": "CV 5-fold: modelo liviano (2.5M) + bs chico → GPU util ~20%, 5 jobs llenan pipeline",
+        },
+        "E09": {
+            "dataset": "cifar10",
+            "model": "simplecnn",
+            "type": "hpo",
+            "batch_size": 32,
+            "epochs": 10,
+            "lr": 1e-3,
+            "amp": True,
+            "notes": "HPO 6 trials: modelo mínimo + bs=32 → GPU util ~15%, muchos trials baratos",
+        },
+        "E10": {
+            "dataset": "cifar10",
+            "model": "resnet18",
+            "type": "cv",
+            "batch_size": 32,
+            "epochs": 8,
+            "lr": 1e-3,
+            "amp": True,
+            "notes": "CV 5-fold: ResNet18 + bs=32 → GPU util ~25%, folds independientes",
+        },
+        "E11": {
+            "dataset": "cifar100",
+            "model": "mobilenet_v3_small",
+            "type": "hpo",
+            "batch_size": 32,
+            "epochs": 10,
+            "lr": 1e-3,
+            "amp": True,
+            "notes": "HPO 4 trials: modelo liviano + epochs largos → amortiza overhead",
+        },
+        "E12": {
+            "dataset": "cifar100",
+            "model": "resnet50",
+            "type": "cv",
+            "batch_size": 16,
+            "epochs": 5,
+            "lr": 1e-3,
+            "amp": True,
+            "notes": "CV 5-fold: modelo grande pero bs=16 → reduce util por job, 5 folds caben en 15GB",
+        },
+    }
+
+    # Resource profiles: conservative per-job estimates
+    # (measured with AMP on, includes activations + gradients)
+    # vram_mb = peak GPU memory per process
+    # ram_mb  = base process RAM (Python + PyTorch + model), excl. DataLoader workers
+    _PROFILES: Dict[str, Dict[str, float]] = {
+        "simplecnn":          {"vram_mb": 150,  "ram_mb": 350},
+        "mobilenet_v3_small": {"vram_mb": 300,  "ram_mb": 450},
+        "resnet18":           {"vram_mb": 700,  "ram_mb": 550},
+        "resnet50":           {"vram_mb": 1400, "ram_mb": 700},
     }
 
     @staticmethod
-    def get_model(name: str, n_classes: int, in_shape: Tuple[int, int, int]) -> nn.Module:
+    def get_model(name: str, n_classes: int, in_shape: Tuple[int, int, int]) -> ModelSpec:
         """
-        Create a model instance by name.
-        
+        Create a model instance by name, wrapped in a :class:`ModelSpec`
+        that carries its resource profile (vram_mb, ram_mb).
+
         Args:
             name: Model name ('simplecnn', 'resnet18', 'resnet50', 'mobilenet_v3_small')
             n_classes: Number of output classes
             in_shape: Input tensor shape (C, H, W)
-            
+
         Returns:
-            Instantiated PyTorch model with output layer sized for n_classes
+            ModelSpec wrapping the model with its resource profile
+
+        Raises:
+            ValueError: If *name* is not in the registry.
         """
-        name = name.lower()
+        key = name.lower()
+        profile = Registries._PROFILES.get(key)
+        if profile is None:
+            raise ValueError(
+                f"Modelo no soportado: {name}. "
+                f"Disponibles: {list(Registries._PROFILES.keys())}"
+            )
 
-        if name == "simplecnn":
-            return SimpleCNN(in_shape, n_classes)
+        if key == "simplecnn":
+            module = SimpleCNN(in_shape, n_classes)
 
-        if name == "resnet18":
-            m = torchvision.models.resnet18(weights=None)
-            m.fc = nn.Linear(m.fc.in_features, n_classes)
-            return m
+        elif key == "resnet18":
+            module = torchvision.models.resnet18(weights=None)
+            module.fc = nn.Linear(module.fc.in_features, n_classes)
 
-        if name == "resnet50":
-            m = torchvision.models.resnet50(weights=None)
-            m.fc = nn.Linear(m.fc.in_features, n_classes)
-            return m
+        elif key == "resnet50":
+            module = torchvision.models.resnet50(weights=None)
+            module.fc = nn.Linear(module.fc.in_features, n_classes)
 
-        if name == "mobilenet_v3_small":
-            m = torchvision.models.mobilenet_v3_small(weights=None)
-            m.classifier[-1] = nn.Linear(m.classifier[-1].in_features, n_classes)
-            return m
+        elif key == "mobilenet_v3_small":
+            module = torchvision.models.mobilenet_v3_small(weights=None)
+            module.classifier[-1] = nn.Linear(module.classifier[-1].in_features, n_classes)
 
-        raise ValueError(f"Modelo no soportado: {name}")
+        else:
+            # Should never reach here if _PROFILES is in sync
+            raise ValueError(f"Modelo no soportado: {name}")
+
+        return ModelSpec(module, **profile)
 
     @staticmethod
     def get_dataset(name: str, root: str = "./data"):

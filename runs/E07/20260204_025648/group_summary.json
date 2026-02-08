@@ -2,7 +2,6 @@
   "group_id": "seq_b3a8d3ec",
   "exp_id": "E07",
   "executor": "seq",
-  "use_mps": false,
   "mode": "training",
   "K": 3,
   "T_group": 121.77614104699933,

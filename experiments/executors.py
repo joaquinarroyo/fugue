@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+import os
 import uuid
 import multiprocessing as mp
 import queue as _queue
@@ -10,6 +11,8 @@ from typing import Any, Dict, List, Tuple
 
 from helpers.train_core import JobSpec, train_one
 from helpers.mps import MPSManager
+from helpers.hardware import estimate_max_parallel
+from helpers.registries import Registries
 
 
 def exec_sequential(
@@ -56,10 +59,11 @@ def exec_sequential(
     return results, group_metrics
 
 
-def _worker(job: JobSpec, gpu_index: int, seed: int, out_q: mp.Queue) -> None:
+def _worker(job: JobSpec, gpu_index: int, seed: int, num_workers: int | None,
+            out_q: mp.Queue) -> None:
     """Worker process: train one job and send result to queue."""
     try:
-        res = train_one(job, gpu_index=gpu_index, seed=seed)
+        res = train_one(job, gpu_index=gpu_index, seed=seed, num_workers=num_workers)
         out_q.put(("ok", res))
     except Exception as e:
         out_q.put(("err", {"job_id": job.job_id, "error": repr(e)}))
@@ -69,12 +73,17 @@ def exec_multiproc(
     jobs: List[JobSpec],
     gpu_index: int,
     seed: int,
-    use_mps: bool = False,
+    num_workers: int | None = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """
-    Execute jobs in parallel using multiprocessing.
+    Execute jobs in parallel using multiprocessing + CUDA MPS.
     
-    If use_mps=True, enables CUDA MPS for GPU sharing.
+    MPS is always enabled to allow efficient GPU time-slicing between
+    concurrent training processes.
+    num_workers: DataLoader workers per job (None = env var / auto).
+    
+    Concurrency is automatically estimated from available CPU, RAM, and VRAM
+    via estimate_max_parallel(). Jobs are batched when necessary.
     
     Returns:
         (individual_results, group_metrics)
@@ -87,18 +96,31 @@ def exec_multiproc(
         - energy_group: sum of individual energy estimates
         - K: number of jobs
         - executor: "mp"
-        - use_mps: whether MPS was enabled
+        - max_parallel: concurrency limit used (auto-estimated)
     """
+    if not jobs:
+        raise ValueError("No jobs to execute")
     group_id = f"mp_{uuid.uuid4().hex[:8]}"
     mps_was_started = False
     
-    if use_mps:
-        if not MPSManager.is_running():
-            if MPSManager.start():
-                mps_was_started = True
-            else:
-                print("Warning: Failed to start MPS, continuing without it")
+    if MPSManager.start(gpu_index=gpu_index):
+        mps_was_started = True
+    else:
+        print("Warning: Failed to start MPS, continuing without it")
     
+    # Determine effective concurrency limit from available resources
+    K = len(jobs)
+    profile = Registries._PROFILES[jobs[0].model.lower()]
+    effective_nw = num_workers if num_workers is not None else min(4, (os.cpu_count() or 2))
+    eff_parallel = min(K, estimate_max_parallel(
+        vram_mb=profile["vram_mb"],
+        ram_mb=profile["ram_mb"],
+        num_workers=effective_nw,
+        gpu_index=gpu_index,
+    ))
+    if eff_parallel < K:
+        print(f"  [INFO] Batching {K} jobs with max_parallel={eff_parallel}")
+
     try:
         # Use spawn context to avoid inheriting CUDA state
         ctx = mp.get_context("spawn")
@@ -106,45 +128,49 @@ def exec_multiproc(
 
         # Measure wall-clock time for entire parallel group
         t0 = time.perf_counter()
-        
-        # Start all workers
-        procs = []
-        for i, job in enumerate(jobs):
-            p = ctx.Process(target=_worker, args=(job, gpu_index, seed + i, q))
-            p.start()
-            procs.append(p)
 
-        # Collect results
         results: List[Dict[str, Any]] = []
-        remaining = len(jobs)
-        poll_interval = 1.0
-        
-        while remaining > 0:
-            try:
-                tag, payload = q.get(timeout=poll_interval)
-                if tag == "ok":
-                    results.append(payload)
-                else:
-                    # Error case - still append for tracking
-                    results.append(payload)
-                remaining -= 1
-            except _queue.Empty:
-                # Check if processes are still alive
-                alive = any(p.is_alive() for p in procs)
-                if not alive:
-                    # Drain remaining items
-                    while True:
-                        try:
-                            _, payload = q.get_nowait()
-                            results.append(payload)
-                            remaining -= 1
-                        except _queue.Empty:
-                            break
-                    break
 
-        # Ensure processes terminate
-        for p in procs:
-            p.join(timeout=2)
+        # Launch jobs in batches of eff_parallel
+        for batch_start in range(0, K, eff_parallel):
+            batch_jobs = list(enumerate(jobs))[batch_start:batch_start + eff_parallel]
+            batch_size = len(batch_jobs)
+
+            procs = []
+            for i, job in batch_jobs:
+                p = ctx.Process(target=_worker, args=(job, gpu_index, seed + i, num_workers, q))
+                p.start()
+                procs.append(p)
+
+            # Collect results for this batch
+            remaining = batch_size
+            poll_interval = 1.0
+
+            while remaining > 0:
+                try:
+                    tag, payload = q.get(timeout=poll_interval)
+                    if tag == "ok":
+                        results.append(payload)
+                    else:
+                        results.append(payload)
+                    remaining -= 1
+                except _queue.Empty:
+                    alive = any(p.is_alive() for p in procs)
+                    if not alive:
+                        while True:
+                            try:
+                                _, payload = q.get_nowait()
+                                results.append(payload)
+                                remaining -= 1
+                            except _queue.Empty:
+                                break
+                        break
+
+            for p in procs:
+                p.join(timeout=3)
+                if p.is_alive():
+                    p.terminate()
+                    p.join(timeout=1)
 
         T_group = time.perf_counter() - t0
 
@@ -159,15 +185,15 @@ def exec_multiproc(
             "total_samples": total_samples,
             "throughput_group": throughput_group,
             "energy_group": energy_group,
-            "K": len(jobs),
+            "K": K,
             "executor": "mp",
-            "use_mps": use_mps,
+            "max_parallel": eff_parallel,
         }
 
         return results, group_metrics
     
     finally:
-        if use_mps and mps_was_started:
+        if mps_was_started:
             MPSManager.stop()
 
 

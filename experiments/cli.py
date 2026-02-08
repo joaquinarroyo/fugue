@@ -56,7 +56,8 @@ def main():
     p.add_argument("--trials", type=str, default="", help="HPO trials spec")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--gpu", type=int, default=0)
-    p.add_argument("--use-mps", action="store_true", help="Enable CUDA MPS (mp only)")
+    p.add_argument("--num-workers", type=int, default=None,
+                   help="DataLoader workers per job (default: auto)")
     p.add_argument("--split-seed", type=int, default=0)
 
     args = p.parse_args()
@@ -93,7 +94,9 @@ def main():
     if args.executor == "seq":
         results, group_metrics = exec_sequential(jobs, gpu_index=args.gpu, seed=args.seed)
     elif args.executor == "mp":
-        results, group_metrics = exec_multiproc(jobs, gpu_index=args.gpu, seed=args.seed, use_mps=args.use_mps)
+        nw_mp = args.num_workers  # None = auto-detect in train_one
+        results, group_metrics = exec_multiproc(jobs, gpu_index=args.gpu, seed=args.seed,
+                                                 num_workers=nw_mp)
     elif args.executor == "ray":
         results, group_metrics = exec_ray(jobs, gpu_index=args.gpu, seed=args.seed)
     elif args.executor == "unifiednn":
@@ -106,9 +109,6 @@ def main():
     group_metrics["exp_id"] = args.exp
     group_metrics["mode"] = mode
     group_metrics["timestamp"] = timestamp
-    if args.executor == "mp":
-        group_metrics["use_mps"] = args.use_mps
-
     group_id = group_metrics["group_id"]
 
     # Create output directory: runs/{exp_id}/{timestamp}/
@@ -128,7 +128,6 @@ def main():
             result, 
             group_id=group_id,
             executor=args.executor,
-            use_mps=args.use_mps if args.executor == "mp" else False,
         )
         print(f"  Saved: {job_id}")
 
