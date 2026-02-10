@@ -20,8 +20,9 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-import pandas as pd
 import matplotlib
+import pandas as pd
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
@@ -31,6 +32,7 @@ import numpy as np
 def _approach_label(row) -> str:
     """Return a human-readable label: seq / mp."""
     return row.get("executor", "seq")
+
 
 APPROACH_ORDER = ["seq", "mp"]
 APPROACH_COLORS = {"seq": "#4C72B0", "mp": "#55A868"}
@@ -46,7 +48,9 @@ def load_data(runs_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
         raise FileNotFoundError(f"Groups CSV not found: {groups_path}")
 
     groups_df = pd.read_csv(groups_path)
-    individual_df = pd.read_csv(individual_path) if individual_path.exists() else pd.DataFrame()
+    individual_df = (
+        pd.read_csv(individual_path) if individual_path.exists() else pd.DataFrame()
+    )
 
     groups_df["approach"] = groups_df.apply(_approach_label, axis=1)
     if not individual_df.empty:
@@ -124,36 +128,68 @@ def _grouped_bar(
 
 # ── Individual plots ─────────────────────────────────────────────────
 
+
 def plot_speedup(df: pd.DataFrame, output_dir: Path) -> None:
     if "speedup" not in df.columns:
         return
-    _grouped_bar(df, "speedup", "Speedup (vs Sequential)", "Speedup por Experimento",
-                 "speedup.png", output_dir, hline=1.0, fmt=".2f")
+    _grouped_bar(
+        df,
+        "speedup",
+        "Speedup (vs Sequential)",
+        "Speedup por Experimento",
+        "speedup.png",
+        output_dir,
+        hline=1.0,
+        fmt=".2f",
+    )
 
 
 def plot_throughput(df: pd.DataFrame, output_dir: Path) -> None:
-    _grouped_bar(df, "throughput_group", "Throughput (samples/s)",
-                 "Throughput de Grupo por Experimento",
-                 "throughput.png", output_dir)
+    _grouped_bar(
+        df,
+        "throughput_group",
+        "Throughput (samples/s)",
+        "Throughput de Grupo por Experimento",
+        "throughput.png",
+        output_dir,
+    )
 
 
 def plot_wallclock(df: pd.DataFrame, output_dir: Path) -> None:
-    _grouped_bar(df, "T_group", "Tiempo (s)", "Tiempo Total (wall-clock) por Experimento",
-                 "wallclock.png", output_dir)
+    _grouped_bar(
+        df,
+        "T_group",
+        "Tiempo (s)",
+        "Tiempo Total (wall-clock) por Experimento",
+        "wallclock.png",
+        output_dir,
+    )
 
 
 def plot_energy(df: pd.DataFrame, output_dir: Path) -> None:
-    _grouped_bar(df, "energy_group", "Energía (J)", "Consumo Energético por Experimento",
-                 "energy.png", output_dir)
+    _grouped_bar(
+        df,
+        "energy_group",
+        "Energía (J)",
+        "Consumo Energético por Experimento",
+        "energy.png",
+        output_dir,
+    )
 
 
 def plot_energy_efficiency(df: pd.DataFrame, output_dir: Path) -> None:
     df = df.copy()
     df["samples_per_j"] = df["total_samples"] / df["energy_group"]
     df = df.replace([np.inf, -np.inf], np.nan)
-    _grouped_bar(df, "samples_per_j", "Eficiencia (samples/J)",
-                 "Eficiencia Energética por Experimento",
-                 "energy_efficiency.png", output_dir, fmt=".2f")
+    _grouped_bar(
+        df,
+        "samples_per_j",
+        "Eficiencia (samples/J)",
+        "Eficiencia Energética por Experimento",
+        "energy_efficiency.png",
+        output_dir,
+        fmt=".2f",
+    )
 
 
 def plot_gpu_utilization(ind_df: pd.DataFrame, output_dir: Path) -> None:
@@ -165,14 +201,18 @@ def plot_gpu_utilization(ind_df: pd.DataFrame, output_dir: Path) -> None:
     experiments = sorted(ind_df["exp_id"].unique())
     approaches = [a for a in APPROACH_ORDER if a in ind_df["approach"].unique()]
 
-    fig, axes = plt.subplots(1, len(experiments), figsize=(3 * len(experiments), 5), sharey=True)
+    fig, axes = plt.subplots(
+        1, len(experiments), figsize=(3 * len(experiments), 5), sharey=True
+    )
     if len(experiments) == 1:
         axes = [axes]
 
     for ax, exp in zip(axes, experiments):
         data, labels, colors = [], [], []
         for appr in approaches:
-            vals = ind_df[(ind_df["exp_id"] == exp) & (ind_df["approach"] == appr)]["gpu_util_mean"].dropna()
+            vals = ind_df[(ind_df["exp_id"] == exp) & (ind_df["approach"] == appr)][
+                "gpu_util_mean"
+            ].dropna()
             if len(vals):
                 data.append(vals.values)
                 labels.append(appr)
@@ -200,9 +240,15 @@ def plot_vram_peak(ind_df: pd.DataFrame, output_dir: Path) -> None:
         return
 
     agg = ind_df.groupby(["exp_id", "approach"])["vram_peak_mb"].mean().reset_index()
-    _grouped_bar(agg, "vram_peak_mb", "VRAM Pico (MB)",
-                 "Uso Pico de VRAM por Experimento",
-                 "vram_peak.png", output_dir, fmt=".0f")
+    _grouped_bar(
+        agg,
+        "vram_peak_mb",
+        "VRAM Pico (MB)",
+        "Uso Pico de VRAM por Experimento",
+        "vram_peak.png",
+        output_dir,
+        fmt=".0f",
+    )
 
 
 def plot_individual_throughput(ind_df: pd.DataFrame, output_dir: Path) -> None:
@@ -210,9 +256,14 @@ def plot_individual_throughput(ind_df: pd.DataFrame, output_dir: Path) -> None:
     if ind_df.empty or "throughput_sps" not in ind_df.columns:
         return
     agg = ind_df.groupby(["exp_id", "approach"])["throughput_sps"].mean().reset_index()
-    _grouped_bar(agg, "throughput_sps", "Throughput Individual (samples/s)",
-                 "Throughput por Job Individual",
-                 "individual_throughput.png", output_dir)
+    _grouped_bar(
+        agg,
+        "throughput_sps",
+        "Throughput Individual (samples/s)",
+        "Throughput por Job Individual",
+        "individual_throughput.png",
+        output_dir,
+    )
 
 
 # ── Summary table ────────────────────────────────────────────────────
@@ -221,7 +272,9 @@ def print_summary_table(df: pd.DataFrame) -> None:
     experiments = sorted(df["exp_id"].unique())
     approaches = [a for a in APPROACH_ORDER if a in df["approach"].unique()]
 
-    hdr = f"{'Exp':<6}" + "".join(f"{'T('+a+')':>12}{'Spd':>7}{'Thr':>10}{'E(J)':>10}" for a in approaches)
+    hdr = f"{'Exp':<6}" + "".join(
+        f"{'T('+a+')':>12}{'Spd':>7}{'Thr':>10}{'E(J)':>10}" for a in approaches
+    )
     print("\n" + "=" * len(hdr))
     print("RESUMEN COMPARATIVO  (T=seg, Spd=speedup, Thr=samples/s, E=joules)")
     print("=" * len(hdr))
@@ -248,8 +301,15 @@ def print_summary_table(df: pd.DataFrame) -> None:
 # ── Main ─────────────────────────────────────────────────────────────
 def main():
     parser = argparse.ArgumentParser(description="Generate benchmark comparison plots")
-    parser.add_argument("--runs-dir", type=str, default="runs", help="Directory with master CSVs")
-    parser.add_argument("--output", type=str, default=None, help="Output directory (default: runs/plots)")
+    parser.add_argument(
+        "--runs-dir", type=str, default="runs", help="Directory with master CSVs"
+    )
+    parser.add_argument(
+        "--output",
+        type=str,
+        default=None,
+        help="Output directory (default: runs/plots)",
+    )
 
     args = parser.parse_args()
 

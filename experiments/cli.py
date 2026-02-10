@@ -6,7 +6,7 @@ import argparse
 import warnings
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Any
+from typing import Any, Dict, List
 
 from helpers.registries import Registries
 
@@ -54,9 +54,14 @@ def main():
     p = argparse.ArgumentParser(description="GPU Concurrency Benchmark CLI")
     p.add_argument("--list", action="store_true", help="List available experiments")
     p.add_argument("--exp", type=str, help="Experiment ID (E01-E07)")
-    p.add_argument("--exec", dest="executor", type=str, default="seq",
-                   choices=["seq", "mp", "ray", "unifiednn"],
-                   help="Execution strategy")
+    p.add_argument(
+        "--exec",
+        dest="executor",
+        type=str,
+        default="seq",
+        choices=["seq", "mp", "ray", "unifiednn"],
+        help="Execution strategy",
+    )
     p.add_argument("--k", type=int, default=3, help="K folds/repeats")
     p.add_argument(
         "--search-type",
@@ -79,8 +84,12 @@ def main():
     )
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--gpu", type=int, default=0)
-    p.add_argument("--num-workers", type=int, default=None,
-                   help="DataLoader workers per job (default: auto)")
+    p.add_argument(
+        "--num-workers",
+        type=int,
+        default=None,
+        help="DataLoader workers per job (default: auto)",
+    )
     p.add_argument("--split-seed", type=int, default=0)
 
     args = p.parse_args()
@@ -93,9 +102,14 @@ def main():
         raise SystemExit("Missing --exp (use --list to see options)")
 
     # Import here to avoid slow startup for --list
+    from experiments.executors import (
+        exec_multiproc,
+        exec_ray,
+        exec_sequential,
+        exec_unifiednn,
+    )
+    from experiments.workloads import cv_jobs, hpo_jobs, training_jobs
     from helpers.artifacts import ArtifactManager
-    from experiments.workloads import training_jobs, cv_jobs, hpo_jobs
-    from experiments.executors import exec_sequential, exec_multiproc, exec_ray, exec_unifiednn
 
     exp_config = Registries.RUNS[args.exp]
     mode = exp_config.get("type", "training")
@@ -106,7 +120,9 @@ def main():
     elif mode == "cv":
         jobs = cv_jobs(args.exp, k=args.k, split_seed=args.split_seed)
     elif mode == "hpo":
-        custom_space = parse_search_space(args.search_space) if args.search_space else None
+        custom_space = (
+            parse_search_space(args.search_space) if args.search_space else None
+        )
         jobs = hpo_jobs(
             args.exp,
             search_type=args.search_type,
@@ -117,19 +133,26 @@ def main():
     else:
         raise ValueError(f"Unknown experiment type: {mode}")
 
-    print(f"\n[Benchmark] Running {args.exp} ({mode}) with {len(jobs)} jobs using {args.executor}")
+    print(
+        f"\n[Benchmark] Running {args.exp} ({mode}) with {len(jobs)} jobs using {args.executor}"
+    )
 
     # Execute
     if args.executor == "seq":
-        results, group_metrics = exec_sequential(jobs, gpu_index=args.gpu, seed=args.seed)
+        results, group_metrics = exec_sequential(
+            jobs, gpu_index=args.gpu, seed=args.seed
+        )
     elif args.executor == "mp":
         nw_mp = args.num_workers  # None = auto-detect in train_one
-        results, group_metrics = exec_multiproc(jobs, gpu_index=args.gpu, seed=args.seed,
-                                                 num_workers=nw_mp)
+        results, group_metrics = exec_multiproc(
+            jobs, gpu_index=args.gpu, seed=args.seed, num_workers=nw_mp
+        )
     elif args.executor == "ray":
         results, group_metrics = exec_ray(jobs, gpu_index=args.gpu, seed=args.seed)
     elif args.executor == "unifiednn":
-        results, group_metrics = exec_unifiednn(jobs, gpu_index=args.gpu, seed=args.seed)
+        results, group_metrics = exec_unifiednn(
+            jobs, gpu_index=args.gpu, seed=args.seed
+        )
     else:
         raise ValueError(f"Unknown executor: {args.executor}")
 
@@ -148,13 +171,13 @@ def main():
         if "error" in result:
             print(f"  [ERROR] {result.get('job_id')}: {result.get('error')}")
             continue
-            
+
         job_id = result.get("job_id", "unknown")
         run_dir = group_dir / job_id
-        
+
         ArtifactManager.save_run(run_dir, result)
         ArtifactManager.append_individual(
-            result, 
+            result,
             group_id=group_id,
             executor=args.executor,
         )

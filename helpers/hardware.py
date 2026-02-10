@@ -15,11 +15,13 @@ pynvml: Optional[object] = None
 
 try:
     import nvidia_ml_py as pynvml  # type: ignore
+
     pynvml.nvmlInit()
     _NVML_OK = True
 except Exception:
     try:
         import pynvml  # type: ignore
+
         pynvml.nvmlInit()
         _NVML_OK = True
     except Exception:
@@ -84,7 +86,7 @@ def _get_free_vram_mb(gpu_index: int = 0) -> Optional[float]:
     try:
         handle = pynvml.nvmlDeviceGetHandleByIndex(gpu_index)
         mem = pynvml.nvmlDeviceGetMemoryInfo(handle)
-        return mem.free / (1024 ** 2)
+        return mem.free / (1024**2)
     except Exception:
         return None
 
@@ -128,16 +130,23 @@ def estimate_max_parallel(
     #    actual CPU demand (workers are mostly idle, main waits on GPU).
     #    Reserve 1 core for system/OS overhead.
     cpus = os.cpu_count() or 2
-    MAIN_WEIGHT = 0.5                       # GPU-bound main loop
-    WORKER_WEIGHT = 0.25                    # I/O-bound DataLoader workers
-    OVERSUB = 2                             # workers are mostly idle
+    MAIN_WEIGHT = 0.5  # GPU-bound main loop
+    WORKER_WEIGHT = 0.25  # I/O-bound DataLoader workers
+    OVERSUB = 2  # workers are mostly idle
     eff_cores_per_job = MAIN_WEIGHT + 2 * max(num_workers, 0) * WORKER_WEIGHT
-    cpu_limit = max(1, min(
-        cpus - 1,                                              # reserve 1 for OS
-        math.floor((cpus * OVERSUB) / eff_cores_per_job),      # weighted oversubscription
-    ))
+    cpu_limit = max(
+        1,
+        min(
+            cpus - 1,  # reserve 1 for OS
+            math.floor(
+                (cpus * OVERSUB) / eff_cores_per_job
+            ),  # weighted oversubscription
+        ),
+    )
     limits.append(cpu_limit)
-    reasons.append(f"CPU: {cpus} cores × {OVERSUB}x / {eff_cores_per_job:.1f} eff-cores/job → {cpu_limit}")
+    reasons.append(
+        f"CPU: {cpus} cores × {OVERSUB}x / {eff_cores_per_job:.1f} eff-cores/job → {cpu_limit}"
+    )
 
     # 2. RAM limit — base process + DataLoader worker overhead
     avail_ram = _get_available_ram_mb()
@@ -147,8 +156,10 @@ def estimate_max_parallel(
         ram_per_job = ram_mb + worker_overhead
         ram_limit = max(1, math.floor(usable_ram / ram_per_job))
         limits.append(ram_limit)
-        reasons.append(f"RAM: {avail_ram:.0f} MB free × {ram_safety:.0%} / "
-                       f"{ram_per_job:.0f} MB/job = {ram_limit}")
+        reasons.append(
+            f"RAM: {avail_ram:.0f} MB free × {ram_safety:.0%} / "
+            f"{ram_per_job:.0f} MB/job = {ram_limit}"
+        )
 
     # 3. VRAM limit
     free_vram = _get_free_vram_mb(gpu_index)
@@ -157,14 +168,18 @@ def estimate_max_parallel(
         vram_per_job = vram_mb
         vram_limit = max(1, math.floor(usable_vram / vram_per_job))
         limits.append(vram_limit)
-        reasons.append(f"VRAM: {free_vram:.0f} MB free × {vram_safety:.0%} / "
-                       f"{vram_per_job:.0f} MB/job = {vram_limit}")
+        reasons.append(
+            f"VRAM: {free_vram:.0f} MB free × {vram_safety:.0%} / "
+            f"{vram_per_job:.0f} MB/job = {vram_limit}"
+        )
 
     result = min(limits) if limits else 1
     result = max(1, result)
 
-    print(f"  [AUTO] estimate_max_parallel(vram={vram_mb}MB, ram={ram_mb}MB, "
-          f"workers={num_workers}) → {result}")
+    print(
+        f"  [AUTO] estimate_max_parallel(vram={vram_mb}MB, ram={ram_mb}MB, "
+        f"workers={num_workers}) → {result}"
+    )
     for r in reasons:
         print(f"         {r}")
 
@@ -174,7 +189,7 @@ def estimate_max_parallel(
 class GPUMonitor:
     """
     Samples GPU utilization, power, and memory using NVML.
-    
+
     Captures (t, gpu_util_pct, vram_mb, power_w) and computes only essential summary stats.
     """
 
@@ -224,18 +239,20 @@ class GPUMonitor:
                 except Exception:
                     pass
 
-            self.samples.append({
-                "t": ts,
-                "gpu_util_pct": util,
-                "vram_mb": mem_mb,
-                "power_w": pwr_w,
-            })
+            self.samples.append(
+                {
+                    "t": ts,
+                    "gpu_util_pct": util,
+                    "vram_mb": mem_mb,
+                    "power_w": pwr_w,
+                }
+            )
             time.sleep(self.interval_s)
 
     def summary(self) -> Dict[str, Any]:
         """
         Compute summary statistics from samples.
-        
+
         Returns metrics for benchmark:
         - gpu_util_mean, gpu_util_max
         - vram_peak_mb
@@ -250,7 +267,9 @@ class GPUMonitor:
             }
 
         # Extract non-null values
-        utils = [s["gpu_util_pct"] for s in self.samples if s["gpu_util_pct"] is not None]
+        utils = [
+            s["gpu_util_pct"] for s in self.samples if s["gpu_util_pct"] is not None
+        ]
         vrams = [s["vram_mb"] for s in self.samples if s["vram_mb"] is not None]
         powers = [s["power_w"] for s in self.samples if s["power_w"] is not None]
         times = [s["t"] for s in self.samples]

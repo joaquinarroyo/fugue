@@ -11,3 +11,4 @@ matplotlib>=3.10.0
 ray[default]>=2.53.0
 
 black
+isort>=5.12.0

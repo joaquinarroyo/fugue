@@ -12,17 +12,18 @@ import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import DataLoader
 
+from helpers.hardware import GPUMonitor, HardwareInfo
 from helpers.registries import Registries
 from helpers.splitting import SplitSpec, make_split
 from helpers.utils import Utils
-from helpers.hardware import HardwareInfo, GPUMonitor
 
 
 @dataclass(frozen=True)
 class JobSpec:
     """Specification for a single training job."""
-    job_id: str            # e.g., "E03_fold2" or "E05_trial5"
-    exp_id: str            # e.g., "E03"
+
+    job_id: str  # e.g., "E03_fold2" or "E05_trial5"
+    exp_id: str  # e.g., "E03"
     dataset: str
     model: str
     batch_size: int
@@ -32,7 +33,9 @@ class JobSpec:
     amp: bool = True
 
 
-def _evaluate(model: nn.Module, loader: DataLoader, device: torch.device) -> Dict[str, float]:
+def _evaluate(
+    model: nn.Module, loader: DataLoader, device: torch.device
+) -> Dict[str, float]:
     """Evaluate model on a data loader. Returns loss and accuracy."""
     model.eval()
     crit = nn.CrossEntropyLoss()
@@ -64,7 +67,7 @@ def train_one(
 ) -> Dict[str, Any]:
     """
     Train one job and return metrics for benchmark.
-    
+
     Returns dict with:
     - job_id, exp_id: identification
     - config: {dataset, model, batch_size, epochs, lr, amp}
@@ -102,7 +105,7 @@ def train_one(
 
     # Apply split (CV / holdout / fixed)
     train_subset, val_subset = make_split(train_ds, job.split)
-    
+
     if train_subset is None:
         train_subset = train_ds
     if val_subset is None:
@@ -110,7 +113,9 @@ def train_one(
         val_subset = train_subset
 
     # Create model
-    model = Registries.get_model(job.model, n_classes=n_classes, in_shape=in_shape).to(device)
+    model = Registries.get_model(job.model, n_classes=n_classes, in_shape=in_shape).to(
+        device
+    )
 
     # DataLoaders (pin_memory only when CUDA is actually available)
     use_pin = device.type == "cuda"
@@ -133,7 +138,9 @@ def train_one(
 
     # Optimizer and scaler
     optimizer = optim.AdamW(model.parameters(), lr=job.lr)
-    scaler = torch.amp.GradScaler("cuda") if (job.amp and device.type == "cuda") else None
+    scaler = (
+        torch.amp.GradScaler("cuda") if (job.amp and device.type == "cuda") else None
+    )
     crit = nn.CrossEntropyLoss()
 
     # GPU Monitor
@@ -143,7 +150,7 @@ def train_one(
     # Training loop
     train_size = len(train_subset)
     t0 = time.time()
-    
+
     for epoch in range(job.epochs):
         model.train()
         for x, y in train_loader:
@@ -175,7 +182,7 @@ def train_one(
     # Compute benchmark metrics
     total_samples = train_size * job.epochs
     throughput_sps = total_samples / total_time_s if total_time_s > 0 else 0.0
-    
+
     gpu_summary = gpu_mon.summary()
     env_info = HardwareInfo.get_env_info(gpu_index=gpu_index)
 

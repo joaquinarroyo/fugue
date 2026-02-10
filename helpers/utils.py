@@ -37,7 +37,7 @@ class Utils:
     def set_seed(seed: int = 42) -> None:
         """
         Set random seeds for reproducibility across all frameworks.
-        
+
         Sets seeds for: random, numpy, torch (CPU), torch (CUDA).
         """
         random.seed(seed)

@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Dict, List
 
+from helpers.hpo import search_space
 from helpers.registries import Registries
 from helpers.splitting import SplitSpec
 from helpers.train_core import JobSpec
-from helpers.hpo import search_space
 
 
 def _make_job(

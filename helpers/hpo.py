@@ -1,9 +1,9 @@
 # helpers/hpo.py
 """Hyperparameter search utilities."""
 
-from typing import Dict, List, Any, Optional
 import itertools
 import random
+from typing import Any, Dict, List, Optional
 
 
 def search_space(

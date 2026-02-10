@@ -6,7 +6,6 @@ import subprocess
 import time
 from pathlib import Path
 
-
 # nvidia-cuda-mps-server may live in /usr/sbin which is not always in PATH
 _MPS_SBIN = "/usr/sbin"
 
