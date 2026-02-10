@@ -20,7 +20,7 @@ from torch.utils.data import Subset
 class SplitSpec:
     """
     Specification for how to split a dataset.
-    
+
     Attributes:
         kind: Split strategy - 'fixed', 'kfold', or 'holdout'
         split_id: Fold index (kfold) or trial id (holdout) for reproducibility
@@ -28,11 +28,12 @@ class SplitSpec:
         k: Number of folds (only for kfold)
         holdout: Fraction of data for validation (only for holdout)
     """
-    kind: str = "fixed"      # "fixed" | "kfold" | "holdout"
-    split_id: int = 0        # fold_id o trial_id
-    seed: int = 0            # para reproducir el split
-    k: int = 5               # solo para kfold
-    holdout: float = 0.2     # solo para holdout
+
+    kind: str = "fixed"  # "fixed" | "kfold" | "holdout"
+    split_id: int = 0  # fold_id o trial_id
+    seed: int = 0  # para reproducir el split
+    k: int = 5  # solo para kfold
+    holdout: float = 0.2  # solo para holdout
 
 
 def make_split(dataset, spec: SplitSpec) -> Tuple[Optional[Subset], Optional[Subset]]:

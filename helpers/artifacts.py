@@ -9,18 +9,34 @@ from typing import Any, Dict, List
 
 from helpers.utils import Utils
 
-
 # CSV column definitions aligned with benchmark methodology
 INDIVIDUAL_COLUMNS = [
-    "group_id", "job_id", "exp_id", "dataset", "model", 
+    "group_id",
+    "job_id",
+    "exp_id",
+    "dataset",
+    "model",
     "executor",
-    "total_time_s", "total_samples", "throughput_sps",
-    "gpu_util_mean", "gpu_util_max", "vram_peak_mb", "energy_j",
+    "total_time_s",
+    "total_samples",
+    "throughput_sps",
+    "gpu_util_mean",
+    "gpu_util_max",
+    "vram_peak_mb",
+    "energy_j",
 ]
 
 GROUP_COLUMNS = [
-    "group_id", "exp_id", "executor", "mode", "K", "max_parallel",
-    "T_group", "total_samples", "throughput_group", "energy_group",
+    "group_id",
+    "exp_id",
+    "executor",
+    "mode",
+    "K",
+    "max_parallel",
+    "T_group",
+    "total_samples",
+    "throughput_group",
+    "energy_group",
     "timestamp",
 ]
 
@@ -32,7 +48,7 @@ class ArtifactManager:
     def save_run(run_dir: Path, result: Dict[str, Any]) -> None:
         """
         Save individual run artifacts.
-        
+
         Creates:
         - config.json: job configuration
         - metrics.json: benchmark metrics
@@ -72,7 +88,9 @@ class ArtifactManager:
         gpu_samples = result.get("gpu_samples", [])
         if gpu_samples:
             with open(run_dir / "gpu_samples.csv", "w", newline="") as f:
-                writer = csv.DictWriter(f, fieldnames=["t", "gpu_util_pct", "vram_mb", "power_w"])
+                writer = csv.DictWriter(
+                    f, fieldnames=["t", "gpu_util_pct", "vram_mb", "power_w"]
+                )
                 writer.writeheader()
                 writer.writerows(gpu_samples)
 
@@ -85,7 +103,7 @@ class ArtifactManager:
     ) -> None:
         """
         Save group-level summary.
-        
+
         Creates group_summary.json with:
         - Group metrics (max_parallel, T_group, throughput_group, energy_group)
         - List of job_ids in the group

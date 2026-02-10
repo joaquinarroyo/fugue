@@ -6,7 +6,7 @@ import argparse
 import warnings
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Any
 
 from helpers.registries import Registries
 
@@ -14,27 +14,32 @@ from helpers.registries import Registries
 warnings.filterwarnings("ignore", message=r".*dtype\(\):\s*align should be passed.*")
 
 
-def parse_trials(s: str) -> List[Dict]:
+def parse_search_space(s: str) -> Dict[str, List[Any]]:
     """
-    Parse trial specifications.
-    Format: "lr=1e-3;lr=3e-4,batch_size=128;lr=1e-4"
-    Returns list of dicts per trial.
+    Parse a CLI search-space string into a dict of lists.
+
+    Format example: "lr=1e-4,3e-4;batch_size=64,128"
+    Returns: {"lr": [1e-4, 3e-4], "batch_size": [64, 128]}
     """
-    trials = []
+    space: Dict[str, List[Any]] = {}
     for chunk in s.split(";"):
         chunk = chunk.strip()
         if not chunk:
             continue
-        d = {}
-        for kv in chunk.split(","):
-            k, v = kv.split("=")
-            k, v = k.strip(), v.strip()
-            if any(c in v for c in [".", "e", "E"]):
-                d[k] = float(v)
-            else:
-                d[k] = int(v)
-        trials.append(d)
-    return trials
+        name, vals = chunk.split("=")
+        name = name.strip()
+        items = []
+        for v in vals.split(","):
+            v = v.strip()
+            try:
+                if "." in v or "e" in v.lower():
+                    items.append(float(v))
+                else:
+                    items.append(int(v))
+            except ValueError:
+                items.append(v)
+        space[name] = items
+    return space
 
 
 def list_experiments():
@@ -53,7 +58,25 @@ def main():
                    choices=["seq", "mp", "ray", "unifiednn"],
                    help="Execution strategy")
     p.add_argument("--k", type=int, default=3, help="K folds/repeats")
-    p.add_argument("--trials", type=str, default="", help="HPO trials spec")
+    p.add_argument(
+        "--search-type",
+        type=str,
+        choices=["grid", "random"],
+        default="grid",
+        help="HPO search type",
+    )
+    p.add_argument(
+        "--search-space",
+        type=str,
+        default="",
+        help="HPO search space (e.g. 'lr=1e-4,3e-4;batch_size=64,128')",
+    )
+    p.add_argument(
+        "--n-trials",
+        type=int,
+        default=None,
+        help="Number of trials for random search",
+    )
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--gpu", type=int, default=0)
     p.add_argument("--num-workers", type=int, default=None,
@@ -83,8 +106,14 @@ def main():
     elif mode == "cv":
         jobs = cv_jobs(args.exp, k=args.k, split_seed=args.split_seed)
     elif mode == "hpo":
-        trials = parse_trials(args.trials) if args.trials else [{"lr": 1e-3}, {"lr": 3e-4}, {"lr": 1e-4}]
-        jobs = hpo_jobs(args.exp, trials=trials, split_seed=args.split_seed)
+        custom_space = parse_search_space(args.search_space) if args.search_space else None
+        jobs = hpo_jobs(
+            args.exp,
+            search_type=args.search_type,
+            n_trials=args.n_trials,
+            split_seed=args.split_seed,
+            space=custom_space,
+        )
     else:
         raise ValueError(f"Unknown experiment type: {mode}")
 

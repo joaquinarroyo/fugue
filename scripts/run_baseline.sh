@@ -11,6 +11,7 @@ set -euo pipefail
 
 START=${1:-1}
 END=${2:-12}
+SEARCH_TYPE=${3:-grid}
 
 should_run() { [[ $1 -ge $START && $1 -le $END ]]; }
 
@@ -49,13 +50,13 @@ fi
 # E05: CIFAR-10 + ResNet18 (HPO)
 if should_run 5; then
 echo -e "\n[5/12] E05: CIFAR-10 + ResNet18 (HPO)"
-python -m experiments.cli --exp E05 --exec seq --trials "lr=1e-3;lr=3e-4;lr=1e-4" --seed $SEED --gpu $GPU
+	python -m experiments.cli --exp E05 --exec seq --search-type $SEARCH_TYPE --seed $SEED --gpu $GPU
 fi
 
 # E06: CIFAR-10 + ResNet50 (HPO heavy)
 if should_run 6; then
 echo -e "\n[6/12] E06: CIFAR-10 + ResNet50 (HPO)"
-python -m experiments.cli --exp E06 --exec seq --trials "lr=1e-3;lr=3e-4;lr=1e-4" --seed $SEED --gpu $GPU
+	python -m experiments.cli --exp E06 --exec seq --search-type $SEARCH_TYPE --seed $SEED --gpu $GPU
 fi
 
 # E07: Flowers102 + ResNet50 (compute-bound)
@@ -73,7 +74,7 @@ fi
 # E09: CIFAR-10 + SimpleCNN (HPO 6-trial, bs=32, ep=10)
 if should_run 9; then
 echo -e "\n[9/12] E09: CIFAR-10 + SimpleCNN (HPO 6-trial)"
-python -m experiments.cli --exp E09 --exec seq --trials "lr=1e-3;lr=5e-4;lr=3e-4;lr=1e-4;lr=5e-5;lr=3e-5" --seed $SEED --gpu $GPU
+	python -m experiments.cli --exp E09 --exec seq --search-type $SEARCH_TYPE --seed $SEED --gpu $GPU
 fi
 
 # E10: CIFAR-10 + ResNet18 (CV 5-fold, bs=32, ep=8)
@@ -85,7 +86,7 @@ fi
 # E11: CIFAR-100 + MobileNetV3 (HPO 4-trial, bs=32, ep=10)
 if should_run 11; then
 echo -e "\n[11/12] E11: CIFAR-100 + MobileNetV3 (HPO 4-trial)"
-python -m experiments.cli --exp E11 --exec seq --trials "lr=1e-3;lr=3e-4;lr=1e-4;lr=5e-5" --seed $SEED --gpu $GPU
+	python -m experiments.cli --exp E11 --exec seq --search-type $SEARCH_TYPE --seed $SEED --gpu $GPU
 fi
 
 # E12: CIFAR-100 + ResNet50 (CV 5-fold, bs=16, ep=5)

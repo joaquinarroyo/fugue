@@ -9,3 +9,5 @@ scipy>=1.10.0
 pandas>=2.3.0
 matplotlib>=3.10.0
 ray[default]>=2.53.0
+
+black

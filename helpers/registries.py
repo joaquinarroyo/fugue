@@ -30,7 +30,7 @@ class ModelSpec(nn.Module):
         self.vram_mb = vram_mb
         self.ram_mb = ram_mb
 
-    # ---- nn.Module delegation -----------------------------------------
+    # ---- nn.Module delegation ---- #
     def forward(self, *args, **kwargs):
         return self.module(*args, **kwargs)
 
@@ -38,21 +38,23 @@ class ModelSpec(nn.Module):
 class SimpleCNN(nn.Module):
     """
     Simple convolutional neural network for baseline experiments.
-    
+
     Architecture:
     - Conv2d(c→32) + ReLU + MaxPool
     - Conv2d(32→64) + ReLU + MaxPool
     - Flatten + Linear(feat_dim→n_classes)
     """
-    
+
     def __init__(self, in_shape: Tuple[int, int, int], n_classes: int):
         super().__init__()
         c, h, w = in_shape
 
         self.features = nn.Sequential(
-            nn.Conv2d(c, 32, kernel_size=3, padding=1), nn.ReLU(),
+            nn.Conv2d(c, 32, kernel_size=3, padding=1),
+            nn.ReLU(),
             nn.MaxPool2d(2),
-            nn.Conv2d(32, 64, kernel_size=3, padding=1), nn.ReLU(),
+            nn.Conv2d(32, 64, kernel_size=3, padding=1),
+            nn.ReLU(),
             nn.MaxPool2d(2),
         )
 
@@ -71,22 +73,22 @@ class SimpleCNN(nn.Module):
 class Registries:
     """
     Central registry for experiment configurations, models, and datasets.
-    
+
     RUNS: Dict mapping experiment IDs (E01-E12) to their configurations:
         - dataset: Name of dataset to use
         - model: Name of model architecture
         - type: Experiment type ('training', 'cv', 'hpo')
         - batch_size, epochs, lr, amp: Training hyperparameters
         - notes: Description of the experiment's purpose
-    
+
     _PROFILES: Resource profiles (vram_mb, ram_mb) per model, used by
         the concurrency estimator in ``hardware.estimate_max_parallel``.
-    
+
     Methods:
         - get_model(): Create ModelSpec wrapping nn.Module + resource profile
         - get_dataset(): Load dataset by name with appropriate transforms
     """
-    
+
     RUNS: Dict[str, Dict[str, object]] = {
         "E01": {
             "dataset": "mnist",
@@ -136,7 +138,11 @@ class Registries:
             "epochs": 5,
             "lr": 1e-3,
             "amp": True,
-            "notes": "Pipeline-bound + scheduling (Ray/MPS)",
+            "search_space": {
+                "lr": [1e-4, 3e-4, 1e-3],
+                "batch_size": [64, 128],
+            },
+            "notes": "HPO pipeline-bound, ResNet18 mediano (6 trials = 3×2)",
         },
         "E06": {
             "dataset": "cifar10",
@@ -146,7 +152,11 @@ class Registries:
             "epochs": 5,
             "lr": 1e-3,
             "amp": True,
-            "notes": "HPO pesado para ver saturación",
+            "search_space": {
+                "lr": [1e-4, 3e-4, 1e-3],
+                "batch_size": [32, 64],
+            },
+            "notes": "HPO pesado, ResNet50 + batch pequeño para saturación GPU (6 trials = 3×2)",
         },
         "E07": {
             "dataset": "flowers102",
@@ -176,7 +186,11 @@ class Registries:
             "epochs": 10,
             "lr": 1e-3,
             "amp": True,
-            "notes": "HPO 6 trials: modelo mínimo + bs=32 → GPU util ~15%, muchos trials baratos",
+            "search_space": {
+                "lr": [1e-4, 5e-4, 1e-3, 3e-3],
+                "batch_size": [32, 64],
+            },
+            "notes": "HPO modelo mínimo SimpleCNN, muchos trials baratos (8 trials = 4×2)",
         },
         "E10": {
             "dataset": "cifar10",
@@ -196,7 +210,11 @@ class Registries:
             "epochs": 10,
             "lr": 1e-3,
             "amp": True,
-            "notes": "HPO 4 trials: modelo liviano + epochs largos → amortiza overhead",
+            "search_space": {
+                "lr": [1e-4, 3e-4, 1e-3],
+                "batch_size": [32, 64, 128],
+            },
+            "notes": "HPO MobileNet liviano + epochs largos, amortiza overhead (9 trials = 3×3)",
         },
         "E12": {
             "dataset": "cifar100",
@@ -215,14 +233,16 @@ class Registries:
     # vram_mb = peak GPU memory per process
     # ram_mb  = base process RAM (Python + PyTorch + model), excl. DataLoader workers
     _PROFILES: Dict[str, Dict[str, float]] = {
-        "simplecnn":          {"vram_mb": 150,  "ram_mb": 350},
-        "mobilenet_v3_small": {"vram_mb": 300,  "ram_mb": 450},
-        "resnet18":           {"vram_mb": 700,  "ram_mb": 550},
-        "resnet50":           {"vram_mb": 1400, "ram_mb": 700},
+        "simplecnn": {"vram_mb": 150, "ram_mb": 350},
+        "mobilenet_v3_small": {"vram_mb": 300, "ram_mb": 450},
+        "resnet18": {"vram_mb": 700, "ram_mb": 550},
+        "resnet50": {"vram_mb": 1400, "ram_mb": 700},
     }
 
     @staticmethod
-    def get_model(name: str, n_classes: int, in_shape: Tuple[int, int, int]) -> ModelSpec:
+    def get_model(
+        name: str, n_classes: int, in_shape: Tuple[int, int, int]
+    ) -> ModelSpec:
         """
         Create a model instance by name, wrapped in a :class:`ModelSpec`
         that carries its resource profile (vram_mb, ram_mb).
@@ -242,28 +262,27 @@ class Registries:
         profile = Registries._PROFILES.get(key)
         if profile is None:
             raise ValueError(
-                f"Modelo no soportado: {name}. "
-                f"Disponibles: {list(Registries._PROFILES.keys())}"
+                f"Model not supported: {name}. "
+                f"Available: {list(Registries._PROFILES.keys())}"
             )
 
-        if key == "simplecnn":
-            module = SimpleCNN(in_shape, n_classes)
-
-        elif key == "resnet18":
-            module = torchvision.models.resnet18(weights=None)
-            module.fc = nn.Linear(module.fc.in_features, n_classes)
-
-        elif key == "resnet50":
-            module = torchvision.models.resnet50(weights=None)
-            module.fc = nn.Linear(module.fc.in_features, n_classes)
-
-        elif key == "mobilenet_v3_small":
-            module = torchvision.models.mobilenet_v3_small(weights=None)
-            module.classifier[-1] = nn.Linear(module.classifier[-1].in_features, n_classes)
-
-        else:
-            # Should never reach here if _PROFILES is in sync
-            raise ValueError(f"Modelo no soportado: {name}")
+        match key:
+            case "simplecnn":
+                module = SimpleCNN(in_shape, n_classes)
+            case "resnet18":
+                module = torchvision.models.resnet18(weights=None)
+                module.fc = nn.Linear(module.fc.in_features, n_classes)
+            case "resnet50":
+                module = torchvision.models.resnet50(weights=None)
+                module.fc = nn.Linear(module.fc.in_features, n_classes)
+            case "mobilenet_v3_small":
+                module = torchvision.models.mobilenet_v3_small(weights=None)
+                module.classifier[-1] = nn.Linear(
+                    module.classifier[-1].in_features, n_classes
+                )
+            case _:
+                # Should never reach here if _PROFILES is in sync
+                raise ValueError(f"Model not supported: {name}")
 
         return ModelSpec(module, **profile)
 
@@ -271,58 +290,80 @@ class Registries:
     def get_dataset(name: str, root: str = "./data"):
         """
         Load a dataset by name with appropriate transforms.
-        
+
         Args:
             name: Dataset name ('mnist', 'cifar10', 'cifar100', 'flowers102')
             root: Root directory for dataset storage
-            
+
         Returns:
             Tuple of (train_dataset, test_dataset, n_classes, input_shape)
         """
         name = name.lower()
-
-        if name == "mnist":
-            tfm = T.Compose([T.ToTensor()])
-            train = torchvision.datasets.MNIST(root, train=True, download=True, transform=tfm)
-            test = torchvision.datasets.MNIST(root, train=False, download=True, transform=tfm)
-            return train, test, 10, (1, 28, 28)
-
-        if name == "cifar10":
-            tfm_train = T.Compose([
-                T.RandomCrop(32, padding=4),
-                T.RandomHorizontalFlip(),
-                T.ToTensor(),
-            ])
-            tfm_test = T.Compose([T.ToTensor()])
-            train = torchvision.datasets.CIFAR10(root, train=True, download=True, transform=tfm_train)
-            test = torchvision.datasets.CIFAR10(root, train=False, download=True, transform=tfm_test)
-            return train, test, 10, (3, 32, 32)
-
-        if name == "cifar100":
-            tfm_train = T.Compose([
-                T.RandomCrop(32, padding=4),
-                T.RandomHorizontalFlip(),
-                T.ToTensor(),
-            ])
-            tfm_test = T.Compose([T.ToTensor()])
-            train = torchvision.datasets.CIFAR100(root, train=True, download=True, transform=tfm_train)
-            test = torchvision.datasets.CIFAR100(root, train=False, download=True, transform=tfm_test)
-            return train, test, 100, (3, 32, 32)
-
-        if name == "flowers102":
-            tfm_train = T.Compose([
-                T.Resize(256),
-                T.RandomResizedCrop(224),
-                T.RandomHorizontalFlip(),
-                T.ToTensor(),
-            ])
-            tfm_test = T.Compose([
-                T.Resize(256),
-                T.CenterCrop(224),
-                T.ToTensor(),
-            ])
-            train = torchvision.datasets.Flowers102(root, split="train", download=True, transform=tfm_train)
-            test = torchvision.datasets.Flowers102(root, split="val", download=True, transform=tfm_test)
-            return train, test, 102, (3, 224, 224)
-
-        raise ValueError(f"Dataset no soportado: {name}")
+        match name:
+            case "mnist":
+                tfm = T.Compose([T.ToTensor()])
+                train = torchvision.datasets.MNIST(
+                    root, train=True, download=True, transform=tfm
+                )
+                test = torchvision.datasets.MNIST(
+                    root, train=False, download=True, transform=tfm
+                )
+                return train, test, 10, (1, 28, 28)
+            case "cifar10":
+                tfm_train = T.Compose(
+                    [
+                        T.RandomCrop(32, padding=4),
+                        T.RandomHorizontalFlip(),
+                        T.ToTensor(),
+                    ]
+                )
+                tfm_test = T.Compose([T.ToTensor()])
+                train = torchvision.datasets.CIFAR10(
+                    root, train=True, download=True, transform=tfm_train
+                )
+                test = torchvision.datasets.CIFAR10(
+                    root, train=False, download=True, transform=tfm_test
+                )
+                return train, test, 10, (3, 32, 32)
+            case "cifar100":
+                tfm_train = T.Compose(
+                    [
+                        T.RandomCrop(32, padding=4),
+                        T.RandomHorizontalFlip(),
+                        T.ToTensor(),
+                    ]
+                )
+                tfm_test = T.Compose([T.ToTensor()])
+                train = torchvision.datasets.CIFAR100(
+                    root, train=True, download=True, transform=tfm_train
+                )
+                test = torchvision.datasets.CIFAR100(
+                    root, train=False, download=True, transform=tfm_test
+                )
+                return train, test, 100, (3, 32, 32)
+            case "flowers102":
+                tfm_train = T.Compose(
+                    [
+                        T.Resize(256),
+                        T.RandomResizedCrop(224),
+                        T.RandomHorizontalFlip(),
+                        T.ToTensor(),
+                    ]
+                )
+                tfm_test = T.Compose(
+                    [
+                        T.Resize(256),
+                        T.CenterCrop(224),
+                        T.ToTensor(),
+                    ]
+                )
+                train = torchvision.datasets.Flowers102(
+                    root, split="train", download=True, transform=tfm_train
+                )
+                test = torchvision.datasets.Flowers102(
+                    root, split="val", download=True, transform=tfm_test
+                )
+                return train, test, 102, (3, 224, 224)
+        raise ValueError(
+            f"Dataset not supported: {name}. Available: ['mnist', 'cifar10', 'cifar100', 'flowers102']"
+        )
