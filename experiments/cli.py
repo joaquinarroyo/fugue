@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import warnings
 from datetime import datetime
 from pathlib import Path
@@ -10,8 +11,26 @@ from typing import Any, Dict, List
 
 from helpers.registries import Registries
 
-# Suppress noisy warnings
+# ── Suppress noisy warnings ──────────────────────────────────────────
+# NumPy 2.4: torchvision CIFAR pickle loader calls dtype(align=0) instead of align=False
 warnings.filterwarnings("ignore", message=r".*dtype\(\):\s*align should be passed.*")
+warnings.filterwarnings("ignore", category=DeprecationWarning, message=".*align.*")
+# Ray 2.53: internal FutureWarnings about API changes (tune, air, accelerators)
+warnings.filterwarnings("ignore", category=FutureWarning, module="ray")
+warnings.filterwarnings("ignore", category=DeprecationWarning, module="ray")
+# pynvml: deprecation notice when nvidia-ml-py imports legacy bindings
+warnings.filterwarnings(
+    "ignore", category=FutureWarning, message=r".*pynvml.*deprecated.*"
+)
+# pandas 2.3: concat with empty/all-NA DataFrames in ArtifactManager CSV append
+warnings.filterwarnings(
+    "ignore",
+    category=FutureWarning,
+    message=r".*DataFrame concatenation with empty or all-NA entries is deprecated.*",
+)
+# Reduce Ray log verbosity to errors only (skip scheduler/resource chatter)
+logging.getLogger("ray").setLevel(logging.ERROR)
+logging.getLogger("ray.tune").setLevel(logging.ERROR)
 
 
 def parse_search_space(s: str) -> Dict[str, List[Any]]:

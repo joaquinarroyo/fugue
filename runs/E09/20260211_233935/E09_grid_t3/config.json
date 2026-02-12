@@ -1,0 +1,11 @@
+{
+  "dataset": "cifar10",
+  "model": "simplecnn",
+  "batch_size": 64,
+  "epochs": 10,
+  "lr": 0.0005,
+  "amp": true,
+  "job_id": "E09_grid_t3",
+  "exp_id": "E09",
+  "seed": 45
+}

@@ -17,18 +17,6 @@ from typing import Tuple
 import numpy as np
 import torch
 
-# Silence noisy warnings once, on import
-warnings.filterwarnings(
-    "ignore",
-    category=FutureWarning,
-    message=r".*pynvml.*deprecated.*",
-)
-warnings.filterwarnings(
-    "ignore",
-    category=FutureWarning,
-    message=r".*DataFrame concatenation with empty or all-NA entries is deprecated.*",
-)
-
 
 class Utils:
     """Utility helpers for seeds, filesystem, time tags, and device selection."""

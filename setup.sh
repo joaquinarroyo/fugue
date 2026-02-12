@@ -32,7 +32,40 @@ if ! command -v nvidia-smi &> /dev/null; then
     echo "⚠️  ADVERTENCIA: nvidia-smi no encontrado"
     echo "   Instala NVIDIA drivers manualmente"
 else
-    nvidia-smi --query-gpu=name --format=csv,noheader | head -n 1 | xargs -I {} echo "✅ GPU detectada: {}"
+    gpu_output=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>&1) && gpu_ok=true || gpu_ok=false
+    if $gpu_ok && ! echo "$gpu_output" | grep -qi "failed\|error"; then
+        echo "✅ GPU detectada: $gpu_output"
+    else
+        echo "⚠️  nvidia-smi no puede comunicarse con el driver NVIDIA"
+        # Intentar reparar: rebuild DKMS para el kernel actual
+        KVER=$(uname -r)
+        DKMS_MOD=$(dkms status 2>/dev/null | grep -i nvidia | head -n1 | awk -F'[,/ ]' '{print $1 "/" $2}') || true
+        if [ -n "$DKMS_MOD" ]; then
+            echo "🔧 Módulo DKMS encontrado: $DKMS_MOD"
+            echo "🔧 Kernel actual: $KVER"
+            # Instalar headers del kernel si faltan
+            if [ ! -d "/lib/modules/$KVER/build" ]; then
+                echo "📦 Instalando linux-headers-$KVER..."
+                sudo apt-get install -y -qq "linux-headers-$KVER"
+            fi
+            # Compilar e instalar módulo NVIDIA para el kernel actual
+            echo "🔧 Recompilando módulo NVIDIA para kernel $KVER..."
+            sudo dkms install "$DKMS_MOD" -k "$KVER"
+            # Cargar el módulo
+            echo "🔧 Cargando módulo NVIDIA..."
+            sudo modprobe nvidia
+            # Verificar de nuevo
+            gpu_output=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>&1) && gpu_ok=true || gpu_ok=false
+            if $gpu_ok && ! echo "$gpu_output" | grep -qi "failed\|error"; then
+                echo "✅ GPU detectada (reparada): $gpu_output"
+            else
+                echo "❌ No se pudo reparar el driver NVIDIA automáticamente"
+            fi
+        else
+            echo "❌ No se encontró módulo NVIDIA en DKMS"
+            echo "   Instala el driver NVIDIA manualmente"
+        fi
+    fi
 fi
 
 # Verificar nvcc
@@ -40,7 +73,7 @@ if ! command -v nvcc &> /dev/null; then
     echo "⚠️  ADVERTENCIA: nvcc no encontrado"
     echo "   Instala CUDA toolkit manualmente"
 else
-    nvcc --version | grep "release" | awk '{print $5}' | xargs -I {} echo "✅ CUDA version: {}"
+    echo "✅ CUDA version: $(nvcc --version | grep 'release' | awk '{print $5}')"
 fi
 
 # Instalar CUDA MPS si no está presente

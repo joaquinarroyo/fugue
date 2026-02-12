@@ -1,0 +1,11 @@
+{
+  "dataset": "cifar100",
+  "model": "mobilenet_v3_small",
+  "batch_size": 128,
+  "epochs": 10,
+  "lr": 0.0003,
+  "amp": true,
+  "job_id": "E11_grid_t5",
+  "exp_id": "E11",
+  "seed": 47
+}

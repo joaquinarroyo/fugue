@@ -1,0 +1,24 @@
+{
+  "group_id": "mp_afbc182f",
+  "exp_id": "E04",
+  "executor": "mp",
+  "mode": "cv",
+  "K": 3,
+  "max_parallel": 3,
+  "T_group": 128.7590604900006,
+  "total_samples": 500000,
+  "throughput_group": 3883.221872676136,
+  "energy_group": 7189.161953282661,
+  "timestamp": "20260211_230113",
+  "job_ids": [
+    "E04_fold2",
+    "E04_fold0",
+    "E04_fold1"
+  ],
+  "env": {
+    "torch_version": "2.10.0+cu126",
+    "cuda_version": "12.6",
+    "gpu_name": "Tesla T4",
+    "nv_driver_version": "550.163.01"
+  }
+}

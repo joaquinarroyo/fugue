@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import multiprocessing as mp
 import os
 import queue as _queue
@@ -10,7 +9,7 @@ import time
 import uuid
 from typing import Any, Dict, List, Tuple
 
-from helpers.hardware import estimate_max_parallel
+from helpers.hardware import GPUMonitor, estimate_max_parallel
 from helpers.mps import MPSManager
 from helpers.registries import Registries
 from helpers.train_core import JobSpec, train_one
@@ -60,17 +59,6 @@ def exec_sequential(
     }
 
     return results, group_metrics
-
-
-def _worker(
-    job: JobSpec, gpu_index: int, seed: int, num_workers: int | None, out_q: mp.Queue
-) -> None:
-    """Worker process: train one job and send result to queue."""
-    try:
-        res = train_one(job, gpu_index=gpu_index, seed=seed, num_workers=num_workers)
-        out_q.put(("ok", res))
-    except Exception as e:
-        out_q.put(("err", {"job_id": job.job_id, "error": repr(e)}))
 
 
 def exec_multiproc(
@@ -130,10 +118,34 @@ def exec_multiproc(
     if eff_parallel < K:
         print(f"  [INFO] Batching {K} jobs with max_parallel={eff_parallel}")
 
+    def _worker(
+        job: JobSpec,
+        gpu_index: int,
+        seed: int,
+        num_workers: int | None,
+        out_q: mp.Queue,
+    ) -> None:
+        """Worker process: train one job and send result to queue."""
+        try:
+            res = train_one(
+                job,
+                gpu_index=gpu_index,
+                seed=seed,
+                num_workers=num_workers,
+                monitor_gpu=False,
+            )
+            out_q.put(("ok", res))
+        except Exception as e:
+            out_q.put(("err", {"job_id": job.job_id, "error": repr(e)}))
+
     try:
         # Use spawn context to avoid inheriting CUDA state
         ctx = mp.get_context("spawn")
         q: mp.Queue = ctx.Queue()
+
+        # Group-level GPU monitor (device-wide metrics for the whole group)
+        group_mon = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)
+        group_mon.start()
 
         # Measure wall-clock time for entire parallel group
         t0 = time.perf_counter()
@@ -184,13 +196,12 @@ def exec_multiproc(
                     p.join(timeout=1)
 
         T_group = time.perf_counter() - t0
+        group_mon.stop()
+        gpu_group = group_mon.summary()
 
-        # Aggregate metrics
+        # Aggregate metrics (GPU data from group-level monitor)
         total_samples = sum(
             r.get("total_samples", 0) for r in results if "total_samples" in r
-        )
-        energy_group = sum(
-            r.get("energy_j", 0) or 0 for r in results if "energy_j" in r
         )
         throughput_group = total_samples / T_group if T_group > 0 else 0.0
 
@@ -199,7 +210,10 @@ def exec_multiproc(
             "T_group": T_group,
             "total_samples": total_samples,
             "throughput_group": throughput_group,
-            "energy_group": energy_group,
+            "energy_group": gpu_group.get("energy_j"),
+            "gpu_util_mean": gpu_group.get("gpu_util_mean"),
+            "gpu_util_max": gpu_group.get("gpu_util_max"),
+            "vram_peak_mb": gpu_group.get("vram_peak_mb"),
             "K": K,
             "executor": "mp",
             "max_parallel": eff_parallel,
@@ -227,6 +241,11 @@ def exec_ray(
     Without CUDA MPS, GPU contexts are serialized by the driver,
     limiting actual concurrency despite Ray's scheduling.
     """
+    # Silence Ray warnings and noisy logs before import
+    os.environ.setdefault("RAY_DEDUP_LOGS", "0")
+    os.environ.setdefault("RAY_AIR_NEW_OUTPUT", "0")
+    os.environ.setdefault("RAY_ACCEL_ENV_VAR_OVERRIDE_ON_ZERO", "0")
+
     import ray
     from ray import tune
 
@@ -241,6 +260,7 @@ def exec_ray(
         num_gpus=1,
         ignore_reinit_error=True,
         logging_level="error",
+        configure_logging=True,
     )
 
     try:
@@ -265,10 +285,8 @@ def exec_ray(
         total_cpus = os.cpu_count() or 4
         cpu_per_trial = max(1, total_cpus // eff_parallel)
 
-        print(f"  [Ray] Running {K} jobs with max_parallel={eff_parallel}")
-        print(
-            f"        resources_per_trial: cpu={cpu_per_trial}, gpu={1.0/eff_parallel:.2f}"
-        )
+        if eff_parallel < K:
+            print(f"  [INFO] Batching {K} jobs with max_parallel={eff_parallel}")
 
         # Convert JobSpec to dict for Ray serialization
         def job_to_dict(job: JobSpec, trial_seed: int, gpu_idx: int) -> Dict:
@@ -316,6 +334,7 @@ def exec_ray(
                 gpu_index=trial_gpu,
                 seed=trial_seed,
                 num_workers=effective_nw,
+                monitor_gpu=False,
             )
             return result
 
@@ -323,6 +342,10 @@ def exec_ray(
         job_dicts = [
             job_to_dict(job, seed + i, gpu_index) for i, job in enumerate(jobs)
         ]
+
+        # Group-level GPU monitor (device-wide metrics for the whole group)
+        group_mon = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)
+        group_mon.start()
 
         # Measure wall-clock time
         t0 = time.perf_counter()
@@ -337,14 +360,19 @@ def exec_ray(
                 "cpu": cpu_per_trial,
                 "gpu": 1.0 / eff_parallel,
             },
-            verbose=1,
+            verbose=0,
             raise_on_failed_trial=True,
-            local_dir="/tmp/ray_results",
+            storage_path="/tmp/ray_results",
         )
 
         T_group = time.perf_counter() - t0
+        group_mon.stop()
+        gpu_group = group_mon.summary()
 
         # Extract results (filter Ray metadata)
+        # Ray overwrites result["config"] with its own trial config,
+        # so we rebuild it from the original job_dict.
+        job_dict_by_id = {d["job_id"]: d for d in job_dicts}
         results = []
         for trial in analysis.trials:
             if trial.last_result and "job_id" in trial.last_result:
@@ -370,11 +398,20 @@ def exec_ray(
                         "experiment_tag",
                     ]
                 }
+                # Re-inject config from original JobSpec (Ray overwrites it)
+                jd = job_dict_by_id.get(result["job_id"], {})
+                result["config"] = {
+                    "dataset": jd.get("dataset"),
+                    "model": jd.get("model"),
+                    "batch_size": jd.get("batch_size"),
+                    "epochs": jd.get("epochs"),
+                    "lr": jd.get("lr"),
+                    "amp": jd.get("amp"),
+                }
                 results.append(result)
 
-        # Aggregate metrics
+        # Aggregate metrics (GPU data from group-level monitor)
         total_samples = sum(r.get("total_samples", 0) for r in results)
-        energy_group = sum(r.get("energy_j", 0) or 0 for r in results)
         throughput_group = total_samples / T_group if T_group > 0 else 0.0
 
         group_metrics = {
@@ -382,10 +419,13 @@ def exec_ray(
             "T_group": T_group,
             "total_samples": total_samples,
             "throughput_group": throughput_group,
-            "energy_group": energy_group,
+            "energy_group": gpu_group.get("energy_j"),
+            "gpu_util_mean": gpu_group.get("gpu_util_mean"),
+            "gpu_util_max": gpu_group.get("gpu_util_max"),
+            "vram_peak_mb": gpu_group.get("vram_peak_mb"),
             "K": K,
             "executor": "ray",
-            "max_parallel": eff_parallel,  # Use estimator value
+            "max_parallel": eff_parallel,
         }
 
         return results, group_metrics

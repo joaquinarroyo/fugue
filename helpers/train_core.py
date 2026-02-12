@@ -64,9 +64,16 @@ def train_one(
     seed: int = 42,
     monitor_interval_s: float = 0.2,
     num_workers: int | None = None,
+    monitor_gpu: bool = True,
 ) -> Dict[str, Any]:
     """
     Train one job and return metrics for benchmark.
+
+    Args:
+        monitor_gpu: When True (default, sequential mode) runs a per-job
+            GPUMonitor and populates gpu_util_*, vram_peak_mb, energy_j.
+            Set to False in parallel executors where a group-level monitor
+            is used instead (per-job NVML reads are device-wide and misleading).
 
     Returns dict with:
     - job_id, exp_id: identification
@@ -143,9 +150,11 @@ def train_one(
     )
     crit = nn.CrossEntropyLoss()
 
-    # GPU Monitor
-    gpu_mon = GPUMonitor(interval_s=monitor_interval_s, gpu_index=gpu_index)
-    gpu_mon.start()
+    # GPU Monitor (only in sequential mode; parallel uses group-level monitor)
+    gpu_mon = None
+    if monitor_gpu:
+        gpu_mon = GPUMonitor(interval_s=monitor_interval_s, gpu_index=gpu_index)
+        gpu_mon.start()
 
     # Training loop
     train_size = len(train_subset)
@@ -173,7 +182,8 @@ def train_one(
         print(f"[{job.job_id}] epoch {epoch+1}/{job.epochs}", flush=True)
 
     total_time_s = time.time() - t0
-    gpu_mon.stop()
+    if gpu_mon is not None:
+        gpu_mon.stop()
 
     # Final evaluation (after training completes)
     train_metrics = _evaluate(model, train_loader, device)
@@ -183,7 +193,7 @@ def train_one(
     total_samples = train_size * job.epochs
     throughput_sps = total_samples / total_time_s if total_time_s > 0 else 0.0
 
-    gpu_summary = gpu_mon.summary()
+    gpu_summary = gpu_mon.summary() if gpu_mon is not None else {}
     env_info = HardwareInfo.get_env_info(gpu_index=gpu_index)
 
     # Build result dict
@@ -210,7 +220,7 @@ def train_one(
         "final_train_acc": train_metrics["acc"],
         "final_val_loss": val_metrics["loss"],
         "final_val_acc": val_metrics["acc"],
-        "gpu_samples": gpu_mon.samples,
+        "gpu_samples": gpu_mon.samples if gpu_mon is not None else [],
         "env": env_info,
         "seed": seed,
     }

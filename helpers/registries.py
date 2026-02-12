@@ -98,7 +98,7 @@ class Registries:
             "epochs": 3,
             "lr": 1e-3,
             "amp": True,
-            "notes": "Sanity + modelo chico",
+            "notes": "Sanity check + small model",
         },
         "E02": {
             "dataset": "cifar10",
@@ -108,7 +108,7 @@ class Registries:
             "epochs": 5,
             "lr": 1e-3,
             "amp": True,
-            "notes": "CV liviano y rápido, muy paralelizable",
+            "notes": "Lightweight, fast cross-validation, highly parallelizable",
         },
         "E03": {
             "dataset": "cifar10",
@@ -118,7 +118,7 @@ class Registries:
             "epochs": 5,
             "lr": 1e-3,
             "amp": True,
-            "notes": "Baseline representativo",
+            "notes": "Representative baseline",
         },
         "E04": {
             "dataset": "cifar100",
@@ -128,7 +128,7 @@ class Registries:
             "epochs": 5,
             "lr": 1e-3,
             "amp": True,
-            "notes": "CV más realista (más clases)",
+            "notes": "More realistic CV (more classes)",
         },
         "E05": {
             "dataset": "cifar10",
@@ -142,7 +142,7 @@ class Registries:
                 "lr": [1e-4, 3e-4, 1e-3],
                 "batch_size": [64, 128],
             },
-            "notes": "HPO pipeline-bound, ResNet18 mediano (6 trials = 3×2)",
+            "notes": "Pipeline-bound HPO, medium ResNet18 (6 trials = 3×2)",
         },
         "E06": {
             "dataset": "cifar10",
@@ -156,7 +156,7 @@ class Registries:
                 "lr": [1e-4, 3e-4, 1e-3],
                 "batch_size": [32, 64],
             },
-            "notes": "HPO pesado, ResNet50 + batch pequeño para saturación GPU (6 trials = 3×2)",
+            "notes": "Heavy HPO, ResNet50 + small batch to stress GPU (6 trials = 3×2)",
         },
         "E07": {
             "dataset": "flowers102",
@@ -166,7 +166,7 @@ class Registries:
             "epochs": 5,
             "lr": 1e-3,
             "amp": True,
-            "notes": "Caso límite (pesado)",
+            "notes": "Edge case (heavy)",
         },
         "E08": {
             "dataset": "cifar100",
@@ -176,7 +176,7 @@ class Registries:
             "epochs": 8,
             "lr": 1e-3,
             "amp": True,
-            "notes": "CV 5-fold: modelo liviano (2.5M) + bs chico → GPU util ~20%, 5 jobs llenan pipeline",
+            "notes": "5-fold CV: lightweight model (2.5M) + bs=64 to saturate GPU, folds independent",
         },
         "E09": {
             "dataset": "cifar10",
@@ -190,7 +190,7 @@ class Registries:
                 "lr": [1e-4, 5e-4, 1e-3, 3e-3],
                 "batch_size": [32, 64],
             },
-            "notes": "HPO modelo mínimo SimpleCNN, muchos trials baratos (8 trials = 4×2)",
+            "notes": "HPO minimal SimpleCNN model, many cheap trials (8 trials = 4×2)",
         },
         "E10": {
             "dataset": "cifar10",
@@ -200,7 +200,7 @@ class Registries:
             "epochs": 8,
             "lr": 1e-3,
             "amp": True,
-            "notes": "CV 5-fold: ResNet18 + bs=32 → GPU util ~25%, folds independientes",
+            "notes": "5-fold CV: ResNet18 + bs=32 → GPU util ~25%, folds independent",
         },
         "E11": {
             "dataset": "cifar100",
@@ -214,7 +214,7 @@ class Registries:
                 "lr": [1e-4, 3e-4, 1e-3],
                 "batch_size": [32, 64, 128],
             },
-            "notes": "HPO MobileNet liviano + epochs largos, amortiza overhead (9 trials = 3×3)",
+            "notes": "HPO lightweight MobileNet + long epochs, amortizes overhead (9 trials = 3×3)",
         },
         "E12": {
             "dataset": "cifar100",
@@ -224,7 +224,7 @@ class Registries:
             "epochs": 5,
             "lr": 1e-3,
             "amp": True,
-            "notes": "CV 5-fold: modelo grande pero bs=16 → reduce util por job, 5 folds caben en 15GB",
+            "notes": "5-fold CV: large model but bs=16 → reduces per-job utilization, 5 folds fit in 15GB",
         },
     }
 

@@ -31,17 +31,17 @@ class SplitSpec:
 
     kind: str = "fixed"  # "fixed" | "kfold" | "holdout"
     split_id: int = 0  # fold_id o trial_id
-    seed: int = 0  # para reproducir el split
-    k: int = 5  # solo para kfold
-    holdout: float = 0.2  # solo para holdout
+    seed: int = 0  # to reproduce the split
+    k: int = 5  # only for kfold
+    holdout: float = 0.2  # only for holdout, fraction for validation
 
 
 def make_split(dataset, spec: SplitSpec) -> Tuple[Optional[Subset], Optional[Subset]]:
     """
-    Devuelve (train_subset, val_subset).
-    - fixed: (None, None) => usar el split default del dataset (train/test)
-    - holdout: split train en train/val (mismo dataset) de forma reproducible
-    - kfold: fold sobre el train (mismo dataset) de forma reproducible
+    Returns (train_subset, val_subset).
+    - fixed: (None, None) => use the dataset's default split (train/test)
+    - holdout: split train into train/val (same dataset) reproducibly
+    - kfold: fold over train (same dataset) reproducibly
     """
     kind = (spec.kind or "fixed").lower()
     if kind == "fixed":
@@ -53,29 +53,29 @@ def make_split(dataset, spec: SplitSpec) -> Tuple[Optional[Subset], Optional[Sub
     rng = np.random.default_rng(spec.seed)
     rng.shuffle(idx)
 
-    if kind == "holdout":
-        n_val = int(n * spec.holdout)
-        val_idx = idx[:n_val]
-        train_idx = idx[n_val:]
-        return Subset(dataset, train_idx.tolist()), Subset(dataset, val_idx.tolist())
+    match kind:
+        case "holdout":
+            n_val = int(n * spec.holdout)
+            val_idx = idx[:n_val]
+            train_idx = idx[n_val:]
+            return Subset(dataset, train_idx.tolist()), Subset(dataset, val_idx.tolist())
+        case "kfold":
+            k = int(spec.k)
+            if k <= 1:
+                raise ValueError("k debe ser >= 2 para kfold")
 
-    if kind == "kfold":
-        k = int(spec.k)
-        if k <= 1:
-            raise ValueError("k debe ser >= 2 para kfold")
+            fold = int(spec.split_id) % k
+            fold_sizes = np.full(k, n // k, dtype=int)
+            fold_sizes[: (n % k)] += 1
 
-        fold = int(spec.split_id) % k
-        fold_sizes = np.full(k, n // k, dtype=int)
-        fold_sizes[: (n % k)] += 1
+            # offsets
+            starts = np.cumsum(np.concatenate([[0], fold_sizes[:-1]]))
+            start = int(starts[fold])
+            end = start + int(fold_sizes[fold])
 
-        # offsets
-        starts = np.cumsum(np.concatenate([[0], fold_sizes[:-1]]))
-        start = int(starts[fold])
-        end = start + int(fold_sizes[fold])
+            val_idx = idx[start:end]
+            train_idx = np.concatenate([idx[:start], idx[end:]])
 
-        val_idx = idx[start:end]
-        train_idx = np.concatenate([idx[:start], idx[end:]])
-
-        return Subset(dataset, train_idx.tolist()), Subset(dataset, val_idx.tolist())
-
-    raise ValueError(f"Split kind no soportado: {spec.kind}")
+            return Subset(dataset, train_idx.tolist()), Subset(dataset, val_idx.tolist())
+        case _:
+            raise ValueError(f"Split kind not supported: {spec.kind}")

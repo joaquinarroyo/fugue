@@ -37,6 +37,9 @@ GROUP_COLUMNS = [
     "total_samples",
     "throughput_group",
     "energy_group",
+    "gpu_util_mean",
+    "gpu_util_max",
+    "vram_peak_mb",
     "timestamp",
 ]
 
@@ -178,6 +181,9 @@ class ArtifactManager:
             "total_samples": group_metrics.get("total_samples"),
             "throughput_group": group_metrics.get("throughput_group"),
             "energy_group": group_metrics.get("energy_group"),
+            "gpu_util_mean": group_metrics.get("gpu_util_mean"),
+            "gpu_util_max": group_metrics.get("gpu_util_max"),
+            "vram_peak_mb": group_metrics.get("vram_peak_mb"),
             "timestamp": group_metrics.get("timestamp"),
         }
 

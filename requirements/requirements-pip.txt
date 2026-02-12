@@ -8,7 +8,8 @@ numpy>=2.4.0
 scipy>=1.10.0
 pandas>=2.3.0
 matplotlib>=3.10.0
-ray[default]>=2.53.0
-
+ray[tune]==2.53.0
+pyarrow==23.0.0
+tensorboardX==2.6.4
 black
-isort>=5.12.0
+isort
