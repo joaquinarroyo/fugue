@@ -2,10 +2,10 @@
 
 ## Requisitos del Sistema
 
-### Hardware
+### Hardware recomendado
 - GPU NVIDIA con soporte CUDA (Compute Capability ≥ 3.5)
-- Mínimo 8GB RAM
-- 20GB espacio en disco
+- CPU con 8 cores y 16GB RAM
+- 30GB espacio en disco
 
 ### Software Base
 - Ubuntu 20.04+ (o distribución basada en Debian)
@@ -138,8 +138,11 @@ helpers/
 
 experiments/
 ├── cli.py           # Interfaz de línea de comandos
-├── executors.py     # Estrategias de ejecución (seq, mp)
+├── executors.py     # Estrategias de ejecución (seq, mp, ray)
 └── workloads.py     # Generadores de jobs (training, cv, hpo)
+
+plots/
+└── compare.py       # Generación de gráficos comparativos entre executors
 ```
 
 ### ModelSpec
@@ -181,37 +184,32 @@ al inicio y fin de cada grupo de ejecución paralela.
 
 ### Catálogo (E01-E12)
 
-| ID  | Dataset    | Modelo           | Tipo     | Descripción                          |
-|-----|------------|------------------|----------|--------------------------------------|
-| E01 | MNIST      | SimpleCNN        | training | Sanity check (modelo pequeño)        |
-| E02 | CIFAR-10   | MobileNetV3-Small| cv       | CV liviano y rápido                  |
-| E03 | CIFAR-10   | ResNet18         | training | Baseline representativo              |
-| E04 | CIFAR-100  | ResNet18         | cv       | CV realista (más clases)             |
-| E05 | CIFAR-10   | ResNet18         | hpo      | HPO con pipeline-bound               |
-| E06 | CIFAR-10   | ResNet50         | hpo      | HPO pesado (saturación GPU)          |
-| E07 | Flowers102 | ResNet50         | training | Caso límite (compute-bound)          |
-| E08 | CIFAR-100  | MobileNetV3-Small| cv       | CV 5-fold, modelo liviano, bs=64     |
-| E09 | CIFAR-10   | SimpleCNN        | hpo      | HPO 6 trials, modelo mínimo, bs=32   |
-| E10 | CIFAR-10   | ResNet18         | cv       | CV 5-fold, ResNet18, bs=32           |
-| E11 | CIFAR-100  | MobileNetV3-Small| hpo      | HPO 4 trials, epochs largos          |
-| E12 | CIFAR-100  | ResNet50         | cv       | CV 5-fold, modelo grande, bs=16      |
+| ID  | Dataset    | Modelo           | Tipo     | K | Descripción                          |
+|-----|------------|------------------|----------|---|--------------------------------------|
+| E01 | MNIST      | SimpleCNN        | training | 3 | Sanity check (modelo pequeño)        |
+| E02 | CIFAR-10   | MobileNetV3-Small| cv       | 3 | CV liviano y rápido                  |
+| E03 | CIFAR-10   | ResNet18         | training | 3 | Baseline representativo              |
+| E04 | CIFAR-100  | ResNet18         | cv       | 3 | CV realista (más clases)             |
+| E05 | CIFAR-10   | ResNet18         | hpo      | 6 | HPO con pipeline-bound               |
+| E06 | CIFAR-10   | ResNet50         | hpo      | 6 | HPO pesado (saturación GPU)          |
+| E07 | Flowers102 | ResNet50         | training | 3 | Caso límite (compute-bound)          |
+| E08 | CIFAR-100  | MobileNetV3-Small| cv       | 5 | CV 5-fold, modelo liviano, bs=64     |
+| E09 | CIFAR-10   | SimpleCNN        | hpo      | 8 | HPO 8 trials, modelo mínimo, bs=32   |
+| E10 | CIFAR-10   | ResNet18         | cv       | 5 | CV 5-fold, ResNet18, bs=32           |
+| E11 | CIFAR-100  | MobileNetV3-Small| hpo      | 9 | HPO 9 trials, epochs largos          |
+| E12 | CIFAR-100  | ResNet50         | cv       | 5 | CV 5-fold, modelo grande, bs=16      |
 
-**E01-E07** usan K=3 (3 repeats/folds/trials). Con valores bajos de K,
-el comportamiento depende de si K ≤ max_parallel (todos los jobs corren a la
-vez) o K > max_parallel (se requiere batching).
+#### Tipo
 
-**E08-E12** usan K=4-6 (valores más altos de K). Están diseñados para
-escenarios donde es más probable que K > max_parallel, lo que activa el
-batching y muestra beneficios reales del paralelismo, especialmente en modelos
-pesados con baja utilización GPU individual.
+- __training__: K repeticiones del mismo entrenamiento (misma configuración) para medir variabilidad.
+- __cv__: K folds de validación cruzada (ej. 5-fold CV).
+- __hpo__: K configuraciones distintas para optimización de hiperparámetros (ej. combinaciones de batch_size, epochs, lr).
 
-> **Nota:** `max_parallel` depende del hardware disponible (CPU cores, RAM, VRAM)
-> y se calcula dinámicamente por el estimador. En nuestro entorno de pruebas
-> (Tesla T4, 4 vCPUs, ~12.5 GB RAM) el estimador determinó max_parallel=3 para
-> todos los experimentos; con ese valor, E01-E07 (K=3) corrieron en un solo
-> batch, mientras que E08-E12 (K=4-6) requirieron al menos 2 batches.
-> En hardware con más recursos, max_parallel podría ser mayor y el
-> comportamiento de cada grupo cambiaría acorde.
+#### K (repeats / folds / trials)
+
+- __repeats__ se usa para experimentos de tipo 'training', es el número de veces que se repite el entrenamiento completo (misma configuración) para medir variabilidad.
+- __folds__ se usa para experimentos de tipo 'cv', es el número de particiones del dataset para validación cruzada (ej. 5-fold CV).
+- __trials__ se usa para experimentos de tipo 'hpo', es el número de configuraciones distintas que se entrenan para optimización de hiperparámetros. Se obtiene a partir de un espacio de búsqueda definido en cada experimento de tipo `hpo` (ej. combinaciones de batch_size, epochs, lr).
 
 ### Ejecución
 
@@ -236,6 +234,26 @@ La concurrencia se estima automáticamente según los recursos disponibles.
 ./scripts/run_parallel.sh 8         # E08 en adelante
 ```
 
+#### Ray _(WIP)_
+
+Ejecución paralela usando Ray como scheduler de tareas distribuidas.
+
+```bash
+./scripts/run_ray.sh                # E01-E12 completo
+./scripts/run_ray.sh 8 10           # Solo E08-E10
+./scripts/run_ray.sh 8              # E08 en adelante
+```
+
+#### UnifiedNN _(WIP — no implementado)_
+
+Enfoque de modelo unificado que entrena todos los jobs dentro de un único proceso PyTorch.
+
+```bash
+./scripts/run_unifiednn.sh
+```
+
+#### UnifiedNN (WIP)
+
 ### Monitorear GPU Durante Experimentos
 
 ```bash
@@ -254,18 +272,24 @@ nvtop
 Después de ejecutar los experimentos, generar análisis comparativo:
 
 ```bash
-python scripts/plot_results.py
+# Comparar todos los experimentos entre seq y mp
+python -m plots.compare -e seq mp
+
+# Incluir ray y/o unifiednn cuando estén disponibles
+python -m plots.compare -e seq mp ray -x E01 E03 E05 E07
+python -m plots.compare -e seq mp ray unifiednn
+
+# Output personalizado
+python -m plots.compare -e seq mp --output runs/plots/custom
 ```
 
 Genera en `runs/plots/`:
-- `speedup.png` — Speedup vs baseline secuencial
-- `throughput.png` — Throughput de grupo por experimento
-- `wallclock.png` — Tiempo wall-clock por experimento
-- `energy.png` — Consumo energético por experimento
-- `energy_efficiency.png` — Eficiencia energética (samples/J)
-- `gpu_utilization.png` — Distribución de utilización GPU (boxplot)
+- `speedup.png` — Speedup relativo al baseline secuencial
+- `wallclock.png` — Tiempo wall-clock total por experimento
+- `energy.png` — Consumo energético por experimento (J)
+- `gpu_util.png` — Utilización GPU promedio por experimento
 - `vram_peak.png` — Pico de VRAM por experimento
-- `individual_throughput.png` — Throughput por job individual
+- `accuracy_strip.png` — Accuracy final por job (verifica reproducibilidad entre executors)
 
 ## Estructura de Resultados
 
@@ -291,40 +315,46 @@ runs/
 
 ### Campos en master_individual.csv
 
-| Campo          | Descripción                               |
-|----------------|-------------------------------------------|
-| group_id       | ID único del grupo de ejecución           |
-| job_id         | ID del job individual                     |
-| exp_id         | Experimento (E01-E12)                     |
-| dataset        | Dataset usado                             |
-| model          | Modelo entrenado                          |
-| executor       | `seq`, `mp`                               |
-| total_time_s   | Tiempo de entrenamiento (segundos)        |
-| total_samples  | Muestras procesadas (train_size × epochs) |
-| throughput_sps | Throughput (samples/segundo)              |
-| gpu_util_mean  | Utilización GPU promedio (%)              |
-| gpu_util_max   | Utilización GPU máxima (%)                |
-| vram_peak_mb   | Pico de memoria VRAM (MB)                 |
-| energy_j       | Energía consumida (Joules)                |
+| Campo          | Descripción                                                                      |
+|----------------|----------------------------------------------------------------------------------|
+| group_id       | ID único del grupo de ejecución                                                  |
+| job_id         | ID del job individual                                                            |
+| exp_id         | Experimento (E01-E12)                                                            |
+| dataset        | Dataset usado                                                                    |
+| model          | Modelo entrenado                                                                 |
+| executor       | `seq`, `mp`, `ray`, `unifiednn`                                                  |
+| total_time_s   | Tiempo de entrenamiento (segundos)                                               |
+| total_samples  | Muestras procesadas (train_size × epochs)                                        |
+| throughput_sps | Throughput (samples/segundo)                                                     |
+| gpu_util_mean  | Utilización GPU promedio (%) — vacío en `mp`/`ray`/`unifiednn` ¹                |
+| gpu_util_max   | Utilización GPU máxima (%) — vacío en `mp`/`ray`/`unifiednn` ¹                  |
+| vram_peak_mb   | Pico de memoria VRAM (MB) — vacío en `mp`/`ray`/`unifiednn` ¹                   |
+| energy_j       | Energía consumida (Joules)                                                       |
+
+> ¹ En executors paralelos el monitoreo GPU se realiza a nivel de grupo (dispositivo completo), no por job individual. Ver `gpu_util_mean/max` y `vram_peak_mb` en `master_groups.csv`.
 
 ### Campos en master_groups.csv
 
-| Campo            | Descripción                                |
-|------------------|--------------------------------------------|
-| group_id         | ID único del grupo de ejecución            |
-| exp_id           | Experimento (E01-E12)                      |
-| executor         | `seq`, `mp`                                |
-| mode             | `training`, `cv`, `hpo`                    |
-| K                | Número de jobs en el grupo                 |
-| max_parallel     | Concurrencia efectiva (estimada)           |
-| T_group          | **Makespan**: tiempo wall-clock del grupo  |
-| total_samples    | Total de muestras procesadas               |
-| throughput_group | **total_samples / T_group** (samples/s)    |
-| energy_group     | Suma de energía de todos los jobs (J)      |
-| timestamp        | Fecha/hora de ejecución                    |
+| Campo            | Descripción                                                                  |
+|------------------|------------------------------------------------------------------------------|
+| group_id         | ID único del grupo de ejecución                                              |
+| exp_id           | Experimento (E01-E12)                                                        |
+| executor         | `seq`, `mp`, `ray`, `unifiednn`                                              |
+| mode             | `training`, `cv`, `hpo`                                                      |
+| K                | Número de jobs en el grupo                                                   |
+| max_parallel     | Concurrencia efectiva usada — vacío en `seq`                                 |
+| T_group          | **Makespan**: tiempo wall-clock del grupo                                    |
+| total_samples    | Total de muestras procesadas                                                 |
+| throughput_group | **total_samples / T_group** (samples/s)                                      |
+| energy_group     | Suma de energía de todos los jobs (J)                                        |
+| gpu_util_mean    | Utilización GPU promedio del grupo (%) — vacío en `seq` ²                    |
+| gpu_util_max     | Utilización GPU máxima del grupo (%) — vacío en `seq` ²                      |
+| vram_peak_mb     | Pico de VRAM del dispositivo durante el grupo (MB) — vacío en `seq` ²        |
+| timestamp        | Fecha/hora de ejecución                                                      |
+
+> ² En `seq` el monitoreo GPU se realiza por job individual (ver `master_individual.csv`). No hay monitor de grupo porque los jobs corren uno a la vez.
 
 ### Métricas Derivadas (post-proceso)
 
-- **Speedup** = T_group_seq / T_group_mp (calculado en `plot_results.py`)
-- **Eficiencia** = Speedup / K (qué fracción del paralelismo ideal se logra)
-- **Eficiencia energética** = total_samples / energy_group (samples/J)
+- **Speedup** = T_group_seq / T_group_X — calculado en `plots/compare.py` usando `seq` como baseline
+- **Eficiencia de paralelismo** = Speedup / K — fracción del speedup ideal logrado

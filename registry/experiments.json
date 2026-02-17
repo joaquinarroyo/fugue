@@ -1,0 +1,138 @@
+{
+  "E01": {
+    "dataset": "mnist",
+    "model": "simplecnn",
+    "type": "training",
+    "repeats": 3,
+    "batch_size": 256,
+    "epochs": 3,
+    "lr": 0.001,
+    "amp": true,
+    "notes": "Sanity check + small model"
+  },
+  "E02": {
+    "dataset": "cifar10",
+    "model": "mobilenet_v3_small",
+    "type": "cv",
+    "folds": 3,
+    "batch_size": 256,
+    "epochs": 5,
+    "lr": 0.001,
+    "amp": true,
+    "notes": "Lightweight, fast cross-validation, highly parallelizable"
+  },
+  "E03": {
+    "dataset": "cifar10",
+    "model": "resnet18",
+    "type": "training",
+    "repeats": 3,
+    "batch_size": 128,
+    "epochs": 5,
+    "lr": 0.001,
+    "amp": true,
+    "notes": "Representative baseline"
+  },
+  "E04": {
+    "dataset": "cifar100",
+    "model": "resnet18",
+    "type": "cv",
+    "folds": 3,
+    "batch_size": 128,
+    "epochs": 5,
+    "lr": 0.001,
+    "amp": true,
+    "notes": "More realistic CV (more classes)"
+  },
+  "E05": {
+    "dataset": "cifar10",
+    "model": "resnet18",
+    "type": "hpo",
+    "search_space": {
+      "lr": [0.0001, 0.0003, 0.001],
+      "batch_size": [64, 128],
+      "epochs": [5]
+    },
+    "amp": true,
+    "notes": "Pipeline-bound HPO, medium ResNet18 (6 trials = 3x2x1)"
+  },
+  "E06": {
+    "dataset": "cifar10",
+    "model": "resnet50",
+    "type": "hpo",
+    "search_space": {
+      "lr": [0.0001, 0.0003, 0.001],
+      "batch_size": [32, 64],
+      "epochs": [5]
+    },
+    "amp": true,
+    "notes": "Heavy HPO, ResNet50 + small batch to stress GPU (6 trials = 3x2x1)"
+  },
+  "E07": {
+    "dataset": "flowers102",
+    "model": "resnet50",
+    "type": "training",
+    "repeats": 3,
+    "batch_size": 32,
+    "epochs": 5,
+    "lr": 0.001,
+    "amp": true,
+    "notes": "Edge case (heavy)"
+  },
+  "E08": {
+    "dataset": "cifar100",
+    "model": "mobilenet_v3_small",
+    "type": "cv",
+    "folds": 5,
+    "batch_size": 64,
+    "epochs": 8,
+    "lr": 0.001,
+    "amp": true,
+    "notes": "5-fold CV: lightweight model (2.5M) + bs=64 to saturate GPU, folds independent"
+  },
+  "E09": {
+    "dataset": "cifar10",
+    "model": "simplecnn",
+    "type": "hpo",
+    "search_space": {
+      "lr": [0.0001, 0.0005, 0.001, 0.003],
+      "batch_size": [32, 64],
+      "epochs": [10]
+    },
+    "amp": true,
+    "notes": "HPO minimal SimpleCNN model, many cheap trials (8 trials = 4x2x1)"
+  },
+  "E10": {
+    "dataset": "cifar10",
+    "model": "resnet18",
+    "type": "cv",
+    "folds": 5,
+    "batch_size": 32,
+    "epochs": 8,
+    "lr": 0.001,
+    "amp": true,
+    "notes": "5-fold CV: ResNet18 + bs=32 → GPU util ~25%, folds independent"
+  },
+  "E11": {
+    "dataset": "cifar100",
+    "model": "mobilenet_v3_small",
+    "type": "hpo",
+    "search_space": {
+      "lr": [0.0001, 0.0003, 0.001],
+      "batch_size": [32, 64, 128],
+      "epochs": [10]
+    },
+    "amp": true,
+    "notes": "HPO lightweight MobileNet + long epochs, amortizes overhead (9 trials = 3x3x1)"
+  },
+  "E12": {
+    "dataset": "cifar100",
+    "model": "resnet50",
+    "type": "cv",
+    "folds": 5,
+    "batch_size": 16,
+    "epochs": 5,
+    "lr": 0.001,
+    "amp": true,
+    "notes": "5-fold CV: large model but bs=16 → reduces per-job utilization, 5 folds fit in 15GB"
+  }
+}

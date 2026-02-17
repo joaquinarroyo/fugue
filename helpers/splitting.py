@@ -10,7 +10,6 @@ Provides deterministic, reproducible data splits for:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional, Tuple
 
 import numpy as np
 from torch.utils.data import Subset
@@ -36,12 +35,16 @@ class SplitSpec:
     holdout: float = 0.2  # only for holdout, fraction for validation
 
 
-def make_split(dataset, spec: SplitSpec) -> Tuple[Optional[Subset], Optional[Subset]]:
+def make_split(dataset, spec: SplitSpec) -> tuple[Subset | None, Subset | None]:
     """
-    Returns (train_subset, val_subset).
-    - fixed: (None, None) => use the dataset's default split (train/test)
-    - holdout: split train into train/val (same dataset) reproducibly
-    - kfold: fold over train (same dataset) reproducibly
+    Create train and validation subsets based on the split specification.
+
+    Args:
+        dataset: PyTorch dataset to split
+        spec: SplitSpec defining the split strategy and parameters
+
+    Returns:
+        Tuple of (train_subset, val_subset). For 'fixed' returns (None, None) to use default split
     """
     kind = (spec.kind or "fixed").lower()
     if kind == "fixed":
@@ -49,20 +52,20 @@ def make_split(dataset, spec: SplitSpec) -> Tuple[Optional[Subset], Optional[Sub
 
     n = len(dataset)
     idx = np.arange(n)
-
     rng = np.random.default_rng(spec.seed)
     rng.shuffle(idx)
-
     match kind:
         case "holdout":
             n_val = int(n * spec.holdout)
             val_idx = idx[:n_val]
             train_idx = idx[n_val:]
-            return Subset(dataset, train_idx.tolist()), Subset(dataset, val_idx.tolist())
+            return Subset(dataset, train_idx.tolist()), Subset(
+                dataset, val_idx.tolist()
+            )
         case "kfold":
             k = int(spec.k)
             if k <= 1:
-                raise ValueError("k debe ser >= 2 para kfold")
+                raise ValueError("k must be >= 2 for kfold")
 
             fold = int(spec.split_id) % k
             fold_sizes = np.full(k, n // k, dtype=int)
@@ -76,6 +79,8 @@ def make_split(dataset, spec: SplitSpec) -> Tuple[Optional[Subset], Optional[Sub
             val_idx = idx[start:end]
             train_idx = np.concatenate([idx[:start], idx[end:]])
 
-            return Subset(dataset, train_idx.tolist()), Subset(dataset, val_idx.tolist())
+            return Subset(dataset, train_idx.tolist()), Subset(
+                dataset, val_idx.tolist()
+            )
         case _:
             raise ValueError(f"Split kind not supported: {spec.kind}")

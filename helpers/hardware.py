@@ -6,12 +6,13 @@ import math
 import os
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import torch
+import resource
 
 _NVML_OK = False
-pynvml: Optional[object] = None
+pynvml: object | None = None
 
 try:
     import nvidia_ml_py as pynvml  # type: ignore
@@ -29,16 +30,32 @@ except Exception:
 
 
 class HardwareInfo:
-    """Environment metadata helpers (torch, CUDA, NVML)."""
+    """
+    Environment metadata helpers for torch, CUDA, and NVML.
+    """
 
     @staticmethod
-    def get_env_info(gpu_index: int = 0) -> Dict[str, Any]:
-        """Get basic environment info for reproducibility."""
-        info: Dict[str, Any] = {
+    def get_env_info(gpu_index: int = 0) -> dict[str, Any]:
+        """
+        Get basic environment info for reproducibility.
+
+        Args:
+            gpu_index: CUDA device index to query
+
+        Returns:
+            Dictionary containing torch version, CUDA version, GPU name, driver version,
+            CPU info, and GPU VRAM total
+        """
+        info: dict[str, Any] = {
             "torch_version": getattr(torch, "__version__", None),
             "cuda_version": getattr(torch.version, "cuda", None),
         }
 
+        # CPU information
+        info["cpu_cores"] = os.cpu_count()
+        info["cpu_model"] = HardwareInfo._get_cpu_model()
+
+        # GPU information
         if torch.cuda.is_available():
             try:
                 info["gpu_name"] = torch.cuda.get_device_name(gpu_index)
@@ -55,20 +72,51 @@ class HardwareInfo:
                 info["nv_driver_version"] = drv
             except Exception:
                 info["nv_driver_version"] = None
+
+            # Get total VRAM
+            try:
+                handle = pynvml.nvmlDeviceGetHandleByIndex(gpu_index)
+                mem = pynvml.nvmlDeviceGetMemoryInfo(handle)
+                info["gpu_vram_total_mb"] = mem.total / (1024**2)
+            except Exception:
+                info["gpu_vram_total_mb"] = None
         else:
             info["nv_driver_version"] = None
+            info["gpu_vram_total_mb"] = None
 
         return info
+
+    @staticmethod
+    def _get_cpu_model() -> str | None:
+        """
+        Get CPU model name from /proc/cpuinfo (Linux only).
+
+        Returns:
+            CPU model name or None if unable to read
+        """
+        try:
+            with open("/proc/cpuinfo") as f:
+                for line in f:
+                    if line.startswith("model name"):
+                        return line.split(":", 1)[1].strip()
+        except Exception:
+            pass
+        return None
 
 
 # ── Resource-aware concurrency estimation ────────────────────────────────
 
 # Each DataLoader worker (forked process) holds its own copy of transforms + batch buffer
-_WORKER_RAM_MB = 100  # ~100 MB per worker process overhead
+_WORKER_RAM_MB = 200  # ~200 MB per worker process overhead
 
 
-def _get_available_ram_mb() -> Optional[float]:
-    """Read available RAM from /proc/meminfo (Linux only)."""
+def _get_available_ram_mb() -> float | None:
+    """
+    Read available RAM from /proc/meminfo (Linux only).
+
+    Returns:
+        Available RAM in megabytes or None if unable to read
+    """
     try:
         with open("/proc/meminfo") as f:
             for line in f:
@@ -79,8 +127,16 @@ def _get_available_ram_mb() -> Optional[float]:
     return None
 
 
-def _get_free_vram_mb(gpu_index: int = 0) -> Optional[float]:
-    """Get free GPU VRAM via NVML."""
+def _get_free_vram_mb(gpu_index: int = 0) -> float | None:
+    """
+    Get free GPU VRAM via NVML.
+
+    Args:
+        gpu_index: CUDA device index to query
+
+    Returns:
+        Free VRAM in megabytes or None if NVML unavailable
+    """
     if not _NVML_OK:
         return None
     try:
@@ -91,73 +147,77 @@ def _get_free_vram_mb(gpu_index: int = 0) -> Optional[float]:
         return None
 
 
+def _get_process_rss_mb() -> float:
+    """Current RSS of this process in MB (used to estimate spawn overhead)."""
+    try:
+        with open("/proc/self/status") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) / 1024.0
+    except (FileNotFoundError, ValueError):
+        pass
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+
+
 def estimate_max_parallel(
     vram_mb: float,
     ram_mb: float,
-    num_workers: int = 2,
-    gpu_index: int = 0,
-    ram_safety: float = 0.80,
-    vram_safety: float = 0.85,
+    num_workers: int,
+    gpu_index: int,
+    ram_safety: float = 0.95,
+    vram_safety: float = 0.95,
+    ray_overhead_mb: float = 0.0,
 ) -> int:
     """
-    Estimate the maximum number of parallel training processes the machine
-    can handle without triggering OOM.
-
-    Considers three bottlenecks and returns the minimum:
-        1. CPU cores / threads-per-job  (each job = 1 main + 2×num_workers)
-        2. Available RAM  / RAM-per-job
-        3. Free GPU VRAM  / VRAM-per-job
-
+    Estimate the maximum number of parallel training processes the machine can handle without triggering OOM.
+    Considers CPU cores, RAM, and VRAM bottlenecks.
     Args:
-        vram_mb:      Estimated peak GPU VRAM per job (from ModelSpec)
-        ram_mb:       Estimated base process RAM per job (from ModelSpec)
-        num_workers:  DataLoader workers per job
-        gpu_index:    CUDA device ordinal
-        ram_safety:   Fraction of available RAM to consider usable (default 80%)
-        vram_safety:  Fraction of free VRAM to consider usable (default 85%)
-
+        vram_mb: Estimated peak GPU VRAM per job (from ModelSpec)
+        ram_mb: Estimated base process RAM per job (from ModelSpec)
+        num_workers: DataLoader workers per job
+        gpu_index: CUDA device ordinal
+        ram_safety: Fraction of available RAM to consider usable
+        vram_safety: Fraction of free VRAM to consider usable
+        ray_overhead_mb: Fixed RAM overhead for Ray infrastructure (head, dashboard)
     Returns:
-        max_parallel ≥ 1
+        Maximum number of parallel jobs (minimum value is 1)
     """
-    limits: List[int] = []
-    reasons: List[str] = []
+    limits: list[int] = []
+    reasons: list[str] = []
 
     # 1. CPU limit
-    #    Main training thread is GPU-bound (CPU usage ≈ 0.5 core).
-    #    DataLoader workers are I/O-bound (disk reads + transforms), spending
-    #    most time blocked on queues/IO → weight each at 0.25 cores.
-    #    We allow 2× oversubscription since even the weighted cores overcount
-    #    actual CPU demand (workers are mostly idle, main waits on GPU).
-    #    Reserve 1 core for system/OS overhead.
-    cpus = os.cpu_count() or 2
+    #    GPU-bound training: main thread is mostly blocked on CUDA (~0.5 cores).
+    #    DataLoader workers on cached datasets are I/O-bound (~0.25 cores each).
+    #    2× oversubscription is safe since workers spend most time idle.
+    #    No hard ceiling of cpus-1: that was too conservative on machines with
+    #    few cores (e.g. 4-core → max 3). RAM/VRAM are the real bottlenecks.
+    cpus = os.cpu_count()
     MAIN_WEIGHT = 0.5  # GPU-bound main loop
     WORKER_WEIGHT = 0.25  # I/O-bound DataLoader workers
-    OVERSUB = 2  # workers are mostly idle
+    OVERSUB = 2  # moderate oversubscription
     eff_cores_per_job = MAIN_WEIGHT + 2 * max(num_workers, 0) * WORKER_WEIGHT
     cpu_limit = max(
         1,
-        min(
-            cpus - 1,  # reserve 1 for OS
-            math.floor(
-                (cpus * OVERSUB) / eff_cores_per_job
-            ),  # weighted oversubscription
-        ),
+        math.floor((cpus * OVERSUB) / eff_cores_per_job),
     )
     limits.append(cpu_limit)
     reasons.append(
-        f"CPU: {cpus} cores × {OVERSUB}x / {eff_cores_per_job:.1f} eff-cores/job → {cpu_limit}"
+        f"CPU: {cpus} cores x {OVERSUB}x / {eff_cores_per_job:.1f} eff-cores/job → {cpu_limit}"
     )
 
-    # 2. RAM limit — base process + DataLoader worker overhead
+    # 2. RAM limit — base process + DataLoader worker overhead + Ray overhead
     avail_ram = _get_available_ram_mb()
     if avail_ram is not None:
-        usable_ram = avail_ram * ram_safety
+        usable_ram = (avail_ram - ray_overhead_mb) * ram_safety
         worker_overhead = num_workers * 2 * _WORKER_RAM_MB  # train+val loaders
         ram_per_job = ram_mb + worker_overhead
         ram_limit = max(1, math.floor(usable_ram / ram_per_job))
         limits.append(ram_limit)
+        overhead_note = (
+            f" - {ray_overhead_mb:.0f}MB overhead" if ray_overhead_mb > 0 else ""
+        )
         reasons.append(
-            f"RAM: {avail_ram:.0f} MB free × {ram_safety:.0%} / "
+            f"RAM: {avail_ram:.0f} MB free{overhead_note} × {ram_safety:.0%} / "
             f"{ram_per_job:.0f} MB/job = {ram_limit}"
         )
 
@@ -175,29 +235,29 @@ def estimate_max_parallel(
 
     result = min(limits) if limits else 1
     result = max(1, result)
-
     print(
         f"  [AUTO] estimate_max_parallel(vram={vram_mb}MB, ram={ram_mb}MB, "
         f"workers={num_workers}) → {result}"
     )
     for r in reasons:
         print(f"         {r}")
-
     return result
 
 
 class GPUMonitor:
     """
-    Samples GPU utilization, power, and memory using NVML.
+    Samples GPU utilization, power, and memory using NVML. Captures time series data and computes summary statistics.
 
-    Captures (t, gpu_util_pct, vram_mb, power_w) and computes only essential summary stats.
+    Fields:
+        interval_s: Sampling interval in seconds
+        gpu_index: CUDA device index to monitor
     """
 
     def __init__(self, interval_s: float = 0.2, gpu_index: int = 0):
         self.interval_s = interval_s
         self.gpu_index = gpu_index
         self._stop = threading.Event()
-        self.samples: List[Dict[str, Any]] = []
+        self.samples: list[dict[str, Any]] = []
         self._handle = None
         self._t0: float = 0.0
 
@@ -208,7 +268,9 @@ class GPUMonitor:
                 self._handle = None
 
     def start(self) -> None:
-        """Start background sampling thread."""
+        """
+        Start background sampling thread.
+        """
         self._stop.clear()
         self.samples = []
         self._t0 = time.time()
@@ -216,13 +278,17 @@ class GPUMonitor:
         self._thr.start()
 
     def stop(self) -> None:
-        """Stop sampling thread."""
+        """
+        Stop sampling thread.
+        """
         self._stop.set()
         if hasattr(self, "_thr"):
             self._thr.join(timeout=2)
 
     def _run(self) -> None:
-        """Background sampling loop."""
+        """
+        Background sampling loop.
+        """
         while not self._stop.is_set():
             ts = time.time() - self._t0
 
@@ -249,14 +315,12 @@ class GPUMonitor:
             )
             time.sleep(self.interval_s)
 
-    def summary(self) -> Dict[str, Any]:
+    def summary(self) -> dict[str, Any]:
         """
         Compute summary statistics from samples.
 
-        Returns metrics for benchmark:
-        - gpu_util_mean, gpu_util_max
-        - vram_peak_mb
-        - energy_j (approximated as mean_power * total_time)
+        Returns:
+            Dictionary containing gpu_util_mean, gpu_util_max, vram_peak_mb, and energy_j
         """
         if not self.samples:
             return {

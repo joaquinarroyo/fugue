@@ -9,24 +9,25 @@ Provides:
 """
 
 import random
-import warnings
 from datetime import datetime
 from pathlib import Path
-from typing import Tuple
 
 import numpy as np
 import torch
 
 
 class Utils:
-    """Utility helpers for seeds, filesystem, time tags, and device selection."""
+    """
+    Utility helpers for seeds, filesystem, timestamps, and device selection.
+    """
 
     @staticmethod
     def set_seed(seed: int = 42) -> None:
         """
         Set random seeds for reproducibility across all frameworks.
 
-        Sets seeds for: random, numpy, torch (CPU), torch (CUDA).
+        Args:
+            seed: Random seed value to use
         """
         random.seed(seed)
         np.random.seed(seed)
@@ -36,19 +37,34 @@ class Utils:
 
     @staticmethod
     def safe_mkdir(p: Path) -> None:
-        """Create directory and parents if they don't exist."""
+        """
+        Create directory and parents if they don't exist.
+
+        Args:
+            p: Path to directory to create
+        """
         p.mkdir(parents=True, exist_ok=True)
 
     @staticmethod
     def now_tag() -> str:
-        """Microsecond-resolution timestamp tag to avoid collisions across processes."""
+        """
+        Generate microsecond-resolution timestamp tag to avoid collisions across processes.
+
+        Returns:
+            Timestamp string in format YYYYMMDD_HHMMSS_ffffff
+        """
         return datetime.now().strftime("%Y%m%d_%H%M%S_%f")
 
     @staticmethod
-    def get_device(gpu_index: int = 0) -> Tuple[torch.device, str]:
+    def get_device(gpu_index: int = 0) -> tuple[torch.device, str]:
         """
-        Returns (device, device_type_str).
-        If CUDA available, selects the GPU at gpu_index.
+        Get PyTorch device and device type string.
+
+        Args:
+            gpu_index: CUDA device index to select if available
+
+        Returns:
+            Tuple of (torch.device, device_type_string)
         """
         if torch.cuda.is_available():
             torch.cuda.set_device(gpu_index)

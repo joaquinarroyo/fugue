@@ -6,7 +6,15 @@ Contains:
 - Registries: Central registry for experiment configurations, models, and datasets
 """
 
-from typing import Dict, Tuple
+import warnings
+
+# Suppress NumPy 2.4 deprecation warning triggered by older torchvision CIFAR pickle loader
+# The loader calls `dtype(align=0)` instead of `align=False` which raises a VisibleDeprecationWarning.
+warnings.filterwarnings("ignore", message=r".*dtype\(\):\s*align should be passed.*")
+
+import json
+from pathlib import Path
+from typing import Any
 
 import torch
 import torch.nn as nn
@@ -16,12 +24,12 @@ import torchvision.transforms as T
 
 class ModelSpec(nn.Module):
     """
-    Wrapper that pairs an ``nn.Module`` with the resource profile
-    (VRAM / RAM estimates) needed by the concurrency estimator.
+    Wrapper that pairs an nn.Module with the resource profile (VRAM / RAM estimates) needed by the concurrency estimator.
 
-    It behaves exactly like the inner module (``forward``, ``parameters``,
-    ``to``, ``state_dict``, etc.) so callers that expect ``nn.Module``
-    keep working unchanged.
+    Fields:
+        module: The neural network module to wrap
+        vram_mb: Estimated VRAM consumption in megabytes
+        ram_mb: Estimated RAM consumption in megabytes
     """
 
     def __init__(self, module: nn.Module, *, vram_mb: float, ram_mb: float):
@@ -32,20 +40,29 @@ class ModelSpec(nn.Module):
 
     # ---- nn.Module delegation ---- #
     def forward(self, *args, **kwargs):
+        """
+        Forward pass delegation to wrapped module.
+
+        Args:
+            *args: Positional arguments passed to the wrapped module
+            **kwargs: Keyword arguments passed to the wrapped module
+
+        Returns:
+            Output from the wrapped module's forward pass
+        """
         return self.module(*args, **kwargs)
 
 
 class SimpleCNN(nn.Module):
     """
-    Simple convolutional neural network for baseline experiments.
+    Simple convolutional neural network for baseline experiments. Architecture: Conv2d(c→32) + ReLU + MaxPool, Conv2d(32→64) + ReLU + MaxPool, Flatten + Linear(feat_dim→n_classes).
 
-    Architecture:
-    - Conv2d(c→32) + ReLU + MaxPool
-    - Conv2d(32→64) + ReLU + MaxPool
-    - Flatten + Linear(feat_dim→n_classes)
+    Fields:
+        in_shape: Input tensor shape as (channels, height, width)
+        n_classes: Number of output classification classes
     """
 
-    def __init__(self, in_shape: Tuple[int, int, int], n_classes: int):
+    def __init__(self, in_shape: tuple[int, int, int], n_classes: int):
         super().__init__()
         c, h, w = in_shape
 
@@ -65,6 +82,15 @@ class SimpleCNN(nn.Module):
         self.classifier = nn.Linear(feat_dim, n_classes)
 
     def forward(self, x):
+        """
+        Forward pass through the network.
+
+        Fields:
+            x: Input tensor of shape (batch_size, channels, height, width)
+
+        Returns:
+            Output logits of shape (batch_size, n_classes)
+        """
         x = self.features(x)
         x = x.view(x.size(0), -1)
         return self.classifier(x)
@@ -81,7 +107,7 @@ class Registries:
         - batch_size, epochs, lr, amp: Training hyperparameters
         - notes: Description of the experiment's purpose
 
-    _PROFILES: Resource profiles (vram_mb, ram_mb) per model, used by
+    PROFILES: Resource profiles (vram_mb, ram_mb) per model, used by
         the concurrency estimator in ``hardware.estimate_max_parallel``.
 
     Methods:
@@ -89,181 +115,47 @@ class Registries:
         - get_dataset(): Load dataset by name with appropriate transforms
     """
 
-    RUNS: Dict[str, Dict[str, object]] = {
-        "E01": {
-            "dataset": "mnist",
-            "model": "simplecnn",
-            "type": "training",
-            "batch_size": 256,
-            "epochs": 3,
-            "lr": 1e-3,
-            "amp": True,
-            "notes": "Sanity check + small model",
-        },
-        "E02": {
-            "dataset": "cifar10",
-            "model": "mobilenet_v3_small",
-            "type": "cv",
-            "batch_size": 256,
-            "epochs": 5,
-            "lr": 1e-3,
-            "amp": True,
-            "notes": "Lightweight, fast cross-validation, highly parallelizable",
-        },
-        "E03": {
-            "dataset": "cifar10",
-            "model": "resnet18",
-            "type": "training",
-            "batch_size": 128,
-            "epochs": 5,
-            "lr": 1e-3,
-            "amp": True,
-            "notes": "Representative baseline",
-        },
-        "E04": {
-            "dataset": "cifar100",
-            "model": "resnet18",
-            "type": "cv",
-            "batch_size": 128,
-            "epochs": 5,
-            "lr": 1e-3,
-            "amp": True,
-            "notes": "More realistic CV (more classes)",
-        },
-        "E05": {
-            "dataset": "cifar10",
-            "model": "resnet18",
-            "type": "hpo",
-            "batch_size": 128,
-            "epochs": 5,
-            "lr": 1e-3,
-            "amp": True,
-            "search_space": {
-                "lr": [1e-4, 3e-4, 1e-3],
-                "batch_size": [64, 128],
-            },
-            "notes": "Pipeline-bound HPO, medium ResNet18 (6 trials = 3×2)",
-        },
-        "E06": {
-            "dataset": "cifar10",
-            "model": "resnet50",
-            "type": "hpo",
-            "batch_size": 64,
-            "epochs": 5,
-            "lr": 1e-3,
-            "amp": True,
-            "search_space": {
-                "lr": [1e-4, 3e-4, 1e-3],
-                "batch_size": [32, 64],
-            },
-            "notes": "Heavy HPO, ResNet50 + small batch to stress GPU (6 trials = 3×2)",
-        },
-        "E07": {
-            "dataset": "flowers102",
-            "model": "resnet50",
-            "type": "training",
-            "batch_size": 32,
-            "epochs": 5,
-            "lr": 1e-3,
-            "amp": True,
-            "notes": "Edge case (heavy)",
-        },
-        "E08": {
-            "dataset": "cifar100",
-            "model": "mobilenet_v3_small",
-            "type": "cv",
-            "batch_size": 64,
-            "epochs": 8,
-            "lr": 1e-3,
-            "amp": True,
-            "notes": "5-fold CV: lightweight model (2.5M) + bs=64 to saturate GPU, folds independent",
-        },
-        "E09": {
-            "dataset": "cifar10",
-            "model": "simplecnn",
-            "type": "hpo",
-            "batch_size": 32,
-            "epochs": 10,
-            "lr": 1e-3,
-            "amp": True,
-            "search_space": {
-                "lr": [1e-4, 5e-4, 1e-3, 3e-3],
-                "batch_size": [32, 64],
-            },
-            "notes": "HPO minimal SimpleCNN model, many cheap trials (8 trials = 4×2)",
-        },
-        "E10": {
-            "dataset": "cifar10",
-            "model": "resnet18",
-            "type": "cv",
-            "batch_size": 32,
-            "epochs": 8,
-            "lr": 1e-3,
-            "amp": True,
-            "notes": "5-fold CV: ResNet18 + bs=32 → GPU util ~25%, folds independent",
-        },
-        "E11": {
-            "dataset": "cifar100",
-            "model": "mobilenet_v3_small",
-            "type": "hpo",
-            "batch_size": 32,
-            "epochs": 10,
-            "lr": 1e-3,
-            "amp": True,
-            "search_space": {
-                "lr": [1e-4, 3e-4, 1e-3],
-                "batch_size": [32, 64, 128],
-            },
-            "notes": "HPO lightweight MobileNet + long epochs, amortizes overhead (9 trials = 3×3)",
-        },
-        "E12": {
-            "dataset": "cifar100",
-            "model": "resnet50",
-            "type": "cv",
-            "batch_size": 16,
-            "epochs": 5,
-            "lr": 1e-3,
-            "amp": True,
-            "notes": "5-fold CV: large model but bs=16 → reduces per-job utilization, 5 folds fit in 15GB",
-        },
-    }
+    def _load_json(filename: str) -> dict:
+        """
+        Load a JSON file from the registry directory.
 
-    # Resource profiles: conservative per-job estimates
-    # (measured with AMP on, includes activations + gradients)
-    # vram_mb = peak GPU memory per process
-    # ram_mb  = base process RAM (Python + PyTorch + model), excl. DataLoader workers
-    _PROFILES: Dict[str, Dict[str, float]] = {
-        "simplecnn": {"vram_mb": 150, "ram_mb": 350},
-        "mobilenet_v3_small": {"vram_mb": 300, "ram_mb": 450},
-        "resnet18": {"vram_mb": 700, "ram_mb": 550},
-        "resnet50": {"vram_mb": 1400, "ram_mb": 700},
-    }
+        Args:
+            filename: Name of the JSON file to load
+
+        Returns:
+            Dictionary containing the parsed JSON data
+        """
+        p = Path(__file__).parent.parent / "registry" / filename
+        if not p.exists():
+            raise FileNotFoundError(f"Registry JSON not found: {p}")
+        with p.open("r", encoding="utf-8") as fh:
+            return json.load(fh)
+
+    RUNS: dict[str, dict[str, Any]] = _load_json("experiments.json")
+    PROFILES: dict[str, dict[str, float]] = _load_json("ram_profiles.json")
 
     @staticmethod
     def get_model(
-        name: str, n_classes: int, in_shape: Tuple[int, int, int]
+        name: str, n_classes: int, in_shape: tuple[int, int, int], dataset: str
     ) -> ModelSpec:
         """
-        Create a model instance by name, wrapped in a :class:`ModelSpec`
-        that carries its resource profile (vram_mb, ram_mb).
+        Create a model instance by name, wrapped in a ModelSpec that carries its resource profile (vram_mb, ram_mb).
 
         Args:
             name: Model name ('simplecnn', 'resnet18', 'resnet50', 'mobilenet_v3_small')
             n_classes: Number of output classes
             in_shape: Input tensor shape (C, H, W)
+            dataset: Dataset name, used to load ram profile for the model
 
         Returns:
             ModelSpec wrapping the model with its resource profile
-
-        Raises:
-            ValueError: If *name* is not in the registry.
         """
         key = name.lower()
-        profile = Registries._PROFILES.get(key)
+        profile = Registries.PROFILES.get(f"{key}__{dataset.lower()}")
         if profile is None:
             raise ValueError(
                 f"Model not supported: {name}. "
-                f"Available: {list(Registries._PROFILES.keys())}"
+                f"Available: {list(Registries.PROFILES.keys())}"
             )
 
         match key:
@@ -281,7 +173,7 @@ class Registries:
                     module.classifier[-1].in_features, n_classes
                 )
             case _:
-                # Should never reach here if _PROFILES is in sync
+                # Should never reach here if PROFILES is in sync
                 raise ValueError(f"Model not supported: {name}")
 
         return ModelSpec(module, **profile)

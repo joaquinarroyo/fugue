@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import json
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 from helpers.utils import Utils
 
@@ -45,17 +45,18 @@ GROUP_COLUMNS = [
 
 
 class ArtifactManager:
-    """Handles saving artifacts for benchmark runs."""
+    """
+    Handles saving artifacts for benchmark runs.
+    """
 
     @staticmethod
-    def save_run(run_dir: Path, result: Dict[str, Any]) -> None:
+    def save_run(run_dir: Path, result: dict[str, Any]) -> None:
         """
-        Save individual run artifacts.
+        Save individual run artifacts including config, metrics, and GPU samples.
 
-        Creates:
-        - config.json: job configuration
-        - metrics.json: benchmark metrics
-        - gpu_samples.csv: GPU time series (optional, for detailed analysis)
+        Args:
+            run_dir: Directory path where run artifacts will be saved
+            result: Dictionary containing run results and configuration
         """
         run_dir = Path(run_dir)
         Utils.safe_mkdir(run_dir)
@@ -101,16 +102,17 @@ class ArtifactManager:
     def save_group(
         group_dir: Path,
         group_id: str,
-        group_metrics: Dict[str, Any],
-        individual_results: List[Dict[str, Any]],
+        group_metrics: dict[str, Any],
+        individual_results: list[dict[str, Any]],
     ) -> None:
         """
-        Save group-level summary.
+        Save group-level summary including metrics and job IDs.
 
-        Creates group_summary.json with:
-        - Group metrics (max_parallel, T_group, throughput_group, energy_group)
-        - List of job_ids in the group
-        - Execution metadata
+        Args:
+            group_dir: Directory path where group summary will be saved
+            group_id: Unique identifier for the group
+            group_metrics: Dictionary containing group-level metrics
+            individual_results: List of individual job results in the group
         """
         group_dir = Path(group_dir)
         Utils.safe_mkdir(group_dir)
@@ -135,8 +137,15 @@ class ArtifactManager:
             json.dump(summary, f, indent=2)
 
     @staticmethod
-    def append_individual(result: Dict[str, Any], group_id: str, executor: str) -> None:
-        """Append a row to runs/master_individual.csv."""
+    def append_individual(result: dict[str, Any], group_id: str, executor: str) -> None:
+        """
+        Append a row to runs/master_individual.csv master tracking file.
+
+        Args:
+            result: Dictionary containing individual run results
+            group_id: Unique identifier for the execution group
+            executor: Name of the executor used for this run
+        """
         master_path = Path("runs") / "master_individual.csv"
         Utils.safe_mkdir(master_path.parent)
 
@@ -165,8 +174,13 @@ class ArtifactManager:
             writer.writerow(row)
 
     @staticmethod
-    def append_group(group_metrics: Dict[str, Any]) -> None:
-        """Append a row to runs/master_groups.csv."""
+    def append_group(group_metrics: dict[str, Any]) -> None:
+        """
+        Append a row to runs/master_groups.csv master tracking file.
+
+        Args:
+            group_metrics: Dictionary containing group-level metrics
+        """
         master_path = Path("runs") / "master_groups.csv"
         Utils.safe_mkdir(master_path.parent)
 

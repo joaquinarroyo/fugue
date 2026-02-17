@@ -4,28 +4,36 @@ import os
 import shutil
 import subprocess
 import time
-from pathlib import Path
 
 # nvidia-cuda-mps-server may live in /usr/sbin which is not always in PATH
 _MPS_SBIN = "/usr/sbin"
 
 
 class MPSManager:
-    """Manages CUDA MPS daemon lifecycle."""
+    """
+    Manages CUDA MPS daemon lifecycle.
+    """
 
     PIPE_DIR = "/tmp/mps_pipe"
     LOG_DIR = "/tmp/mps_log"
 
     @staticmethod
     def _ensure_path() -> None:
-        """Make sure /usr/sbin is in PATH so the control daemon can find nvidia-cuda-mps-server."""
+        """
+        Make sure /usr/sbin is in PATH so the control daemon can find nvidia-cuda-mps-server.
+        """
         path = os.environ.get("PATH", "")
         if _MPS_SBIN not in path.split(os.pathsep):
             os.environ["PATH"] = f"{_MPS_SBIN}{os.pathsep}{path}"
 
     @staticmethod
     def is_running() -> bool:
-        """Check if MPS control daemon is currently running."""
+        """
+        Check if MPS control daemon is currently running.
+
+        Returns:
+            True if MPS daemon is running, False otherwise
+        """
         try:
             result = subprocess.run(
                 ["pgrep", "-f", "nvidia-cuda-mps-control"],
@@ -39,15 +47,14 @@ class MPSManager:
     @staticmethod
     def start(gpu_index: int = 0, timeout: float = 10.0) -> bool:
         """
-        Start MPS daemon if not already running.
+        Start MPS daemon if not already running. Ensures /usr/sbin is in PATH, sets CUDA_VISIBLE_DEVICES, cleans up stale directories, and launches the daemon.
 
-        Steps:
-        1. Ensure /usr/sbin is in PATH (nvidia-cuda-mps-server lives there).
-        2. Set CUDA_VISIBLE_DEVICES so the daemon targets the right GPU.
-        3. Clean up stale pipe/log directories.
-        4. Launch the daemon and wait until it is ready.
+        Args:
+            gpu_index: CUDA device index to target
+            timeout: Maximum time in seconds to wait for daemon to be ready
 
-        Returns True if started successfully or already running.
+        Returns:
+            True if started successfully or already running, False otherwise
         """
         MPSManager._ensure_path()
 
@@ -101,38 +108,49 @@ class MPSManager:
     def stop() -> bool:
         """
         Stop MPS daemon if running.
-        Returns True if stopped successfully or not running.
+
+        Returns:
+            True if stopped successfully or not running, False otherwise
         """
         if not MPSManager.is_running():
             return True
 
+        MPSManager._ensure_path()
+        env = os.environ.copy()
+        env.setdefault("CUDA_MPS_PIPE_DIRECTORY", MPSManager.PIPE_DIR)
+
+        # Send quit command; TimeoutExpired is not fatal — the daemon may still exit
         try:
-            env = os.environ.copy()
-            env.setdefault("CUDA_MPS_PIPE_DIRECTORY", MPSManager.PIPE_DIR)
             subprocess.run(
-                ["sh", "-c", "echo quit | nvidia-cuda-mps-control"],
+                ["nvidia-cuda-mps-control"],
+                input=b"quit\n",
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=env,
-                timeout=10,
+                timeout=15,
             )
-            # Wait for daemon to exit
-            for _ in range(20):
-                if not MPSManager.is_running():
-                    break
-                time.sleep(0.5)
-            print("MPS stopped successfully")
-            return True
-
+        except subprocess.TimeoutExpired:
+            pass  # quit was sent; daemon is slow to acknowledge
         except Exception as e:
-            # Force kill as last resort
-            try:
-                subprocess.run(
-                    ["sh", "-c", "pkill -f nvidia-cuda-mps"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-            except Exception:
-                pass
-            print(f"Failed to stop MPS gracefully: {e}")
-            return False
+            print(f"MPS quit command failed: {e}")
+
+        # Wait up to 10 s for the daemon to exit
+        for _ in range(20):
+            if not MPSManager.is_running():
+                print("MPS stopped successfully")
+                return True
+            time.sleep(0.5)
+
+        # Force kill as last resort
+        print("MPS did not stop gracefully, force-killing")
+        try:
+            subprocess.run(
+                ["pkill", "-f", "nvidia-cuda-mps"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            pass
+
+        time.sleep(1)
+        return not MPSManager.is_running()

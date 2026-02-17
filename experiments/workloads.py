@@ -2,112 +2,180 @@
 
 from __future__ import annotations
 
-from typing import Dict, List
+from abc import ABC, abstractmethod
+import itertools
+from typing import Any
 
-from helpers.hpo import search_space
 from helpers.registries import Registries
 from helpers.splitting import SplitSpec
-from helpers.train_core import JobSpec
+from helpers.training import JobSpec
 
 
-def _make_job(
-    exp_id: str, job_id: str, split: SplitSpec, overrides: Dict = None
-) -> JobSpec:
-    """
-    Create a JobSpec from experiment config with optional overrides.
+class WorkloadStrategy(ABC):
+    """Abstract base class for workload generation strategies."""
 
-    Internal helper to eliminate duplication across workload functions.
-    """
-    cfg = Registries.RUNS[exp_id]
-    overrides = overrides or {}
+    @abstractmethod
+    def generate_jobs(self, exp_id: str, **kwargs) -> list[JobSpec]:
+        """
+        Generate a list of jobs for the given experiment.
 
-    return JobSpec(
-        job_id=job_id,
-        exp_id=exp_id,
-        dataset=cfg["dataset"],
-        model=cfg["model"],
-        batch_size=overrides.get("batch_size", cfg["batch_size"]),
-        epochs=overrides.get("epochs", cfg["epochs"]),
-        lr=overrides.get("lr", cfg["lr"]),
-        split=split,
-        amp=overrides.get("amp", cfg["amp"]),
-    )
+        Args:
+            exp_id: Experiment ID (e.g., "E01")
+            **kwargs: Strategy-specific parameters
+
+        Returns:
+            List of JobSpec instances
+        """
+        ...
 
 
-def training_jobs(exp_id: str, repeats: int = 3, split_seed: int = 0) -> List[JobSpec]:
-    """
-    Generate jobs for repeated training runs.
+    @staticmethod
+    def _make_job(
+        exp_id: str, job_id: str, split: SplitSpec, overrides: dict = None
+    ) -> JobSpec:
+        """
+        Create a JobSpec from experiment config with optional overrides.
 
-    Each repeat uses the same fixed split (full training set).
-    Used for E01, E03, E07 experiments.
-    """
-    return [
-        _make_job(
+        Args:
+            exp_id: Experiment ID (e.g., "E01")
+            job_id: Unique job identifier
+            split: SplitSpec defining data split strategy
+            overrides: Optional dictionary of config overrides
+
+        Returns:
+            JobSpec instance with complete training configuration
+        """
+        cfg = Registries.RUNS[exp_id]
+        overrides = overrides or {}
+        batch_size = overrides.get("batch_size", cfg.get("batch_size"))
+        epochs = overrides.get("epochs", cfg.get("epochs"))
+        lr = overrides.get("lr", cfg.get("lr"))
+        amp = overrides.get("amp", cfg.get("amp", False))
+
+        if not batch_size or not epochs or not lr:
+            raise ValueError(
+                f"Missing required training config for experiment {exp_id}. "
+                f"Got batch_size={batch_size}, epochs={epochs}, lr={lr}. "
+                f"Please provide these in the registry or as overrides."
+            )
+
+        return JobSpec(
+            job_id=job_id,
             exp_id=exp_id,
-            job_id=f"{exp_id}_train_r{r}",
-            split=SplitSpec(kind="fixed", seed=split_seed),
+            dataset=cfg["dataset"],
+            model=cfg["model"],
+            batch_size=batch_size,
+            epochs=epochs,
+            lr=lr,
+            split=split,
+            amp=amp,
         )
-        for r in range(repeats)
-    ]
 
 
-def cv_jobs(exp_id: str, k: int = 5, split_seed: int = 0) -> List[JobSpec]:
-    """
-    Generate jobs for K-fold cross validation.
+class TrainingWorkload(WorkloadStrategy):
+    """Generate jobs for repeated training runs."""
 
-    Each fold trains on K-1 folds and validates on 1 fold.
-    Used for E02, E04 experiments.
-    """
-    return [
-        _make_job(
-            exp_id=exp_id,
-            job_id=f"{exp_id}_fold{fold}",
-            split=SplitSpec(kind="kfold", split_id=fold, seed=split_seed, k=k),
-        )
-        for fold in range(k)
-    ]
+    def generate_jobs(self, exp_id: str, **kwargs) -> list[JobSpec]:
+        """
+        Generate jobs for repeated training runs. Each repeat uses the same fixed split (full training set).
+
+        Args:
+            exp_id: Experiment ID (e.g., "E01")
+
+        Returns:
+            List of JobSpec instances for each repeat
+        """
+        cfg = Registries.RUNS[exp_id]
+        repeats = cfg.get("repeats")
+        if not repeats:
+            raise ValueError(f"Missing 'repeats' parameter for training workload in experiment {exp_id}")
+
+        return [
+            self._make_job(
+                exp_id=exp_id,
+                job_id=f"{exp_id}_train_r{r}",
+                split=SplitSpec(kind="fixed"),
+            )
+            for r in range(repeats)
+        ]
 
 
-def hpo_jobs(
-    exp_id: str,
-    search_type: str = "grid",
-    n_trials: int = None,
-    split_seed: int = 0,
-    space: Dict[str, List] = None,
-) -> List[JobSpec]:
-    """
-    Generate jobs for hyperparameter optimization.
+class CVWorkload(WorkloadStrategy):
+    """Generate jobs for K-fold cross validation."""
 
-    Args:
-        exp_id: Experiment ID (e.g., "E05")
-        space: Hyperparameter search space (overrides default if provided)
-        search_type: "grid" or "random"
-        n_trials: Number of trials for random search (ignored for grid)
-        split_seed: Seed for data splitting
+    def generate_jobs(self, exp_id: str, **kwargs) -> list[JobSpec]:
+        """
+        Generate jobs for K-fold cross validation. Each fold trains on K-1 folds and validates on 1 fold.
 
-    Examples:
-        # Grid search (exhaustive)
-        hpo_jobs("E05", search_type="grid")  # 3×2 = 6 trials
+        Args:
+            exp_id: Experiment ID (e.g., "E10")
+            **kwargs: Optional 'split_seed' (int, default=0)
 
-        # Random search (sample n_trials)
-        hpo_jobs("E05", search_type="random", n_trials=4)  # 4 random trials
+        Returns:
+            List of JobSpec instances for each fold
+        """
+        cfg = Registries.RUNS[exp_id]
+        k = cfg.get("folds")
+        if not k:
+            raise ValueError(f"Missing 'folds' parameter for CV workload in experiment {exp_id}")
 
-        # Manual specification (backwards compatible)
-        hpo_jobs("E05", space={"lr": [1e-3, 3e-4]})
-    """
-    cfg = Registries.RUNS[exp_id]
-    space = space or cfg.get("search_space", {})
+        split_seed = kwargs.get("split_seed", 0)
+        return [
+            self._make_job(
+                exp_id=exp_id,
+                job_id=f"{exp_id}_fold{fold}",
+                split=SplitSpec(kind="kfold", split_id=fold, seed=split_seed, k=k),
+            )
+            for fold in range(k)
+        ]
 
-    if not space:
-        raise ValueError(f"No HPO search space defined for experiment {exp_id}")
 
-    trials = search_space(space, mode=search_type, n_trials=n_trials, seed=split_seed)
-    return [
-        _make_job(
-            exp_id=exp_id,
-            job_id=f"{exp_id}_{search_type}_t{tid}",
-            split=SplitSpec(kind="holdout", split_id=tid, seed=split_seed, holdout=0.2),
-            overrides=trial,
-        )
-        for tid, trial in enumerate(trials)
-    ]
+class HPOWorkload(WorkloadStrategy):
+    """Generate jobs for hyperparameter optimization."""
+
+    @staticmethod
+    def _search_space(
+        space: dict[str, list[Any]],
+    ) -> list[dict[str, Any]]:
+        """
+        Unified hyperparameter search generator using Cartesian product.
+
+        Args:
+            space: Mapping parameter names to list of possible values
+
+        Returns:
+            List of parameter dictionaries representing all combinations
+        """
+        keys = list(space.keys())
+        values = list(space.values())
+        combinations = itertools.product(*values)
+        return [dict(zip(keys, comb)) for comb in combinations]
+
+    def generate_jobs(self, exp_id: str, **kwargs) -> list[JobSpec]:
+        """
+        Generate jobs for hyperparameter optimization.
+
+        Args:
+            exp_id: Experiment ID (e.g., "E05")
+            **kwargs: Optional 'split_seed' (int, default=0)
+
+        Returns:
+            List of JobSpec instances for each hyperparameter trial
+        """
+        cfg = Registries.RUNS[exp_id]
+        space = cfg.get("search_space")
+        if not space:
+            raise ValueError(f"No HPO search space defined for experiment {exp_id}")
+        
+        split_seed = kwargs.get("split_seed", 0)
+        trials = self._search_space(space)
+        return [
+            self._make_job(
+                exp_id=exp_id,
+                job_id=f"{exp_id}_t{tid}",
+                split=SplitSpec(kind="holdout", split_id=tid, seed=split_seed, holdout=0.2),
+                overrides=trial,
+            )
+            for tid, trial in enumerate(trials)
+        ]
+

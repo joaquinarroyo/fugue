@@ -7,7 +7,7 @@ import logging
 import warnings
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 from helpers.registries import Registries
 
@@ -33,36 +33,10 @@ logging.getLogger("ray").setLevel(logging.ERROR)
 logging.getLogger("ray.tune").setLevel(logging.ERROR)
 
 
-def parse_search_space(s: str) -> Dict[str, List[Any]]:
-    """
-    Parse a CLI search-space string into a dict of lists.
-
-    Format example: "lr=1e-4,3e-4;batch_size=64,128"
-    Returns: {"lr": [1e-4, 3e-4], "batch_size": [64, 128]}
-    """
-    space: Dict[str, List[Any]] = {}
-    for chunk in s.split(";"):
-        chunk = chunk.strip()
-        if not chunk:
-            continue
-        name, vals = chunk.split("=")
-        name = name.strip()
-        items = []
-        for v in vals.split(","):
-            v = v.strip()
-            try:
-                if "." in v or "e" in v.lower():
-                    items.append(float(v))
-                else:
-                    items.append(int(v))
-            except ValueError:
-                items.append(v)
-        space[name] = items
-    return space
-
-
 def list_experiments():
-    """Display available experiments."""
+    """
+    Display available experiments from the registry.
+    """
     print("\nAvailable experiments:")
     for k, v in Registries.RUNS.items():
         print(f"\n{k}: {v['dataset']} + {v['model']} ({v['type']})")
@@ -70,9 +44,12 @@ def list_experiments():
 
 
 def main():
+    """
+    Main CLI entry point for running benchmark experiments.
+    """
     p = argparse.ArgumentParser(description="GPU Concurrency Benchmark CLI")
     p.add_argument("--list", action="store_true", help="List available experiments")
-    p.add_argument("--exp", type=str, help="Experiment ID (E01-E07)")
+    p.add_argument("--exp", type=str, help="Experiment ID to run (e.g., E01)")
     p.add_argument(
         "--exec",
         dest="executor",
@@ -81,36 +58,20 @@ def main():
         choices=["seq", "mp", "ray", "unifiednn"],
         help="Execution strategy",
     )
-    p.add_argument("--k", type=int, default=3, help="K folds/repeats")
     p.add_argument(
-        "--search-type",
-        type=str,
-        choices=["grid", "random"],
-        default="grid",
-        help="HPO search type",
+        "--seed", type=int, default=42, help="Random seed for reproducibility"
     )
-    p.add_argument(
-        "--search-space",
-        type=str,
-        default="",
-        help="HPO search space (e.g. 'lr=1e-4,3e-4;batch_size=64,128')",
-    )
-    p.add_argument(
-        "--n-trials",
-        type=int,
-        default=None,
-        help="Number of trials for random search",
-    )
-    p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--gpu", type=int, default=0)
+    p.add_argument("--gpu", type=int, default=0, help="GPU ID to use (default: 0)")
     p.add_argument(
         "--num-workers",
         type=int,
         default=None,
         help="DataLoader workers per job (default: auto)",
     )
-    p.add_argument("--split-seed", type=int, default=0)
-
+    p.add_argument("--split-seed", type=int, default=0, help="Seed for data splitting")
+    p.add_argument(
+        "--no-save-results", action="store_true", help="Whether to save results to disk"
+    )
     args = p.parse_args()
 
     if args.list:
@@ -122,58 +83,57 @@ def main():
 
     # Import here to avoid slow startup for --list
     from experiments.executors import (
-        exec_multiproc,
-        exec_ray,
-        exec_sequential,
-        exec_unifiednn,
+        SequentialExecutor,
+        MPSExecutor,
+        RayExecutor,
+        UnifiedNNExecutor,
     )
-    from experiments.workloads import cv_jobs, hpo_jobs, training_jobs
+    from experiments.workloads import TrainingWorkload, CVWorkload, HPOWorkload
     from helpers.artifacts import ArtifactManager
 
-    exp_config = Registries.RUNS[args.exp]
-    mode = exp_config.get("type", "training")
-
     # Build jobs based on experiment type
-    if mode == "training":
-        jobs = training_jobs(args.exp, repeats=args.k, split_seed=args.split_seed)
-    elif mode == "cv":
-        jobs = cv_jobs(args.exp, k=args.k, split_seed=args.split_seed)
-    elif mode == "hpo":
-        custom_space = (
-            parse_search_space(args.search_space) if args.search_space else None
-        )
-        jobs = hpo_jobs(
-            args.exp,
-            search_type=args.search_type,
-            n_trials=args.n_trials,
-            split_seed=args.split_seed,
-            space=custom_space,
-        )
-    else:
-        raise ValueError(f"Unknown experiment type: {mode}")
+    exp_config = Registries.RUNS[args.exp]
+    mode = exp_config.get("type", None)
+    match mode:
+        case "training":
+            workload = TrainingWorkload()
+        case "cv":
+            workload = CVWorkload()
+        case "hpo":
+            workload = HPOWorkload()
+        case _:
+            raise ValueError(
+                f"Unknown experiment type: {mode} for experiment {args.exp}"
+            )
+
+    kwargs: dict[str, Any] = {"split_seed": args.split_seed}
+    jobs = workload.generate_jobs(args.exp, **kwargs)
 
     print(
-        f"\n[Benchmark] Running {args.exp} ({mode}) with {len(jobs)} jobs using {args.executor}"
+        f"\n[Benchmark] Running {args.exp} ({mode}) with {len(jobs)} jobs using '{args.executor}' executor\n"
     )
 
     # Execute
-    if args.executor == "seq":
-        results, group_metrics = exec_sequential(
-            jobs, gpu_index=args.gpu, seed=args.seed
-        )
-    elif args.executor == "mp":
-        nw_mp = args.num_workers  # None = auto-detect in train_one
-        results, group_metrics = exec_multiproc(
-            jobs, gpu_index=args.gpu, seed=args.seed, num_workers=nw_mp
-        )
-    elif args.executor == "ray":
-        results, group_metrics = exec_ray(jobs, gpu_index=args.gpu, seed=args.seed)
-    elif args.executor == "unifiednn":
-        results, group_metrics = exec_unifiednn(
-            jobs, gpu_index=args.gpu, seed=args.seed
-        )
-    else:
-        raise ValueError(f"Unknown executor: {args.executor}")
+    match args.executor:
+        case "seq":
+            executor = SequentialExecutor()
+        case "mp":
+            executor = MPSExecutor()
+        case "ray":
+            executor = RayExecutor()
+        case "unifiednn":
+            executor = UnifiedNNExecutor()
+        case _:
+            raise ValueError(
+                f"Unknown executor: {args.executor} for experiment {args.exp}"
+            )
+
+    results, group_metrics = executor.execute(
+        jobs=jobs,
+        gpu_index=args.gpu,
+        seed=args.seed,
+        num_workers=args.num_workers,
+    )
 
     # Add metadata to group_metrics
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -194,26 +154,28 @@ def main():
         job_id = result.get("job_id", "unknown")
         run_dir = group_dir / job_id
 
-        ArtifactManager.save_run(run_dir, result)
-        ArtifactManager.append_individual(
-            result,
-            group_id=group_id,
-            executor=args.executor,
-        )
-        print(f"  Saved: {job_id}")
-
-    # Save group summary
-    ArtifactManager.save_group(group_dir, group_id, group_metrics, results)
-    ArtifactManager.append_group(group_metrics)
+        if not args.no_save_results:
+            ArtifactManager.save_run(run_dir, result)
+            ArtifactManager.append_individual(
+                result,
+                group_id=group_id,
+                executor=args.executor,
+            )
+            print(f"  Saved: {job_id}")
 
     # Print summary
     print(f"\n{'='*50}")
-    print(f"Group: {group_id}")
     print(f"T_group: {group_metrics['T_group']:.2f}s")
     print(f"Throughput: {group_metrics['throughput_group']:.1f} samples/s")
     print(f"Energy: {group_metrics['energy_group']:.1f} J")
-    print(f"Output: {group_dir}")
-    print(f"Master CSVs: runs/master_individual.csv, runs/master_groups.csv")
+
+    # Save group-level metrics and master CSVs
+    if not args.no_save_results:
+        ArtifactManager.save_group(group_dir, group_id, group_metrics, results)
+        ArtifactManager.append_group(group_metrics)
+        print(f"Group: {group_id}")
+        print(f"Output: {group_dir}")
+        print(f"Master CSVs: runs/master_individual.csv, runs/master_groups.csv")
 
 
 if __name__ == "__main__":

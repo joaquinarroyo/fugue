@@ -1,0 +1,27 @@
+{
+  "group_id": "seq_2c27cd7a",
+  "exp_id": "E07",
+  "executor": "seq",
+  "mode": "training",
+  "K": 3,
+  "max_parallel": null,
+  "T_group": 109.79916436300027,
+  "total_samples": 15300,
+  "throughput_group": 139.34532278786395,
+  "energy_group": 5125.039255276622,
+  "timestamp": "20260217_235053",
+  "job_ids": [
+    "E07_train_r0",
+    "E07_train_r1",
+    "E07_train_r2"
+  ],
+  "env": {
+    "torch_version": "2.10.0+cu126",
+    "cuda_version": "12.6",
+    "cpu_cores": 8,
+    "cpu_model": "Intel(R) Xeon(R) CPU @ 2.30GHz",
+    "gpu_name": "Tesla T4",
+    "nv_driver_version": "550.163.01",
+    "gpu_vram_total_mb": 15360.0
+  }
+}
