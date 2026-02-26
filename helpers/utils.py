@@ -71,3 +71,22 @@ class Utils:
             dev = torch.device(f"cuda:{gpu_index}")
             return dev, "cuda"
         return torch.device("cpu"), "cpu"
+
+    @staticmethod
+    def make_worker_init_fn(seed: int):
+        """
+        Create a worker_init_fn that seeds numpy/random per DataLoader worker.
+
+        Args:
+            seed: Base random seed
+
+        Returns:
+            Function that accepts worker_id and seeds RNGs accordingly
+        """
+
+        def fn(worker_id: int):
+            worker_seed = seed + worker_id
+            random.seed(worker_seed)
+            np.random.seed(worker_seed % (2**32))
+
+        return fn

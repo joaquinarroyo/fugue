@@ -122,13 +122,62 @@ GPU: Tesla T4 (o tu GPU)
 
 Si todo muestra correctamente, la instalación está completa y lista para ejecutar experimentos.
 
+## Troubleshooting
+
+### nvidia-smi falla tras actualización del kernel
+
+**Síntoma:**
+```
+NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.
+Make sure that the latest NVIDIA driver is installed and running.
+```
+
+**Causa:** El kernel se actualizó automáticamente pero DKMS no recompiló los módulos NVIDIA para la nueva versión. Esto ocurre porque los módulos del kernel son específicos de cada versión.
+
+**Diagnóstico:**
+```bash
+# Verificar kernel actual
+uname -r
+# Ejemplo: 6.12.73+deb13-cloud-amd64
+
+# Verificar para qué kernels están compilados los módulos NVIDIA
+/usr/sbin/dkms status
+# Ejemplo de salida con el problema:
+#   nvidia-current/550.163.01, 6.12.63+deb13-cloud-amd64: installed
+#   nvidia-current/550.163.01, 6.12.69+deb13-cloud-amd64: installed
+# → Si el kernel actual (6.12.73) no aparece, hay que recompilar.
+
+# Verificar que los módulos no están cargados
+lsmod | grep nvidia   # → Sin output = problema confirmado
+ls /dev/nvidia*       # → "No such file or directory" = problema confirmado
+```
+
+**Solución:**
+```bash
+# 1. Instalar los headers del kernel actual (necesarios para compilar módulos)
+sudo apt-get install -y linux-headers-$(uname -r)
+
+# 2. Recompilar el módulo NVIDIA para el kernel actual
+sudo /usr/sbin/dkms install nvidia-current/550.163.01 -k $(uname -r)
+# Salida esperada: Building module(s)... done. / Installing ... done.
+
+# 3. Cargar el módulo en el kernel (sin reiniciar)
+sudo modprobe nvidia
+
+# 4. Verificar
+nvidia-smi
+```
+
+**Nota:** Este paso se repite cada vez que el kernel sea actualizado en el sistema. Para evitarlo en el futuro, se puede configurar DKMS para recompilar automáticamente, o anclar la versión del kernel (`apt-mark hold linux-image-$(uname -r)`).
+
 ## Arquitectura
 
 ### Módulos Principales
 
 ```
 helpers/
-├── registries.py    # Registro de experimentos, modelos (ModelSpec) y datasets
+├── registries.py    # Registro de experimentos, modelos 
+y datasets
 ├── hardware.py      # Monitoreo GPU (GPUMonitor) y estimador de concurrencia
 ├── train_core.py    # Lógica de entrenamiento (JobSpec, train_one)
 ├── artifacts.py     # Persistencia de resultados (JSON, CSV)
@@ -139,7 +188,7 @@ helpers/
 experiments/
 ├── cli.py           # Interfaz de línea de comandos
 ├── executors.py     # Estrategias de ejecución (seq, mp, ray)
-└── workloads.py     # Generadores de jobs (training, cv, hpo)
+└── workloads.py     # Generadores de jobs (ensemble, cv, hpo)
 
 plots/
 └── compare.py       # Generación de gráficos comparativos entre executors
@@ -182,32 +231,55 @@ al inicio y fin de cada grupo de ejecución paralela.
 
 ## Experimentos
 
-### Catálogo (E01-E12)
+### Taxonomía de Tipos
 
-| ID  | Dataset    | Modelo           | Tipo     | K | Descripción                          |
-|-----|------------|------------------|----------|---|--------------------------------------|
-| E01 | MNIST      | SimpleCNN        | training | 3 | Sanity check (modelo pequeño)        |
-| E02 | CIFAR-10   | MobileNetV3-Small| cv       | 3 | CV liviano y rápido                  |
-| E03 | CIFAR-10   | ResNet18         | training | 3 | Baseline representativo              |
-| E04 | CIFAR-100  | ResNet18         | cv       | 3 | CV realista (más clases)             |
-| E05 | CIFAR-10   | ResNet18         | hpo      | 6 | HPO con pipeline-bound               |
-| E06 | CIFAR-10   | ResNet50         | hpo      | 6 | HPO pesado (saturación GPU)          |
-| E07 | Flowers102 | ResNet50         | training | 3 | Caso límite (compute-bound)          |
-| E08 | CIFAR-100  | MobileNetV3-Small| cv       | 5 | CV 5-fold, modelo liviano, bs=64     |
-| E09 | CIFAR-10   | SimpleCNN        | hpo      | 8 | HPO 8 trials, modelo mínimo, bs=32   |
-| E10 | CIFAR-10   | ResNet18         | cv       | 5 | CV 5-fold, ResNet18, bs=32           |
-| E11 | CIFAR-100  | MobileNetV3-Small| hpo      | 9 | HPO 9 trials, epochs largos          |
-| E12 | CIFAR-100  | ResNet50         | cv       | 5 | CV 5-fold, modelo grande, bs=16      |
+| Tipo | Motivación paralela | K = | Ejemplo |
+|------|---------------------|-----|---------|
+| `ensemble` | Ensemble / QBC: N miembros del comité entrenados independientemente | `committee_size` | E01-E06 |
+| `cv` | K folds independientes de validación cruzada | `folds` | E07-E11 |
+| `hpo` | Búsqueda de hiperparámetros: trials independientes | `|search_space|` | E12-E15 |
+
+### Catálogo (E01-E15)
+
+#### Ensemble (E01-E06)
+
+| ID  | Dataset      | Modelo   | N  | Epochs | BS  | LR    | Optimizer   | Notas                          |
+|-----|--------------|----------|----|--------|-----|-------|-------------|--------------------------------|
+| E01 | CIFAR-10     | ResNet18 | 3  | 10     | 128 | 0.01  | SGD(m=0.9)  | Liviano, committee chico       |
+| E02 | CIFAR-10     | ResNet18 | 7  | 10     | 128 | 0.01  | SGD(m=0.9)  | Liviano, committee grande      |
+| E03 | CIFAR-100    | ResNet50 | 2  | 15     | 64  | 0.01  | SGD(m=0.9)  | Medio, VRAM tight con N=2      |
+| E04 | CIFAR-100    | ResNet50 | 5  | 15     | 64  | 0.01  | SGD(m=0.9)  | Medio, saturación VRAM con N=5 |
+| E05 | CalHousing   | MLP      | 5  | 20     | 256 | 0.001 | Adam        | Mínimo, overhead scheduling    |
+| E06 | CalHousing   | MLP      | 15 | 20     | 256 | 0.001 | Adam        | Mínimo, concurrencias extremas |
+
+#### Cross-Validation (E07-E11)
+
+| ID  | Dataset    | Modelo           | Folds | Descripción                          |
+|-----|------------|------------------|-------|--------------------------------------|
+| E07 | CIFAR-10   | MobileNetV3-Small| 3     | CV liviano y rápido                  |
+| E08 | CIFAR-100  | ResNet18         | 3     | CV realista (más clases)             |
+| E09 | CIFAR-100  | MobileNetV3-Small| 5     | CV 5-fold, modelo liviano, bs=64     |
+| E10 | CIFAR-10   | ResNet18         | 5     | CV 5-fold, ResNet18, bs=32           |
+| E11 | CIFAR-100  | ResNet50         | 5     | CV 5-fold, modelo grande, bs=16      |
+
+#### HPO (E12-E15)
+
+| ID  | Dataset    | Modelo           | Trials | Descripción                          |
+|-----|------------|------------------|--------|--------------------------------------|
+| E12 | CIFAR-10   | ResNet18         | 6      | HPO pipeline-bound, ResNet18         |
+| E13 | CIFAR-10   | ResNet50         | 6      | HPO pesado, ResNet50 + batch chico   |
+| E14 | CIFAR-10   | SimpleCNN        | 8      | HPO mínimo, SimpleCNN, trials baratos|
+| E15 | CIFAR-100  | MobileNetV3-Small| 9      | HPO liviano, epochs largos           |
 
 #### Tipo
 
-- __training__: K repeticiones del mismo entrenamiento (misma configuración) para medir variabilidad.
+- __ensemble__: N miembros de un comité (ensemble / QBC) entrenados independientemente con distintos seeds.
 - __cv__: K folds de validación cruzada (ej. 5-fold CV).
 - __hpo__: K configuraciones distintas para optimización de hiperparámetros (ej. combinaciones de batch_size, epochs, lr).
 
-#### K (repeats / folds / trials)
+#### K (committee_size / folds / trials)
 
-- __repeats__ se usa para experimentos de tipo 'training', es el número de veces que se repite el entrenamiento completo (misma configuración) para medir variabilidad.
+- __committee_size__ se usa para experimentos de tipo 'ensemble', es el número de miembros del comité de ensemble.
 - __folds__ se usa para experimentos de tipo 'cv', es el número de particiones del dataset para validación cruzada (ej. 5-fold CV).
 - __trials__ se usa para experimentos de tipo 'hpo', es el número de configuraciones distintas que se entrenan para optimización de hiperparámetros. Se obtiene a partir de un espacio de búsqueda definido en cada experimento de tipo `hpo` (ej. combinaciones de batch_size, epochs, lr).
 
@@ -218,7 +290,7 @@ al inicio y fin de cada grupo de ejecución paralela.
 Establece T_seq para el cálculo de speedup. Un job a la vez.
 
 ```bash
-./scripts/run_baseline.sh           # E01-E12 completo
+./scripts/run_baseline.sh           # E01-E15 completo
 ./scripts/run_baseline.sh 8 10      # Solo E08-E10
 ./scripts/run_baseline.sh 8         # E08 en adelante
 ```
@@ -229,7 +301,7 @@ Múltiples jobs simultáneos en la misma GPU con CUDA MPS.
 La concurrencia se estima automáticamente según los recursos disponibles.
 
 ```bash
-./scripts/run_parallel.sh           # E01-E12 completo
+./scripts/run_parallel.sh           # E01-E15 completo
 ./scripts/run_parallel.sh 8 10      # Solo E08-E10
 ./scripts/run_parallel.sh 8         # E08 en adelante
 ```
@@ -239,7 +311,7 @@ La concurrencia se estima automáticamente según los recursos disponibles.
 Ejecución paralela usando Ray como scheduler de tareas distribuidas.
 
 ```bash
-./scripts/run_ray.sh                # E01-E12 completo
+./scripts/run_ray.sh                # E01-E15 completo
 ./scripts/run_ray.sh 8 10           # Solo E08-E10
 ./scripts/run_ray.sh 8              # E08 en adelante
 ```
@@ -303,12 +375,12 @@ runs/
 ├── E01/
 │   └── 20260207_203110/           # Timestamp de ejecución
 │       ├── group_summary.json     # Resumen del grupo
-│       ├── E01_train_r0/          # Job individual
+│       ├── E01_al_s0/             # Job individual (committee member 0)
 │       │   ├── config.json        # Configuración del job
 │       │   ├── metrics.json       # Métricas de benchmark y validación
 │       │   └── gpu_samples.csv    # Serie temporal GPU
-│       ├── E01_train_r1/
-│       └── E01_train_r2/
+│       ├── E01_al_s1/
+│       └── E01_al_s2/
 ├── E02/
 │   └── ...
 ```
@@ -319,7 +391,7 @@ runs/
 |----------------|----------------------------------------------------------------------------------|
 | group_id       | ID único del grupo de ejecución                                                  |
 | job_id         | ID del job individual                                                            |
-| exp_id         | Experimento (E01-E12)                                                            |
+| exp_id         | Experimento (E01-E15)                                                            |
 | dataset        | Dataset usado                                                                    |
 | model          | Modelo entrenado                                                                 |
 | executor       | `seq`, `mp`, `ray`, `unifiednn`                                                  |
@@ -340,7 +412,7 @@ runs/
 | group_id         | ID único del grupo de ejecución                                              |
 | exp_id           | Experimento (E01-E12)                                                        |
 | executor         | `seq`, `mp`, `ray`, `unifiednn`                                              |
-| mode             | `training`, `cv`, `hpo`                                                      |
+| mode             | `ensemble`, `cv`, `hpo`                                               |
 | K                | Número de jobs en el grupo                                                   |
 | max_parallel     | Concurrencia efectiva usada — vacío en `seq`                                 |
 | T_group          | **Makespan**: tiempo wall-clock del grupo                                    |

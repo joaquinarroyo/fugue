@@ -383,6 +383,9 @@ class RayExecutor(ExecutionStrategy):
                         "holdout": job.split.holdout,
                     },
                     "amp": job.amp,
+                    "optimizer": job.optimizer,
+                    "optimizer_kwargs": list(job.optimizer_kwargs),
+                    "task": job.task,
                     "seed": trial_seed,
                     "gpu_index": gpu_idx,
                 }
@@ -407,6 +410,11 @@ class RayExecutor(ExecutionStrategy):
                     lr=d["lr"],
                     split=SplitSpec(**d["split"]),
                     amp=d["amp"],
+                    optimizer=d.get("optimizer", "adamw"),
+                    optimizer_kwargs=tuple(
+                        tuple(p) for p in d.get("optimizer_kwargs", [])
+                    ),
+                    task=d.get("task", "classification"),
                 )
                 return job, d["seed"], d["gpu_index"]
 

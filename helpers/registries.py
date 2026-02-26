@@ -53,6 +53,30 @@ class ModelSpec(nn.Module):
         return self.module(*args, **kwargs)
 
 
+class MLP(nn.Module):
+    """
+    Multi-layer perceptron for tabular regression/classification.
+    Architecture: Linear(in→128) → ReLU → Linear(128→64) → ReLU → Linear(64→out).
+
+    Fields:
+        in_features: Number of input features
+        out_features: Number of output features
+    """
+
+    def __init__(self, in_features: int, out_features: int):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(in_features, 128),
+            nn.ReLU(),
+            nn.Linear(128, 64),
+            nn.ReLU(),
+            nn.Linear(64, out_features),
+        )
+
+    def forward(self, x):
+        return self.net(x)
+
+
 class SimpleCNN(nn.Module):
     """
     Simple convolutional neural network for baseline experiments. Architecture: Conv2d(c→32) + ReLU + MaxPool, Conv2d(32→64) + ReLU + MaxPool, Flatten + Linear(feat_dim→n_classes).
@@ -100,10 +124,10 @@ class Registries:
     """
     Central registry for experiment configurations, models, and datasets.
 
-    RUNS: Dict mapping experiment IDs (E01-E12) to their configurations:
+    RUNS: Dict mapping experiment IDs (E01-E15) to their configurations:
         - dataset: Name of dataset to use
         - model: Name of model architecture
-        - type: Experiment type ('training', 'cv', 'hpo')
+        - type: Experiment type ('ensemble', 'cv', 'hpo')
         - batch_size, epochs, lr, amp: Training hyperparameters
         - notes: Description of the experiment's purpose
 
@@ -115,7 +139,8 @@ class Registries:
         - get_dataset(): Load dataset by name with appropriate transforms
     """
 
-    def _load_json(filename: str) -> dict:
+    @staticmethod
+    def _load_json(filename: str) -> dict[str, Any]:
         """
         Load a JSON file from the registry directory.
 
@@ -136,7 +161,7 @@ class Registries:
 
     @staticmethod
     def get_model(
-        name: str, n_classes: int, in_shape: tuple[int, int, int], dataset: str
+        name: str, n_classes: int, in_shape: tuple[int, ...], dataset: str
     ) -> ModelSpec:
         """
         Create a model instance by name, wrapped in a ModelSpec that carries its resource profile (vram_mb, ram_mb).
@@ -159,7 +184,12 @@ class Registries:
             )
 
         match key:
+            case "mlp":
+                (in_features,) = in_shape
+                module = MLP(in_features, n_classes)
             case "simplecnn":
+                # in_shape is guaranteed to be (C, H, W) for image datasets
+                assert len(in_shape) == 3, f"SimpleCNN requires 3D input shape, got {in_shape}"
                 module = SimpleCNN(in_shape, n_classes)
             case "resnet18":
                 module = torchvision.models.resnet18(weights=None)
@@ -256,6 +286,17 @@ class Registries:
                     root, split="val", download=True, transform=tfm_test
                 )
                 return train, test, 102, (3, 224, 224)
+            case "cal_housing":
+                from sklearn.datasets import fetch_california_housing
+
+                data = fetch_california_housing()
+                X = torch.tensor(data.data, dtype=torch.float32)
+                y = torch.tensor(data.target, dtype=torch.float32)
+                # Standardize features
+                X = (X - X.mean(dim=0)) / (X.std(dim=0) + 1e-7)
+                ds = torch.utils.data.TensorDataset(X, y)
+                return ds, ds, 1, (8,)
         raise ValueError(
-            f"Dataset not supported: {name}. Available: ['mnist', 'cifar10', 'cifar100', 'flowers102']"
+            f"Dataset not supported: {name}. "
+            f"Available: ['mnist', 'cifar10', 'cifar100', 'flowers102', 'cal_housing']"
         )

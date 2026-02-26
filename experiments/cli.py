@@ -7,9 +7,13 @@ import logging
 import warnings
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 from helpers.registries import Registries
+
+if TYPE_CHECKING:
+    from experiments.workloads import WorkloadStrategy
+    from experiments.executors import ExecutionStrategy
 
 # ── Suppress noisy warnings ──────────────────────────────────────────
 # NumPy 2.4: torchvision CIFAR pickle loader calls dtype(align=0) instead of align=False
@@ -33,20 +37,274 @@ logging.getLogger("ray").setLevel(logging.ERROR)
 logging.getLogger("ray.tune").setLevel(logging.ERROR)
 
 
-def list_experiments():
+class ExperimentRunner:
     """
-    Display available experiments from the registry.
+    Context class for running experiments using Strategy pattern.
+    
+    This class coordinates workload generation and execution strategies,
+    following the Strategy pattern where:
+    - Context: ExperimentRunner
+    - Strategies: WorkloadStrategy and ExecutionStrategy
     """
-    print("\nAvailable experiments:")
-    for k, v in Registries.RUNS.items():
-        print(f"\n{k}: {v['dataset']} + {v['model']} ({v['type']})")
-        print(f"   batch_size={v['batch_size']}, epochs={v['epochs']}, lr={v['lr']}")
+
+    def __init__(self):
+        """Initialize the experiment runner with no strategies set."""
+        self._workload_strategy: WorkloadStrategy | None = None
+        self._executor_strategy: ExecutionStrategy | None = None
+        self._exp_config: dict[str, Any] | None = None
+        self._exp_id: str | None = None
+        self._mode: str | None = None
+        self._runs: dict[str, dict[str, Any]] = Registries.RUNS
+
+    def set_workload_strategy(self, strategy: WorkloadStrategy):
+        """
+        Set the workload generation strategy.
+        
+        Args:
+            strategy: Instance of WorkloadStrategy (EnsembleWorkload, CVWorkload, HPOWorkload)
+        """
+        self._workload_strategy = strategy
+
+    def set_executor_strategy(self, strategy: ExecutionStrategy):
+        """
+        Set the execution strategy.
+        
+        Args:
+            strategy: Instance of ExecutionStrategy (SequentialExecutor, MPSExecutor, etc.)
+        """
+        self._executor_strategy = strategy
+
+    def configure_experiment(self, exp_id: str):
+        """
+        Configure the experiment by loading its configuration.
+        
+        Args:
+            exp_id: Experiment ID (e.g., "E01")
+        
+        Raises:
+            KeyError: If experiment ID not found in registry
+        """
+        self._exp_id = exp_id
+        self._exp_config = Registries.RUNS[exp_id]
+        self._mode = self._exp_config.get("type", None)
+
+    def generate_jobs(self, **kwargs) -> list:
+        """
+        Generate jobs using the configured workload strategy.
+        
+        Args:
+            **kwargs: Strategy-specific parameters
+        
+        Returns:
+            List of JobSpec instances
+        
+        Raises:
+            RuntimeError: If workload strategy or experiment not configured
+        """
+        if self._workload_strategy is None:
+            raise RuntimeError("Workload strategy not set. Call set_workload_strategy() first.")
+        if self._exp_id is None:
+            raise RuntimeError("Experiment not configured. Call configure_experiment() first.")
+        
+        return self._workload_strategy.generate_jobs(self._exp_id, **kwargs)
+
+    def execute_jobs(
+        self,
+        jobs: list,
+        gpu_index: int,
+        seed: int,
+        num_workers: int | None = None,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """
+        Execute jobs using the configured execution strategy.
+        
+        Args:
+            jobs: List of JobSpec instances
+            gpu_index: CUDA device index
+            seed: Random seed for reproducibility
+            num_workers: DataLoader workers per job (None for auto)
+        
+        Returns:
+            Tuple of (results list, group_metrics dict)
+        
+        Raises:
+            RuntimeError: If executor strategy not configured
+        """
+        if self._executor_strategy is None:
+            raise RuntimeError("Executor strategy not set. Call set_executor_strategy() first.")
+        
+        return self._executor_strategy.execute(
+            jobs=jobs,
+            gpu_index=gpu_index,
+            seed=seed,
+            num_workers=num_workers,
+        )
+
+    def save_metrics(
+        self,
+        results: list[dict[str, Any]],
+        group_metrics: dict[str, Any],
+        exp_id: str,
+        executor_name: str,
+        save_results: bool = True,
+    ) -> tuple[str, Path]:
+        """
+        Save experiment metrics and artifacts to disk.
+        
+        Args:
+            results: List of individual job results
+            group_metrics: Aggregated group-level metrics
+            exp_id: Experiment ID
+            executor_name: Name of the executor used
+            save_results: Whether to save results to disk
+        
+        Returns:
+            Tuple of (group_id, group_dir)
+        """
+        from helpers.artifacts import ArtifactManager
+
+        # Add metadata to group_metrics
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        group_metrics["exp_id"] = exp_id
+        group_metrics["mode"] = self._mode
+        group_metrics["timestamp"] = timestamp
+        group_id = group_metrics["group_id"]
+
+        # Create output directory: runs/{exp_id}/{timestamp}/
+        group_dir = Path("runs") / exp_id / timestamp
+
+        # Save individual run artifacts
+        for result in results:
+            if "error" in result:
+                print(f"  [ERROR] {result.get('job_id')}: {result.get('error')}")
+                continue
+
+            job_id = result.get("job_id", "unknown")
+            run_dir = group_dir / job_id
+
+            if save_results:
+                ArtifactManager.save_run(run_dir, result)
+                ArtifactManager.append_individual(
+                    result,
+                    group_id=group_id,
+                    executor=executor_name,
+                )
+                print(f"  Saved: {job_id}")
+
+        # Print summary
+        print(f"\n{'='*50}")
+        print(f"T_group: {group_metrics['T_group']:.2f}s")
+        print(f"Throughput: {group_metrics['throughput_group']:.1f} samples/s")
+        print(f"Energy: {group_metrics['energy_group']:.1f} J")
+
+        # Save group-level metrics and master CSVs
+        if save_results:
+            ArtifactManager.save_group(group_dir, group_id, group_metrics, results)
+            ArtifactManager.append_group(group_metrics)
+            print(f"Group: {group_id}")
+            print(f"Output: {group_dir}")
+            print(f"Master CSVs: runs/master_individual.csv, runs/master_groups.csv")
+
+        return group_id, group_dir
+
+    def run(
+        self,
+        exp_id: str,
+        executor_name: str,
+        gpu_index: int = 0,
+        seed: int = 42,
+        num_workers: int | None = None,
+        split_seed: int = 0,
+        save_results: bool = True,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """
+        Run a complete experiment: configure, generate jobs, and execute.
+        
+        Args:
+            exp_id: Experiment ID (e.g., "E01")
+            executor_name: Name of executor ("seq", "mp", "ray", "unifiednn")
+            gpu_index: CUDA device index
+            seed: Random seed for reproducibility
+            num_workers: DataLoader workers per job (None for auto)
+            split_seed: Seed for data splitting
+            save_results: Whether to save results to disk
+        
+        Returns:
+            Tuple of (results list, group_metrics dict)
+        """
+        from experiments.workloads import EnsembleWorkload, CVWorkload, HPOWorkload
+        from experiments.executors import (
+            SequentialExecutor,
+            MPSExecutor,
+            RayExecutor,
+            UnifiedNNExecutor,
+        )
+
+        # Configure experiment
+        self.configure_experiment(exp_id)
+
+        # Set workload strategy based on experiment type
+        match self._mode:
+            case "ensemble":
+                self.set_workload_strategy(EnsembleWorkload())
+            case "cv":
+                self.set_workload_strategy(CVWorkload())
+            case "hpo":
+                self.set_workload_strategy(HPOWorkload())
+            case _:
+                raise ValueError(f"Unknown experiment type: {self._mode} for experiment {exp_id}")
+
+        # Set executor strategy
+        match executor_name:
+            case "seq":
+                self.set_executor_strategy(SequentialExecutor())
+            case "mp":
+                self.set_executor_strategy(MPSExecutor())
+            case "ray":
+                self.set_executor_strategy(RayExecutor())
+            case "unifiednn":
+                self.set_executor_strategy(UnifiedNNExecutor())
+            case _:
+                raise ValueError(f"Unknown executor: {executor_name}")
+
+        # Generate jobs
+        jobs = self.generate_jobs(split_seed=split_seed)
+        
+        print(
+            f"\n[Benchmark] Running {exp_id} ({self._mode}) with {len(jobs)} jobs using '{executor_name}' executor\n"
+        )
+
+        # Execute jobs
+        results, group_metrics = self.execute_jobs(
+            jobs=jobs,
+            gpu_index=gpu_index,
+            seed=seed,
+            num_workers=num_workers,
+        )
+
+        # Save metrics and artifacts
+        self.save_metrics(
+            results=results,
+            group_metrics=group_metrics,
+            exp_id=exp_id,
+            executor_name=executor_name,
+            save_results=save_results,
+        )
+
+        return results, group_metrics
+
+
+    @staticmethod
+    def list_experiments():
+        """Display available experiments from the registry."""
+        print("\nAvailable experiments:")
+        for k, v in Registries.RUNS.items():
+            print(f"\n{k}: {v['dataset']} + {v['model']} ({v['type']})")
+            print(f"   batch_size={v['batch_size']}, epochs={v['epochs']}, lr={v['lr']}")
 
 
 def main():
-    """
-    Main CLI entry point for running benchmark experiments.
-    """
+    """Main CLI entry point for running benchmark experiments."""
     p = argparse.ArgumentParser(description="GPU Concurrency Benchmark CLI")
     p.add_argument("--list", action="store_true", help="List available experiments")
     p.add_argument("--exp", type=str, help="Experiment ID to run (e.g., E01)")
@@ -75,107 +333,23 @@ def main():
     args = p.parse_args()
 
     if args.list:
-        list_experiments()
+        ExperimentRunner.list_experiments()
         return
 
     if not args.exp:
         raise SystemExit("Missing --exp (use --list to see options)")
 
-    # Import here to avoid slow startup for --list
-    from experiments.executors import (
-        SequentialExecutor,
-        MPSExecutor,
-        RayExecutor,
-        UnifiedNNExecutor,
-    )
-    from experiments.workloads import TrainingWorkload, CVWorkload, HPOWorkload
-    from helpers.artifacts import ArtifactManager
-
-    # Build jobs based on experiment type
-    exp_config = Registries.RUNS[args.exp]
-    mode = exp_config.get("type", None)
-    match mode:
-        case "training":
-            workload = TrainingWorkload()
-        case "cv":
-            workload = CVWorkload()
-        case "hpo":
-            workload = HPOWorkload()
-        case _:
-            raise ValueError(
-                f"Unknown experiment type: {mode} for experiment {args.exp}"
-            )
-
-    kwargs: dict[str, Any] = {"split_seed": args.split_seed}
-    jobs = workload.generate_jobs(args.exp, **kwargs)
-
-    print(
-        f"\n[Benchmark] Running {args.exp} ({mode}) with {len(jobs)} jobs using '{args.executor}' executor\n"
-    )
-
-    # Execute
-    match args.executor:
-        case "seq":
-            executor = SequentialExecutor()
-        case "mp":
-            executor = MPSExecutor()
-        case "ray":
-            executor = RayExecutor()
-        case "unifiednn":
-            executor = UnifiedNNExecutor()
-        case _:
-            raise ValueError(
-                f"Unknown executor: {args.executor} for experiment {args.exp}"
-            )
-
-    results, group_metrics = executor.execute(
-        jobs=jobs,
+    # Create runner and execute experiment
+    runner = ExperimentRunner()
+    runner.run(
+        exp_id=args.exp,
+        executor_name=args.executor,
         gpu_index=args.gpu,
         seed=args.seed,
         num_workers=args.num_workers,
+        split_seed=args.split_seed,
+        save_results=not args.no_save_results,
     )
-
-    # Add metadata to group_metrics
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    group_metrics["exp_id"] = args.exp
-    group_metrics["mode"] = mode
-    group_metrics["timestamp"] = timestamp
-    group_id = group_metrics["group_id"]
-
-    # Create output directory: runs/{exp_id}/{timestamp}/
-    group_dir = Path("runs") / args.exp / timestamp
-
-    # Save individual run artifacts
-    for result in results:
-        if "error" in result:
-            print(f"  [ERROR] {result.get('job_id')}: {result.get('error')}")
-            continue
-
-        job_id = result.get("job_id", "unknown")
-        run_dir = group_dir / job_id
-
-        if not args.no_save_results:
-            ArtifactManager.save_run(run_dir, result)
-            ArtifactManager.append_individual(
-                result,
-                group_id=group_id,
-                executor=args.executor,
-            )
-            print(f"  Saved: {job_id}")
-
-    # Print summary
-    print(f"\n{'='*50}")
-    print(f"T_group: {group_metrics['T_group']:.2f}s")
-    print(f"Throughput: {group_metrics['throughput_group']:.1f} samples/s")
-    print(f"Energy: {group_metrics['energy_group']:.1f} J")
-
-    # Save group-level metrics and master CSVs
-    if not args.no_save_results:
-        ArtifactManager.save_group(group_dir, group_id, group_metrics, results)
-        ArtifactManager.append_group(group_metrics)
-        print(f"Group: {group_id}")
-        print(f"Output: {group_dir}")
-        print(f"Master CSVs: runs/master_individual.csv, runs/master_groups.csv")
 
 
 if __name__ == "__main__":

@@ -35,8 +35,8 @@ def build_profile_configs() -> list[dict[str, Any]]:
     Returns:
         List of configuration dictionaries with model, dataset, batch_size, lr, and amp
     """
-    seen = set()
-    configs = []
+    seen: set[tuple[str, str]] = set()
+    configs: list[dict[str, Any]] = []
 
     for _, exp in sorted(Registries.RUNS.items()):
         model = exp["model"]
@@ -65,6 +65,7 @@ def build_profile_configs() -> list[dict[str, Any]]:
                 "batch_size": max_bs,
                 "lr": exp.get("lr", 0.001),
                 "amp": exp.get("amp", False),
+                "task": exp.get("task", "classification"),
             }
         )
 
@@ -153,7 +154,8 @@ def profile_one(cfg: dict[str, Any], gpu: int) -> dict[str, Any]:
     )
 
     optimizer = torch.optim.SGD(model.parameters(), lr=cfg["lr"], momentum=0.9)
-    criterion = nn.CrossEntropyLoss()
+    task = cfg.get("task", "classification")
+    criterion = nn.MSELoss() if task == "regression" else nn.CrossEntropyLoss()
     scaler = torch.amp.GradScaler(enabled=cfg["amp"])
 
     model.train()
@@ -163,7 +165,10 @@ def profile_one(cfg: dict[str, Any], gpu: int) -> dict[str, Any]:
     for data, target in loader:
         data, target = data.to(device), target.to(device)
         with torch.amp.autocast(device_type="cuda", enabled=cfg["amp"]):
-            loss = criterion(model(data), target)
+            out = model(data)
+            if task == "regression":
+                out = out.squeeze(-1)
+            loss = criterion(out, target)
         optimizer.zero_grad(set_to_none=True)
         scaler.scale(loss).backward()
         scaler.step(optimizer)

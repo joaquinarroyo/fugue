@@ -8,3 +8,39 @@ known_first_party = ["helpers", "experiments", "scripts"]
 [tool.black]
 line-length = 88
 target-version = ['py311']
+
+[tool.mypy]
+python_version = "3.12"
+warn_return_any = false
+warn_unused_configs = true
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+check_untyped_defs = true
+disallow_untyped_decorators = false
+warn_redundant_casts = true
+warn_unused_ignores = false
+warn_no_return = true
+warn_unreachable = true
+strict_optional = true
+strict_equality = true
+show_error_codes = true
+show_column_numbers = true
+
+[[tool.mypy.overrides]]
+module = [
+    "torch.*",
+    "torchvision.*",
+    "ray.*",
+    "sklearn.*",
+    "matplotlib.*",
+    "pandas.*",
+    "numpy.*",
+    "scipy.*",
+    "pynvml.*",
+    "tensorboardX.*"
+]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "helpers.hardware"
+disable_error_code = ["union-attr", "operator"]

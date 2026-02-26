@@ -1,38 +1,34 @@
 {
-  "simplecnn__mnist": {
-    "vram_mb": 84,
-    "ram_mb": 853
-  },
-  "mobilenet_v3_small__cifar10": {
-    "vram_mb": 111,
-    "ram_mb": 587
-  },
   "resnet18__cifar10": {
-    "vram_mb": 260,
-    "ram_mb": 201
-  },
-  "resnet18__cifar100": {
-    "vram_mb": 260,
-    "ram_mb": 209
-  },
-  "resnet50__cifar10": {
-    "vram_mb": 504,
-    "ram_mb": 143
-  },
-  "resnet50__flowers102": {
-    "vram_mb": 2147,
-    "ram_mb": 42
-  },
-  "mobilenet_v3_small__cifar100": {
-    "vram_mb": 82,
-    "ram_mb": 282
-  },
-  "simplecnn__cifar10": {
-    "vram_mb": 45,
-    "ram_mb": 202
+    "vram_mb": 229,
+    "ram_mb": 1008
   },
   "resnet50__cifar100": {
-    "vram_mb": 450,
-    "ram_mb": 375
+    "vram_mb": 446,
+    "ram_mb": 241
+  },
+  "mlp__cal_housing": {
+    "vram_mb": 20,
+    "ram_mb": 165
+  },
+  "mobilenet_v3_small__cifar10": {
+    "vram_mb": 97,
+    "ram_mb": 453
+  },
+  "resnet18__cifar100": {
+    "vram_mb": 229,
+    "ram_mb": 192
+  },
+  "mobilenet_v3_small__cifar100": {
+    "vram_mb": 70,
+    "ram_mb": 150
+  },
+  "resnet50__cifar10": {
+    "vram_mb": 443,
+    "ram_mb": 155
+  },
+  "simplecnn__cifar10": {
+    "vram_mb": 39,
+    "ram_mb": 164
   }
 }

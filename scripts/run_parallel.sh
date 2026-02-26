@@ -3,9 +3,9 @@
 # Compares against sequential baseline
 #
 # Usage:
-#   ./run_parallel.sh                 # run all (E01-E12)
+#   ./run_parallel.sh                 # run all (E01-E15)
 #   ./run_parallel.sh 8 12            # run E08-E12
-#   ./run_parallel.sh 8               # run E08-E12
+#   ./run_parallel.sh 8               # run E08-E15
 
 set -euo pipefail
 
@@ -25,8 +25,7 @@ sudo nvidia-smi -i 0 -c EXCLUSIVE_PROCESS 2>/dev/null || \
     echo "[WARN] Could not set compute mode (may need sudo). Continuing..."
 
 START=${1:-1}
-END=${2:-12}
-SEARCH_TYPE=${3:-grid}
+END=${2:-15}
 
 should_run() { [[ $1 -ge $START && $1 -le $END ]]; }
 
@@ -36,80 +35,101 @@ echo "======================================================================"
 
 SEED=42
 GPU=0
-NUM_WORKERS=2
 
-# E01: MNIST + SimpleCNN
+# ─── Ensemble (E01-E06) ───
+
+# E01: CIFAR-10 + ResNet18 (ENS N=3)
 if should_run 1; then
-    echo -e "\n[1/12] E01: MNIST + SimpleCNN"
+    echo -e "\n[1/15] E01: CIFAR-10 + ResNet18 (ENS N=3)"
     python -m experiments.cli --exp E01 --exec mp --seed $SEED --num-workers $NUM_WORKERS
 fi
 
-# E02: CIFAR-10 + MobileNetV3 (CV)
+# E02: CIFAR-10 + ResNet18 (ENS N=7)
 if should_run 2; then
-    echo -e "\n[2/12] E02: CIFAR-10 + MobileNetV3"
+    echo -e "\n[2/15] E02: CIFAR-10 + ResNet18 (ENS N=7)"
     python -m experiments.cli --exp E02 --exec mp --seed $SEED --num-workers $NUM_WORKERS
 fi
 
-# E03: CIFAR-10 + ResNet18
+# E03: CIFAR-100 + ResNet50 (ENS N=2)
 if should_run 3; then
-    echo -e "\n[3/12] E03: CIFAR-10 + ResNet18"
+    echo -e "\n[3/15] E03: CIFAR-100 + ResNet50 (ENS N=2)"
     python -m experiments.cli --exp E03 --exec mp --seed $SEED --num-workers $NUM_WORKERS
 fi
 
-# E04: CIFAR-100 + ResNet18 (CV)
+# E04: CIFAR-100 + ResNet50 (ENS N=5)
 if should_run 4; then
-    echo -e "\n[4/12] E04: CIFAR-100 + ResNet18 (CV)"
+    echo -e "\n[4/15] E04: CIFAR-100 + ResNet50 (ENS N=5)"
     python -m experiments.cli --exp E04 --exec mp --seed $SEED --num-workers $NUM_WORKERS
 fi
 
-# E05: CIFAR-10 + ResNet18 (HPO)
+# E05: CalHousing + MLP (ENS N=5, regression)
 if should_run 5; then
-    echo -e "\n[5/12] E05: CIFAR-10 + ResNet18 (HPO)"
+    echo -e "\n[5/15] E05: CalHousing + MLP (ENS N=5)"
     python -m experiments.cli --exp E05 --exec mp --seed $SEED --num-workers $NUM_WORKERS
 fi
 
-# E06: CIFAR-10 + ResNet50 (HPO)
+# E06: CalHousing + MLP (ENS N=15, regression)
 if should_run 6; then
-    echo -e "\n[6/12] E06: CIFAR-10 + ResNet50 (HPO)"
+    echo -e "\n[6/15] E06: CalHousing + MLP (ENS N=15)"
     python -m experiments.cli --exp E06 --exec mp --seed $SEED --num-workers $NUM_WORKERS
 fi
 
-# E07: Flowers102 + ResNet50
+# ─── Cross-Validation (E07-E11) ───
+
+# E07: CIFAR-10 + MobileNetV3 (CV 3-fold)
 if should_run 7; then
-    echo -e "\n[7/12] E07: Flowers102 + ResNet50"
+    echo -e "\n[7/15] E07: CIFAR-10 + MobileNetV3 (CV 3-fold)"
     python -m experiments.cli --exp E07 --exec mp --seed $SEED --num-workers $NUM_WORKERS
 fi
 
-# ─── Realistic scenarios (GPU underutilisation → parallelism advantage) ───
-
-# E08: CIFAR-100 + MobileNetV3 (CV 5-fold, bs=64, ep=8)
+# E08: CIFAR-100 + ResNet18 (CV 3-fold)
 if should_run 8; then
-    echo -e "\n[8/12] E08: CIFAR-100 + MobileNetV3 (CV 5-fold)"
+    echo -e "\n[8/15] E08: CIFAR-100 + ResNet18 (CV 3-fold)"
     python -m experiments.cli --exp E08 --exec mp --seed $SEED --num-workers $NUM_WORKERS
 fi
 
-# E09: CIFAR-10 + SimpleCNN (HPO 6-trial, bs=32, ep=10)
+# E09: CIFAR-100 + MobileNetV3 (CV 5-fold)
 if should_run 9; then
-    echo -e "\n[9/12] E09: CIFAR-10 + SimpleCNN (HPO 6-trial)"
+    echo -e "\n[9/15] E09: CIFAR-100 + MobileNetV3 (CV 5-fold)"
     python -m experiments.cli --exp E09 --exec mp --seed $SEED --num-workers $NUM_WORKERS
 fi
 
-# E10: CIFAR-10 + ResNet18 (CV 5-fold, bs=32, ep=8)
+# E10: CIFAR-10 + ResNet18 (CV 5-fold)
 if should_run 10; then
-    echo -e "\n[10/12] E10: CIFAR-10 + ResNet18 (CV 5-fold)"
+    echo -e "\n[10/15] E10: CIFAR-10 + ResNet18 (CV 5-fold)"
     python -m experiments.cli --exp E10 --exec mp --seed $SEED --num-workers $NUM_WORKERS
 fi
 
-# E11: CIFAR-100 + MobileNetV3 (HPO 4-trial, bs=32, ep=10)
+# E11: CIFAR-100 + ResNet50 (CV 5-fold)
 if should_run 11; then
-    echo -e "\n[11/12] E11: CIFAR-100 + MobileNetV3 (HPO 4-trial)"
+    echo -e "\n[11/15] E11: CIFAR-100 + ResNet50 (CV 5-fold)"
     python -m experiments.cli --exp E11 --exec mp --seed $SEED --num-workers $NUM_WORKERS
 fi
 
-# E12: CIFAR-100 + ResNet50 (CV 5-fold, bs=16, ep=5)
+# ─── HPO (E12-E15) ───
+
+# E12: CIFAR-10 + ResNet18 (HPO 6 trials)
 if should_run 12; then
-    echo -e "\n[12/12] E12: CIFAR-100 + ResNet50 (CV 5-fold)"
+    echo -e "\n[12/15] E12: CIFAR-10 + ResNet18 (HPO 6 trials)"
     python -m experiments.cli --exp E12 --exec mp --seed $SEED --num-workers $NUM_WORKERS
+fi
+
+# E13: CIFAR-10 + ResNet50 (HPO 6 trials)
+if should_run 13; then
+    echo -e "\n[13/15] E13: CIFAR-10 + ResNet50 (HPO 6 trials)"
+    python -m experiments.cli --exp E13 --exec mp --seed $SEED --num-workers $NUM_WORKERS
+fi
+
+# E14: CIFAR-10 + SimpleCNN (HPO 8 trials)
+if should_run 14; then
+    echo -e "\n[14/15] E14: CIFAR-10 + SimpleCNN (HPO 8 trials)"
+    python -m experiments.cli --exp E14 --exec mp --seed $SEED --num-workers $NUM_WORKERS
+fi
+
+# E15: CIFAR-100 + MobileNetV3 (HPO 9 trials)
+if should_run 15; then
+    echo -e "\n[15/15] E15: CIFAR-100 + MobileNetV3 (HPO 9 trials)"
+    python -m experiments.cli --exp E15 --exec mp --seed $SEED --num-workers $NUM_WORKERS
 fi
 
 echo -e "\n======================================================================"

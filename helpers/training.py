@@ -31,10 +31,13 @@ class JobSpec:
     lr: float
     split: SplitSpec
     amp: bool = True
+    optimizer: str = "adamw"
+    optimizer_kwargs: tuple = ()
+    task: str = "classification"
 
 
 def _evaluate(
-    model: nn.Module, loader: DataLoader, device: torch.device
+    model: nn.Module, loader: DataLoader, device: torch.device, task: str = "classification"
 ) -> dict[str, float]:
     """
     Evaluate model on a data loader.
@@ -43,29 +46,56 @@ def _evaluate(
         model: Neural network model to evaluate
         loader: DataLoader containing evaluation data
         device: PyTorch device (CPU or CUDA)
+        task: 'classification' or 'regression'
 
     Returns:
-        Dictionary containing 'loss' and 'acc' (accuracy) metrics
+        Dictionary containing 'loss' and 'acc' metrics.
+        For regression, 'acc' is R² score.
     """
     model.eval()
-    crit = nn.CrossEntropyLoss()
     total_loss = 0.0
-    correct = 0
     total = 0
 
-    with torch.no_grad():
-        for x, y in loader:
-            x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
-            logits = model(x)
-            loss = crit(logits, y)
-            total_loss += loss.item() * x.size(0)
-            correct += (logits.argmax(dim=1) == y).sum().item()
-            total += x.size(0)
+    if task == "regression":
+        crit = nn.MSELoss(reduction="sum")
+        ss_res = 0.0
+        ss_tot = 0.0
+        y_sum = 0.0
+        y_sq_sum = 0.0
 
-    return {
-        "loss": total_loss / total if total > 0 else 0.0,
-        "acc": correct / total if total > 0 else 0.0,
-    }
+        with torch.no_grad():
+            for x, y in loader:
+                x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
+                pred = model(x).squeeze(-1)
+                ss_res += ((pred - y) ** 2).sum().item()
+                y_sum += y.sum().item()
+                y_sq_sum += (y**2).sum().item()
+                total += x.size(0)
+
+        mean_y = y_sum / total if total > 0 else 0.0
+        ss_tot = y_sq_sum - total * mean_y**2
+        r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else 0.0
+        return {
+            "loss": ss_res / total if total > 0 else 0.0,
+            "acc": r2,
+        }
+    else:
+        crit = nn.CrossEntropyLoss()
+        correct = 0
+
+        with torch.no_grad():
+            for x, y in loader:
+                x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
+                logits = model(x)
+                loss = crit(logits, y)
+                total_loss += loss.item() * x.size(0)
+                correct += (logits.argmax(dim=1) == y).sum().item()
+                total += x.size(0)
+
+        return {
+            "loss": total_loss / total if total > 0 else 0.0,
+            "acc": correct / total if total > 0 else 0.0,
+        }
 
 
 def train_one(
@@ -95,10 +125,11 @@ def train_one(
     if device.type == "cuda":
         torch.cuda.empty_cache()
     torch.backends.cudnn.benchmark = True
+    torch.backends.cudnn.deterministic = True
 
     # num_workers priority: direct param > auto-detect
     if num_workers is None:
-        num_workers = os.cpu_count()
+        num_workers = os.cpu_count() or 0
 
     # Get dataset
     train_ds, _, n_classes, in_shape = Registries.get_dataset(job.dataset)
@@ -119,6 +150,8 @@ def train_one(
 
     # DataLoaders (pin_memory only when CUDA is actually available)
     use_pin = device.type == "cuda"
+    w_init_fn = Utils.make_worker_init_fn(seed)
+    mp_ctx = "fork" if num_workers > 0 else None
     train_loader = DataLoader(
         train_subset,
         batch_size=job.batch_size,
@@ -126,6 +159,8 @@ def train_one(
         num_workers=num_workers,
         pin_memory=use_pin,
         persistent_workers=(num_workers > 0),
+        worker_init_fn=w_init_fn,
+        multiprocessing_context=mp_ctx,
     )
     val_loader = DataLoader(
         val_subset,
@@ -134,14 +169,26 @@ def train_one(
         num_workers=num_workers,
         pin_memory=use_pin,
         persistent_workers=(num_workers > 0),
+        worker_init_fn=w_init_fn,
+        multiprocessing_context=mp_ctx,
     )
 
     # Optimizer and scaler
-    optimizer = optim.AdamW(model.parameters(), lr=job.lr)
+    opt_kwargs = dict(job.optimizer_kwargs)
+    match job.optimizer.lower():
+        case "sgd":
+            opt = optim.SGD(model.parameters(), lr=job.lr, **opt_kwargs)
+        case "adam":
+            opt = optim.Adam(model.parameters(), lr=job.lr, **opt_kwargs)
+        case "adamw":
+            opt = optim.AdamW(model.parameters(), lr=job.lr, **opt_kwargs)
+        case _:
+            raise ValueError(f"Unsupported optimizer: {job.optimizer}")
+
     scaler = (
         torch.amp.GradScaler("cuda") if (job.amp and device.type == "cuda") else None
     )
-    crit = nn.CrossEntropyLoss()
+    crit = nn.MSELoss() if job.task == "regression" else nn.CrossEntropyLoss()
 
     # GPU Monitor (only in sequential mode; parallel uses group-level monitor)
     gpu_mon = None
@@ -157,20 +204,24 @@ def train_one(
         model.train()
         for x, y in train_loader:
             x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
-            optimizer.zero_grad(set_to_none=True)
+            opt.zero_grad(set_to_none=True)
 
             if scaler is not None:
                 with torch.amp.autocast(device_type):
-                    logits = model(x)
-                    loss = crit(logits, y)
+                    out = model(x)
+                    if job.task == "regression":
+                        out = out.squeeze(-1)
+                    loss = crit(out, y)
                 scaler.scale(loss).backward()
-                scaler.step(optimizer)
+                scaler.step(opt)
                 scaler.update()
             else:
-                logits = model(x)
-                loss = crit(logits, y)
+                out = model(x)
+                if job.task == "regression":
+                    out = out.squeeze(-1)
+                loss = crit(out, y)
                 loss.backward()
-                optimizer.step()
+                opt.step()
 
         print(f"[{job.job_id}] epoch {epoch+1}/{job.epochs}", flush=True)
 
@@ -179,8 +230,8 @@ def train_one(
         gpu_mon.stop()
 
     # Final evaluation (after training completes)
-    train_metrics = _evaluate(model, train_loader, device)
-    val_metrics = _evaluate(model, val_loader, device)
+    train_metrics = _evaluate(model, train_loader, device, task=job.task)
+    val_metrics = _evaluate(model, val_loader, device, task=job.task)
 
     # Compute benchmark metrics
     total_samples = train_size * job.epochs
@@ -220,7 +271,7 @@ def train_one(
 
     # Free GPU memory (helps sequential mode between jobs;
     # in multiprocess mode the process exits immediately after)
-    del train_loader, val_loader, model, optimizer, scaler
+    del train_loader, val_loader, model, opt, scaler
     if device.type == "cuda":
         torch.cuda.empty_cache()
 

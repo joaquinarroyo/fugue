@@ -1,16 +1,83 @@
 {
   "E01": {
-    "dataset": "mnist",
-    "model": "simplecnn",
-    "type": "training",
-    "repeats": 3,
-    "batch_size": 256,
-    "epochs": 3,
-    "lr": 0.001,
+    "dataset": "cifar10",
+    "model": "resnet18",
+    "type": "ensemble",
+    "committee_size": 3,
+    "batch_size": 128,
+    "epochs": 10,
+    "lr": 0.01,
+    "optimizer": "sgd",
+    "optimizer_kwargs": {"momentum": 0.9},
     "amp": true,
-    "notes": "Sanity check + small model"
+    "notes": "Liviano, committee chico"
   },
   "E02": {
+    "dataset": "cifar10",
+    "model": "resnet18",
+    "type": "ensemble",
+    "committee_size": 7,
+    "batch_size": 128,
+    "epochs": 10,
+    "lr": 0.01,
+    "optimizer": "sgd",
+    "optimizer_kwargs": {"momentum": 0.9},
+    "amp": true,
+    "notes": "Liviano, committee grande"
+  },
+  "E03": {
+    "dataset": "cifar100",
+    "model": "resnet50",
+    "type": "ensemble",
+    "committee_size": 2,
+    "batch_size": 64,
+    "epochs": 15,
+    "lr": 0.01,
+    "optimizer": "sgd",
+    "optimizer_kwargs": {"momentum": 0.9},
+    "amp": true,
+    "notes": "Medio, VRAM tight con N=2"
+  },
+  "E04": {
+    "dataset": "cifar100",
+    "model": "resnet50",
+    "type": "ensemble",
+    "committee_size": 5,
+    "batch_size": 64,
+    "epochs": 15,
+    "lr": 0.01,
+    "optimizer": "sgd",
+    "optimizer_kwargs": {"momentum": 0.9},
+    "amp": true,
+    "notes": "Medio, saturacion VRAM con N=5"
+  },
+  "E05": {
+    "dataset": "cal_housing",
+    "model": "mlp",
+    "type": "ensemble",
+    "committee_size": 5,
+    "batch_size": 256,
+    "epochs": 20,
+    "lr": 0.001,
+    "optimizer": "adam",
+    "task": "regression",
+    "amp": false,
+    "notes": "Minimo, overhead scheduling"
+  },
+  "E06": {
+    "dataset": "cal_housing",
+    "model": "mlp",
+    "type": "ensemble",
+    "committee_size": 15,
+    "batch_size": 256,
+    "epochs": 20,
+    "lr": 0.001,
+    "optimizer": "adam",
+    "task": "regression",
+    "amp": false,
+    "notes": "Minimo, concurrencias extremas"
+  },
+  "E07": {
     "dataset": "cifar10",
     "model": "mobilenet_v3_small",
     "type": "cv",
@@ -21,18 +88,7 @@
     "amp": true,
     "notes": "Lightweight, fast cross-validation, highly parallelizable"
   },
-  "E03": {
-    "dataset": "cifar10",
-    "model": "resnet18",
-    "type": "training",
-    "repeats": 3,
-    "batch_size": 128,
-    "epochs": 5,
-    "lr": 0.001,
-    "amp": true,
-    "notes": "Representative baseline"
-  },
-  "E04": {
+  "E08": {
     "dataset": "cifar100",
     "model": "resnet18",
     "type": "cv",
@@ -43,42 +99,7 @@
     "amp": true,
     "notes": "More realistic CV (more classes)"
   },
-  "E05": {
-    "dataset": "cifar10",
-    "model": "resnet18",
-    "type": "hpo",
-    "search_space": {
-      "lr": [0.0001, 0.0003, 0.001],
-      "batch_size": [64, 128],
-      "epochs": [5]
-    },
-    "amp": true,
-    "notes": "Pipeline-bound HPO, medium ResNet18 (6 trials = 3x2x1)"
-  },
-  "E06": {
-    "dataset": "cifar10",
-    "model": "resnet50",
-    "type": "hpo",
-    "search_space": {
-      "lr": [0.0001, 0.0003, 0.001],
-      "batch_size": [32, 64],
-      "epochs": [5]
-    },
-    "amp": true,
-    "notes": "Heavy HPO, ResNet50 + small batch to stress GPU (6 trials = 3x2x1)"
-  },
-  "E07": {
-    "dataset": "flowers102",
-    "model": "resnet50",
-    "type": "training",
-    "repeats": 3,
-    "batch_size": 32,
-    "epochs": 5,
-    "lr": 0.001,
-    "amp": true,
-    "notes": "Edge case (heavy)"
-  },
-  "E08": {
+  "E09": {
     "dataset": "cifar100",
     "model": "mobilenet_v3_small",
     "type": "cv",
@@ -88,18 +109,6 @@
     "lr": 0.001,
     "amp": true,
     "notes": "5-fold CV: lightweight model (2.5M) + bs=64 to saturate GPU, folds independent"
-  },
-  "E09": {
-    "dataset": "cifar10",
-    "model": "simplecnn",
-    "type": "hpo",
-    "search_space": {
-      "lr": [0.0001, 0.0005, 0.001, 0.003],
-      "batch_size": [32, 64],
-      "epochs": [10]
-    },
-    "amp": true,
-    "notes": "HPO minimal SimpleCNN model, many cheap trials (8 trials = 4x2x1)"
   },
   "E10": {
     "dataset": "cifar10",
@@ -114,6 +123,53 @@
   },
   "E11": {
     "dataset": "cifar100",
+    "model": "resnet50",
+    "type": "cv",
+    "folds": 5,
+    "batch_size": 16,
+    "epochs": 5,
+    "lr": 0.001,
+    "amp": true,
+    "notes": "5-fold CV: large model but bs=16 → reduces per-job utilization, 5 folds fit in 15GB"
+  },
+  "E12": {
+    "dataset": "cifar10",
+    "model": "resnet18",
+    "type": "hpo",
+    "search_space": {
+      "lr": [0.0001, 0.0003, 0.001],
+      "batch_size": [64, 128],
+      "epochs": [5]
+    },
+    "amp": true,
+    "notes": "Pipeline-bound HPO, medium ResNet18 (6 trials = 3x2x1)"
+  },
+  "E13": {
+    "dataset": "cifar10",
+    "model": "resnet50",
+    "type": "hpo",
+    "search_space": {
+      "lr": [0.0001, 0.0003, 0.001],
+      "batch_size": [32, 64],
+      "epochs": [5]
+    },
+    "amp": true,
+    "notes": "Heavy HPO, ResNet50 + small batch to stress GPU (6 trials = 3x2x1)"
+  },
+  "E14": {
+    "dataset": "cifar10",
+    "model": "simplecnn",
+    "type": "hpo",
+    "search_space": {
+      "lr": [0.0001, 0.0005, 0.001, 0.003],
+      "batch_size": [32, 64],
+      "epochs": [10]
+    },
+    "amp": true,
+    "notes": "HPO minimal SimpleCNN model, many cheap trials (8 trials = 4x2x1)"
+  },
+  "E15": {
+    "dataset": "cifar100",
     "model": "mobilenet_v3_small",
     "type": "hpo",
     "search_space": {
@@ -123,16 +179,5 @@
     },
     "amp": true,
     "notes": "HPO lightweight MobileNet + long epochs, amortizes overhead (9 trials = 3x3x1)"
-  },
-  "E12": {
-    "dataset": "cifar100",
-    "model": "resnet50",
-    "type": "cv",
-    "folds": 5,
-    "batch_size": 16,
-    "epochs": 5,
-    "lr": 0.001,
-    "amp": true,
-    "notes": "5-fold CV: large model but bs=16 → reduces per-job utilization, 5 folds fit in 15GB"
   }
 }

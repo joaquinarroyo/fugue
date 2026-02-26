@@ -31,7 +31,7 @@ class WorkloadStrategy(ABC):
 
     @staticmethod
     def _make_job(
-        exp_id: str, job_id: str, split: SplitSpec, overrides: dict = None
+        exp_id: str, job_id: str, split: SplitSpec, overrides: dict[Any, Any] | None = None
     ) -> JobSpec:
         """
         Create a JobSpec from experiment config with optional overrides.
@@ -59,6 +59,12 @@ class WorkloadStrategy(ABC):
                 f"Please provide these in the registry or as overrides."
             )
 
+        # Build optimizer_kwargs as tuple of pairs (hashable for frozen dataclass)
+        opt_name = overrides.get("optimizer", cfg.get("optimizer", "adamw"))
+        raw_opt_kw = overrides.get("optimizer_kwargs", cfg.get("optimizer_kwargs", {}))
+        opt_kw = tuple(raw_opt_kw.items()) if isinstance(raw_opt_kw, dict) else tuple(raw_opt_kw)
+        task = overrides.get("task", cfg.get("task", "classification"))
+
         return JobSpec(
             job_id=job_id,
             exp_id=exp_id,
@@ -69,34 +75,37 @@ class WorkloadStrategy(ABC):
             lr=lr,
             split=split,
             amp=amp,
+            optimizer=opt_name,
+            optimizer_kwargs=opt_kw,
+            task=task,
         )
 
 
-class TrainingWorkload(WorkloadStrategy):
-    """Generate jobs for repeated training runs."""
+class EnsembleWorkload(WorkloadStrategy):
+    """Generate jobs for ensemble / QBC runs."""
 
     def generate_jobs(self, exp_id: str, **kwargs) -> list[JobSpec]:
         """
-        Generate jobs for repeated training runs. Each repeat uses the same fixed split (full training set).
+        Generate jobs for ensemble committee. Each member uses the same fixed split (full training set).
 
         Args:
             exp_id: Experiment ID (e.g., "E01")
 
         Returns:
-            List of JobSpec instances for each repeat
+            List of JobSpec instances for each committee member
         """
         cfg = Registries.RUNS[exp_id]
-        repeats = cfg.get("repeats")
-        if not repeats:
-            raise ValueError(f"Missing 'repeats' parameter for training workload in experiment {exp_id}")
+        committee_size = cfg.get("committee_size")
+        if not committee_size:
+            raise ValueError(f"Missing 'committee_size' parameter for ensemble workload in experiment {exp_id}")
 
         return [
             self._make_job(
                 exp_id=exp_id,
-                job_id=f"{exp_id}_train_r{r}",
+                job_id=f"{exp_id}_ens_s{s}",
                 split=SplitSpec(kind="fixed"),
             )
-            for r in range(repeats)
+            for s in range(committee_size)
         ]
 
 
