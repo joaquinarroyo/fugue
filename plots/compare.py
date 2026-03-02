@@ -45,7 +45,7 @@ EXECUTOR_COLORS = {
 
 EXECUTOR_LABELS = {
     "seq":       "Sequential",
-    "mp":        "MP+MPS",
+    "mp":        "MPS",
     "ray":       "Ray",
     "unifiednn": "UnifiedNN",
 }
@@ -514,6 +514,169 @@ def plot_accuracy_strip(
     _save(fig, output_dir, "accuracy_strip.png")
 
 
+# ── Scatter: GPU util vs wall-clock time ─────────────────────────────────────
+
+# Size categories derived from single-job VRAM relative to T4 (15 GB)
+#   small  : MLP / SimpleCNN / MobileNetV3-Small  (<500 MB  → <3% of T4)
+#   medium : ResNet18                              (~2 GB    → ~13% of T4)
+#   large  : ResNet50                              (~5 GB    → ~33% of T4)
+_EXP_SIZE: dict[str, str] = {}  # populated lazily from Registries
+
+SIZE_MARKERS = {"small": "o", "medium": "s", "large": "^"}
+SIZE_LABELS  = {
+    "small":  "Small  (<500 MB/job)",
+    "medium": "Medium (~2 GB/job)",
+    "large":  "Large  (~5 GB/job)",
+}
+
+
+def _get_exp_size(exp_id: str) -> str:
+    """Return the size category for an experiment, cached after first load."""
+    if not _EXP_SIZE:
+        try:
+            from helpers.registries import Registries
+            for eid, cfg in Registries.RUNS.items():
+                _EXP_SIZE[eid] = cfg.get("size", "?")
+        except Exception:
+            pass
+    return _EXP_SIZE.get(exp_id, "?")
+
+
+def plot_scatter_util_vs_time(
+    groups_df: pd.DataFrame,
+    individual_df: pd.DataFrame,
+    experiments: list[str],
+    executors: list[str],
+    output_dir: Path,
+) -> None:
+    """
+    Scatter plot: GPU utilization (x-axis) vs wall-clock time (y-axis).
+
+    Each point is one (exp_id, executor) pair.
+    - Color  → executor
+    - Marker → size category (small / medium / large)
+    - Labels → exp_id
+
+    The ideal strategy lives in the **bottom-right** corner:
+    high GPU utilization AND low total time.
+    """
+    gpu_df = build_gpu_util_df(groups_df, individual_df, executors)
+    if gpu_df.empty or gpu_df["gpu_util_mean"].isna().all():
+        print("  Skipping scatter plot: no GPU util data")
+        return
+
+    time_agg = (
+        groups_df.groupby(["exp_id", "executor"])["T_group"]
+        .mean()
+        .reset_index()
+    )
+
+    scatter_df = (
+        gpu_df.merge(time_agg, on=["exp_id", "executor"], how="inner")
+        .query("exp_id in @experiments and executor in @executors")
+        .dropna(subset=["gpu_util_mean", "T_group"])
+    )
+
+    if scatter_df.empty:
+        print("  Skipping scatter plot: no complete data after merge")
+        return
+
+    scatter_df = scatter_df.copy()
+    scatter_df["size"] = scatter_df["exp_id"].apply(_get_exp_size)
+
+    fig, ax = plt.subplots(figsize=(11, 6), layout="constrained")
+
+    # ── Lines connecting same experiment across executors ─────────────────
+    for exp_id, grp in scatter_df.groupby("exp_id"):
+        if len(grp) > 1:
+            grp_sorted = grp.set_index("executor")
+            for exc_a, exc_b in [("seq", "mp"), ("seq", "ray")]:
+                if exc_a in grp_sorted.index and exc_b in grp_sorted.index:
+                    ax.plot(
+                        [grp_sorted.loc[exc_a, "gpu_util_mean"], grp_sorted.loc[exc_b, "gpu_util_mean"]],
+                        [grp_sorted.loc[exc_a, "T_group"],       grp_sorted.loc[exc_b, "T_group"]],
+                        color="#aaaaaa", linewidth=0.9, linestyle="--", zorder=1, alpha=0.6,
+                    )
+
+    for _, row in scatter_df.iterrows():
+        exc  = row["executor"]
+        size = row["size"]
+        ax.scatter(
+            row["gpu_util_mean"],
+            row["T_group"],
+            color=EXECUTOR_COLORS.get(exc, "#999999"),
+            marker=SIZE_MARKERS.get(size, "D"),
+            s=110,
+            alpha=0.85,
+            zorder=3,
+            edgecolors="white",
+            linewidths=0.5,
+        )
+        ax.annotate(
+            row["exp_id"],
+            xy=(row["gpu_util_mean"], row["T_group"]),
+            xytext=(5, 4),
+            textcoords="offset points",
+            fontsize=7,
+            alpha=0.75,
+        )
+
+    # ── Legends (executor color + size marker) ────────────────────────────
+    present_execs = [e for e in executors if e in scatter_df["executor"].unique()]
+    exec_handles = [
+        plt.Line2D(
+            [0], [0], marker="o", linestyle="none",
+            markerfacecolor=EXECUTOR_COLORS.get(e, "#999"),
+            markeredgecolor="white", markersize=9,
+            label=EXECUTOR_LABELS.get(e, e),
+        )
+        for e in present_execs
+    ]
+    present_sizes = [s for s in ("small", "medium", "large") if s in scatter_df["size"].unique()]
+    size_handles = [
+        plt.Line2D(
+            [0], [0], marker=SIZE_MARKERS[s], linestyle="none",
+            markerfacecolor="#666666", markeredgecolor="white", markersize=9,
+            label=SIZE_LABELS[s],
+        )
+        for s in present_sizes
+    ]
+
+    leg1 = ax.legend(
+        handles=exec_handles, title="Executor",
+        loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0, fontsize=8,
+    )
+    ax.add_artist(leg1)
+    ax.legend(
+        handles=size_handles, title="Job size (VRAM/job)",
+        loc="upper left", bbox_to_anchor=(1.01, 0.86), borderaxespad=0, fontsize=8,
+    )
+
+    # ── "Ideal" annotation ────────────────────────────────────────────────
+    ax.text(
+        0.97, 0.04,
+        "Ideal zone \u2193\u2192",
+        transform=ax.transAxes,
+        ha="right", va="bottom",
+        fontsize=9, style="italic",
+        color="#2ca02c", alpha=0.8,
+    )
+
+    ax.set_xlabel("Mean GPU Utilization (%)", fontsize=11)
+    ax.set_ylabel("Wall-clock Time (s)", fontsize=11)
+    ax.set_title(
+        "GPU Utilization vs. Wall-clock Time\n"
+        "Ideal: bottom-right  (high GPU util + low total time)",
+        fontsize=11,
+    )
+    ax.set_xlim(left=0)
+    ax.set_ylim(bottom=0)
+    ax.grid(alpha=0.3)
+    fig.savefig(output_dir / "scatter_util_vs_time.png", dpi=150)
+    plt.close(fig)
+    print("  Saved: scatter_util_vs_time.png")
+
+
 # ── Summary table ────────────────────────────────────────────────────────────
 
 def print_summary(groups_df: pd.DataFrame, executors: list[str], experiments: list[str]) -> None:
@@ -655,6 +818,7 @@ def main() -> None:
     plot_gpu_util(groups_f, individual_f, experiments, executors, output_dir)
     plot_vram(groups_f, individual_f, experiments, executors, output_dir)
     plot_accuracy_strip(runs_dir, individual_f, experiments, executors, output_dir)
+    plot_scatter_util_vs_time(groups_f, individual_f, experiments, executors, output_dir)
 
     print("\nDone!")
 

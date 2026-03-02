@@ -167,6 +167,7 @@ class ExperimentRunner:
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         group_metrics["exp_id"] = exp_id
         group_metrics["mode"] = self._mode
+        group_metrics["size"] = self._exp_config.get("size")
         group_metrics["timestamp"] = timestamp
         group_id = group_metrics["group_id"]
 
