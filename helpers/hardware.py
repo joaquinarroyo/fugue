@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import math
 import os
+import resource
 import threading
 import time
 from typing import Any
 
 import torch
-import resource
 
 _NVML_OK = False
 pynvml: object | None = None

@@ -189,7 +189,9 @@ class Registries:
                 module = MLP(in_features, n_classes)
             case "simplecnn":
                 # in_shape is guaranteed to be (C, H, W) for image datasets
-                assert len(in_shape) == 3, f"SimpleCNN requires 3D input shape, got {in_shape}"
+                assert (
+                    len(in_shape) == 3
+                ), f"SimpleCNN requires 3D input shape, got {in_shape}"
                 module = SimpleCNN(in_shape, n_classes)
             case "resnet18":
                 module = torchvision.models.resnet18(weights=None)

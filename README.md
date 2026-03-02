@@ -179,7 +179,7 @@ helpers/
 ├── registries.py    # Registro de experimentos, modelos 
 y datasets
 ├── hardware.py      # Monitoreo GPU (GPUMonitor) y estimador de concurrencia
-├── train_core.py    # Lógica de entrenamiento (JobSpec, train_one)
+├── training.py      # Lógica de entrenamiento (JobSpec, train_one)
 ├── artifacts.py     # Persistencia de resultados (JSON, CSV)
 ├── splitting.py     # Estrategias de partición (CV folds, holdout)
 ├── mps.py           # Gestión del servicio CUDA MPS
@@ -233,49 +233,61 @@ al inicio y fin de cada grupo de ejecución paralela.
 
 ### Taxonomía de Tipos
 
-| Tipo | Motivación paralela | K = | Ejemplo |
-|------|---------------------|-----|---------|
-| `ensemble` | Ensemble / QBC: N miembros del comité entrenados independientemente | `committee_size` | E01-E06 |
-| `cv` | K folds independientes de validación cruzada | `folds` | E07-E11 |
-| `hpo` | Búsqueda de hiperparámetros: trials independientes | `|search_space|` | E12-E15 |
+| Tipo | Motivación paralela | K = | Size | Ejemplo |
+|------|---------------------|-----|------|---------|
+| `ensemble` | N miembros del comité entrenados independientemente con distintos seeds | `committee_size` | small–large | E01-E06 |
+| `cv` | K folds independientes de validación cruzada | `folds` | small–large | E07-E11 |
+| `hpo` | Trials independientes de búsqueda de hiperparámetros | $\prod_i \|H_i\|$ | small–large | E12-E15 |
 
 ### Catálogo (E01-E15)
 
 #### Ensemble (E01-E06)
 
-| ID  | Dataset      | Modelo   | N  | Epochs | BS  | LR    | Optimizer   | Notas                          |
-|-----|--------------|----------|----|--------|-----|-------|-------------|--------------------------------|
-| E01 | CIFAR-10     | ResNet18 | 3  | 10     | 128 | 0.01  | SGD(m=0.9)  | Liviano, committee chico       |
-| E02 | CIFAR-10     | ResNet18 | 7  | 10     | 128 | 0.01  | SGD(m=0.9)  | Liviano, committee grande      |
-| E03 | CIFAR-100    | ResNet50 | 2  | 15     | 64  | 0.01  | SGD(m=0.9)  | Medio, VRAM tight con N=2      |
-| E04 | CIFAR-100    | ResNet50 | 5  | 15     | 64  | 0.01  | SGD(m=0.9)  | Medio, saturación VRAM con N=5 |
-| E05 | CalHousing   | MLP      | 5  | 20     | 256 | 0.001 | Adam        | Mínimo, overhead scheduling    |
-| E06 | CalHousing   | MLP      | 15 | 20     | 256 | 0.001 | Adam        | Mínimo, concurrencias extremas |
+| ID  | Dataset      | Modelo   | Size   | N  | Epochs | BS  | LR    | Optimizer   | Notas                          |
+|-----|--------------|----------|--------|----|--------|-----|-------|-------------|--------------------------------|
+| E01 | CIFAR-10     | ResNet18 | medium | 3  | 10     | 128 | 0.01  | SGD(m=0.9)  | Liviano, committee chico       |
+| E02 | CIFAR-10     | ResNet18 | medium | 7  | 10     | 128 | 0.01  | SGD(m=0.9)  | Liviano, committee grande      |
+| E03 | CIFAR-100    | ResNet50 | large  | 2  | 15     | 64  | 0.01  | SGD(m=0.9)  | Medio, VRAM tight con N=2      |
+| E04 | CIFAR-100    | ResNet50 | large  | 5  | 15     | 64  | 0.01  | SGD(m=0.9)  | Medio, saturación VRAM con N=5 |
+| E05 | CalHousing   | MLP      | small  | 5  | 20     | 256 | 0.001 | Adam        | Mínimo, overhead scheduling    |
+| E06 | CalHousing   | MLP      | small  | 15 | 20     | 256 | 0.001 | Adam        | Mínimo, concurrencias extremas |
 
 #### Cross-Validation (E07-E11)
 
-| ID  | Dataset    | Modelo           | Folds | Descripción                          |
-|-----|------------|------------------|-------|--------------------------------------|
-| E07 | CIFAR-10   | MobileNetV3-Small| 3     | CV liviano y rápido                  |
-| E08 | CIFAR-100  | ResNet18         | 3     | CV realista (más clases)             |
-| E09 | CIFAR-100  | MobileNetV3-Small| 5     | CV 5-fold, modelo liviano, bs=64     |
-| E10 | CIFAR-10   | ResNet18         | 5     | CV 5-fold, ResNet18, bs=32           |
-| E11 | CIFAR-100  | ResNet50         | 5     | CV 5-fold, modelo grande, bs=16      |
+| ID  | Dataset    | Modelo           | Size   | Folds | Notas                                |
+|-----|------------|------------------|--------|-------|--------------------------------------|
+| E07 | CIFAR-10   | MobileNetV3-Small| small  | 3     | CV liviano y rápido                  |
+| E08 | CIFAR-100  | ResNet18         | medium | 3     | CV realista (más clases)             |
+| E09 | CIFAR-100  | MobileNetV3-Small| small  | 5     | CV 5-fold, modelo liviano, bs=64     |
+| E10 | CIFAR-10   | ResNet18         | medium | 5     | CV 5-fold, ResNet18, bs=32           |
+| E11 | CIFAR-100  | ResNet50         | large  | 5     | CV 5-fold, modelo grande, bs=16      |
 
 #### HPO (E12-E15)
 
-| ID  | Dataset    | Modelo           | Trials | Descripción                          |
-|-----|------------|------------------|--------|--------------------------------------|
-| E12 | CIFAR-10   | ResNet18         | 6      | HPO pipeline-bound, ResNet18         |
-| E13 | CIFAR-10   | ResNet50         | 6      | HPO pesado, ResNet50 + batch chico   |
-| E14 | CIFAR-10   | SimpleCNN        | 8      | HPO mínimo, SimpleCNN, trials baratos|
-| E15 | CIFAR-100  | MobileNetV3-Small| 9      | HPO liviano, epochs largos           |
+| ID  | Dataset    | Modelo           | Size   | Trials | Notas                                |
+|-----|------------|------------------|--------|--------|--------------------------------------|
+| E12 | CIFAR-10   | ResNet18         | medium | 6      | HPO pipeline-bound, ResNet18         |
+| E13 | CIFAR-10   | ResNet50         | large  | 6      | HPO pesado, ResNet50 + batch chico   |
+| E14 | CIFAR-10   | SimpleCNN        | small  | 8      | HPO mínimo, SimpleCNN, trials baratos|
+| E15 | CIFAR-100  | MobileNetV3-Small| small  | 9      | HPO liviano, epochs largos           |
 
 #### Tipo
 
 - __ensemble__: N miembros de un comité (ensemble / QBC) entrenados independientemente con distintos seeds.
 - __cv__: K folds de validación cruzada (ej. 5-fold CV).
 - __hpo__: K configuraciones distintas para optimización de hiperparámetros (ej. combinaciones de batch_size, epochs, lr).
+
+#### Size
+
+Clasifica el experimento según la VRAM que consume un único job:
+
+| Valor    | Modelos                                | VRAM/job aprox. |
+|----------|----------------------------------------|-----------------|
+| `small`  | MLP, SimpleCNN, MobileNetV3-Small      | < 500 MB        |
+| `medium` | ResNet18                               | ~2 GB           |
+| `large`  | ResNet50                               | ~5 GB           |
+
+Cada categoría expone un comportamiento distinto frente a la concurrencia: los jobs `small` están dominados por el overhead de scheduling, los `medium` se benefician directamente del paralelismo, y los `large` revelan los límites de saturación de VRAM.
 
 #### K (committee_size / folds / trials)
 
@@ -324,8 +336,6 @@ Enfoque de modelo unificado que entrena todos los jobs dentro de un único proce
 ./scripts/run_unifiednn.sh
 ```
 
-#### UnifiedNN (WIP)
-
 ### Monitorear GPU Durante Experimentos
 
 ```bash
@@ -359,9 +369,11 @@ Genera en `runs/plots/`:
 - `speedup.png` — Speedup relativo al baseline secuencial
 - `wallclock.png` — Tiempo wall-clock total por experimento
 - `energy.png` — Consumo energético por experimento (J)
+- `energy_efficiency.png` — Eficiencia energética (samples/J)
 - `gpu_util.png` — Utilización GPU promedio por experimento
 - `vram_peak.png` — Pico de VRAM por experimento
 - `accuracy_strip.png` — Accuracy final por job (verifica reproducibilidad entre executors)
+- `scatter_util_vs_time.png` — GPU util vs tiempo total; punto ideal abajo-derecha; color=executor, forma=tamaño del job
 
 ## Estructura de Resultados
 
@@ -410,9 +422,10 @@ runs/
 | Campo            | Descripción                                                                  |
 |------------------|------------------------------------------------------------------------------|
 | group_id         | ID único del grupo de ejecución                                              |
-| exp_id           | Experimento (E01-E12)                                                        |
+| exp_id           | Experimento (E01-E15)                                                        |
 | executor         | `seq`, `mp`, `ray`, `unifiednn`                                              |
-| mode             | `ensemble`, `cv`, `hpo`                                               |
+| mode             | `ensemble`, `cv`, `hpo`                                                      |
+| size             | Categoría de tamaño del job: `small`, `medium`, `large`                      |
 | K                | Número de jobs en el grupo                                                   |
 | max_parallel     | Concurrencia efectiva usada — vacío en `seq`                                 |
 | T_group          | **Makespan**: tiempo wall-clock del grupo                                    |

@@ -37,16 +37,16 @@ matplotlib.use("Agg")
 # ── Visual config ────────────────────────────────────────────────────────────
 
 EXECUTOR_COLORS = {
-    "seq":       "#4C72B0",
-    "mp":        "#55A868",
-    "ray":       "#C44E52",
+    "seq": "#4C72B0",
+    "mp": "#55A868",
+    "ray": "#C44E52",
     "unifiednn": "#DD8452",
 }
 
 EXECUTOR_LABELS = {
-    "seq":       "Sequential",
-    "mp":        "MPS",
-    "ray":       "Ray",
+    "seq": "Sequential",
+    "mp": "MPS",
+    "ray": "Ray",
     "unifiednn": "UnifiedNN",
 }
 
@@ -55,6 +55,7 @@ _GROUP_GPU_EXECUTORS = {"mp", "ray", "unifiednn"}
 
 
 # ── Data loading ─────────────────────────────────────────────────────────────
+
 
 def load_data(runs_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Load and return (groups_df, individual_df)."""
@@ -94,6 +95,7 @@ def filter_data(
 
 # ── GPU util: unified view ───────────────────────────────────────────────────
 
+
 def build_gpu_util_df(
     groups_df: pd.DataFrame,
     individual_df: pd.DataFrame,
@@ -115,18 +117,26 @@ def build_gpu_util_df(
     ind_executors = [e for e in executors if e not in _GROUP_GPU_EXECUTORS]
     if ind_executors and not individual_df.empty:
         ind_sub = individual_df[individual_df["executor"].isin(ind_executors)].copy()
-        if "gpu_util_mean" in ind_sub.columns and ind_sub["gpu_util_mean"].notna().any():
+        if (
+            "gpu_util_mean" in ind_sub.columns
+            and ind_sub["gpu_util_mean"].notna().any()
+        ):
             # Time-weighted mean of gpu_util_mean per (group_id, exp_id, executor)
             ind_sub["w"] = ind_sub["total_time_s"].fillna(1.0)
             ind_sub["weighted_util"] = ind_sub["gpu_util_mean"] * ind_sub["w"]
             agg = (
                 ind_sub.groupby(["exp_id", "executor"])
                 .apply(
-                    lambda d: pd.Series({
-                        "gpu_util_mean": (d["weighted_util"].sum() / d["w"].sum())
-                        if d["w"].sum() > 0 else np.nan,
-                        "gpu_util_max": d["gpu_util_max"].max(),
-                    }),
+                    lambda d: pd.Series(
+                        {
+                            "gpu_util_mean": (
+                                (d["weighted_util"].sum() / d["w"].sum())
+                                if d["w"].sum() > 0
+                                else np.nan
+                            ),
+                            "gpu_util_max": d["gpu_util_max"].max(),
+                        }
+                    ),
                     include_groups=False,
                 )
                 .reset_index()
@@ -143,14 +153,18 @@ def build_gpu_util_df(
         if not grp_sub.empty:
             # Average across multiple runs of same (exp_id, executor)
             grp_agg = (
-                grp_sub.groupby(["exp_id", "executor"])[["gpu_util_mean", "gpu_util_max"]]
+                grp_sub.groupby(["exp_id", "executor"])[
+                    ["gpu_util_mean", "gpu_util_max"]
+                ]
                 .mean()
                 .reset_index()
             )
             rows.append(grp_agg)
 
     if not rows:
-        return pd.DataFrame(columns=["exp_id", "executor", "gpu_util_mean", "gpu_util_max"])
+        return pd.DataFrame(
+            columns=["exp_id", "executor", "gpu_util_mean", "gpu_util_max"]
+        )
 
     return pd.concat(rows, ignore_index=True)
 
@@ -201,6 +215,7 @@ def build_vram_df(
 
 # ── Groups-level aggregation (mean + std across multiple runs) ───────────────
 
+
 def agg_groups(groups_df: pd.DataFrame, metric: str) -> pd.DataFrame:
     """
     Return DataFrame with [exp_id, executor, mean, std] for a groups metric.
@@ -217,10 +232,7 @@ def compute_speedup(groups_df: pd.DataFrame) -> pd.DataFrame:
     """Add 'speedup' column relative to seq baseline (per exp_id)."""
     df = groups_df.copy()
     seq_T = (
-        df[df["executor"] == "seq"]
-        .groupby("exp_id")["T_group"]
-        .mean()
-        .rename("T_seq")
+        df[df["executor"] == "seq"].groupby("exp_id")["T_group"].mean().rename("T_seq")
     )
     df = df.merge(seq_T, on="exp_id", how="left")
     df["speedup"] = df["T_seq"] / df["T_group"]
@@ -228,6 +240,7 @@ def compute_speedup(groups_df: pd.DataFrame) -> pd.DataFrame:
 
 
 # ── Plotting helpers ─────────────────────────────────────────────────────────
+
 
 def _bar_plot(
     ax: plt.Axes,
@@ -247,9 +260,15 @@ def _bar_plot(
 
     for i, exc in enumerate(present):
         sub = df[df["executor"] == exc].set_index("exp_id")
-        vals = [sub.loc[exp, metric_mean] if exp in sub.index else np.nan for exp in experiments]
+        vals = [
+            sub.loc[exp, metric_mean] if exp in sub.index else np.nan
+            for exp in experiments
+        ]
         errs = (
-            [sub.loc[exp, metric_std] if exp in sub.index else 0.0 for exp in experiments]
+            [
+                sub.loc[exp, metric_std] if exp in sub.index else 0.0
+                for exp in experiments
+            ]
             if metric_std and metric_std in sub.columns
             else None
         )
@@ -298,7 +317,13 @@ def _save(fig: plt.Figure, output_dir: Path, fname: str) -> None:
 
 # ── Individual plot functions ────────────────────────────────────────────────
 
-def plot_wallclock(groups_df: pd.DataFrame, experiments: list[str], executors: list[str], output_dir: Path) -> None:
+
+def plot_wallclock(
+    groups_df: pd.DataFrame,
+    experiments: list[str],
+    executors: list[str],
+    output_dir: Path,
+) -> None:
     agg = agg_groups(groups_df, "T_group")
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
     _bar_plot(ax, agg, experiments, executors, "mean", "std", fmt=".1f")
@@ -308,7 +333,12 @@ def plot_wallclock(groups_df: pd.DataFrame, experiments: list[str], executors: l
     _save(fig, output_dir, "wallclock.png")
 
 
-def plot_energy(groups_df: pd.DataFrame, experiments: list[str], executors: list[str], output_dir: Path) -> None:
+def plot_energy(
+    groups_df: pd.DataFrame,
+    experiments: list[str],
+    executors: list[str],
+    output_dir: Path,
+) -> None:
     agg = agg_groups(groups_df, "energy_group")
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
     _bar_plot(ax, agg, experiments, executors, "mean", "std", fmt=".0f")
@@ -318,7 +348,12 @@ def plot_energy(groups_df: pd.DataFrame, experiments: list[str], executors: list
     _save(fig, output_dir, "energy.png")
 
 
-def plot_energy_efficiency(groups_df: pd.DataFrame, experiments: list[str], executors: list[str], output_dir: Path) -> None:
+def plot_energy_efficiency(
+    groups_df: pd.DataFrame,
+    experiments: list[str],
+    executors: list[str],
+    output_dir: Path,
+) -> None:
     df = groups_df.copy()
     df["samples_per_j"] = df["total_samples"] / df["energy_group"].replace(0, np.nan)
     agg = (
@@ -334,7 +369,12 @@ def plot_energy_efficiency(groups_df: pd.DataFrame, experiments: list[str], exec
     _save(fig, output_dir, "energy_efficiency.png")
 
 
-def plot_speedup(groups_df: pd.DataFrame, experiments: list[str], executors: list[str], output_dir: Path) -> None:
+def plot_speedup(
+    groups_df: pd.DataFrame,
+    experiments: list[str],
+    executors: list[str],
+    output_dir: Path,
+) -> None:
     if "seq" not in groups_df["executor"].unique():
         print("  Skipping speedup plot: no seq baseline in data")
         return
@@ -436,10 +476,14 @@ def plot_accuracy_strip(
             m = json.load(f)
         if m.get("final_val_acc") is None:
             continue
-        rows.append({"exp_id": exp_id, "job_id": job_id, "final_val_acc": m["final_val_acc"]})
+        rows.append(
+            {"exp_id": exp_id, "job_id": job_id, "final_val_acc": m["final_val_acc"]}
+        )
 
     if not rows:
-        print("  Skipping accuracy strip plot: no metrics.json with final_val_acc found")
+        print(
+            "  Skipping accuracy strip plot: no metrics.json with final_val_acc found"
+        )
         return
 
     acc_df = pd.DataFrame(rows)
@@ -523,10 +567,10 @@ def plot_accuracy_strip(
 _EXP_SIZE: dict[str, str] = {}  # populated lazily from Registries
 
 SIZE_MARKERS = {"small": "o", "medium": "s", "large": "^"}
-SIZE_LABELS  = {
-    "small":  "Small  (<500 MB/job)",
+SIZE_LABELS = {
+    "small": "Small  (<500 MB/job)",
     "medium": "Medium (~2 GB/job)",
-    "large":  "Large  (~5 GB/job)",
+    "large": "Large  (~5 GB/job)",
 }
 
 
@@ -535,6 +579,7 @@ def _get_exp_size(exp_id: str) -> str:
     if not _EXP_SIZE:
         try:
             from helpers.registries import Registries
+
             for eid, cfg in Registries.RUNS.items():
                 _EXP_SIZE[eid] = cfg.get("size", "?")
         except Exception:
@@ -565,11 +610,7 @@ def plot_scatter_util_vs_time(
         print("  Skipping scatter plot: no GPU util data")
         return
 
-    time_agg = (
-        groups_df.groupby(["exp_id", "executor"])["T_group"]
-        .mean()
-        .reset_index()
-    )
+    time_agg = groups_df.groupby(["exp_id", "executor"])["T_group"].mean().reset_index()
 
     scatter_df = (
         gpu_df.merge(time_agg, on=["exp_id", "executor"], how="inner")
@@ -593,13 +634,23 @@ def plot_scatter_util_vs_time(
             for exc_a, exc_b in [("seq", "mp"), ("seq", "ray")]:
                 if exc_a in grp_sorted.index and exc_b in grp_sorted.index:
                     ax.plot(
-                        [grp_sorted.loc[exc_a, "gpu_util_mean"], grp_sorted.loc[exc_b, "gpu_util_mean"]],
-                        [grp_sorted.loc[exc_a, "T_group"],       grp_sorted.loc[exc_b, "T_group"]],
-                        color="#aaaaaa", linewidth=0.9, linestyle="--", zorder=1, alpha=0.6,
+                        [
+                            grp_sorted.loc[exc_a, "gpu_util_mean"],
+                            grp_sorted.loc[exc_b, "gpu_util_mean"],
+                        ],
+                        [
+                            grp_sorted.loc[exc_a, "T_group"],
+                            grp_sorted.loc[exc_b, "T_group"],
+                        ],
+                        color="#aaaaaa",
+                        linewidth=0.9,
+                        linestyle="--",
+                        zorder=1,
+                        alpha=0.6,
                     )
 
     for _, row in scatter_df.iterrows():
-        exc  = row["executor"]
+        exc = row["executor"]
         size = row["size"]
         ax.scatter(
             row["gpu_util_mean"],
@@ -625,41 +676,64 @@ def plot_scatter_util_vs_time(
     present_execs = [e for e in executors if e in scatter_df["executor"].unique()]
     exec_handles = [
         plt.Line2D(
-            [0], [0], marker="o", linestyle="none",
+            [0],
+            [0],
+            marker="o",
+            linestyle="none",
             markerfacecolor=EXECUTOR_COLORS.get(e, "#999"),
-            markeredgecolor="white", markersize=9,
+            markeredgecolor="white",
+            markersize=9,
             label=EXECUTOR_LABELS.get(e, e),
         )
         for e in present_execs
     ]
-    present_sizes = [s for s in ("small", "medium", "large") if s in scatter_df["size"].unique()]
+    present_sizes = [
+        s for s in ("small", "medium", "large") if s in scatter_df["size"].unique()
+    ]
     size_handles = [
         plt.Line2D(
-            [0], [0], marker=SIZE_MARKERS[s], linestyle="none",
-            markerfacecolor="#666666", markeredgecolor="white", markersize=9,
+            [0],
+            [0],
+            marker=SIZE_MARKERS[s],
+            linestyle="none",
+            markerfacecolor="#666666",
+            markeredgecolor="white",
+            markersize=9,
             label=SIZE_LABELS[s],
         )
         for s in present_sizes
     ]
 
     leg1 = ax.legend(
-        handles=exec_handles, title="Executor",
-        loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0, fontsize=8,
+        handles=exec_handles,
+        title="Executor",
+        loc="upper left",
+        bbox_to_anchor=(1.01, 1),
+        borderaxespad=0,
+        fontsize=8,
     )
     ax.add_artist(leg1)
     ax.legend(
-        handles=size_handles, title="Job size (VRAM/job)",
-        loc="upper left", bbox_to_anchor=(1.01, 0.86), borderaxespad=0, fontsize=8,
+        handles=size_handles,
+        title="Job size (VRAM/job)",
+        loc="upper left",
+        bbox_to_anchor=(1.01, 0.86),
+        borderaxespad=0,
+        fontsize=8,
     )
 
     # ── "Ideal" annotation ────────────────────────────────────────────────
     ax.text(
-        0.97, 0.04,
+        0.97,
+        0.04,
         "Ideal zone \u2193\u2192",
         transform=ax.transAxes,
-        ha="right", va="bottom",
-        fontsize=9, style="italic",
-        color="#2ca02c", alpha=0.8,
+        ha="right",
+        va="bottom",
+        fontsize=9,
+        style="italic",
+        color="#2ca02c",
+        alpha=0.8,
     )
 
     ax.set_xlabel("Mean GPU Utilization (%)", fontsize=11)
@@ -679,18 +753,27 @@ def plot_scatter_util_vs_time(
 
 # ── Summary table ────────────────────────────────────────────────────────────
 
-def print_summary(groups_df: pd.DataFrame, executors: list[str], experiments: list[str]) -> None:
-    df = compute_speedup(groups_df) if "seq" in groups_df["executor"].unique() else groups_df.copy()
+
+def print_summary(
+    groups_df: pd.DataFrame, executors: list[str], experiments: list[str]
+) -> None:
+    df = (
+        compute_speedup(groups_df)
+        if "seq" in groups_df["executor"].unique()
+        else groups_df.copy()
+    )
     has_speedup = "speedup" in df.columns
 
     col_w = 14
     header = f"{'Exp':<6}" + "".join(
-        f"{EXECUTOR_LABELS.get(e, e):>{col_w*3}}" for e in executors
+        f"{EXECUTOR_LABELS.get(e, e):>{col_w*3}}"
+        for e in executors
         if e in df["executor"].unique()
     )
     sub_hdr = f"{'':6}" + "".join(
         f"{'T(s)':>{col_w}}{'Thr':>{col_w}}{'E(J)':>{col_w}}"
-        for e in executors if e in df["executor"].unique()
+        for e in executors
+        if e in df["executor"].unique()
     )
     if has_speedup:
         header += ""
@@ -733,6 +816,7 @@ def print_summary(groups_df: pd.DataFrame, executors: list[str], experiments: li
 
 # ── Main ─────────────────────────────────────────────────────────────────────
 
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Generate comparison plots from benchmark results",
@@ -740,7 +824,8 @@ def main() -> None:
         epilog=__doc__,
     )
     parser.add_argument(
-        "-e", "--executors",
+        "-e",
+        "--executors",
         nargs="+",
         default=["seq", "mp"],
         choices=["seq", "mp", "ray", "unifiednn"],
@@ -748,7 +833,8 @@ def main() -> None:
         help="Executors to include (default: seq mp). Choices: seq mp ray unifiednn",
     )
     parser.add_argument(
-        "-x", "--experiments",
+        "-x",
+        "--experiments",
         nargs="+",
         default=None,
         metavar="EXP_ID",
@@ -796,7 +882,9 @@ def main() -> None:
 
     executors = args.executors  # keep requested order
 
-    groups_f, individual_f = filter_data(groups_df, individual_df, executors, experiments)
+    groups_f, individual_f = filter_data(
+        groups_df, individual_df, executors, experiments
+    )
 
     print(f"Executors : {executors}")
     print(f"Experiments: {experiments}")
@@ -818,7 +906,9 @@ def main() -> None:
     plot_gpu_util(groups_f, individual_f, experiments, executors, output_dir)
     plot_vram(groups_f, individual_f, experiments, executors, output_dir)
     plot_accuracy_strip(runs_dir, individual_f, experiments, executors, output_dir)
-    plot_scatter_util_vs_time(groups_f, individual_f, experiments, executors, output_dir)
+    plot_scatter_util_vs_time(
+        groups_f, individual_f, experiments, executors, output_dir
+    )
 
     print("\nDone!")
 

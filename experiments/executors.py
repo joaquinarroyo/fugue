@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
+import gc
 import multiprocessing as mp
 import os
 import queue as _queue
 import time
 import uuid
-import gc
+from abc import ABC, abstractmethod
 from typing import Any
 
-from helpers.hardware import GPUMonitor, estimate_max_parallel, _get_process_rss_mb
+from helpers.hardware import GPUMonitor, _get_process_rss_mb, estimate_max_parallel
 from helpers.registries import Registries
 from helpers.training import JobSpec, train_one
 
@@ -66,7 +66,8 @@ class SequentialExecutor(ExecutionStrategy):
         group_id = f"seq_{uuid.uuid4().hex[:8]}"
         t0 = time.perf_counter()
         results = [
-            train_one(job, gpu_index=gpu_index, seed=seed + i, num_workers=num_workers) for i, job in enumerate(jobs)
+            train_one(job, gpu_index=gpu_index, seed=seed + i, num_workers=num_workers)
+            for i, job in enumerate(jobs)
         ]
         T_group = time.perf_counter() - t0
 
@@ -118,7 +119,6 @@ class MPSExecutor(ExecutionStrategy):
             out_q.put(("ok", res))
         except Exception as e:
             out_q.put(("err", {"job_id": job.job_id, "error": repr(e)}))
-
 
     def execute(
         self,
@@ -187,13 +187,16 @@ class MPSExecutor(ExecutionStrategy):
 
             # Launch jobs in batches of eff_parallel
             for batch_start in range(0, K, eff_parallel):
-                batch_jobs = list(enumerate(jobs))[batch_start : batch_start + eff_parallel]
+                batch_jobs = list(enumerate(jobs))[
+                    batch_start : batch_start + eff_parallel
+                ]
                 batch_size = len(batch_jobs)
 
                 procs = []
                 for i, job in batch_jobs:
                     p = ctx.Process(
-                        target=self._mp_worker, args=(job, gpu_index, seed + i, num_workers, q)
+                        target=self._mp_worker,
+                        args=(job, gpu_index, seed + i, num_workers, q),
                     )
                     p.start()
                     procs.append(p)
@@ -269,7 +272,7 @@ class RayExecutor(ExecutionStrategy):
         num_workers: int | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """
-        Execute jobs using Ray Tune for runtime-level scheduling. 
+        Execute jobs using Ray Tune for runtime-level scheduling.
         Uses same concurrency estimator as multiproc for fair comparison.
 
         Args:
@@ -314,7 +317,9 @@ class RayExecutor(ExecutionStrategy):
         try:
             K = len(jobs)
             effective_nw = (
-                num_workers if num_workers is not None else min(4, (os.cpu_count() or 2))
+                num_workers
+                if num_workers is not None
+                else min(4, (os.cpu_count() or 2))
             )
 
             # Use same estimator as multiproc but with Ray overhead accounted

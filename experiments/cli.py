@@ -7,13 +7,13 @@ import logging
 import warnings
 from datetime import datetime
 from pathlib import Path
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from helpers.registries import Registries
 
 if TYPE_CHECKING:
-    from experiments.workloads import WorkloadStrategy
     from experiments.executors import ExecutionStrategy
+    from experiments.workloads import WorkloadStrategy
 
 # ── Suppress noisy warnings ──────────────────────────────────────────
 # NumPy 2.4: torchvision CIFAR pickle loader calls dtype(align=0) instead of align=False
@@ -40,7 +40,7 @@ logging.getLogger("ray.tune").setLevel(logging.ERROR)
 class ExperimentRunner:
     """
     Context class for running experiments using Strategy pattern.
-    
+
     This class coordinates workload generation and execution strategies,
     following the Strategy pattern where:
     - Context: ExperimentRunner
@@ -59,7 +59,7 @@ class ExperimentRunner:
     def set_workload_strategy(self, strategy: WorkloadStrategy):
         """
         Set the workload generation strategy.
-        
+
         Args:
             strategy: Instance of WorkloadStrategy (EnsembleWorkload, CVWorkload, HPOWorkload)
         """
@@ -68,7 +68,7 @@ class ExperimentRunner:
     def set_executor_strategy(self, strategy: ExecutionStrategy):
         """
         Set the execution strategy.
-        
+
         Args:
             strategy: Instance of ExecutionStrategy (SequentialExecutor, MPSExecutor, etc.)
         """
@@ -77,10 +77,10 @@ class ExperimentRunner:
     def configure_experiment(self, exp_id: str):
         """
         Configure the experiment by loading its configuration.
-        
+
         Args:
             exp_id: Experiment ID (e.g., "E01")
-        
+
         Raises:
             KeyError: If experiment ID not found in registry
         """
@@ -91,21 +91,25 @@ class ExperimentRunner:
     def generate_jobs(self, **kwargs) -> list:
         """
         Generate jobs using the configured workload strategy.
-        
+
         Args:
             **kwargs: Strategy-specific parameters
-        
+
         Returns:
             List of JobSpec instances
-        
+
         Raises:
             RuntimeError: If workload strategy or experiment not configured
         """
         if self._workload_strategy is None:
-            raise RuntimeError("Workload strategy not set. Call set_workload_strategy() first.")
+            raise RuntimeError(
+                "Workload strategy not set. Call set_workload_strategy() first."
+            )
         if self._exp_id is None:
-            raise RuntimeError("Experiment not configured. Call configure_experiment() first.")
-        
+            raise RuntimeError(
+                "Experiment not configured. Call configure_experiment() first."
+            )
+
         return self._workload_strategy.generate_jobs(self._exp_id, **kwargs)
 
     def execute_jobs(
@@ -117,22 +121,24 @@ class ExperimentRunner:
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """
         Execute jobs using the configured execution strategy.
-        
+
         Args:
             jobs: List of JobSpec instances
             gpu_index: CUDA device index
             seed: Random seed for reproducibility
             num_workers: DataLoader workers per job (None for auto)
-        
+
         Returns:
             Tuple of (results list, group_metrics dict)
-        
+
         Raises:
             RuntimeError: If executor strategy not configured
         """
         if self._executor_strategy is None:
-            raise RuntimeError("Executor strategy not set. Call set_executor_strategy() first.")
-        
+            raise RuntimeError(
+                "Executor strategy not set. Call set_executor_strategy() first."
+            )
+
         return self._executor_strategy.execute(
             jobs=jobs,
             gpu_index=gpu_index,
@@ -150,14 +156,14 @@ class ExperimentRunner:
     ) -> tuple[str, Path]:
         """
         Save experiment metrics and artifacts to disk.
-        
+
         Args:
             results: List of individual job results
             group_metrics: Aggregated group-level metrics
             exp_id: Experiment ID
             executor_name: Name of the executor used
             save_results: Whether to save results to disk
-        
+
         Returns:
             Tuple of (group_id, group_dir)
         """
@@ -220,7 +226,7 @@ class ExperimentRunner:
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """
         Run a complete experiment: configure, generate jobs, and execute.
-        
+
         Args:
             exp_id: Experiment ID (e.g., "E01")
             executor_name: Name of executor ("seq", "mp", "ray", "unifiednn")
@@ -229,17 +235,17 @@ class ExperimentRunner:
             num_workers: DataLoader workers per job (None for auto)
             split_seed: Seed for data splitting
             save_results: Whether to save results to disk
-        
+
         Returns:
             Tuple of (results list, group_metrics dict)
         """
-        from experiments.workloads import EnsembleWorkload, CVWorkload, HPOWorkload
         from experiments.executors import (
-            SequentialExecutor,
             MPSExecutor,
             RayExecutor,
+            SequentialExecutor,
             UnifiedNNExecutor,
         )
+        from experiments.workloads import CVWorkload, EnsembleWorkload, HPOWorkload
 
         # Configure experiment
         self.configure_experiment(exp_id)
@@ -253,7 +259,9 @@ class ExperimentRunner:
             case "hpo":
                 self.set_workload_strategy(HPOWorkload())
             case _:
-                raise ValueError(f"Unknown experiment type: {self._mode} for experiment {exp_id}")
+                raise ValueError(
+                    f"Unknown experiment type: {self._mode} for experiment {exp_id}"
+                )
 
         # Set executor strategy
         match executor_name:
@@ -270,7 +278,7 @@ class ExperimentRunner:
 
         # Generate jobs
         jobs = self.generate_jobs(split_seed=split_seed)
-        
+
         print(
             f"\n[Benchmark] Running {exp_id} ({self._mode}) with {len(jobs)} jobs using '{executor_name}' executor\n"
         )
@@ -294,14 +302,15 @@ class ExperimentRunner:
 
         return results, group_metrics
 
-
     @staticmethod
     def list_experiments():
         """Display available experiments from the registry."""
         print("\nAvailable experiments:")
         for k, v in Registries.RUNS.items():
             print(f"\n{k}: {v['dataset']} + {v['model']} ({v['type']})")
-            print(f"   batch_size={v['batch_size']}, epochs={v['epochs']}, lr={v['lr']}")
+            print(
+                f"   batch_size={v['batch_size']}, epochs={v['epochs']}, lr={v['lr']}"
+            )
 
 
 def main():

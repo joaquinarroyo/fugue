@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
 import itertools
+from abc import ABC, abstractmethod
 from typing import Any
 
 from helpers.registries import Registries
@@ -28,10 +28,12 @@ class WorkloadStrategy(ABC):
         """
         ...
 
-
     @staticmethod
     def _make_job(
-        exp_id: str, job_id: str, split: SplitSpec, overrides: dict[Any, Any] | None = None
+        exp_id: str,
+        job_id: str,
+        split: SplitSpec,
+        overrides: dict[Any, Any] | None = None,
     ) -> JobSpec:
         """
         Create a JobSpec from experiment config with optional overrides.
@@ -62,7 +64,11 @@ class WorkloadStrategy(ABC):
         # Build optimizer_kwargs as tuple of pairs (hashable for frozen dataclass)
         opt_name = overrides.get("optimizer", cfg.get("optimizer", "adamw"))
         raw_opt_kw = overrides.get("optimizer_kwargs", cfg.get("optimizer_kwargs", {}))
-        opt_kw = tuple(raw_opt_kw.items()) if isinstance(raw_opt_kw, dict) else tuple(raw_opt_kw)
+        opt_kw = (
+            tuple(raw_opt_kw.items())
+            if isinstance(raw_opt_kw, dict)
+            else tuple(raw_opt_kw)
+        )
         task = overrides.get("task", cfg.get("task", "classification"))
 
         return JobSpec(
@@ -97,7 +103,9 @@ class EnsembleWorkload(WorkloadStrategy):
         cfg = Registries.RUNS[exp_id]
         committee_size = cfg.get("committee_size")
         if not committee_size:
-            raise ValueError(f"Missing 'committee_size' parameter for ensemble workload in experiment {exp_id}")
+            raise ValueError(
+                f"Missing 'committee_size' parameter for ensemble workload in experiment {exp_id}"
+            )
 
         return [
             self._make_job(
@@ -126,7 +134,9 @@ class CVWorkload(WorkloadStrategy):
         cfg = Registries.RUNS[exp_id]
         k = cfg.get("folds")
         if not k:
-            raise ValueError(f"Missing 'folds' parameter for CV workload in experiment {exp_id}")
+            raise ValueError(
+                f"Missing 'folds' parameter for CV workload in experiment {exp_id}"
+            )
 
         split_seed = kwargs.get("split_seed", 0)
         return [
@@ -175,16 +185,17 @@ class HPOWorkload(WorkloadStrategy):
         space = cfg.get("search_space")
         if not space:
             raise ValueError(f"No HPO search space defined for experiment {exp_id}")
-        
+
         split_seed = kwargs.get("split_seed", 0)
         trials = self._search_space(space)
         return [
             self._make_job(
                 exp_id=exp_id,
                 job_id=f"{exp_id}_t{tid}",
-                split=SplitSpec(kind="holdout", split_id=tid, seed=split_seed, holdout=0.2),
+                split=SplitSpec(
+                    kind="holdout", split_id=tid, seed=split_seed, holdout=0.2
+                ),
                 overrides=trial,
             )
             for tid, trial in enumerate(trials)
         ]
-

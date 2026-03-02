@@ -37,7 +37,10 @@ class JobSpec:
 
 
 def _evaluate(
-    model: nn.Module, loader: DataLoader, device: torch.device, task: str = "classification"
+    model: nn.Module,
+    loader: DataLoader,
+    device: torch.device,
+    task: str = "classification",
 ) -> dict[str, float]:
     """
     Evaluate model on a data loader.
