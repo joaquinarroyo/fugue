@@ -16,9 +16,9 @@ GPU util data sources (by design):
   - unifiednn: groups CSV
 
 Usage:
-    python -m plots.compare --executors seq mp --experiments E01 E02 E03
-    python -m plots.compare -e seq mp ray -x E01 E03 E05 E07
-    python -m plots.compare -e seq mp -x E01 E02 --output runs/plots/custom
+    python -m plots.plotter --executors seq mp --experiments E01 E02 E03
+    python -m plots.plotter -e seq mp ray -x E01 E03 E05 E07
+    python -m plots.plotter -e seq mp -x E01 E02
 """
 
 from __future__ import annotations
@@ -454,110 +454,6 @@ def plot_vram(
     _save(fig, output_dir, "vram_peak.png")
 
 
-def plot_accuracy_strip(
-    runs_dir: Path,
-    individual_df: pd.DataFrame,
-    experiments: list[str],
-    executors: list[str],
-    output_dir: Path,
-) -> None:
-    """
-    Strip plot of final_val_acc per experiment, one dot per job coloured by executor.
-    Reads accuracy from individual metrics.json files (not stored in master CSVs).
-    """
-    import glob as _glob
-
-    rows: list[dict] = []
-    for path in _glob.glob(str(runs_dir / "E*/2026*/*/metrics.json")):
-        parts = Path(path).parts
-        exp_id = parts[-4]
-        job_id = parts[-2]
-        with open(path) as f:
-            m = json.load(f)
-        if m.get("final_val_acc") is None:
-            continue
-        rows.append(
-            {"exp_id": exp_id, "job_id": job_id, "final_val_acc": m["final_val_acc"]}
-        )
-
-    if not rows:
-        print(
-            "  Skipping accuracy strip plot: no metrics.json with final_val_acc found"
-        )
-        return
-
-    acc_df = pd.DataFrame(rows)
-    if individual_df.empty:
-        print("  Skipping accuracy strip plot: no individual data")
-        return
-
-    acc_df = acc_df.merge(
-        individual_df[["job_id", "exp_id", "executor"]],
-        on=["job_id", "exp_id"],
-        how="inner",
-    )
-    acc_df = acc_df[
-        acc_df["executor"].isin(executors) & acc_df["exp_id"].isin(experiments)
-    ]
-
-    if acc_df.empty:
-        print("  Skipping accuracy strip plot: no matching data after filter")
-        return
-
-    present = [e for e in executors if e in acc_df["executor"].unique()]
-    n_exec = len(present)
-    fig, ax = plt.subplots(figsize=(max(10, len(experiments) * 1.6), 5))
-
-    x_positions = {exp: i for i, exp in enumerate(experiments)}
-
-    step = 0.13
-    offsets = {exc: (i - (n_exec - 1) / 2) * step for i, exc in enumerate(present)}
-
-    for idx, exc in enumerate(present):
-        sub = acc_df[acc_df["executor"] == exc]
-        color = EXECUTOR_COLORS.get(exc, "#999999")
-        offset = offsets[exc]
-
-        for exp in experiments:
-            vals = sub[sub["exp_id"] == exp]["final_val_acc"].values
-            if len(vals) == 0:
-                continue
-            x = x_positions[exp] + offset
-            ax.scatter(
-                [x] * len(vals),
-                vals,
-                color=color,
-                label=EXECUTOR_LABELS.get(exc, exc) if exp == experiments[0] else None,
-                alpha=0.8,
-                s=55,
-                zorder=3,
-                edgecolors="white",
-                linewidths=0.4,
-            )
-            # Dashed mean line
-            mean_val = vals.mean()
-            ax.plot(
-                [x - 0.09, x + 0.09],
-                [mean_val, mean_val],
-                color=color,
-                linewidth=1.5,
-                linestyle="--",
-                zorder=4,
-            )
-
-    ax.set_xticks(range(len(experiments)))
-    ax.set_xticklabels(experiments, fontsize=9)
-    ax.set_ylabel("Final Validation Accuracy")
-    ax.set_title(
-        "Final Validation Accuracy per Job\n"
-        "(overlapping dots = identical results across executors; line = mean)"
-    )
-    ax.legend(fontsize=8)
-    ax.grid(axis="y", alpha=0.3)
-    ax.set_ylim(0, 1.05)
-    _save(fig, output_dir, "accuracy_strip.png")
-
-
 # ── Scatter: GPU util vs wall-clock time ─────────────────────────────────────
 
 # Size categories derived from single-job VRAM relative to T4 (15 GB)
@@ -577,13 +473,20 @@ SIZE_LABELS = {
 def _get_exp_size(exp_id: str) -> str:
     """Return the size category for an experiment, cached after first load."""
     if not _EXP_SIZE:
-        try:
-            from helpers.registries import Registries
+        # Try registry JSON first (no heavy dependencies)
+        registry_path = Path("registry/experiments.json")
+        if registry_path.exists():
+            with open(registry_path) as f:
+                for eid, cfg in json.load(f).items():
+                    _EXP_SIZE[eid] = cfg.get("size", "?")
+        else:
+            try:
+                from helpers.registries import Registries
 
-            for eid, cfg in Registries.RUNS.items():
-                _EXP_SIZE[eid] = cfg.get("size", "?")
-        except Exception:
-            pass
+                for eid, cfg in Registries.RUNS.items():
+                    _EXP_SIZE[eid] = cfg.get("size", "?")
+            except Exception:
+                pass
     return _EXP_SIZE.get(exp_id, "?")
 
 
@@ -847,12 +750,6 @@ def main() -> None:
         help="Directory containing master_groups.csv and master_individual.csv (default: runs)",
     )
     parser.add_argument(
-        "--output",
-        type=str,
-        default=None,
-        help="Output directory for plots (default: <runs-dir>/plots)",
-    )
-    parser.add_argument(
         "--no-summary",
         action="store_true",
         help="Skip printing the summary table",
@@ -860,7 +757,8 @@ def main() -> None:
 
     args = parser.parse_args()
     runs_dir = Path(args.runs_dir)
-    output_dir = Path(args.output) if args.output else runs_dir / "plots"
+    now = pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S")
+    output_dir = Path(f"plots/{now.replace(':', '-').replace(' ', '_')}")
     output_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"Loading data from {runs_dir} ...")
@@ -905,7 +803,6 @@ def main() -> None:
     plot_speedup(groups_f, experiments, executors, output_dir)
     plot_gpu_util(groups_f, individual_f, experiments, executors, output_dir)
     plot_vram(groups_f, individual_f, experiments, executors, output_dir)
-    plot_accuracy_strip(runs_dir, individual_f, experiments, executors, output_dir)
     plot_scatter_util_vs_time(
         groups_f, individual_f, experiments, executors, output_dir
     )
