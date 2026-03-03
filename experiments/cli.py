@@ -51,7 +51,7 @@ class ExperimentRunner:
         """Initialize the experiment runner with no strategies set."""
         self._workload_strategy: WorkloadStrategy | None = None
         self._executor_strategy: ExecutionStrategy | None = None
-        self._exp_config: dict[str, Any] | None = None
+        self._exp_config: dict[str, Any] = dict()
         self._exp_id: str | None = None
         self._mode: str | None = None
         self._runs: dict[str, dict[str, Any]] = Registries.RUNS
