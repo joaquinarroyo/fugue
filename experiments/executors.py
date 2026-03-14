@@ -11,7 +11,7 @@ import uuid
 from abc import ABC, abstractmethod
 from typing import Any
 
-from helpers.hardware import GPUMonitor, _get_process_rss_mb, estimate_max_parallel
+from helpers.hardware import GPUMonitor, _get_process_rss_mb, estimate_max_parallel, optimize_cluster_layout
 from helpers.registries import Registries
 from helpers.training import JobSpec, train_one
 
@@ -25,7 +25,6 @@ class ExecutionStrategy(ABC):
         jobs: list[JobSpec],
         gpu_index: int,
         seed: int,
-        num_workers: int | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """
         Execute a list of jobs using a specific execution strategy.
@@ -34,7 +33,6 @@ class ExecutionStrategy(ABC):
             jobs: List of JobSpec instances to execute
             gpu_index: CUDA device index to use
             seed: Base random seed for reproducibility
-            num_workers: Number of DataLoader workers per job (None for auto-detect)
 
         Returns:
             Tuple of (results list, group_metrics dict)
@@ -50,7 +48,6 @@ class SequentialExecutor(ExecutionStrategy):
         jobs: list[JobSpec],
         gpu_index: int,
         seed: int,
-        num_workers: int | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """
         Execute jobs sequentially on a single GPU.
@@ -59,14 +56,14 @@ class SequentialExecutor(ExecutionStrategy):
             jobs: List of JobSpec instances to execute
             gpu_index: CUDA device index to use
             seed: Base random seed for reproducibility
-            num_workers: Number of DataLoader workers per job (None for auto-detect)
+
         Returns:
             Tuple of (results list, group_metrics dict)
         """
         group_id = f"seq_{uuid.uuid4().hex[:8]}"
         t0 = time.perf_counter()
         results = [
-            train_one(job, gpu_index=gpu_index, seed=seed + i, num_workers=num_workers)
+            train_one(job, gpu_index=gpu_index, seed=seed + i, num_workers=None)
             for i, job in enumerate(jobs)
         ]
         T_group = time.perf_counter() - t0
@@ -125,17 +122,15 @@ class MPSExecutor(ExecutionStrategy):
         jobs: list[JobSpec],
         gpu_index: int,
         seed: int,
-        num_workers: int | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """
         Execute jobs in parallel using multiprocessing with CUDA MPS for GPU time-slicing.
-        Concurrency is auto-estimated from CPU, RAM, and VRAM.
+        Concurrency and DataLoader workers are jointly optimised via optimize_cluster_layout.
 
         Args:
             jobs: List of JobSpec instances to execute
             gpu_index: CUDA device index to use
             seed: Base random seed for reproducibility
-            num_workers: DataLoader workers per job (None for auto-detect)
 
         Returns:
             Tuple of (results list, group_metrics dict)
@@ -152,22 +147,17 @@ class MPSExecutor(ExecutionStrategy):
         else:
             raise RuntimeError("MPS start failed, aborting multiprocessing execution")
 
-        # Determine effective concurrency limit from available resources
+        # Jointly optimise parallel jobs and DataLoader workers for this hardware
         K = len(jobs)
         profile = Registries.PROFILES[f"{jobs[0].model.lower()}__{jobs[0].dataset}"]
-        effective_nw = (
-            num_workers if num_workers is not None else min(4, (os.cpu_count() or 2))
-        )
         spawn_baseline_mb = _get_process_rss_mb()
-        eff_parallel = min(
-            K,
-            estimate_max_parallel(
-                vram_mb=profile["vram_mb"],
-                ram_mb=profile["ram_mb"] + spawn_baseline_mb,
-                num_workers=effective_nw,
-                gpu_index=gpu_index,
-            ),
+        layout = optimize_cluster_layout(
+            vram_mb=profile["vram_mb"],
+            ram_mb=profile["ram_mb"] + spawn_baseline_mb,
+            gpu_index=gpu_index,
         )
+        eff_parallel = min(K, layout["jobs"])
+        effective_nw = layout["workers"]
         if eff_parallel < K:
             print(f"  [INFO] Batching {K} jobs with max_parallel={eff_parallel}")
 
@@ -196,7 +186,7 @@ class MPSExecutor(ExecutionStrategy):
                 for i, job in batch_jobs:
                     p = ctx.Process(
                         target=self._mp_worker,
-                        args=(job, gpu_index, seed + i, num_workers, q),
+                        args=(job, gpu_index, seed + i, effective_nw, q),
                     )
                     p.start()
                     procs.append(p)
@@ -348,40 +338,40 @@ class RayExecutor(ExecutionStrategy):
         self,
         jobs: list[JobSpec],
         gpu_index: int,
-        effective_nw: int,
         head_overhead_mb: float,
-    ) -> tuple[int, int]:
+    ) -> tuple[int, int, int]:
         """
-        Two-pass estimation of (eff_parallel, cpu_per_trial).
+        Two-pass estimation of (eff_parallel, effective_nw, cpu_per_trial).
 
-        First pass uses head overhead only; second pass adds per-worker overhead
-        for the preliminary concurrency level.
+        Each pass uses optimize_cluster_layout to jointly optimise parallel jobs
+        and DataLoader workers. The first pass uses head overhead only; the second
+        pass adds per-worker overhead derived from the preliminary concurrency level.
         """
         K = len(jobs)
         profile = Registries.PROFILES[f"{jobs[0].model.lower()}__{jobs[0].dataset}"]
         spawn_baseline_mb = _get_process_rss_mb()
         ram_per_job = profile["ram_mb"] + spawn_baseline_mb
 
-        preliminary = estimate_max_parallel(
+        preliminary_layout = optimize_cluster_layout(
             vram_mb=profile["vram_mb"],
             ram_mb=ram_per_job,
-            num_workers=effective_nw,
             gpu_index=gpu_index,
             ray_overhead_mb=head_overhead_mb,
         )
-        total_overhead_mb = head_overhead_mb + preliminary * self._RAY_WORKER_OVERHEAD_MB
-        eff_parallel = min(
-            K,
-            estimate_max_parallel(
-                vram_mb=profile["vram_mb"],
-                ram_mb=ram_per_job,
-                num_workers=effective_nw,
-                gpu_index=gpu_index,
-                ray_overhead_mb=total_overhead_mb,
-            ),
+        total_overhead_mb = (
+            head_overhead_mb
+            + preliminary_layout["jobs"] * self._RAY_WORKER_OVERHEAD_MB
         )
+        final_layout = optimize_cluster_layout(
+            vram_mb=profile["vram_mb"],
+            ram_mb=ram_per_job,
+            gpu_index=gpu_index,
+            ray_overhead_mb=total_overhead_mb,
+        )
+        eff_parallel = min(K, final_layout["jobs"])
+        effective_nw = final_layout["workers"]
         cpu_per_trial = max(1, (os.cpu_count() or 4) // eff_parallel)
-        return eff_parallel, cpu_per_trial
+        return eff_parallel, effective_nw, cpu_per_trial
 
     def _execute_tasks(
         self,
@@ -481,13 +471,13 @@ class RayExecutor(ExecutionStrategy):
         jobs: list[JobSpec],
         gpu_index: int,
         seed: int,
-        num_workers: int | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """
         Execute jobs using Ray.
 
         Detects workload type and dispatches to ray.remote tasks (ensemble/CV)
-        or Ray Tune grid search (HPO).
+        or Ray Tune grid search (HPO). Concurrency and DataLoader workers are
+        jointly optimised via optimize_cluster_layout.
         """
         os.environ.setdefault("RAY_DEDUP_LOGS", "0")
         os.environ.setdefault("RAY_AIR_NEW_OUTPUT", "0")
@@ -504,9 +494,6 @@ class RayExecutor(ExecutionStrategy):
         group_id = f"ray_{uuid.uuid4().hex[:8]}"
         K = len(jobs)
         is_hpo = self._is_hpo(jobs)
-        effective_nw = (
-            num_workers if num_workers is not None else min(4, (os.cpu_count() or 2))
-        )
 
         ray.init(
             num_cpus=os.cpu_count() or 4,
@@ -520,8 +507,8 @@ class RayExecutor(ExecutionStrategy):
             head_overhead_mb = (
                 self._TUNE_HEAD_OVERHEAD_MB if is_hpo else self._RAY_HEAD_OVERHEAD_MB
             )
-            eff_parallel, cpu_per_trial = self._estimate_parallelism(
-                jobs, gpu_index, effective_nw, head_overhead_mb
+            eff_parallel, effective_nw, cpu_per_trial = self._estimate_parallelism(
+                jobs, gpu_index, head_overhead_mb
             )
             if eff_parallel < K:
                 mode_label = "HPO/Tune" if is_hpo else "tasks"
@@ -576,7 +563,6 @@ class UnifiedNNExecutor(ExecutionStrategy):
         jobs: list[JobSpec],
         gpu_index: int,
         seed: int,
-        num_workers: int | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """
         UnifiedNN executor - not yet implemented.
