@@ -202,7 +202,7 @@ def estimate_max_parallel(
     )
     limits.append(cpu_limit)
     reasons.append(
-        f"CPU: {cpus} cores x {OVERSUB}x / {eff_cores_per_job:.1f} eff-cores/job → {cpu_limit}"
+        f"CPU: {cpus} cores x {OVERSUB}x / {eff_cores_per_job:.1f} eff-cores/job -> {cpu_limit}"
     )
 
     # 2. RAM limit — base process + DataLoader worker overhead + Ray overhead
@@ -237,11 +237,55 @@ def estimate_max_parallel(
     result = max(1, result)
     print(
         f"  [AUTO] estimate_max_parallel(vram={vram_mb}MB, ram={ram_mb}MB, "
-        f"workers={num_workers}) → {result}"
+        f"workers={num_workers}) -> {result}"
     )
     for r in reasons:
         print(f"         {r}")
     return result
+
+
+def optimize_cluster_layout(
+    vram_mb: float,
+    ram_mb: float,
+    gpu_index: int,
+    ray_overhead_mb: float = 0.0,
+) -> dict:
+    """
+    Find the optimal (jobs, num_workers) layout for the current hardware.
+
+    Iterates over all feasible DataLoader worker counts and selects the
+    configuration that maximises parallel jobs (GPU saturation), breaking
+    ties by maximising num_workers (I/O throughput).
+
+    Args:
+        vram_mb: Peak GPU VRAM per job (from ModelSpec / profile)
+        ram_mb: Base process RAM per job (including spawn baseline)
+        gpu_index: CUDA device ordinal
+        ray_overhead_mb: Fixed RAM overhead for Ray infrastructure (pass 0 for MPS)
+
+    Returns:
+        Dict with keys ``"jobs"`` (int) and ``"workers"`` (int).
+    """
+    best: dict = {"jobs": 1, "workers": 0}
+    max_possible_workers = os.cpu_count() or 1
+
+    for w in range(max_possible_workers + 1):
+        max_jobs = estimate_max_parallel(
+            vram_mb=vram_mb,
+            ram_mb=ram_mb,
+            num_workers=w,
+            gpu_index=gpu_index,
+            ray_overhead_mb=ray_overhead_mb,
+        )
+        if max_jobs > best["jobs"] or (
+            max_jobs == best["jobs"] and w > best["workers"]
+        ):
+            best = {"jobs": max_jobs, "workers": w}
+
+    print(
+        f"  [AUTO] optimize_cluster_layout -> jobs={best['jobs']}, workers={best['workers']}"
+    )
+    return best
 
 
 class GPUMonitor:

@@ -117,7 +117,6 @@ class ExperimentRunner:
         jobs: list,
         gpu_index: int,
         seed: int,
-        num_workers: int | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """
         Execute jobs using the configured execution strategy.
@@ -126,7 +125,6 @@ class ExperimentRunner:
             jobs: List of JobSpec instances
             gpu_index: CUDA device index
             seed: Random seed for reproducibility
-            num_workers: DataLoader workers per job (None for auto)
 
         Returns:
             Tuple of (results list, group_metrics dict)
@@ -143,7 +141,6 @@ class ExperimentRunner:
             jobs=jobs,
             gpu_index=gpu_index,
             seed=seed,
-            num_workers=num_workers,
         )
 
     def save_metrics(
@@ -220,7 +217,6 @@ class ExperimentRunner:
         executor_name: str,
         gpu_index: int = 0,
         seed: int = 42,
-        num_workers: int | None = None,
         split_seed: int = 0,
         save_results: bool = True,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -232,7 +228,6 @@ class ExperimentRunner:
             executor_name: Name of executor ("seq", "mp", "ray", "unifiednn")
             gpu_index: CUDA device index
             seed: Random seed for reproducibility
-            num_workers: DataLoader workers per job (None for auto)
             split_seed: Seed for data splitting
             save_results: Whether to save results to disk
 
@@ -288,7 +283,6 @@ class ExperimentRunner:
             jobs=jobs,
             gpu_index=gpu_index,
             seed=seed,
-            num_workers=num_workers,
         )
 
         # Save metrics and artifacts
@@ -330,12 +324,6 @@ def main():
         "--seed", type=int, default=42, help="Random seed for reproducibility"
     )
     p.add_argument("--gpu", type=int, default=0, help="GPU ID to use (default: 0)")
-    p.add_argument(
-        "--num-workers",
-        type=int,
-        default=None,
-        help="DataLoader workers per job (default: auto)",
-    )
     p.add_argument("--split-seed", type=int, default=0, help="Seed for data splitting")
     p.add_argument(
         "--no-save-results", action="store_true", help="Whether to save results to disk"
@@ -356,7 +344,6 @@ def main():
         executor_name=args.executor,
         gpu_index=args.gpu,
         seed=args.seed,
-        num_workers=args.num_workers,
         split_seed=args.split_seed,
         save_results=not args.no_save_results,
     )
