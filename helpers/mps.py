@@ -45,20 +45,26 @@ class MPSManager:
             return False
 
     @staticmethod
-    def start(gpu_index: int = 0, timeout: float = 10.0) -> bool:
+    def start(
+        gpu_index: int = 0, timeout: float = 10.0, force_restart: bool = False
+    ) -> bool:
         """
         Start MPS daemon if not already running. Ensures /usr/sbin is in PATH, sets CUDA_VISIBLE_DEVICES, cleans up stale directories, and launches the daemon.
 
         Args:
             gpu_index: CUDA device index to target
             timeout: Maximum time in seconds to wait for daemon to be ready
+            force_restart: If False (default), skip restart when daemon and control socket are both healthy
 
         Returns:
             True if started successfully or already running, False otherwise
         """
         MPSManager._ensure_path()
 
-        # If a daemon is already running, try to stop it first for a clean start
+        control_sock = os.path.join(MPSManager.PIPE_DIR, "control")
+        daemon_healthy = MPSManager.is_running() and os.path.exists(control_sock)
+        if daemon_healthy and not force_restart:
+            return True
         if MPSManager.is_running():
             MPSManager.stop()
             time.sleep(1)
@@ -118,6 +124,18 @@ class MPSManager:
         MPSManager._ensure_path()
         env = os.environ.copy()
         env.setdefault("CUDA_MPS_PIPE_DIRECTORY", MPSManager.PIPE_DIR)
+
+        # Terminate the server process first so it stops accepting connections;
+        # then the control daemon can exit cleanly without waiting on active clients.
+        try:
+            subprocess.run(
+                ["pkill", "-TERM", "-f", "nvidia-cuda-mps-server"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            time.sleep(0.5)
+        except Exception:
+            pass
 
         # Send quit command; TimeoutExpired is not fatal — the daemon may still exit
         try:

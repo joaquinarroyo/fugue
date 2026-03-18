@@ -183,6 +183,7 @@ class Registries:
                 f"Available: {list(Registries.PROFILES.keys())}"
             )
 
+        module: nn.Module
         match key:
             case "mlp":
                 (in_features,) = in_shape
@@ -194,16 +195,19 @@ class Registries:
                 ), f"SimpleCNN requires 3D input shape, got {in_shape}"
                 module = SimpleCNN(in_shape, n_classes)
             case "resnet18":
-                module = torchvision.models.resnet18(weights=None)
-                module.fc = nn.Linear(module.fc.in_features, n_classes)
+                _r18 = torchvision.models.resnet18(weights=None)
+                _r18.fc = nn.Linear(_r18.fc.in_features, n_classes)
+                module = _r18
             case "resnet50":
-                module = torchvision.models.resnet50(weights=None)
-                module.fc = nn.Linear(module.fc.in_features, n_classes)
+                _r50 = torchvision.models.resnet50(weights=None)
+                _r50.fc = nn.Linear(_r50.fc.in_features, n_classes)
+                module = _r50
             case "mobilenet_v3_small":
-                module = torchvision.models.mobilenet_v3_small(weights=None)
-                module.classifier[-1] = nn.Linear(
-                    module.classifier[-1].in_features, n_classes
+                _mv3 = torchvision.models.mobilenet_v3_small(weights=None)
+                _mv3.classifier[-1] = nn.Linear(
+                    _mv3.classifier[-1].in_features, n_classes
                 )
+                module = _mv3
             case _:
                 # Should never reach here if PROFILES is in sync
                 raise ValueError(f"Model not supported: {name}")

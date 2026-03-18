@@ -60,7 +60,7 @@ def _evaluate(
     total = 0
 
     if task == "regression":
-        crit = nn.MSELoss(reduction="sum")
+        crit: nn.Module = nn.MSELoss(reduction="sum")
         ss_res = 0.0
         ss_tot = 0.0
         y_sum = 0.0
@@ -178,6 +178,7 @@ def train_one(
 
     # Optimizer and scaler
     opt_kwargs = dict(job.optimizer_kwargs)
+    opt: optim.Optimizer
     match job.optimizer.lower():
         case "sgd":
             opt = optim.SGD(model.parameters(), lr=job.lr, **opt_kwargs)
@@ -191,7 +192,9 @@ def train_one(
     scaler = (
         torch.amp.GradScaler("cuda") if (job.amp and device.type == "cuda") else None
     )
-    crit = nn.MSELoss() if job.task == "regression" else nn.CrossEntropyLoss()
+    crit: nn.Module = (
+        nn.MSELoss() if job.task == "regression" else nn.CrossEntropyLoss()
+    )
 
     # GPU Monitor (only in sequential mode; parallel uses group-level monitor)
     gpu_mon = None

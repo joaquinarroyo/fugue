@@ -17,6 +17,7 @@ INDIVIDUAL_COLUMNS = [
     "dataset",
     "model",
     "executor",
+    "num_workers",
     "total_time_s",
     "total_samples",
     "throughput_sps",
@@ -34,6 +35,7 @@ GROUP_COLUMNS = [
     "size",
     "K",
     "max_parallel",
+    "num_workers",
     "T_group",
     "total_samples",
     "throughput_group",
@@ -138,7 +140,9 @@ class ArtifactManager:
             json.dump(summary, f, indent=2)
 
     @staticmethod
-    def append_individual(result: dict[str, Any], group_id: str, executor: str) -> None:
+    def append_individual(
+        result: dict[str, Any], group_id: str, executor: str, num_workers: int | None
+    ) -> None:
         """
         Append a row to runs/master_individual.csv master tracking file.
 
@@ -146,6 +150,7 @@ class ArtifactManager:
             result: Dictionary containing individual run results
             group_id: Unique identifier for the execution group
             executor: Name of the executor used for this run
+            num_workers: Number of DataLoader workers used for this job
         """
         master_path = Path("runs") / "master_individual.csv"
         Utils.safe_mkdir(master_path.parent)
@@ -158,6 +163,7 @@ class ArtifactManager:
             "dataset": config.get("dataset"),
             "model": config.get("model"),
             "executor": executor,
+            "num_workers": num_workers,
             "total_time_s": result.get("total_time_s"),
             "total_samples": result.get("total_samples"),
             "throughput_sps": result.get("throughput_sps"),
@@ -193,6 +199,7 @@ class ArtifactManager:
             "size": group_metrics.get("size"),
             "K": group_metrics.get("K"),
             "max_parallel": group_metrics.get("max_parallel"),
+            "num_workers": group_metrics.get("num_workers"),
             "T_group": group_metrics.get("T_group"),
             "total_samples": group_metrics.get("total_samples"),
             "throughput_group": group_metrics.get("throughput_group"),
