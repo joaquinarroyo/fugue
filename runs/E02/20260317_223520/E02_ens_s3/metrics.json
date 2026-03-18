@@ -1,0 +1,13 @@
+{
+  "total_time_s": 278.46490955352783,
+  "total_samples": 500000,
+  "throughput_sps": 1795.5583732315388,
+  "gpu_util_mean": null,
+  "gpu_util_max": null,
+  "vram_peak_mb": null,
+  "energy_j": null,
+  "final_train_loss": 0.8066030407905579,
+  "final_train_acc": 0.71856,
+  "final_val_loss": 0.8074295232009888,
+  "final_val_acc": 0.7162
+}
