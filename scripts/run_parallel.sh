@@ -129,3 +129,8 @@ echo -e "\n=====================================================================
 echo "Parallel complete. Results in runs/master_groups.csv"
 echo "Run: python scripts/plot_results.py"
 echo "====================================================================="
+
+# Restore GPU to DEFAULT so subsequent runs (e.g. run_ray.sh) work without sudo
+echo "[INFO] Restoring GPU compute mode to DEFAULT..."
+sudo nvidia-smi -i 0 -c DEFAULT 2>/dev/null || \
+    echo "[WARN] Could not restore compute mode."

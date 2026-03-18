@@ -11,8 +11,17 @@ import uuid
 from abc import ABC, abstractmethod
 from typing import Any
 
-from helpers.hardware import GPUMonitor, _get_process_rss_mb, estimate_max_parallel, optimize_cluster_layout
+import torch
+
+from helpers.hardware import (
+    GPUMonitor,
+    _get_available_ram_mb,
+    _get_process_rss_mb,
+    estimate_max_parallel,
+    optimize_cluster_layout,
+)
 from helpers.registries import Registries
+from helpers.splitting import SplitSpec
 from helpers.training import JobSpec, train_one
 
 
@@ -61,6 +70,7 @@ class SequentialExecutor(ExecutionStrategy):
             Tuple of (results list, group_metrics dict)
         """
         group_id = f"seq_{uuid.uuid4().hex[:8]}"
+        effective_nw = os.cpu_count() or 0
         t0 = time.perf_counter()
         results = [
             train_one(job, gpu_index=gpu_index, seed=seed + i, num_workers=None)
@@ -80,6 +90,7 @@ class SequentialExecutor(ExecutionStrategy):
             "energy_group": energy_group,
             "K": len(jobs),
             "executor": "seq",
+            "num_workers": effective_nw,
         }
         return results, group_metrics
 
@@ -93,6 +104,7 @@ class MPSExecutor(ExecutionStrategy):
         gpu_index: int,
         seed: int,
         num_workers: int | None,
+        eff_parallel: int,
         out_q: mp.Queue,
     ) -> None:
         """
@@ -103,9 +115,11 @@ class MPSExecutor(ExecutionStrategy):
             gpu_index: CUDA device index
             seed: Random seed for this job
             num_workers: Number of DataLoader workers
+            eff_parallel: Number of concurrent MPS clients (used to set SM thread percentage)
             out_q: Queue for sending results back to parent
         """
         try:
+            os.environ["CUDA_MPS_ACTIVE_THREAD_PERCENTAGE"] = str(100 // eff_parallel)
             res = train_one(
                 job,
                 gpu_index=gpu_index,
@@ -155,11 +169,12 @@ class MPSExecutor(ExecutionStrategy):
             vram_mb=profile["vram_mb"],
             ram_mb=profile["ram_mb"] + spawn_baseline_mb,
             gpu_index=gpu_index,
+            max_jobs=K,
         )
-        eff_parallel = min(K, layout["jobs"])
+        eff_parallel = layout["jobs"]
         effective_nw = layout["workers"]
         if eff_parallel < K:
-            print(f"  [INFO] Batching {K} jobs with max_parallel={eff_parallel}")
+            print(f"  [INFO] Pooling {K} jobs with max_parallel={eff_parallel}")
 
         try:
             # Use spawn context to avoid inheriting CUDA state
@@ -175,53 +190,57 @@ class MPSExecutor(ExecutionStrategy):
 
             results: list[dict[str, Any]] = []
 
-            # Launch jobs in batches of eff_parallel
-            for batch_start in range(0, K, eff_parallel):
-                batch_jobs = list(enumerate(jobs))[
-                    batch_start : batch_start + eff_parallel
-                ]
-                batch_size = len(batch_jobs)
+            # Pool: stream jobs through eff_parallel concurrent slots.
+            # A new process is launched as soon as any slot frees up,
+            # eliminating the idle time caused by batch-level stragglers.
+            pending = list(enumerate(jobs))  # (seed_offset, job)
+            launched = 0
+            all_procs: list[mp.context.SpawnProcess] = []
+            running_procs: list[mp.context.SpawnProcess] = []
 
-                procs = []
-                for i, job in batch_jobs:
-                    p = ctx.Process(
-                        target=self._mp_worker,
-                        args=(job, gpu_index, seed + i, effective_nw, q),
-                    )
-                    p.start()
-                    procs.append(p)
+            def _launch(idx: int) -> None:
+                nonlocal launched
+                i, job = pending[idx]
+                p = ctx.Process(
+                    target=self._mp_worker,
+                    args=(job, gpu_index, seed + i, effective_nw, eff_parallel, q),
+                )
+                p.start()
+                all_procs.append(p)
+                running_procs.append(p)
+                launched += 1
 
-                # Collect results for this batch
-                remaining = batch_size
-                poll_interval = 1.0
+            # Seed the pool
+            while launched < min(eff_parallel, K):
+                _launch(launched)
 
-                while remaining > 0:
-                    try:
-                        tag, payload = q.get(timeout=poll_interval)
-                        if tag == "ok":
-                            results.append(payload)
-                        else:
-                            results.append(payload)
-                        remaining -= 1
-                    except _queue.Empty:
-                        alive = any(p.is_alive() for p in procs)
-                        if not alive:
-                            while True:
-                                try:
-                                    _, payload = q.get_nowait()
-                                    results.append(payload)
-                                    remaining -= 1
-                                except _queue.Empty:
-                                    break
-                            break
+            while len(results) < K:
+                try:
+                    tag, payload = q.get(timeout=1.0)
+                    results.append(payload)
+                    # Prune finished processes and fill the freed slot
+                    running_procs[:] = [p for p in running_procs if p.is_alive()]
+                    if launched < K:
+                        _launch(launched)
+                except _queue.Empty:
+                    running_procs[:] = [p for p in running_procs if p.is_alive()]
+                    if not running_procs:
+                        # All active processes died; drain any remaining results
+                        while True:
+                            try:
+                                _, payload = q.get_nowait()
+                                results.append(payload)
+                            except _queue.Empty:
+                                break
+                        break
 
-                for p in procs:
-                    p.join(timeout=3)
-                    if p.is_alive():
-                        p.terminate()
-                        p.join(timeout=1)
+            for p in all_procs:
+                p.join(timeout=3)
+                if p.is_alive():
+                    p.terminate()
+                    p.join(timeout=1)
 
-                gc.collect()
+            gc.collect()
 
             T_group = time.perf_counter() - t0
             group_mon.stop()
@@ -244,6 +263,7 @@ class MPSExecutor(ExecutionStrategy):
                 "K": K,
                 "executor": "mp",
                 "max_parallel": eff_parallel,
+                "num_workers": effective_nw,
             }
             return results, group_metrics
         finally:
@@ -283,8 +303,6 @@ def _job_to_ray_dict(job: JobSpec, seed: int, gpu_index: int) -> dict:
 
 def _ray_dict_to_job(d: dict) -> tuple[JobSpec, int, int]:
     """Deserialize a dict back to a (JobSpec, seed, gpu_index) tuple."""
-    from helpers.splitting import SplitSpec
-
     job = JobSpec(
         job_id=d["job_id"],
         exp_id=d["exp_id"],
@@ -302,9 +320,13 @@ def _ray_dict_to_job(d: dict) -> tuple[JobSpec, int, int]:
     return job, d["seed"], d["gpu_index"]
 
 
-def _ray_task_worker(job_dict: dict, num_workers: int | None) -> dict:
+def _ray_task_worker(
+    job_dict: dict, num_workers: int | None, eff_parallel: int = 1
+) -> dict:
     """Module-level worker for ray.remote tasks (ensemble / CV)."""
     job, seed, gpu_index = _ray_dict_to_job(job_dict)
+    if torch.cuda.is_available() and eff_parallel > 1:
+        torch.cuda.set_per_process_memory_fraction(1.0 / eff_parallel, gpu_index)
     return train_one(
         job,
         gpu_index=gpu_index,
@@ -325,7 +347,7 @@ class RayExecutor(ExecutionStrategy):
       search with per-trial resource management.
     """
 
-    _RAY_HEAD_OVERHEAD_MB: float = 400   # Ray head only (tasks path)
+    _RAY_HEAD_OVERHEAD_MB: float = 400  # Ray head only (tasks path)
     _TUNE_HEAD_OVERHEAD_MB: float = 700  # Ray head + Tune dashboard
     _RAY_WORKER_OVERHEAD_MB: float = 150  # Per-worker RAM overhead
 
@@ -352,6 +374,7 @@ class RayExecutor(ExecutionStrategy):
         spawn_baseline_mb = _get_process_rss_mb()
         ram_per_job = profile["ram_mb"] + spawn_baseline_mb
 
+        # Pass 1: estimate per-worker overhead using uncapped hardware max
         preliminary_layout = optimize_cluster_layout(
             vram_mb=profile["vram_mb"],
             ram_mb=ram_per_job,
@@ -359,16 +382,18 @@ class RayExecutor(ExecutionStrategy):
             ray_overhead_mb=head_overhead_mb,
         )
         total_overhead_mb = (
-            head_overhead_mb
-            + preliminary_layout["jobs"] * self._RAY_WORKER_OVERHEAD_MB
+            head_overhead_mb + preliminary_layout["jobs"] * self._RAY_WORKER_OVERHEAD_MB
         )
+        # Pass 2: re-optimise with full overhead and cap at K so spare headroom
+        # goes to DataLoader workers instead of phantom extra jobs
         final_layout = optimize_cluster_layout(
             vram_mb=profile["vram_mb"],
             ram_mb=ram_per_job,
             gpu_index=gpu_index,
             ray_overhead_mb=total_overhead_mb,
+            max_jobs=K,
         )
-        eff_parallel = min(K, final_layout["jobs"])
+        eff_parallel = final_layout["jobs"]
         effective_nw = final_layout["workers"]
         cpu_per_trial = max(1, (os.cpu_count() or 4) // eff_parallel)
         return eff_parallel, effective_nw, cpu_per_trial
@@ -390,14 +415,16 @@ class RayExecutor(ExecutionStrategy):
         """
         import ray
 
+        # Use fractional CPUs so Ray's CPU budget doesn't independently cap
+        # scheduling below eff_parallel
         remote_fn = ray.remote(_ray_task_worker).options(
             num_gpus=1.0 / eff_parallel,
-            num_cpus=cpu_per_trial,
+            num_cpus=0.5,
         )
         job_dicts = [
             _job_to_ray_dict(job, seed + i, gpu_index) for i, job in enumerate(jobs)
         ]
-        futures = [remote_fn.remote(jd, effective_nw) for jd in job_dicts]
+        futures = [remote_fn.remote(jd, effective_nw, eff_parallel) for jd in job_dicts]
         return ray.get(futures)
 
     def _execute_tune(
@@ -416,6 +443,7 @@ class RayExecutor(ExecutionStrategy):
         Tune manages concurrency via resources_per_trial and max_concurrent_trials.
         """
         from ray import tune
+        from ray.tune import FailureConfig, RunConfig
 
         job_dicts = [
             _job_to_ray_dict(job, seed + i, gpu_index) for i, job in enumerate(jobs)
@@ -424,6 +452,10 @@ class RayExecutor(ExecutionStrategy):
 
         def _trainable(config):
             job, trial_seed, trial_gpu = _ray_dict_to_job(config["job_dict"])
+            if torch.cuda.is_available() and eff_parallel > 1:
+                torch.cuda.set_per_process_memory_fraction(
+                    1.0 / eff_parallel, trial_gpu
+                )
             return train_one(
                 job,
                 gpu_index=trial_gpu,
@@ -432,30 +464,54 @@ class RayExecutor(ExecutionStrategy):
                 monitor_gpu=False,
             )
 
-        analysis = tune.run(
-            _trainable,
-            config={"job_dict": tune.grid_search(job_dicts)},
-            resources_per_trial={"cpu": cpu_per_trial, "gpu": 1.0 / eff_parallel},
-            max_concurrent_trials=eff_parallel,
-            verbose=0,
-            raise_on_failed_trial=True,
-            storage_path="/tmp/ray_results",
+        tuner = tune.Tuner(
+            tune.with_resources(
+                _trainable,
+                resources={"cpu": 0.5, "gpu": 1.0 / eff_parallel},
+            ),
+            param_space={"job_dict": tune.grid_search(job_dicts)},
+            tune_config=tune.TuneConfig(
+                max_concurrent_trials=eff_parallel,
+                reuse_actors=True,
+            ),
+            run_config=RunConfig(
+                storage_path="/tmp/ray_results",
+                verbose=0,
+                failure_config=FailureConfig(fail_fast=True),
+            ),
         )
+        result_grid = tuner.fit()
+
+        if result_grid.num_errors > 0:
+            raise RuntimeError(f"Ray Tune had {result_grid.num_errors} failed trial(s)")
 
         # Ray overwrites result["config"] with its own trial config;
         # rebuild it from the original job_dict.
         _skip = {
-            "config", "time_this_iter_s", "done", "training_iteration", "trial_id",
-            "date", "timestamp", "time_total_s", "pid", "hostname", "node_ip",
-            "time_since_restore", "iterations_since_restore", "experiment_id",
+            "config",
+            "time_this_iter_s",
+            "done",
+            "training_iteration",
+            "trial_id",
+            "date",
+            "timestamp",
+            "time_total_s",
+            "pid",
+            "hostname",
+            "node_ip",
+            "time_since_restore",
+            "iterations_since_restore",
+            "experiment_id",
             "experiment_tag",
         }
         results = []
-        for trial in analysis.trials:
-            if trial.last_result and "job_id" in trial.last_result:
-                result = {k: v for k, v in trial.last_result.items() if k not in _skip}
-                jd = job_dict_by_id.get(result["job_id"], {})
-                result["config"] = {
+        for i in range(len(result_grid)):
+            result = result_grid[i]
+            metrics = result.metrics or {}
+            if "job_id" in metrics:
+                row = {k: v for k, v in metrics.items() if k not in _skip}
+                jd = job_dict_by_id.get(row["job_id"], {})
+                row["config"] = {
                     "dataset": jd.get("dataset"),
                     "model": jd.get("model"),
                     "batch_size": jd.get("batch_size"),
@@ -463,7 +519,7 @@ class RayExecutor(ExecutionStrategy):
                     "lr": jd.get("lr"),
                     "amp": jd.get("amp"),
                 }
-                results.append(result)
+                results.append(row)
         return results
 
     def execute(
@@ -495,18 +551,26 @@ class RayExecutor(ExecutionStrategy):
         K = len(jobs)
         is_hpo = self._is_hpo(jobs)
 
+        _ram_before_mb = _get_available_ram_mb() or 4096.0
+        _obj_store_mb = max(256, min(512, int(_ram_before_mb * 0.05)))
         ray.init(
             num_cpus=os.cpu_count() or 4,
             num_gpus=1,
+            object_store_memory=_obj_store_mb * 1024 * 1024,
             ignore_reinit_error=True,
             logging_level="error",
             configure_logging=True,
             include_dashboard=False,
         )
+        _ram_after_mb = _get_available_ram_mb()
+        if _ram_after_mb is not None:
+            _measured_head_mb = max(50.0, _ram_before_mb - _ram_after_mb)
+            _measured_tune_mb = _measured_head_mb + 300.0
+        else:
+            _measured_head_mb = self._RAY_HEAD_OVERHEAD_MB
+            _measured_tune_mb = self._TUNE_HEAD_OVERHEAD_MB
         try:
-            head_overhead_mb = (
-                self._TUNE_HEAD_OVERHEAD_MB if is_hpo else self._RAY_HEAD_OVERHEAD_MB
-            )
+            head_overhead_mb = _measured_tune_mb if is_hpo else _measured_head_mb
             eff_parallel, effective_nw, cpu_per_trial = self._estimate_parallelism(
                 jobs, gpu_index, head_overhead_mb
             )
@@ -545,6 +609,7 @@ class RayExecutor(ExecutionStrategy):
                 "K": K,
                 "executor": "ray",
                 "max_parallel": eff_parallel,
+                "num_workers": effective_nw,
             }
             return results, group_metrics
         finally:

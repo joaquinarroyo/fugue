@@ -192,6 +192,7 @@ class ExperimentRunner:
                     result,
                     group_id=group_id,
                     executor=executor_name,
+                    num_workers=group_metrics.get("num_workers"),
                 )
                 print(f"  Saved: {job_id}")
 

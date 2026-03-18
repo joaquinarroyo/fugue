@@ -7,6 +7,13 @@
 
 set -euo pipefail
 
+# Ray does NOT use MPS. If a previous run left the GPU in EXCLUSIVE_PROCESS
+# mode, multiple Ray workers can't acquire CUDA simultaneously. Reset to DEFAULT.
+export PATH="/usr/sbin:$PATH"
+echo "[INFO] Resetting GPU compute mode to DEFAULT for Ray..."
+sudo nvidia-smi -i 0 -c DEFAULT 2>/dev/null || \
+    echo "[WARN] Could not reset compute mode (may need sudo). Continuing..."
+
 START=${1:-1}
 END=${2:-15}
 

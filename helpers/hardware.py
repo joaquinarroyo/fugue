@@ -249,6 +249,7 @@ def optimize_cluster_layout(
     ram_mb: float,
     gpu_index: int,
     ray_overhead_mb: float = 0.0,
+    max_jobs: int | None = None,
 ) -> dict:
     """
     Find the optimal (jobs, num_workers) layout for the current hardware.
@@ -262,6 +263,10 @@ def optimize_cluster_layout(
         ram_mb: Base process RAM per job (including spawn baseline)
         gpu_index: CUDA device ordinal
         ray_overhead_mb: Fixed RAM overhead for Ray infrastructure (pass 0 for MPS)
+        max_jobs: Hard cap on parallel jobs (e.g. K, the number of actual jobs in the
+            group). When set, the search re-optimises worker count for this cap so that
+            spare RAM/CPU headroom is allocated to DataLoader workers instead of being
+            wasted on phantom extra jobs.
 
     Returns:
         Dict with keys ``"jobs"`` (int) and ``"workers"`` (int).
@@ -270,17 +275,18 @@ def optimize_cluster_layout(
     max_possible_workers = os.cpu_count() or 1
 
     for w in range(max_possible_workers + 1):
-        max_jobs = estimate_max_parallel(
+        hw_jobs = estimate_max_parallel(
             vram_mb=vram_mb,
             ram_mb=ram_mb,
             num_workers=w,
             gpu_index=gpu_index,
             ray_overhead_mb=ray_overhead_mb,
         )
-        if max_jobs > best["jobs"] or (
-            max_jobs == best["jobs"] and w > best["workers"]
+        effective = min(max_jobs, hw_jobs) if max_jobs is not None else hw_jobs
+        if effective > best["jobs"] or (
+            effective == best["jobs"] and w > best["workers"]
         ):
-            best = {"jobs": max_jobs, "workers": w}
+            best = {"jobs": effective, "workers": w}
 
     print(
         f"  [AUTO] optimize_cluster_layout -> jobs={best['jobs']}, workers={best['workers']}"
