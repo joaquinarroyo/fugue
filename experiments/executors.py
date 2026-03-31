@@ -12,17 +12,22 @@ from abc import ABC, abstractmethod
 from typing import Any
 
 import torch
+import torch.nn as nn
+import torch.optim as optim
+from torch.utils.data import DataLoader
 
 from helpers.hardware import (
     GPUMonitor,
+    HardwareInfo,
     _get_available_ram_mb,
     _get_process_rss_mb,
     estimate_max_parallel,
     optimize_cluster_layout,
 )
 from helpers.registries import Registries
-from helpers.splitting import SplitSpec
-from helpers.training import JobSpec, train_one
+from helpers.splitting import SplitSpec, make_split
+from helpers.training import JobSpec, _evaluate, train_one
+from helpers.utils import Utils
 
 
 class ExecutionStrategy(ABC):
@@ -275,6 +280,165 @@ class MPSExecutor(ExecutionStrategy):
 # Must be at module level so Ray can serialize them across worker processes.
 
 
+class _TrainActor:
+        """Pre-warmed Ray actor for ensemble/CV jobs.
+
+        CUDA context, dataset, and DataLoader workers are initialised once in
+        __init__ and reused across run() calls, eliminating per-job cold-start
+        overhead (~200–700 ms on first CUDA init + dataset I/O).
+        """
+
+        def __init__(
+            self,
+            dataset_name: str,
+            gpu_index: int,
+            num_workers: int,
+            eff_parallel: int,
+        ) -> None:
+            # ── CUDA setup (once) ─────────────────────────────────────────
+            self.device, self.device_type = Utils.get_device(gpu_index)
+            if self.device.type == "cuda" and eff_parallel > 1:
+                torch.cuda.set_per_process_memory_fraction(
+                    1.0 / eff_parallel, gpu_index
+                )
+            torch.backends.cudnn.benchmark = True
+            torch.backends.cudnn.deterministic = True
+
+            # ── Dataset (once) ────────────────────────────────────────────
+            self.train_ds, _, self.n_classes, self.in_shape = (
+                Registries.get_dataset(dataset_name)
+            )
+
+            # ── Reused params ─────────────────────────────────────────────
+            self.num_workers = num_workers
+            self.eff_parallel = eff_parallel
+            self.gpu_index = gpu_index
+
+        def run(self, job_dict: dict) -> dict:
+            job, seed, _ = _ray_dict_to_job(job_dict)
+            Utils.set_seed(seed)
+
+            train_subset, val_subset = make_split(self.train_ds, job.split)
+            if train_subset is None:
+                train_subset = self.train_ds
+            if val_subset is None:
+                val_subset = train_subset
+
+            model = Registries.get_model(
+                job.model,
+                n_classes=self.n_classes,
+                in_shape=self.in_shape,
+                dataset=job.dataset,
+            ).to(self.device)
+
+            use_pin = self.device.type == "cuda"
+            w_init = Utils.make_worker_init_fn(seed)
+            mp_ctx = "fork" if self.num_workers > 0 else None
+            train_loader = DataLoader(
+                train_subset,
+                batch_size=job.batch_size,
+                shuffle=True,
+                num_workers=self.num_workers,
+                pin_memory=use_pin,
+                persistent_workers=(self.num_workers > 0),
+                worker_init_fn=w_init,
+                multiprocessing_context=mp_ctx,
+            )
+            val_loader = DataLoader(
+                val_subset,
+                batch_size=job.batch_size,
+                shuffle=False,
+                num_workers=self.num_workers,
+                pin_memory=use_pin,
+                persistent_workers=(self.num_workers > 0),
+                worker_init_fn=w_init,
+                multiprocessing_context=mp_ctx,
+            )
+
+            opt_kwargs = dict(job.optimizer_kwargs)
+            match job.optimizer.lower():
+                case "sgd":
+                    opt = optim.SGD(model.parameters(), lr=job.lr, **opt_kwargs)
+                case "adam":
+                    opt = optim.Adam(model.parameters(), lr=job.lr, **opt_kwargs)
+                case "adamw":
+                    opt = optim.AdamW(model.parameters(), lr=job.lr, **opt_kwargs)
+                case _:
+                    raise ValueError(f"Unsupported optimizer: {job.optimizer}")
+
+            scaler = (
+                torch.amp.GradScaler("cuda")
+                if (job.amp and self.device.type == "cuda")
+                else None
+            )
+            crit = (
+                nn.MSELoss() if job.task == "regression" else nn.CrossEntropyLoss()
+            )
+
+            train_size = len(train_subset)
+            t0 = time.time()
+            for epoch in range(job.epochs):
+                model.train()
+                for x, y in train_loader:
+                    x = x.to(self.device, non_blocking=True)
+                    y = y.to(self.device, non_blocking=True)
+                    opt.zero_grad(set_to_none=True)
+                    if scaler is not None:
+                        with torch.amp.autocast(self.device_type):
+                            out = model(x)
+                            if job.task == "regression":
+                                out = out.squeeze(-1)
+                            loss = crit(out, y)
+                        scaler.scale(loss).backward()
+                        scaler.step(opt)
+                        scaler.update()
+                    else:
+                        out = model(x)
+                        if job.task == "regression":
+                            out = out.squeeze(-1)
+                        loss = crit(out, y)
+                        loss.backward()
+                        opt.step()
+                print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
+
+            total_time_s = time.time() - t0
+            train_metrics = _evaluate(model, train_loader, self.device, task=job.task)
+            val_metrics = _evaluate(model, val_loader, self.device, task=job.task)
+
+            result = {
+                "job_id": job.job_id,
+                "exp_id": job.exp_id,
+                "config": {
+                    "dataset": job.dataset,
+                    "model": job.model,
+                    "batch_size": job.batch_size,
+                    "epochs": job.epochs,
+                    "lr": job.lr,
+                    "amp": job.amp,
+                },
+                "total_time_s": total_time_s,
+                "total_samples": train_size * job.epochs,
+                "throughput_sps": (train_size * job.epochs) / total_time_s,
+                "gpu_util_mean": None,
+                "gpu_util_max": None,
+                "vram_peak_mb": None,
+                "energy_j": None,
+                "final_train_loss": train_metrics["loss"],
+                "final_train_acc": train_metrics["acc"],
+                "final_val_loss": val_metrics["loss"],
+                "final_val_acc": val_metrics["acc"],
+                "gpu_samples": [],
+                "env": HardwareInfo.get_env_info(gpu_index=self.gpu_index),
+                "seed": seed,
+            }
+
+            # Free per-job objects; dataset and CUDA context stay alive in actor
+            del model, opt, scaler, train_loader, val_loader
+            if self.device.type == "cuda":
+                torch.cuda.empty_cache()
+
+            return result
+
 def _job_to_ray_dict(job: JobSpec, seed: int, gpu_index: int) -> dict:
     """Serialize a JobSpec to a picklable dict for Ray tasks or Tune."""
     return {
@@ -319,21 +483,6 @@ def _ray_dict_to_job(d: dict) -> tuple[JobSpec, int, int]:
     )
     return job, d["seed"], d["gpu_index"]
 
-
-def _ray_task_worker(
-    job_dict: dict, num_workers: int | None, eff_parallel: int = 1
-) -> dict:
-    """Module-level worker for ray.remote tasks (ensemble / CV)."""
-    job, seed, gpu_index = _ray_dict_to_job(job_dict)
-    if torch.cuda.is_available() and eff_parallel > 1:
-        torch.cuda.set_per_process_memory_fraction(1.0 / eff_parallel, gpu_index)
-    return train_one(
-        job,
-        gpu_index=gpu_index,
-        seed=seed,
-        num_workers=num_workers,
-        monitor_gpu=False,
-    )
 
 
 class RayExecutor(ExecutionStrategy):
@@ -407,25 +556,27 @@ class RayExecutor(ExecutionStrategy):
         eff_parallel: int,
         cpu_per_trial: int,
     ) -> list[dict[str, Any]]:
-        """
-        Ensemble / CV path: submit all jobs as ray.remote tasks.
-
-        Ray schedules concurrency automatically: with num_gpus=1/eff_parallel per
-        task, at most eff_parallel tasks run simultaneously on the single GPU.
-        """
+        """Ensemble / CV path: eff_parallel pre-warmed actors share CUDA context
+        and dataset across all K jobs, eliminating per-job cold-start overhead."""
         import ray
+        from ray.util import ActorPool
 
-        # Use fractional CPUs so Ray's CPU budget doesn't independently cap
-        # scheduling below eff_parallel
-        remote_fn = ray.remote(_ray_task_worker).options(
-            num_gpus=1.0 / eff_parallel,
-            num_cpus=0.5,
-        )
         job_dicts = [
             _job_to_ray_dict(job, seed + i, gpu_index) for i, job in enumerate(jobs)
         ]
-        futures = [remote_fn.remote(jd, effective_nw, eff_parallel) for jd in job_dicts]
-        return ray.get(futures)
+        RemoteActor = ray.remote(_TrainActor).options(
+            num_gpus=1.0 / eff_parallel, num_cpus=0.5
+        )
+        actors = [
+            RemoteActor.remote(jobs[0].dataset, gpu_index, effective_nw, eff_parallel)
+            for _ in range(eff_parallel)
+        ]
+        pool = ActorPool(actors)
+        try:
+            return list(pool.map(lambda a, jd: a.run.remote(jd), job_dicts))
+        finally:
+            for a in actors:
+                ray.kill(a)
 
     def _execute_tune(
         self,
