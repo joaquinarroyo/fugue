@@ -31,6 +31,7 @@ import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from adjustText import adjust_text
 
 matplotlib.use("Agg")
 
@@ -528,33 +529,64 @@ def plot_scatter_util_vs_time(
     scatter_df = scatter_df.copy()
     scatter_df["size"] = scatter_df["exp_id"].apply(_get_exp_size)
 
+    # Only show experiments with clear parallel improvement
+    _SCATTER_FOCUS = ["E01", "E02", "E03", "E04", "E09", "E10", "E11", "E12", "E13", "E15"]
+    focus = [e for e in _SCATTER_FOCUS if e in scatter_df["exp_id"].unique()]
+    scatter_df = scatter_df[scatter_df["exp_id"].isin(focus)]
+
+    # Best (lowest T_group) executor index per experiment — used for labels + highlight
+    best_idx = scatter_df.groupby("exp_id")["T_group"].idxmin()
+    best_index_set = set(best_idx.values)
+
+    # Normalisation factors for distance threshold (data coords)
+    x_span = scatter_df["gpu_util_mean"].max() - scatter_df["gpu_util_mean"].min() or 1
+    y_span = scatter_df["T_group"].max() - scatter_df["T_group"].min() or 1
+
     fig, ax = plt.subplots(figsize=(11, 6), layout="constrained")
 
-    # ── Lines connecting same experiment across executors ─────────────────
+    # ── Path: worst → intermediate → best, one arrow per segment ────────────
     for exp_id, grp in scatter_df.groupby("exp_id"):
-        if len(grp) > 1:
-            grp_sorted = grp.set_index("executor")
-            for exc_a, exc_b in [("seq", "mp"), ("seq", "ray")]:
-                if exc_a in grp_sorted.index and exc_b in grp_sorted.index:
-                    ax.plot(
-                        [
-                            grp_sorted.loc[exc_a, "gpu_util_mean"],
-                            grp_sorted.loc[exc_b, "gpu_util_mean"],
-                        ],
-                        [
-                            grp_sorted.loc[exc_a, "T_group"],
-                            grp_sorted.loc[exc_b, "T_group"],
-                        ],
-                        color="#aaaaaa",
-                        linewidth=0.9,
-                        linestyle="--",
-                        zorder=1,
-                        alpha=0.6,
-                    )
+        if len(grp) < 2:
+            continue
+        # Sort descending by T_group so path goes worst → best
+        path = grp.sort_values("T_group", ascending=False)
+        xs = path["gpu_util_mean"].values
+        ys = path["T_group"].values
 
-    for _, row in scatter_df.iterrows():
+        for i in range(len(xs) - 1):
+            dx = (xs[i + 1] - xs[i]) / x_span
+            dy = (ys[i + 1] - ys[i]) / y_span
+            dist = (dx**2 + dy**2) ** 0.5
+
+            if dist < 0.03:
+                # Points too close: plain thin line, no arrowhead
+                ax.plot(
+                    [xs[i], xs[i + 1]], [ys[i], ys[i + 1]],
+                    color="#aaaaaa", linewidth=0.7, alpha=0.4, zorder=1,
+                )
+            else:
+                ax.annotate(
+                    "",
+                    xy=(xs[i + 1], ys[i + 1]),
+                    xytext=(xs[i], ys[i]),
+                    arrowprops=dict(
+                        arrowstyle="-|>",
+                        color="#888888",
+                        lw=0.9,
+                        mutation_scale=7,
+                        alpha=0.6,
+                        shrinkA=5,
+                        shrinkB=5,
+                    ),
+                    zorder=2,
+                )
+
+    # ── Scatter points ────────────────────────────────────────────────────────
+    _label_texts: list = []
+    for idx, row in scatter_df.iterrows():
         exc = row["executor"]
         size = row["size"]
+        is_best = idx in best_index_set
         ax.scatter(
             row["gpu_util_mean"],
             row["T_group"],
@@ -563,17 +595,35 @@ def plot_scatter_util_vs_time(
             s=110,
             alpha=0.85,
             zorder=3,
-            edgecolors="white",
-            linewidths=0.5,
+            edgecolors="#666666" if is_best else "white",
+            linewidths=0.9 if is_best else 0.5,
         )
-        ax.annotate(
-            row["exp_id"],
-            xy=(row["gpu_util_mean"], row["T_group"]),
-            xytext=(5, 4),
-            textcoords="offset points",
-            fontsize=7,
-            alpha=0.75,
-        )
+        # Label only seq and best executor; collect for auto-placement
+        if exc == "seq" or is_best:
+            t = ax.text(
+                row["gpu_util_mean"],
+                row["T_group"],
+                row["exp_id"],
+                fontsize=7,
+                zorder=5,
+                bbox=dict(
+                    boxstyle="round,pad=0.15",
+                    facecolor="white",
+                    edgecolor="none",
+                    alpha=0.85,
+                ),
+            )
+            _label_texts.append(t)
+
+    # Auto-reposition labels to avoid overlapping points and each other
+    adjust_text(
+        _label_texts,
+        x=scatter_df["gpu_util_mean"].values,
+        y=scatter_df["T_group"].values,
+        ax=ax,
+        expand=(1.2, 1.4),
+        arrowprops=dict(arrowstyle="-", color="#aaaaaa", lw=0.5),
+    )
 
     # ── Legends (executor color + size marker) ────────────────────────────
     present_execs = [e for e in executors if e in scatter_df["executor"].unique()]
@@ -607,23 +657,27 @@ def plot_scatter_util_vs_time(
         for s in present_sizes
     ]
 
-    leg1 = ax.legend(
-        handles=exec_handles,
-        title="Executor",
+    # Merge both legend sections with a blank separator between them
+    _blank = plt.Line2D([0], [0], linestyle="none", label=" ")
+    _exec_header = plt.Line2D([0], [0], linestyle="none", label="Executor")
+    _size_header = plt.Line2D([0], [0], linestyle="none", label="Job Size (VRAM/job)")
+    combined_handles = [_exec_header] + exec_handles + [_blank, _size_header] + size_handles
+    combined_labels = [h.get_label() for h in combined_handles]
+
+    leg = ax.legend(
+        handles=combined_handles,
+        labels=combined_labels,
         loc="upper left",
         bbox_to_anchor=(1.01, 1),
         borderaxespad=0,
         fontsize=8,
+        handlelength=1.5,
+        labelspacing=0.3,
     )
-    ax.add_artist(leg1)
-    ax.legend(
-        handles=size_handles,
-        title="Job size (VRAM/job)",
-        loc="upper left",
-        bbox_to_anchor=(1.01, 0.86),
-        borderaxespad=0,
-        fontsize=8,
-    )
+    # Bold the section header entries
+    for text, handle in zip(leg.get_texts(), combined_handles):
+        if handle in (_exec_header, _size_header):
+            text.set_fontweight("bold")
 
     # ── "Ideal" annotation ────────────────────────────────────────────────
     ax.text(
@@ -730,10 +784,10 @@ def main() -> None:
         "-e",
         "--executors",
         nargs="+",
-        default=["seq", "mp"],
+        default=["seq", "mp", "ray"],
         choices=["seq", "mp", "ray", "unifiednn"],
         metavar="EXECUTOR",
-        help="Executors to include (default: seq mp). Choices: seq mp ray unifiednn",
+        help="Executors to include (default: seq mp ray). Choices: seq mp ray unifiednn",
     )
     parser.add_argument(
         "-x",
