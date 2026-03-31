@@ -1,0 +1,130 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper, margin=1.5cm, landscape]{geometry}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish]{babel}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{colortbl}
+\usepackage{array}
+\usepackage{caption}
+\usepackage{siunitx}
+\usepackage{amsmath}
+\usepackage{makecell}
+
+\definecolor{toprow}{RGB}{198,224,180}   % verde suave -- top MPS+Ray
+\definecolor{hdrcolor}{RGB}{68,114,196}
+\definecolor{negrow}{RGB}{255,235,235}   % rojo suave -- ahorro negativo (E14)
+
+\newcolumntype{C}[1]{>{\centering\arraybackslash}p{#1}}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+
+\pagestyle{empty}
+
+\begin{document}
+
+\begin{table}[ht]
+\centering
+\caption{%
+  Comparación de los tres ejecutores: secuencial, MPS y Ray.
+  Se muestran utilización de GPU por \emph{job} (secuencial) y agregada (MPS/Ray),
+  wall-clock time, speedup y ahorro energético.
+  Experimentos ejecutados sobre una NVIDIA Tesla T4 (15\,GB VRAM).
+  Las filas en \colorbox{toprow}{verde} son aquellas donde ambos ejecutores paralelos
+  recuperan efectivamente la subutilización GPU (utilización secuencial 47--65\,\%),
+  alcanzando saturación casi completa (79--99\,\%).
+  La fila sombreada en \colorbox{negrow}{rojo} (E14) presenta
+  \emph{ahorro energético negativo}: la mayor demanda de potencia bajo paralelismo
+  supera el beneficio de la reducción en wall-clock time.
+}
+\label{tab:all_executors}
+\small
+\renewcommand{\arraystretch}{1.2}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{
+  @{}
+  l
+  L{2.2cm}
+  L{1.7cm}
+  C{1.0cm}
+  C{0.9cm}
+  C{0.6cm}
+  C{1.0cm}
+  C{1.0cm}
+  C{1.0cm}
+  C{1.2cm}
+  C{1.1cm}
+  C{1.2cm}
+  C{0.9cm}
+  C{0.9cm}
+  C{1.0cm}
+  C{1.0cm}
+  @{}
+}
+\toprule
+\multirow{2}{*}{\textbf{Exp.}} &
+\multirow{2}{*}{\textbf{Modelo}} &
+\multirow{2}{*}{\textbf{Dataset}} &
+\multirow{2}{*}{\textbf{Tipo}} &
+\multirow{2}{*}{\textbf{BS}} &
+\multirow{2}{*}{\textbf{$N$}} &
+\multicolumn{3}{c}{\textbf{Util.\ GPU (\%)}} &
+\multicolumn{3}{c}{\textbf{Wall-clock (s)}} &
+\multicolumn{2}{c}{\textbf{Speedup}} &
+\multicolumn{2}{c}{\textbf{Ahorro E.}} \\
+\cmidrule(lr){7-9}\cmidrule(lr){10-12}\cmidrule(lr){13-14}\cmidrule(lr){15-16}
+& & & & & &
+\textbf{Seq} & \textbf{MPS} & \textbf{Ray} &
+\textbf{Seq} & \textbf{MPS} & \textbf{Ray} &
+\textbf{MPS} & \textbf{Ray} &
+\textbf{MPS} & \textbf{Ray} \\
+\midrule
+
+%% ---- Grupo: utilización BAJA en seq (<15%) ----
+\multicolumn{16}{@{}l}{\textit{\small Utilización baja en secuencial (\textless{}15\,\%)}} \\[1pt]
+E05 & MLP           & Cal.\ Housing & Ens. & 256     &  5 & \phantom{0}8.3 & \phantom{0}13.0 & \phantom{0}39.9 & \phantom{00}36.8 & \phantom{0}20.5 & \phantom{0}19.3 & 1.8$\times$ & 1.9$\times$ & 28\,\% & \phantom{0}6\,\% \\
+E06 & MLP           & Cal.\ Housing & Ens. & 256     & 15 & \phantom{0}8.5 & \phantom{0}22.7 & \phantom{0}47.9 & \phantom{00}88.9 & \phantom{0}43.3 & \phantom{0}46.5 & 2.1$\times$ & 1.9$\times$ & 49\,\% & 20\,\% \\
+\midrule
+
+%% ---- Grupo: utilización MEDIA-BAJA (18-43%) ----
+\multicolumn{16}{@{}l}{\textit{\small Utilización media-baja en secuencial (18--43\,\%)}} \\[1pt]
+E07 & MobileNetV3-S & CIFAR-10  & CV   & 256     &  3 & 18.4 & \phantom{0}39.0 & \phantom{0}41.3 & \phantom{0}147.1 & \phantom{0}84.2 & \phantom{0}89.3 & 1.7$\times$ & 1.6$\times$ & 18\,\% & \phantom{0}8\,\% \\
+\rowcolor{negrow}
+E14 & SimpleCNN     & CIFAR-10  & HPO  & 32--64  &  8 & 35.6 & \phantom{0}65.0 & \phantom{0}43.2 & \phantom{0}382.3 & 278.1           & 318.0           & 1.4$\times$ & 1.2$\times$ & $-$42\,\% & $-$46\,\% \\
+E15 & MobileNetV3-S & CIFAR-100 & HPO  & 32--128 &  9 & 35.5 & \phantom{0}86.3 & \phantom{0}85.7 & 1797.7           & 699.8           & 835.7           & 2.6$\times$ & 2.2$\times$ & 20\,\% & \phantom{0}7\,\% \\
+E09 & MobileNetV3-S & CIFAR-100 & CV   & 64      &  5 & 34.4 & \phantom{0}69.0 & \phantom{0}89.3 & \phantom{0}816.3 & 279.2           & 295.6           & 2.9$\times$ & 2.8$\times$ & 37\,\% & 31\,\% \\
+E01 & ResNet-18     & CIFAR-10  & Ens. & 128     &  3 & 42.2 & \phantom{0}80.6 & \phantom{0}75.9 & \phantom{0}237.1 & 153.5           & 160.5           & 1.5$\times$ & 1.5$\times$ & 23\,\% & 20\,\% \\
+E02 & ResNet-18     & CIFAR-10  & Ens. & 128     &  7 & 42.4 & \phantom{0}92.9 & \phantom{0}82.6 & \phantom{0}552.3 & 344.4           & 354.7           & 1.6$\times$ & 1.6$\times$ & 27\,\% & 26\,\% \\
+E08 & ResNet-18     & CIFAR-100 & CV   & 128     &  3 & 41.2 & \phantom{0}70.3 & \phantom{0}67.9 & \phantom{0}113.6 & \phantom{0}73.7 & \phantom{0}80.2 & 1.5$\times$ & 1.4$\times$ & 24\,\% & 16\,\% \\
+\midrule
+
+%% ---- Grupo: utilización MODERADA (47-65%) -- ambos ejecutores saturan GPU ----
+\multicolumn{16}{@{}l}{\textit{\small Utilización moderada en secuencial (47--65\,\%) --- MPS y Ray recuperan la subutilización}} \\[1pt]
+\rowcolor{toprow}
+E03 & ResNet-50 & CIFAR-100 & Ens. & 64      & 2 & 46.7 & \phantom{0}92.2 & \phantom{0}94.4 & \phantom{0}783.9 & 425.4           & 483.3           & 1.8$\times$ & 1.6$\times$ & 43\,\% & 35\,\% \\
+\rowcolor{toprow}
+E04 & ResNet-50 & CIFAR-100 & Ens. & 64      & 5 & 53.6 & \phantom{0}97.7 & \phantom{0}97.4 & 1725.1           & 904.5           & 1148.3          & 1.9$\times$ & 1.5$\times$ & 44\,\% & 30\,\% \\
+\rowcolor{toprow}
+E10 & ResNet-18 & CIFAR-10  & CV   & 32      & 5 & 55.4 & \phantom{0}95.7 & \phantom{0}96.9 & \phantom{0}769.6 & 375.2           & 507.5           & 2.0$\times$ & 1.5$\times$ & 45\,\% & 25\,\% \\
+\rowcolor{toprow}
+E11 & ResNet-50 & CIFAR-100 & CV   & 16      & 5 & 56.1 & \phantom{0}98.4 & \phantom{0}98.7 & 1972.5           & 985.7           & 1291.1          & 2.0$\times$ & 1.5$\times$ & 43\,\% & 25\,\% \\
+\rowcolor{toprow}
+E12 & ResNet-18 & CIFAR-10  & HPO  & 64--128 & 6 & 52.9 & \phantom{0}90.5 & \phantom{0}79.0 & \phantom{0}276.2 & 169.5           & 209.6           & 1.6$\times$ & 1.3$\times$ & 27\,\% & 15\,\% \\
+\rowcolor{toprow}
+E13 & ResNet-50 & CIFAR-10  & HPO  & 32--64  & 6 & 65.2 & \phantom{0}96.8 & \phantom{0}95.1 & \phantom{0}878.5 & 542.6           & 689.5           & 1.6$\times$ & 1.3$\times$ & 31\,\% & 13\,\% \\
+\bottomrule
+\end{tabular}
+
+\smallskip
+\noindent
+\footnotesize
+\textbf{BS}: batch size por job.
+\quad\textbf{$N$}: número de jobs del grupo (miembros del ensemble, folds de CV, o trials de HPO).
+\quad\textbf{Util.\ Seq}: utilización GPU promedio por job en modo secuencial.
+\quad\textbf{Util.\ MPS/Ray}: utilización GPU agregada del dispositivo durante la ejecución paralela.
+\quad\textbf{Wall-clock}: tiempo total para completar los $N$ jobs.
+\quad\textbf{Ahorro E.}: $1 - E_{\text{par}}/E_{\text{seq}}$ (negativo indica mayor consumo energético).
+\end{table}
+
+\end{document}
