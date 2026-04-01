@@ -302,7 +302,6 @@ class _TrainActor:
                     1.0 / eff_parallel, gpu_index
                 )
             torch.backends.cudnn.benchmark = True
-            torch.backends.cudnn.deterministic = True
 
             # ── Dataset (once) ────────────────────────────────────────────
             self.train_ds, _, self.n_classes, self.in_shape = (
@@ -313,6 +312,11 @@ class _TrainActor:
             self.num_workers = num_workers
             self.eff_parallel = eff_parallel
             self.gpu_index = gpu_index
+
+            # ── DataLoader cache (reused when batch_size and split are stable) ──
+            self._cached_key: tuple | None = None
+            self._train_loader: DataLoader | None = None
+            self._val_loader: DataLoader | None = None
 
         def run(self, job_dict: dict) -> dict:
             job, seed, _ = _ray_dict_to_job(job_dict)
@@ -332,28 +336,33 @@ class _TrainActor:
             ).to(self.device)
 
             use_pin = self.device.type == "cuda"
-            w_init = Utils.make_worker_init_fn(seed)
             mp_ctx = "fork" if self.num_workers > 0 else None
-            train_loader = DataLoader(
-                train_subset,
-                batch_size=job.batch_size,
-                shuffle=True,
-                num_workers=self.num_workers,
-                pin_memory=use_pin,
-                persistent_workers=(self.num_workers > 0),
-                worker_init_fn=w_init,
-                multiprocessing_context=mp_ctx,
-            )
-            val_loader = DataLoader(
-                val_subset,
-                batch_size=job.batch_size,
-                shuffle=False,
-                num_workers=self.num_workers,
-                pin_memory=use_pin,
-                persistent_workers=(self.num_workers > 0),
-                worker_init_fn=w_init,
-                multiprocessing_context=mp_ctx,
-            )
+            cache_key = (job.batch_size, job.split)
+            if cache_key != self._cached_key:
+                w_init = Utils.make_worker_init_fn(seed)
+                self._train_loader = DataLoader(
+                    train_subset,
+                    batch_size=job.batch_size,
+                    shuffle=True,
+                    num_workers=self.num_workers,
+                    pin_memory=use_pin,
+                    persistent_workers=(self.num_workers > 0),
+                    worker_init_fn=w_init,
+                    multiprocessing_context=mp_ctx,
+                )
+                self._val_loader = DataLoader(
+                    val_subset,
+                    batch_size=job.batch_size,
+                    shuffle=False,
+                    num_workers=self.num_workers,
+                    pin_memory=use_pin,
+                    persistent_workers=(self.num_workers > 0),
+                    worker_init_fn=w_init,
+                    multiprocessing_context=mp_ctx,
+                )
+                self._cached_key = cache_key
+            train_loader = self._train_loader
+            val_loader = self._val_loader
 
             opt_kwargs = dict(job.optimizer_kwargs)
             match job.optimizer.lower():
