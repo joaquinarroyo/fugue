@@ -294,6 +294,64 @@ def optimize_cluster_layout(
     return best
 
 
+def compute_theoretical_limits(
+    vram_per_job_mb: float,
+    ram_per_job_mb: float,
+    num_workers: int,
+    gpu_index: int = 0,
+    vram_safety: float = 0.95,
+) -> dict[str, Any]:
+    """
+    Compute the analytical upper bound on concurrent jobs from measurable resources.
+
+    Uses only VRAM and CPU/RAM ceilings — the two resources reliably measurable
+    without kernel-level profiling. GPU SM occupancy is intentionally excluded:
+    NVML gpu_util is a time-based busy/idle metric, not SM occupancy, so
+    floor(100 / gpu_util) would always predict N≈1 and is not meaningful.
+    The empirical saturation point (where throughput plateaus) reveals SM limits
+    implicitly via the sweep curve.
+
+    Args:
+        vram_per_job_mb: Peak VRAM consumed by a single job (MB)
+        ram_per_job_mb: Peak RAM consumed by a single job (MB)
+        num_workers: DataLoader workers per job
+        gpu_index: CUDA device index
+        vram_safety: Fraction of free VRAM to consider usable (default 0.95)
+
+    Returns:
+        Dict with keys:
+            N_max_vram (int): jobs fitting in free VRAM
+            N_max_cpu (int): jobs fitting in CPU/RAM
+            N_theoretical (int): min(N_max_vram, N_max_cpu)
+            binding_resource (str): "vram" | "cpu"
+            details (dict): free_vram_mb for diagnostics
+    """
+    free_vram_mb = _get_free_vram_mb(gpu_index)
+
+    # VRAM ceiling
+    N_max_vram = max(1, math.floor(free_vram_mb * vram_safety / vram_per_job_mb))
+
+    # CPU/RAM ceiling
+    N_max_cpu = estimate_max_parallel(
+        vram_mb=vram_per_job_mb,
+        ram_mb=ram_per_job_mb,
+        num_workers=num_workers,
+        gpu_index=gpu_index,
+    )
+
+    ceilings = {"vram": N_max_vram, "cpu": N_max_cpu}
+    N_theoretical = min(ceilings.values())
+    binding_resource = min(ceilings, key=lambda k: ceilings[k])
+
+    return {
+        "N_max_vram": N_max_vram,
+        "N_max_cpu": N_max_cpu,
+        "N_theoretical": N_theoretical,
+        "binding_resource": binding_resource,
+        "details": {"free_vram_mb": free_vram_mb},
+    }
+
+
 class GPUMonitor:
     """
     Samples GPU utilization, power, and memory using NVML. Captures time series data and computes summary statistics.
@@ -343,12 +401,15 @@ class GPUMonitor:
             ts = time.time() - self._t0
 
             util = None
+            mem_bw_util = None
             pwr_w = None
             mem_mb = None
 
             if self._handle is not None:
                 try:
-                    util = pynvml.nvmlDeviceGetUtilizationRates(self._handle).gpu
+                    rates = pynvml.nvmlDeviceGetUtilizationRates(self._handle)
+                    util = rates.gpu
+                    mem_bw_util = rates.memory
                     pwr_w = pynvml.nvmlDeviceGetPowerUsage(self._handle) / 1000.0
                     mem = pynvml.nvmlDeviceGetMemoryInfo(self._handle)
                     mem_mb = mem.used / (1024**2)
@@ -359,6 +420,7 @@ class GPUMonitor:
                 {
                     "t": ts,
                     "gpu_util_pct": util,
+                    "mem_bw_util_pct": mem_bw_util,
                     "vram_mb": mem_mb,
                     "power_w": pwr_w,
                 }
@@ -376,6 +438,8 @@ class GPUMonitor:
             return {
                 "gpu_util_mean": None,
                 "gpu_util_max": None,
+                "mem_bw_util_mean": None,
+                "mem_bw_util_max": None,
                 "vram_peak_mb": None,
                 "energy_j": None,
             }
@@ -384,6 +448,11 @@ class GPUMonitor:
         utils = [
             s["gpu_util_pct"] for s in self.samples if s["gpu_util_pct"] is not None
         ]
+        mem_bws = [
+            s["mem_bw_util_pct"]
+            for s in self.samples
+            if s.get("mem_bw_util_pct") is not None
+        ]
         vrams = [s["vram_mb"] for s in self.samples if s["vram_mb"] is not None]
         powers = [s["power_w"] for s in self.samples if s["power_w"] is not None]
         times = [s["t"] for s in self.samples]
@@ -391,6 +460,10 @@ class GPUMonitor:
         # GPU utilization stats
         gpu_util_mean = sum(utils) / len(utils) if utils else None
         gpu_util_max = max(utils) if utils else None
+
+        # Memory bandwidth utilization stats
+        mem_bw_util_mean = sum(mem_bws) / len(mem_bws) if mem_bws else None
+        mem_bw_util_max = max(mem_bws) if mem_bws else None
 
         # VRAM peak
         vram_peak_mb = max(vrams) if vrams else None
@@ -405,6 +478,8 @@ class GPUMonitor:
         return {
             "gpu_util_mean": gpu_util_mean,
             "gpu_util_max": gpu_util_max,
+            "mem_bw_util_mean": mem_bw_util_mean,
+            "mem_bw_util_max": mem_bw_util_max,
             "vram_peak_mb": vram_peak_mb,
             "energy_j": energy_j,
         }

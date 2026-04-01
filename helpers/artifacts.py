@@ -96,7 +96,7 @@ class ArtifactManager:
         if gpu_samples:
             with open(run_dir / "gpu_samples.csv", "w", newline="") as f:
                 writer = csv.DictWriter(
-                    f, fieldnames=["t", "gpu_util_pct", "vram_mb", "power_w"]
+                    f, fieldnames=["t", "gpu_util_pct", "mem_bw_util_pct", "vram_mb", "power_w"]
                 )
                 writer.writeheader()
                 writer.writerows(gpu_samples)

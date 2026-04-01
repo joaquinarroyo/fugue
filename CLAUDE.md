@@ -29,6 +29,13 @@ python -m plots.plotter
 
 # Sanity check (fast, one small experiment)
 bash scripts/run_sanity_check.sh
+
+# Run GPU saturation sweep (T4 only — measures throughput vs N concurrent jobs)
+python scripts/run_saturation_sweep.py [--models mlp resnet18] [--epochs 3] [--max-n 20]
+
+# Generate saturation analysis plots (after sweep)
+python -m plots.saturation
+bash scripts/run_saturation.sh  # convenience: sweep + plots in one command
 ```
 
 ## Architecture
@@ -51,13 +58,17 @@ experiments/executors.py     # SequentialExecutor, MPSExecutor, RayExecutor
 experiments/workloads.py     # EnsembleWorkload, CVWorkload, HPOWorkload
 
 helpers/training.py          # JobSpec (frozen dataclass) + train_one()
-helpers/hardware.py          # GPUMonitor, estimate_max_parallel(), optimize_cluster_layout()
+helpers/hardware.py          # GPUMonitor, estimate_max_parallel(), optimize_cluster_layout(), compute_theoretical_limits()
 helpers/artifacts.py         # ArtifactManager: CSV/JSON persistence
 helpers/registries.py        # ModelSpec, model/dataset registry
 helpers/mps.py               # MPSManager: start/stop CUDA MPS daemon
 helpers/splitting.py         # SplitSpec + make_split()
 
 plots/plotter.py             # All visualizations — reads master CSVs
+plots/saturation.py          # Saturation analysis plots — reads saturation_sweep.csv
+
+scripts/run_saturation_sweep.py  # Empirical saturation sweep via MPS
+scripts/run_saturation.sh        # Convenience: sweep + generate saturation plots
 ```
 
 ## Code conventions
@@ -75,6 +86,10 @@ plots/plotter.py             # All visualizations — reads master CSVs
 iterates over all feasible DataLoader worker counts, calls `estimate_max_parallel()` at each,
 selects the config that maximises parallel jobs then DataLoader workers.
 MPSExecutor uses one pass; RayExecutor uses two passes (head overhead → worker overhead).
+
+`compute_theoretical_limits()` computes four independent ceilings and returns the binding constraint:
+`N_max_vram` (VRAM), `N_max_bw` (memory bandwidth), `N_max_compute` (SM utilization), `N_max_cpu` (CPU/RAM).
+Takes single-job `sm_util_single_pct` and `mem_bw_util_single_pct` from `GPUMonitor.summary()`.
 
 ## CSV schema
 
