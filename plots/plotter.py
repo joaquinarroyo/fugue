@@ -530,7 +530,18 @@ def plot_scatter_util_vs_time(
     scatter_df["size"] = scatter_df["exp_id"].apply(_get_exp_size)
 
     # Only show experiments with clear parallel improvement
-    _SCATTER_FOCUS = ["E01", "E02", "E03", "E04", "E09", "E10", "E11", "E12", "E13", "E15"]
+    _SCATTER_FOCUS = [
+        "E01",
+        "E02",
+        "E03",
+        "E04",
+        "E09",
+        "E10",
+        "E11",
+        "E12",
+        "E13",
+        "E15",
+    ]
     focus = [e for e in _SCATTER_FOCUS if e in scatter_df["exp_id"].unique()]
     scatter_df = scatter_df[scatter_df["exp_id"].isin(focus)]
 
@@ -561,8 +572,12 @@ def plot_scatter_util_vs_time(
             if dist < 0.03:
                 # Points too close: plain thin line, no arrowhead
                 ax.plot(
-                    [xs[i], xs[i + 1]], [ys[i], ys[i + 1]],
-                    color="#aaaaaa", linewidth=0.7, alpha=0.4, zorder=1,
+                    [xs[i], xs[i + 1]],
+                    [ys[i], ys[i + 1]],
+                    color="#aaaaaa",
+                    linewidth=0.7,
+                    alpha=0.4,
+                    zorder=1,
                 )
             else:
                 ax.annotate(
@@ -661,7 +676,9 @@ def plot_scatter_util_vs_time(
     _blank = plt.Line2D([0], [0], linestyle="none", label=" ")
     _exec_header = plt.Line2D([0], [0], linestyle="none", label="Executor")
     _size_header = plt.Line2D([0], [0], linestyle="none", label="Job Size (VRAM/job)")
-    combined_handles = [_exec_header] + exec_handles + [_blank, _size_header] + size_handles
+    combined_handles = (
+        [_exec_header] + exec_handles + [_blank, _size_header] + size_handles
+    )
     combined_labels = [h.get_label() for h in combined_handles]
 
     leg = ax.legend(

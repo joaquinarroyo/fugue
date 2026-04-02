@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import time
 from dataclasses import dataclass
@@ -14,7 +15,7 @@ from torch.utils.data import DataLoader
 
 from helpers.hardware import GPUMonitor, HardwareInfo
 from helpers.registries import Registries
-from helpers.splitting import SplitSpec, make_split
+from helpers.splitting import SplitSpec, Splitter
 from helpers.utils import Utils
 
 
@@ -101,84 +102,19 @@ def _evaluate(
         }
 
 
-def train_one(
+def _run_training_loop(
     job: JobSpec,
-    gpu_index: int = 0,
-    seed: int = 42,
-    num_workers: int | None = None,
-    monitor_gpu: bool = True,
-) -> dict[str, Any]:
+    model: nn.Module,
+    train_loader: DataLoader,
+    val_loader: DataLoader,
+    device: torch.device,
+    device_type: str,
+) -> tuple[float, dict, dict]:
+    """Run the epoch loop and return (total_time_s, train_metrics, val_metrics).
+
+    Prints only the first and last epoch to reduce log noise.
     """
-    Train one job and return comprehensive benchmark metrics.
-
-    Args:
-        job: JobSpec containing training configuration
-        gpu_index: CUDA device index to use
-        seed: Random seed for reproducibility
-        num_workers: Number of DataLoader workers (None for auto-detect)
-        monitor_gpu: Whether to run per-job GPU monitoring (True for sequential, False for parallel)
-
-    Returns:
-        Dictionary containing job_id, config, timing, throughput, GPU metrics, and validation results
-    """
-
-    Utils.set_seed(seed)
-    device, device_type = Utils.get_device(gpu_index)
-
-    if device.type == "cuda":
-        torch.cuda.empty_cache()
-    torch.backends.cudnn.benchmark = True
-    torch.backends.cudnn.deterministic = True
-
-    # num_workers priority: direct param > auto-detect
-    if num_workers is None:
-        num_workers = os.cpu_count() or 0
-
-    # Get dataset
-    train_ds, _, n_classes, in_shape = Registries.get_dataset(job.dataset)
-
-    # Apply split (CV / holdout / fixed)
-    train_subset, val_subset = make_split(train_ds, job.split)
-
-    if train_subset is None:
-        train_subset = train_ds
-    if val_subset is None:
-        # For "fixed" split, use train as val (just for sanity check)
-        val_subset = train_subset
-
-    # Create model
-    model = Registries.get_model(
-        job.model, n_classes=n_classes, in_shape=in_shape, dataset=job.dataset
-    ).to(device)
-
-    # DataLoaders (pin_memory only when CUDA is actually available)
-    use_pin = device.type == "cuda"
-    w_init_fn = Utils.make_worker_init_fn(seed)
-    mp_ctx = "fork" if num_workers > 0 else None
-    train_loader = DataLoader(
-        train_subset,
-        batch_size=job.batch_size,
-        shuffle=True,
-        num_workers=num_workers,
-        pin_memory=use_pin,
-        persistent_workers=(num_workers > 0),
-        worker_init_fn=w_init_fn,
-        multiprocessing_context=mp_ctx,
-    )
-    val_loader = DataLoader(
-        val_subset,
-        batch_size=job.batch_size,
-        shuffle=False,
-        num_workers=num_workers,
-        pin_memory=use_pin,
-        persistent_workers=(num_workers > 0),
-        worker_init_fn=w_init_fn,
-        multiprocessing_context=mp_ctx,
-    )
-
-    # Optimizer and scaler
     opt_kwargs = dict(job.optimizer_kwargs)
-    opt: optim.Optimizer
     match job.optimizer.lower():
         case "sgd":
             opt = optim.SGD(model.parameters(), lr=job.lr, **opt_kwargs)
@@ -196,22 +132,12 @@ def train_one(
         nn.MSELoss() if job.task == "regression" else nn.CrossEntropyLoss()
     )
 
-    # GPU Monitor (only in sequential mode; parallel uses group-level monitor)
-    gpu_mon = None
-    if monitor_gpu:
-        gpu_mon = GPUMonitor(gpu_index=gpu_index)
-        gpu_mon.start()
-
-    # Training loop
-    train_size = len(train_subset)
     t0 = time.time()
-
     for epoch in range(job.epochs):
         model.train()
         for x, y in train_loader:
             x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
             opt.zero_grad(set_to_none=True)
-
             if scaler is not None:
                 with torch.amp.autocast(device_type):
                     out = model(x)
@@ -228,57 +154,353 @@ def train_one(
                 loss = crit(out, y)
                 loss.backward()
                 opt.step()
-
-        print(f"[{job.job_id}] epoch {epoch+1}/{job.epochs}", flush=True)
+        if epoch == 0 or epoch == job.epochs - 1:
+            print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
 
     total_time_s = time.time() - t0
-    if gpu_mon is not None:
-        gpu_mon.stop()
-
-    # Final evaluation (after training completes)
     train_metrics = _evaluate(model, train_loader, device, task=job.task)
     val_metrics = _evaluate(model, val_loader, device, task=job.task)
+    return total_time_s, train_metrics, val_metrics
 
-    # Compute benchmark metrics
-    total_samples = train_size * job.epochs
-    throughput_sps = total_samples / total_time_s if total_time_s > 0 else 0.0
 
-    gpu_summary = gpu_mon.summary() if gpu_mon is not None else {}
-    env_info = HardwareInfo.get_env_info(gpu_index=gpu_index)
+class TrainingManager:
+    """Static utilities for single-job training and DataLoader construction."""
 
-    # Build result dict
-    result = {
+    @staticmethod
+    def make_dataloaders(
+        train_subset,
+        val_subset,
+        batch_size: int,
+        num_workers: int,
+        device: torch.device,
+        seed: int,
+    ) -> tuple[DataLoader, DataLoader]:
+        """Create train and val DataLoaders with standard benchmark settings."""
+        use_pin = device.type == "cuda"
+        mp_ctx = "fork" if num_workers > 0 else None
+        w_init_fn = Utils.make_worker_init_fn(seed)
+        train_loader = DataLoader(
+            train_subset,
+            batch_size=batch_size,
+            shuffle=True,
+            num_workers=num_workers,
+            pin_memory=use_pin,
+            persistent_workers=(num_workers > 0),
+            worker_init_fn=w_init_fn,
+            multiprocessing_context=mp_ctx,
+        )
+        val_loader = DataLoader(
+            val_subset,
+            batch_size=batch_size,
+            shuffle=False,
+            num_workers=num_workers,
+            pin_memory=use_pin,
+            persistent_workers=(num_workers > 0),
+            worker_init_fn=w_init_fn,
+            multiprocessing_context=mp_ctx,
+        )
+        return train_loader, val_loader
+
+    @staticmethod
+    def train_one(
+        job: JobSpec,
+        gpu_index: int = 0,
+        seed: int = 42,
+        num_workers: int | None = None,
+        monitor_gpu: bool = True,
+    ) -> dict[str, Any]:
+        """
+        Train one job and return comprehensive benchmark metrics.
+
+        Args:
+            job: JobSpec containing training configuration
+            gpu_index: CUDA device index to use
+            seed: Random seed for reproducibility
+            num_workers: Number of DataLoader workers (None for auto-detect)
+            monitor_gpu: Whether to run per-job GPU monitoring (True for sequential, False for parallel)
+
+        Returns:
+            Dictionary containing job_id, config, timing, throughput, GPU metrics, and validation results
+        """
+        Utils.set_seed(seed)
+        device, device_type = Utils.get_device(gpu_index)
+
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+        torch.backends.cudnn.benchmark = True
+        torch.backends.cudnn.deterministic = True
+
+        # num_workers priority: direct param > auto-detect
+        if num_workers is None:
+            num_workers = os.cpu_count() or 0
+
+        # Get dataset
+        train_ds, _, n_classes, in_shape = Registries.get_dataset(job.dataset)
+
+        # Apply split (CV / holdout / fixed)
+        train_subset, val_subset = Splitter.make_split(train_ds, job.split)
+
+        if train_subset is None:
+            train_subset = train_ds
+        if val_subset is None:
+            # For "fixed" split, use train as val (just for sanity check)
+            val_subset = train_subset
+
+        # Create model
+        model = Registries.get_model(
+            job.model, n_classes=n_classes, in_shape=in_shape, dataset=job.dataset
+        ).to(device)
+
+        train_loader, val_loader = TrainingManager.make_dataloaders(
+            train_subset, val_subset, job.batch_size, num_workers, device, seed
+        )
+
+        # GPU Monitor (only in sequential mode; parallel uses group-level monitor)
+        gpu_mon = None
+        if monitor_gpu:
+            gpu_mon = GPUMonitor(gpu_index=gpu_index)
+            gpu_mon.start()
+
+        train_size = len(train_subset)
+        total_time_s, train_metrics, val_metrics = _run_training_loop(
+            job, model, train_loader, val_loader, device, device_type
+        )
+
+        if gpu_mon is not None:
+            gpu_mon.stop()
+
+        # Compute benchmark metrics
+        total_samples = train_size * job.epochs
+        throughput_sps = total_samples / total_time_s if total_time_s > 0 else 0.0
+
+        gpu_summary = gpu_mon.summary() if gpu_mon is not None else {}
+        env_info = HardwareInfo.get_env_info(gpu_index=gpu_index)
+
+        result = {
+            "job_id": job.job_id,
+            "exp_id": job.exp_id,
+            "config": {
+                "dataset": job.dataset,
+                "model": job.model,
+                "batch_size": job.batch_size,
+                "epochs": job.epochs,
+                "lr": job.lr,
+                "amp": job.amp,
+            },
+            "total_time_s": total_time_s,
+            "total_samples": total_samples,
+            "throughput_sps": throughput_sps,
+            "gpu_util_mean": gpu_summary.get("gpu_util_mean"),
+            "gpu_util_max": gpu_summary.get("gpu_util_max"),
+            "vram_peak_mb": gpu_summary.get("vram_peak_mb"),
+            "energy_j": gpu_summary.get("energy_j"),
+            # Validation metrics (for realistic CV/HPO scenarios)
+            "final_train_loss": train_metrics["loss"],
+            "final_train_acc": train_metrics["acc"],
+            "final_val_loss": val_metrics["loss"],
+            "final_val_acc": val_metrics["acc"],
+            "gpu_samples": gpu_mon.samples if gpu_mon is not None else [],
+            "env": env_info,
+            "seed": seed,
+        }
+
+        # Free GPU memory (helps sequential mode between jobs;
+        # in multiprocess mode the process exits immediately after)
+        del train_loader, val_loader, model
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+
+        return result
+
+
+# ── Ray serialization helpers ──────────────────────────────────────────────────
+# JobSpec ↔ plain dict for pickling across Ray worker processes.
+
+
+def job_to_ray_dict(job: JobSpec, seed: int, gpu_index: int) -> dict:
+    """Serialize a JobSpec to a picklable dict for Ray tasks or Tune."""
+    return {
         "job_id": job.job_id,
         "exp_id": job.exp_id,
-        "config": {
-            "dataset": job.dataset,
-            "model": job.model,
-            "batch_size": job.batch_size,
-            "epochs": job.epochs,
-            "lr": job.lr,
-            "amp": job.amp,
+        "dataset": job.dataset,
+        "model": job.model,
+        "batch_size": job.batch_size,
+        "epochs": job.epochs,
+        "lr": job.lr,
+        "split": {
+            "kind": job.split.kind,
+            "split_id": job.split.split_id,
+            "seed": job.split.seed,
+            "k": job.split.k,
+            "holdout": job.split.holdout,
         },
-        "total_time_s": total_time_s,
-        "total_samples": total_samples,
-        "throughput_sps": throughput_sps,
-        "gpu_util_mean": gpu_summary.get("gpu_util_mean"),
-        "gpu_util_max": gpu_summary.get("gpu_util_max"),
-        "vram_peak_mb": gpu_summary.get("vram_peak_mb"),
-        "energy_j": gpu_summary.get("energy_j"),
-        # Validation metrics (for realistic CV/HPO scenarios)
-        "final_train_loss": train_metrics["loss"],
-        "final_train_acc": train_metrics["acc"],
-        "final_val_loss": val_metrics["loss"],
-        "final_val_acc": val_metrics["acc"],
-        "gpu_samples": gpu_mon.samples if gpu_mon is not None else [],
-        "env": env_info,
+        "amp": job.amp,
+        "optimizer": job.optimizer,
+        "optimizer_kwargs": list(job.optimizer_kwargs),
+        "task": job.task,
         "seed": seed,
+        "gpu_index": gpu_index,
     }
 
-    # Free GPU memory (helps sequential mode between jobs;
-    # in multiprocess mode the process exits immediately after)
-    del train_loader, val_loader, model, opt, scaler
-    if device.type == "cuda":
-        torch.cuda.empty_cache()
 
-    return result
+def ray_dict_to_job(d: dict) -> tuple[JobSpec, int, int]:
+    """Deserialize a dict back to a (JobSpec, seed, gpu_index) tuple."""
+    job = JobSpec(
+        job_id=d["job_id"],
+        exp_id=d["exp_id"],
+        dataset=d["dataset"],
+        model=d["model"],
+        batch_size=d["batch_size"],
+        epochs=d["epochs"],
+        lr=d["lr"],
+        split=SplitSpec(**d["split"]),
+        amp=d["amp"],
+        optimizer=d.get("optimizer", "adamw"),
+        optimizer_kwargs=tuple(tuple(p) for p in d.get("optimizer_kwargs", [])),
+        task=d.get("task", "classification"),
+    )
+    return job, d["seed"], d["gpu_index"]
+
+
+# ── Ray actor ─────────────────────────────────────────────────────────────────
+
+
+class TrainActor:
+    """Pre-warmed Ray actor for ensemble/CV jobs.
+
+    CUDA context, dataset, and DataLoader workers are initialised once in
+    __init__ and reused across run() calls, eliminating per-job cold-start
+    overhead (~200–700 ms on first CUDA init + dataset I/O).
+    """
+
+    def __init__(
+        self,
+        dataset_name: str,
+        gpu_index: int,
+        num_workers: int,
+        eff_parallel: int,
+        k_jobs: int = 1,
+    ) -> None:
+        # ── CUDA setup (once) ─────────────────────────────────────────
+        self.device, self.device_type = Utils.get_device(gpu_index)
+        if self.device.type == "cuda" and eff_parallel > 1:
+            torch.cuda.set_per_process_memory_fraction(1.0 / eff_parallel, gpu_index)
+        torch.backends.cudnn.benchmark = True
+
+        # ── Dataset (once) ────────────────────────────────────────────
+        self.train_ds, _, self.n_classes, self.in_shape = Registries.get_dataset(
+            dataset_name
+        )
+
+        # ── Reused params ─────────────────────────────────────────────
+        self.num_workers = num_workers
+        self.eff_parallel = eff_parallel
+        self.gpu_index = gpu_index
+
+        # ── DataLoader LRU cache ──────────────────────────────────────
+        # Greedy scheduling means a fast actor may occasionally see more
+        # distinct splits than ceil(K / P), causing an LRU eviction and
+        # DataLoader re-creation (~50-100 ms).  This is acceptable: the
+        # cap keeps persistent_workers processes bounded (2 * nw per entry).
+        self._max_cached: int = math.ceil(k_jobs / eff_parallel)
+        self._loader_cache: dict[tuple, tuple[DataLoader, DataLoader]] = {}
+        self._loader_lru: list[tuple] = []  # oldest-first
+
+    def _get_or_create_loaders(
+        self,
+        job: JobSpec,
+        train_subset,
+        val_subset,
+        seed: int,
+    ) -> tuple[DataLoader, DataLoader]:
+        """Return cached (train, val) DataLoaders, creating them on miss.
+
+        Uses an LRU eviction policy bounded by ``_max_cached`` entries so
+        persistent-worker processes don't pile up across CV folds.
+        """
+        cache_key = (job.batch_size,)
+
+        if cache_key in self._loader_cache:
+            self._loader_lru.remove(cache_key)
+            self._loader_lru.append(cache_key)
+            cached_train, cached_val = self._loader_cache[cache_key]
+            cached_train.dataset = train_subset
+            cached_val.dataset = val_subset
+            return cached_train, cached_val
+
+        # Evict oldest entry when at capacity
+        while len(self._loader_cache) >= self._max_cached:
+            evict_key = self._loader_lru.pop(0)
+            del self._loader_cache[evict_key]
+
+        train_loader, val_loader = TrainingManager.make_dataloaders(
+            train_subset,
+            val_subset,
+            job.batch_size,
+            self.num_workers,
+            self.device,
+            seed,
+        )
+        self._loader_cache[cache_key] = (train_loader, val_loader)
+        self._loader_lru.append(cache_key)
+        return train_loader, val_loader
+
+    def run(self, job_dict: dict) -> dict:
+        job, seed, _ = ray_dict_to_job(job_dict)
+        Utils.set_seed(seed)
+
+        train_subset, val_subset = Splitter.make_split(self.train_ds, job.split)
+        if train_subset is None:
+            train_subset = self.train_ds
+        if val_subset is None:
+            val_subset = train_subset
+
+        model = Registries.get_model(
+            job.model,
+            n_classes=self.n_classes,
+            in_shape=self.in_shape,
+            dataset=job.dataset,
+        ).to(self.device)
+
+        train_loader, val_loader = self._get_or_create_loaders(
+            job, train_subset, val_subset, seed
+        )
+
+        train_size = len(train_subset)
+        total_time_s, train_metrics, val_metrics = _run_training_loop(
+            job, model, train_loader, val_loader, self.device, self.device_type
+        )
+
+        result = {
+            "job_id": job.job_id,
+            "exp_id": job.exp_id,
+            "config": {
+                "dataset": job.dataset,
+                "model": job.model,
+                "batch_size": job.batch_size,
+                "epochs": job.epochs,
+                "lr": job.lr,
+                "amp": job.amp,
+            },
+            "total_time_s": total_time_s,
+            "total_samples": train_size * job.epochs,
+            "throughput_sps": (train_size * job.epochs) / total_time_s,
+            "gpu_util_mean": None,
+            "gpu_util_max": None,
+            "vram_peak_mb": None,
+            "energy_j": None,
+            "final_train_loss": train_metrics["loss"],
+            "final_train_acc": train_metrics["acc"],
+            "final_val_loss": val_metrics["loss"],
+            "final_val_acc": val_metrics["acc"],
+            "gpu_samples": [],
+            "env": HardwareInfo.get_env_info(gpu_index=self.gpu_index),
+            "seed": seed,
+        }
+
+        # Free per-job objects; dataset and CUDA context stay alive in actor
+        del model, train_loader, val_loader
+        if self.device.type == "cuda" and self.eff_parallel > 1:
+            torch.cuda.empty_cache()
+
+        return result

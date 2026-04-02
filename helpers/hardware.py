@@ -110,7 +110,7 @@ class HardwareInfo:
 _WORKER_RAM_MB = 200  # ~200 MB per worker process overhead
 
 
-def _get_available_ram_mb() -> float | None:
+def get_available_ram_mb() -> float | None:
     """
     Read available RAM from /proc/meminfo (Linux only).
 
@@ -127,7 +127,7 @@ def _get_available_ram_mb() -> float | None:
     return None
 
 
-def _get_free_vram_mb(gpu_index: int = 0) -> float | None:
+def get_free_vram_mb(gpu_index: int = 0) -> float | None:
     """
     Get free GPU VRAM via NVML.
 
@@ -147,7 +147,7 @@ def _get_free_vram_mb(gpu_index: int = 0) -> float | None:
         return None
 
 
-def _get_process_rss_mb() -> float:
+def get_process_rss_mb() -> float:
     """Current RSS of this process in MB (used to estimate spawn overhead)."""
     try:
         with open("/proc/self/status") as f:
@@ -214,7 +214,7 @@ def estimate_max_parallel(
     )
 
     # 2. RAM limit — base process + DataLoader worker overhead + Ray overhead
-    avail_ram = _cached_ram if _cached_ram is not None else _get_available_ram_mb()
+    avail_ram = _cached_ram if _cached_ram is not None else get_available_ram_mb()
     if avail_ram is not None:
         usable_ram = (avail_ram - ray_overhead_mb) * ram_safety
         worker_overhead = num_workers * 2 * _WORKER_RAM_MB  # train+val loaders
@@ -231,7 +231,7 @@ def estimate_max_parallel(
 
     # 3. VRAM limit
     free_vram = (
-        _cached_vram if _cached_vram is not None else _get_free_vram_mb(gpu_index)
+        _cached_vram if _cached_vram is not None else get_free_vram_mb(gpu_index)
     )
     if free_vram is not None:
         usable_vram = free_vram * vram_safety
@@ -284,8 +284,8 @@ def optimize_cluster_layout(
     """
     # Cache hardware readings once — they don't change within the sweep loop.
     _cached_cpus = os.cpu_count() or 1
-    _cached_ram = _get_available_ram_mb()
-    _cached_vram = _get_free_vram_mb(gpu_index)
+    _cached_ram = get_available_ram_mb()
+    _cached_vram = get_free_vram_mb(gpu_index)
 
     best: dict = {"jobs": 1, "workers": 0}
 
