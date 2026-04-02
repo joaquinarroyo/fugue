@@ -154,8 +154,7 @@ def _run_training_loop(
                 loss = crit(out, y)
                 loss.backward()
                 opt.step()
-        if epoch == 0 or epoch == job.epochs - 1:
-            print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
+        print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
 
     total_time_s = time.time() - t0
     train_metrics = _evaluate(model, train_loader, device, task=job.task)
