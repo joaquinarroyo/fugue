@@ -109,6 +109,10 @@ class HardwareInfo:
 # Each DataLoader worker (forked process) holds its own copy of transforms + batch buffer
 _WORKER_RAM_MB = 200  # ~200 MB per worker process overhead
 
+# Each independent CUDA context (Ray actors) costs ~250 MB VRAM overhead;
+# MPS clients share a single context so this only applies to Ray.
+_CUDA_CONTEXT_MB = 250
+
 
 def get_available_ram_mb() -> float | None:
     """
@@ -235,7 +239,9 @@ def estimate_max_parallel(
     )
     if free_vram is not None:
         usable_vram = free_vram * vram_safety
-        vram_per_job = vram_mb
+        # Ray actors each create an independent CUDA context; MPS shares one.
+        ctx_overhead = _CUDA_CONTEXT_MB if ray_overhead_mb > 0 else 0
+        vram_per_job = vram_mb + ctx_overhead
         vram_limit = max(1, math.floor(usable_vram / vram_per_job))
         limits.append(vram_limit)
         reasons.append(
