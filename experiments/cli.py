@@ -220,6 +220,7 @@ class ExperimentRunner:
         seed: int = 42,
         split_seed: int = 0,
         save_results: bool = True,
+        compile: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """
         Run a complete experiment: configure, generate jobs, and execute.
@@ -273,7 +274,7 @@ class ExperimentRunner:
                 raise ValueError(f"Unknown executor: {executor_name}")
 
         # Generate jobs
-        jobs = self.generate_jobs(split_seed=split_seed)
+        jobs = self.generate_jobs(split_seed=split_seed, compile=compile)
 
         print(
             f"\n[Benchmark] Running {exp_id} ({self._mode}) with {len(jobs)} jobs using '{executor_name}' executor\n"
@@ -329,6 +330,12 @@ def main():
     p.add_argument(
         "--no-save-results", action="store_true", help="Whether to save results to disk"
     )
+    p.add_argument(
+        "--compile",
+        action="store_true",
+        default=False,
+        help="Apply torch.compile to models (T4 kernel fusion, requires PyTorch 2.0+)",
+    )
     args = p.parse_args()
 
     if args.list:
@@ -347,6 +354,7 @@ def main():
         seed=args.seed,
         split_seed=args.split_seed,
         save_results=not args.no_save_results,
+        compile=args.compile,
     )
 
 

@@ -35,135 +35,171 @@ class JobSpec:
     optimizer: str = "adamw"
     optimizer_kwargs: tuple = ()
     task: str = "classification"
-
-
-def _evaluate(
-    model: nn.Module,
-    loader: DataLoader,
-    device: torch.device,
-    task: str = "classification",
-) -> dict[str, float]:
-    """
-    Evaluate model on a data loader.
-
-    Args:
-        model: Neural network model to evaluate
-        loader: DataLoader containing evaluation data
-        device: PyTorch device (CPU or CUDA)
-        task: 'classification' or 'regression'
-
-    Returns:
-        Dictionary containing 'loss' and 'acc' metrics.
-        For regression, 'acc' is R² score.
-    """
-    model.eval()
-    total_loss = 0.0
-    total = 0
-
-    if task == "regression":
-        crit: nn.Module = nn.MSELoss(reduction="sum")
-        ss_res = 0.0
-        ss_tot = 0.0
-        y_sum = 0.0
-        y_sq_sum = 0.0
-
-        with torch.no_grad():
-            for x, y in loader:
-                x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
-                pred = model(x).squeeze(-1)
-                ss_res += ((pred - y) ** 2).sum().item()
-                y_sum += y.sum().item()
-                y_sq_sum += (y**2).sum().item()
-                total += x.size(0)
-
-        mean_y = y_sum / total if total > 0 else 0.0
-        ss_tot = y_sq_sum - total * mean_y**2
-        r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else 0.0
-        return {
-            "loss": ss_res / total if total > 0 else 0.0,
-            "acc": r2,
-        }
-    else:
-        crit = nn.CrossEntropyLoss()
-        correct = 0
-
-        with torch.no_grad():
-            for x, y in loader:
-                x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
-                logits = model(x)
-                loss = crit(logits, y)
-                total_loss += loss.item() * x.size(0)
-                correct += (logits.argmax(dim=1) == y).sum().item()
-                total += x.size(0)
-
-        return {
-            "loss": total_loss / total if total > 0 else 0.0,
-            "acc": correct / total if total > 0 else 0.0,
-        }
-
-
-def _run_training_loop(
-    job: JobSpec,
-    model: nn.Module,
-    train_loader: DataLoader,
-    val_loader: DataLoader,
-    device: torch.device,
-    device_type: str,
-) -> tuple[float, dict, dict]:
-    """Run the epoch loop and return (total_time_s, train_metrics, val_metrics).
-
-    Prints only the first and last epoch to reduce log noise.
-    """
-    opt_kwargs = dict(job.optimizer_kwargs)
-    match job.optimizer.lower():
-        case "sgd":
-            opt = optim.SGD(model.parameters(), lr=job.lr, **opt_kwargs)
-        case "adam":
-            opt = optim.Adam(model.parameters(), lr=job.lr, **opt_kwargs)
-        case "adamw":
-            opt = optim.AdamW(model.parameters(), lr=job.lr, **opt_kwargs)
-        case _:
-            raise ValueError(f"Unsupported optimizer: {job.optimizer}")
-
-    scaler = (
-        torch.amp.GradScaler("cuda") if (job.amp and device.type == "cuda") else None
-    )
-    crit: nn.Module = (
-        nn.MSELoss() if job.task == "regression" else nn.CrossEntropyLoss()
-    )
-
-    t0 = time.time()
-    for epoch in range(job.epochs):
-        model.train()
-        for x, y in train_loader:
-            x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
-            opt.zero_grad(set_to_none=True)
-            if scaler is not None:
-                with torch.amp.autocast(device_type):
-                    out = model(x)
-                    if job.task == "regression":
-                        out = out.squeeze(-1)
-                    loss = crit(out, y)
-                scaler.scale(loss).backward()
-                scaler.step(opt)
-                scaler.update()
-            else:
-                out = model(x)
-                if job.task == "regression":
-                    out = out.squeeze(-1)
-                loss = crit(out, y)
-                loss.backward()
-                opt.step()
-        print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
-
-    total_time_s = time.time() - t0
-    train_metrics = _evaluate(model, train_loader, device, task=job.task)
-    val_metrics = _evaluate(model, val_loader, device, task=job.task)
-    return total_time_s, train_metrics, val_metrics
+    compile: bool = False
 
 
 class TrainingManager:
     """Static utilities for single-job training and DataLoader construction."""
+
+    @staticmethod
+    def _evaluate(
+        model: nn.Module,
+        loader: DataLoader,
+        device: torch.device,
+        task: str = "classification",
+    ) -> dict[str, float]:
+        """Evaluate model on a data loader.
+
+        Returns dict with 'loss' and 'acc'. For regression, 'acc' is R².
+        """
+        model.eval()
+        total_loss = 0.0
+        total = 0
+
+        if task == "regression":
+            crit: nn.Module = nn.MSELoss(reduction="sum")
+            ss_res = 0.0
+            ss_tot = 0.0
+            y_sum = 0.0
+            y_sq_sum = 0.0
+
+            with torch.no_grad():
+                for x, y in loader:
+                    x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
+                    pred = model(x).squeeze(-1)
+                    ss_res += ((pred - y) ** 2).sum().item()
+                    y_sum += y.sum().item()
+                    y_sq_sum += (y**2).sum().item()
+                    total += x.size(0)
+
+            mean_y = y_sum / total if total > 0 else 0.0
+            ss_tot = y_sq_sum - total * mean_y**2
+            r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else 0.0
+            return {
+                "loss": ss_res / total if total > 0 else 0.0,
+                "acc": r2,
+            }
+        else:
+            crit = nn.CrossEntropyLoss()
+            correct = 0
+
+            with torch.no_grad():
+                for x, y in loader:
+                    x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
+                    logits = model(x)
+                    loss = crit(logits, y)
+                    total_loss += loss.item() * x.size(0)
+                    correct += (logits.argmax(dim=1) == y).sum().item()
+                    total += x.size(0)
+
+            return {
+                "loss": total_loss / total if total > 0 else 0.0,
+                "acc": correct / total if total > 0 else 0.0,
+            }
+
+    @staticmethod
+    def _run_training_loop(
+        job: JobSpec,
+        model: nn.Module,
+        train_loader: DataLoader,
+        val_loader: DataLoader,
+        device: torch.device,
+        device_type: str,
+    ) -> tuple[float, dict, dict]:
+        """Run the epoch loop and return (total_time_s, train_metrics, val_metrics)."""
+        opt_kwargs = dict(job.optimizer_kwargs)
+        match job.optimizer.lower():
+            case "sgd":
+                opt = optim.SGD(model.parameters(), lr=job.lr, **opt_kwargs)
+            case "adam":
+                opt = optim.Adam(model.parameters(), lr=job.lr, **opt_kwargs)
+            case "adamw":
+                opt = optim.AdamW(model.parameters(), lr=job.lr, **opt_kwargs)
+            case _:
+                raise ValueError(f"Unsupported optimizer: {job.optimizer}")
+
+        scaler = (
+            torch.amp.GradScaler("cuda") if (job.amp and device.type == "cuda") else None
+        )
+        crit: nn.Module = (
+            nn.MSELoss() if job.task == "regression" else nn.CrossEntropyLoss()
+        )
+
+        t0 = time.time()
+        for epoch in range(job.epochs):
+            model.train()
+            for x, y in train_loader:
+                x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
+                opt.zero_grad(set_to_none=True)
+                if scaler is not None:
+                    with torch.amp.autocast(device_type):
+                        out = model(x)
+                        if job.task == "regression":
+                            out = out.squeeze(-1)
+                        loss = crit(out, y)
+                    scaler.scale(loss).backward()
+                    scaler.step(opt)
+                    scaler.update()
+                else:
+                    out = model(x)
+                    if job.task == "regression":
+                        out = out.squeeze(-1)
+                    loss = crit(out, y)
+                    loss.backward()
+                    opt.step()
+            print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
+
+        total_time_s = time.time() - t0
+        train_metrics = TrainingManager._evaluate(model, train_loader, device, task=job.task)
+        val_metrics = TrainingManager._evaluate(model, val_loader, device, task=job.task)
+        return total_time_s, train_metrics, val_metrics
+
+    @staticmethod
+    def job_to_ray_dict(job: JobSpec, seed: int, gpu_index: int) -> dict:
+        """Serialize a JobSpec to a picklable dict for Ray tasks or Tune."""
+        return {
+            "job_id": job.job_id,
+            "exp_id": job.exp_id,
+            "dataset": job.dataset,
+            "model": job.model,
+            "batch_size": job.batch_size,
+            "epochs": job.epochs,
+            "lr": job.lr,
+            "split": {
+                "kind": job.split.kind,
+                "split_id": job.split.split_id,
+                "seed": job.split.seed,
+                "k": job.split.k,
+                "holdout": job.split.holdout,
+            },
+            "amp": job.amp,
+            "optimizer": job.optimizer,
+            "optimizer_kwargs": list(job.optimizer_kwargs),
+            "task": job.task,
+            "compile": job.compile,
+            "seed": seed,
+            "gpu_index": gpu_index,
+        }
+
+    @staticmethod
+    def ray_dict_to_job(d: dict) -> tuple[JobSpec, int, int]:
+        """Deserialize a dict back to a (JobSpec, seed, gpu_index) tuple."""
+        job = JobSpec(
+            job_id=d["job_id"],
+            exp_id=d["exp_id"],
+            dataset=d["dataset"],
+            model=d["model"],
+            batch_size=d["batch_size"],
+            epochs=d["epochs"],
+            lr=d["lr"],
+            split=SplitSpec(**d["split"]),
+            amp=d["amp"],
+            optimizer=d.get("optimizer", "adamw"),
+            optimizer_kwargs=tuple(tuple(p) for p in d.get("optimizer_kwargs", [])),
+            task=d.get("task", "classification"),
+            compile=d.get("compile", False),
+        )
+        return job, d["seed"], d["gpu_index"]
 
     @staticmethod
     def make_dataloaders(
@@ -248,6 +284,11 @@ class TrainingManager:
         model = Registries.get_model(
             job.model, n_classes=n_classes, in_shape=in_shape, dataset=job.dataset
         ).to(device)
+        if job.compile and device.type == "cuda":
+            try:
+                model = torch.compile(model)
+            except Exception:
+                pass
 
         train_loader, val_loader = TrainingManager.make_dataloaders(
             train_subset, val_subset, job.batch_size, num_workers, device, seed
@@ -260,7 +301,7 @@ class TrainingManager:
             gpu_mon.start()
 
         train_size = len(train_subset)
-        total_time_s, train_metrics, val_metrics = _run_training_loop(
+        total_time_s, train_metrics, val_metrics = TrainingManager._run_training_loop(
             job, model, train_loader, val_loader, device, device_type
         )
 
@@ -292,6 +333,9 @@ class TrainingManager:
             "gpu_util_max": gpu_summary.get("gpu_util_max"),
             "vram_peak_mb": gpu_summary.get("vram_peak_mb"),
             "energy_j": gpu_summary.get("energy_j"),
+            "compile": job.compile,
+            "early_stopped": False,
+            "epochs_run": job.epochs,
             # Validation metrics (for realistic CV/HPO scenarios)
             "final_train_loss": train_metrics["loss"],
             "final_train_acc": train_metrics["acc"],
@@ -309,55 +353,6 @@ class TrainingManager:
             torch.cuda.empty_cache()
 
         return result
-
-
-# ── Ray serialization helpers ──────────────────────────────────────────────────
-# JobSpec ↔ plain dict for pickling across Ray worker processes.
-
-
-def job_to_ray_dict(job: JobSpec, seed: int, gpu_index: int) -> dict:
-    """Serialize a JobSpec to a picklable dict for Ray tasks or Tune."""
-    return {
-        "job_id": job.job_id,
-        "exp_id": job.exp_id,
-        "dataset": job.dataset,
-        "model": job.model,
-        "batch_size": job.batch_size,
-        "epochs": job.epochs,
-        "lr": job.lr,
-        "split": {
-            "kind": job.split.kind,
-            "split_id": job.split.split_id,
-            "seed": job.split.seed,
-            "k": job.split.k,
-            "holdout": job.split.holdout,
-        },
-        "amp": job.amp,
-        "optimizer": job.optimizer,
-        "optimizer_kwargs": list(job.optimizer_kwargs),
-        "task": job.task,
-        "seed": seed,
-        "gpu_index": gpu_index,
-    }
-
-
-def ray_dict_to_job(d: dict) -> tuple[JobSpec, int, int]:
-    """Deserialize a dict back to a (JobSpec, seed, gpu_index) tuple."""
-    job = JobSpec(
-        job_id=d["job_id"],
-        exp_id=d["exp_id"],
-        dataset=d["dataset"],
-        model=d["model"],
-        batch_size=d["batch_size"],
-        epochs=d["epochs"],
-        lr=d["lr"],
-        split=SplitSpec(**d["split"]),
-        amp=d["amp"],
-        optimizer=d.get("optimizer", "adamw"),
-        optimizer_kwargs=tuple(tuple(p) for p in d.get("optimizer_kwargs", [])),
-        task=d.get("task", "classification"),
-    )
-    return job, d["seed"], d["gpu_index"]
 
 
 # ── Ray actor ─────────────────────────────────────────────────────────────────
@@ -446,7 +441,7 @@ class TrainActor:
         return train_loader, val_loader
 
     def run(self, job_dict: dict) -> dict:
-        job, seed, _ = ray_dict_to_job(job_dict)
+        job, seed, _ = TrainingManager.ray_dict_to_job(job_dict)
         Utils.set_seed(seed)
 
         train_subset, val_subset = Splitter.make_split(self.train_ds, job.split)
@@ -461,13 +456,18 @@ class TrainActor:
             in_shape=self.in_shape,
             dataset=job.dataset,
         ).to(self.device)
+        if job.compile and self.device.type == "cuda":
+            try:
+                model = torch.compile(model)
+            except Exception:
+                pass
 
         train_loader, val_loader = self._get_or_create_loaders(
             job, train_subset, val_subset, seed
         )
 
         train_size = len(train_subset)
-        total_time_s, train_metrics, val_metrics = _run_training_loop(
+        total_time_s, train_metrics, val_metrics = TrainingManager._run_training_loop(
             job, model, train_loader, val_loader, self.device, self.device_type
         )
 
@@ -489,6 +489,9 @@ class TrainActor:
             "gpu_util_max": None,
             "vram_peak_mb": None,
             "energy_j": None,
+            "compile": job.compile,
+            "early_stopped": False,
+            "epochs_run": job.epochs,
             "final_train_loss": train_metrics["loss"],
             "final_train_acc": train_metrics["acc"],
             "final_val_loss": val_metrics["loss"],
@@ -502,3 +505,114 @@ class TrainActor:
         del model
 
         return result
+
+
+# ── Ray Tune trainable ────────────────────────────────────────────────────────
+
+
+class HpoTrainable:
+    """Ray Tune trainable for HPO with per-epoch metric reporting (ASHA-compatible).
+
+    Implemented as a callable class following the project's class-based convention.
+    Ray Tune accepts any callable as a trainable, so this is passed directly to
+    ``tune.with_resources(HpoTrainable(), ...)``.
+
+    Expected config keys:
+        job_dict:     serialized JobSpec (from job_to_ray_dict)
+        num_workers:  DataLoader worker count
+        eff_parallel: concurrency level (used for CUDA memory fraction)
+    """
+
+    def __call__(self, config: dict) -> None:
+        import ray.train
+
+        job, seed, gpu_index = TrainingManager.ray_dict_to_job(config["job_dict"])
+        num_workers: int = config["num_workers"]
+        eff_parallel: int = config["eff_parallel"]
+
+        Utils.set_seed(seed)
+        device, device_type = Utils.get_device(gpu_index)
+
+        # Memory fraction must be set before any other CUDA call in this process
+        if device.type == "cuda" and eff_parallel > 1:
+            torch.cuda.set_per_process_memory_fraction(
+                min(1.0, 1.2 / eff_parallel), gpu_index
+            )
+            torch.cuda.empty_cache()
+        elif device.type == "cuda":
+            torch.cuda.empty_cache()
+        torch.backends.cudnn.benchmark = True
+
+        train_ds, _, n_classes, in_shape = Registries.get_dataset(job.dataset)
+        train_subset, val_subset = Splitter.make_split(train_ds, job.split)
+        if train_subset is None:
+            train_subset = train_ds
+        if val_subset is None:
+            val_subset = train_subset
+
+        model = Registries.get_model(
+            job.model, n_classes=n_classes, in_shape=in_shape, dataset=job.dataset
+        ).to(device)
+        if job.compile and device.type == "cuda":
+            try:
+                model = torch.compile(model)
+            except Exception:
+                pass
+
+        train_loader, val_loader = TrainingManager.make_dataloaders(
+            train_subset, val_subset, job.batch_size, num_workers, device, seed
+        )
+
+        opt_kwargs = dict(job.optimizer_kwargs)
+        match job.optimizer.lower():
+            case "sgd":
+                opt = optim.SGD(model.parameters(), lr=job.lr, **opt_kwargs)
+            case "adam":
+                opt = optim.Adam(model.parameters(), lr=job.lr, **opt_kwargs)
+            case "adamw":
+                opt = optim.AdamW(model.parameters(), lr=job.lr, **opt_kwargs)
+            case _:
+                raise ValueError(f"Unsupported optimizer: {job.optimizer}")
+
+        scaler = (
+            torch.amp.GradScaler("cuda") if (job.amp and device.type == "cuda") else None
+        )
+        crit: nn.Module = (
+            nn.MSELoss() if job.task == "regression" else nn.CrossEntropyLoss()
+        )
+
+        train_size = len(train_subset)
+        t0 = time.time()
+        for epoch in range(job.epochs):
+            model.train()
+            for x, y in train_loader:
+                x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
+                opt.zero_grad(set_to_none=True)
+                if scaler is not None:
+                    with torch.amp.autocast(device_type):
+                        out = model(x)
+                        if job.task == "regression":
+                            out = out.squeeze(-1)
+                        loss = crit(out, y)
+                    scaler.scale(loss).backward()
+                    scaler.step(opt)
+                    scaler.update()
+                else:
+                    out = model(x)
+                    if job.task == "regression":
+                        out = out.squeeze(-1)
+                    loss = crit(out, y)
+                    loss.backward()
+                    opt.step()
+
+            val_metrics = TrainingManager._evaluate(model, val_loader, device, task=job.task)
+            elapsed = time.time() - t0
+            ray.train.report(
+                {
+                    "val_loss": val_metrics["loss"],
+                    "val_acc": val_metrics["acc"],
+                    "epoch": epoch,
+                    "total_time_s": elapsed,
+                    "total_samples": train_size * (epoch + 1),
+                }
+            )
