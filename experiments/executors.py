@@ -301,14 +301,12 @@ class _TrainActor:
         # ── CUDA setup (once) ─────────────────────────────────────────
         self.device, self.device_type = Utils.get_device(gpu_index)
         if self.device.type == "cuda" and eff_parallel > 1:
-            torch.cuda.set_per_process_memory_fraction(
-                1.0 / eff_parallel, gpu_index
-            )
+            torch.cuda.set_per_process_memory_fraction(1.0 / eff_parallel, gpu_index)
         torch.backends.cudnn.benchmark = True
 
         # ── Dataset (once) ────────────────────────────────────────────
-        self.train_ds, _, self.n_classes, self.in_shape = (
-            Registries.get_dataset(dataset_name)
+        self.train_ds, _, self.n_classes, self.in_shape = Registries.get_dataset(
+            dataset_name
         )
 
         # ── Reused params ─────────────────────────────────────────────
@@ -339,12 +337,15 @@ class _TrainActor:
         """
         use_pin = self.device.type == "cuda"
         mp_ctx = "fork" if self.num_workers > 0 else None
-        cache_key = (job.batch_size, job.split)
+        cache_key = (job.batch_size,)
 
         if cache_key in self._loader_cache:
             self._loader_lru.remove(cache_key)
             self._loader_lru.append(cache_key)
-            return self._loader_cache[cache_key]
+            cached_train, cached_val = self._loader_cache[cache_key]
+            cached_train.dataset = train_subset
+            cached_val.dataset = val_subset
+            return cached_train, cached_val
 
         # Evict oldest entry when at capacity
         while len(self._loader_cache) >= self._max_cached:
@@ -413,9 +414,7 @@ class _TrainActor:
             if (job.amp and self.device.type == "cuda")
             else None
         )
-        crit = (
-            nn.MSELoss() if job.task == "regression" else nn.CrossEntropyLoss()
-        )
+        crit = nn.MSELoss() if job.task == "regression" else nn.CrossEntropyLoss()
 
         train_size = len(train_subset)
         t0 = time.time()
@@ -441,7 +440,8 @@ class _TrainActor:
                     loss = crit(out, y)
                     loss.backward()
                     opt.step()
-            print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
+            if epoch == 0 or epoch == job.epochs - 1:
+                print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
 
         total_time_s = time.time() - t0
         train_metrics = _evaluate(model, train_loader, self.device, task=job.task)
@@ -476,10 +476,11 @@ class _TrainActor:
 
         # Free per-job objects; dataset and CUDA context stay alive in actor
         del model, opt, scaler, train_loader, val_loader
-        if self.device.type == "cuda":
+        if self.device.type == "cuda" and self.eff_parallel > 1:
             torch.cuda.empty_cache()
 
         return result
+
 
 def _job_to_ray_dict(job: JobSpec, seed: int, gpu_index: int) -> dict:
     """Serialize a JobSpec to a picklable dict for Ray tasks or Tune."""
@@ -524,7 +525,6 @@ def _ray_dict_to_job(d: dict) -> tuple[JobSpec, int, int]:
         task=d.get("task", "classification"),
     )
     return job, d["seed"], d["gpu_index"]
-
 
 
 class RayExecutor(ExecutionStrategy):
@@ -770,7 +770,7 @@ class RayExecutor(ExecutionStrategy):
         is_hpo = self._is_hpo(jobs)
 
         _ram_before_mb = _get_available_ram_mb() or 4096.0
-        _obj_store_mb = max(256, min(512, int(_ram_before_mb * 0.05)))
+        _obj_store_mb = 78  # Ray minimum; job dicts are ~1KB each
         ray.init(
             num_cpus=os.cpu_count() or 4,
             num_gpus=1,
