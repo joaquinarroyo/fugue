@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import gc
+import itertools
+import math
 import multiprocessing as mp
 import os
 import queue as _queue
@@ -281,172 +283,203 @@ class MPSExecutor(ExecutionStrategy):
 
 
 class _TrainActor:
-        """Pre-warmed Ray actor for ensemble/CV jobs.
+    """Pre-warmed Ray actor for ensemble/CV jobs.
 
-        CUDA context, dataset, and DataLoader workers are initialised once in
-        __init__ and reused across run() calls, eliminating per-job cold-start
-        overhead (~200–700 ms on first CUDA init + dataset I/O).
+    CUDA context, dataset, and DataLoader workers are initialised once in
+    __init__ and reused across run() calls, eliminating per-job cold-start
+    overhead (~200–700 ms on first CUDA init + dataset I/O).
+    """
+
+    def __init__(
+        self,
+        dataset_name: str,
+        gpu_index: int,
+        num_workers: int,
+        eff_parallel: int,
+        k_jobs: int = 1,
+    ) -> None:
+        # ── CUDA setup (once) ─────────────────────────────────────────
+        self.device, self.device_type = Utils.get_device(gpu_index)
+        if self.device.type == "cuda" and eff_parallel > 1:
+            torch.cuda.set_per_process_memory_fraction(
+                1.0 / eff_parallel, gpu_index
+            )
+        torch.backends.cudnn.benchmark = True
+
+        # ── Dataset (once) ────────────────────────────────────────────
+        self.train_ds, _, self.n_classes, self.in_shape = (
+            Registries.get_dataset(dataset_name)
+        )
+
+        # ── Reused params ─────────────────────────────────────────────
+        self.num_workers = num_workers
+        self.eff_parallel = eff_parallel
+        self.gpu_index = gpu_index
+
+        # ── DataLoader LRU cache ──────────────────────────────────────
+        # Greedy scheduling means a fast actor may occasionally see more
+        # distinct splits than ceil(K / P), causing an LRU eviction and
+        # DataLoader re-creation (~50-100 ms).  This is acceptable: the
+        # cap keeps persistent_workers processes bounded (2 * nw per entry).
+        self._max_cached: int = math.ceil(k_jobs / eff_parallel)
+        self._loader_cache: dict[tuple, tuple[DataLoader, DataLoader]] = {}
+        self._loader_lru: list[tuple] = []  # oldest-first
+
+    def _get_or_create_loaders(
+        self,
+        job: JobSpec,
+        train_subset,
+        val_subset,
+        seed: int,
+    ) -> tuple[DataLoader, DataLoader]:
+        """Return cached (train, val) DataLoaders, creating them on miss.
+
+        Uses an LRU eviction policy bounded by ``_max_cached`` entries so
+        persistent-worker processes don't pile up across CV folds.
         """
+        use_pin = self.device.type == "cuda"
+        mp_ctx = "fork" if self.num_workers > 0 else None
+        cache_key = (job.batch_size, job.split)
 
-        def __init__(
-            self,
-            dataset_name: str,
-            gpu_index: int,
-            num_workers: int,
-            eff_parallel: int,
-        ) -> None:
-            # ── CUDA setup (once) ─────────────────────────────────────────
-            self.device, self.device_type = Utils.get_device(gpu_index)
-            if self.device.type == "cuda" and eff_parallel > 1:
-                torch.cuda.set_per_process_memory_fraction(
-                    1.0 / eff_parallel, gpu_index
-                )
-            torch.backends.cudnn.benchmark = True
+        if cache_key in self._loader_cache:
+            self._loader_lru.remove(cache_key)
+            self._loader_lru.append(cache_key)
+            return self._loader_cache[cache_key]
 
-            # ── Dataset (once) ────────────────────────────────────────────
-            self.train_ds, _, self.n_classes, self.in_shape = (
-                Registries.get_dataset(dataset_name)
-            )
+        # Evict oldest entry when at capacity
+        while len(self._loader_cache) >= self._max_cached:
+            evict_key = self._loader_lru.pop(0)
+            del self._loader_cache[evict_key]
 
-            # ── Reused params ─────────────────────────────────────────────
-            self.num_workers = num_workers
-            self.eff_parallel = eff_parallel
-            self.gpu_index = gpu_index
+        w_init = Utils.make_worker_init_fn(seed)
+        train_loader = DataLoader(
+            train_subset,
+            batch_size=job.batch_size,
+            shuffle=True,
+            num_workers=self.num_workers,
+            pin_memory=use_pin,
+            persistent_workers=(self.num_workers > 0),
+            worker_init_fn=w_init,
+            multiprocessing_context=mp_ctx,
+        )
+        val_loader = DataLoader(
+            val_subset,
+            batch_size=job.batch_size,
+            shuffle=False,
+            num_workers=self.num_workers,
+            pin_memory=use_pin,
+            persistent_workers=(self.num_workers > 0),
+            worker_init_fn=w_init,
+            multiprocessing_context=mp_ctx,
+        )
+        self._loader_cache[cache_key] = (train_loader, val_loader)
+        self._loader_lru.append(cache_key)
+        return train_loader, val_loader
 
-            # ── DataLoader cache (reused when batch_size and split are stable) ──
-            self._cached_key: tuple | None = None
-            self._train_loader: DataLoader | None = None
-            self._val_loader: DataLoader | None = None
+    def run(self, job_dict: dict) -> dict:
+        job, seed, _ = _ray_dict_to_job(job_dict)
+        Utils.set_seed(seed)
 
-        def run(self, job_dict: dict) -> dict:
-            job, seed, _ = _ray_dict_to_job(job_dict)
-            Utils.set_seed(seed)
+        train_subset, val_subset = make_split(self.train_ds, job.split)
+        if train_subset is None:
+            train_subset = self.train_ds
+        if val_subset is None:
+            val_subset = train_subset
 
-            train_subset, val_subset = make_split(self.train_ds, job.split)
-            if train_subset is None:
-                train_subset = self.train_ds
-            if val_subset is None:
-                val_subset = train_subset
+        model = Registries.get_model(
+            job.model,
+            n_classes=self.n_classes,
+            in_shape=self.in_shape,
+            dataset=job.dataset,
+        ).to(self.device)
 
-            model = Registries.get_model(
-                job.model,
-                n_classes=self.n_classes,
-                in_shape=self.in_shape,
-                dataset=job.dataset,
-            ).to(self.device)
+        train_loader, val_loader = self._get_or_create_loaders(
+            job, train_subset, val_subset, seed
+        )
 
-            use_pin = self.device.type == "cuda"
-            mp_ctx = "fork" if self.num_workers > 0 else None
-            cache_key = (job.batch_size, job.split)
-            if cache_key != self._cached_key:
-                w_init = Utils.make_worker_init_fn(seed)
-                self._train_loader = DataLoader(
-                    train_subset,
-                    batch_size=job.batch_size,
-                    shuffle=True,
-                    num_workers=self.num_workers,
-                    pin_memory=use_pin,
-                    persistent_workers=(self.num_workers > 0),
-                    worker_init_fn=w_init,
-                    multiprocessing_context=mp_ctx,
-                )
-                self._val_loader = DataLoader(
-                    val_subset,
-                    batch_size=job.batch_size,
-                    shuffle=False,
-                    num_workers=self.num_workers,
-                    pin_memory=use_pin,
-                    persistent_workers=(self.num_workers > 0),
-                    worker_init_fn=w_init,
-                    multiprocessing_context=mp_ctx,
-                )
-                self._cached_key = cache_key
-            train_loader = self._train_loader
-            val_loader = self._val_loader
+        opt_kwargs = dict(job.optimizer_kwargs)
+        match job.optimizer.lower():
+            case "sgd":
+                opt = optim.SGD(model.parameters(), lr=job.lr, **opt_kwargs)
+            case "adam":
+                opt = optim.Adam(model.parameters(), lr=job.lr, **opt_kwargs)
+            case "adamw":
+                opt = optim.AdamW(model.parameters(), lr=job.lr, **opt_kwargs)
+            case _:
+                raise ValueError(f"Unsupported optimizer: {job.optimizer}")
 
-            opt_kwargs = dict(job.optimizer_kwargs)
-            match job.optimizer.lower():
-                case "sgd":
-                    opt = optim.SGD(model.parameters(), lr=job.lr, **opt_kwargs)
-                case "adam":
-                    opt = optim.Adam(model.parameters(), lr=job.lr, **opt_kwargs)
-                case "adamw":
-                    opt = optim.AdamW(model.parameters(), lr=job.lr, **opt_kwargs)
-                case _:
-                    raise ValueError(f"Unsupported optimizer: {job.optimizer}")
+        scaler = (
+            torch.amp.GradScaler("cuda")
+            if (job.amp and self.device.type == "cuda")
+            else None
+        )
+        crit = (
+            nn.MSELoss() if job.task == "regression" else nn.CrossEntropyLoss()
+        )
 
-            scaler = (
-                torch.amp.GradScaler("cuda")
-                if (job.amp and self.device.type == "cuda")
-                else None
-            )
-            crit = (
-                nn.MSELoss() if job.task == "regression" else nn.CrossEntropyLoss()
-            )
-
-            train_size = len(train_subset)
-            t0 = time.time()
-            for epoch in range(job.epochs):
-                model.train()
-                for x, y in train_loader:
-                    x = x.to(self.device, non_blocking=True)
-                    y = y.to(self.device, non_blocking=True)
-                    opt.zero_grad(set_to_none=True)
-                    if scaler is not None:
-                        with torch.amp.autocast(self.device_type):
-                            out = model(x)
-                            if job.task == "regression":
-                                out = out.squeeze(-1)
-                            loss = crit(out, y)
-                        scaler.scale(loss).backward()
-                        scaler.step(opt)
-                        scaler.update()
-                    else:
+        train_size = len(train_subset)
+        t0 = time.time()
+        for epoch in range(job.epochs):
+            model.train()
+            for x, y in train_loader:
+                x = x.to(self.device, non_blocking=True)
+                y = y.to(self.device, non_blocking=True)
+                opt.zero_grad(set_to_none=True)
+                if scaler is not None:
+                    with torch.amp.autocast(self.device_type):
                         out = model(x)
                         if job.task == "regression":
                             out = out.squeeze(-1)
                         loss = crit(out, y)
-                        loss.backward()
-                        opt.step()
-                print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
+                    scaler.scale(loss).backward()
+                    scaler.step(opt)
+                    scaler.update()
+                else:
+                    out = model(x)
+                    if job.task == "regression":
+                        out = out.squeeze(-1)
+                    loss = crit(out, y)
+                    loss.backward()
+                    opt.step()
+            print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
 
-            total_time_s = time.time() - t0
-            train_metrics = _evaluate(model, train_loader, self.device, task=job.task)
-            val_metrics = _evaluate(model, val_loader, self.device, task=job.task)
+        total_time_s = time.time() - t0
+        train_metrics = _evaluate(model, train_loader, self.device, task=job.task)
+        val_metrics = _evaluate(model, val_loader, self.device, task=job.task)
 
-            result = {
-                "job_id": job.job_id,
-                "exp_id": job.exp_id,
-                "config": {
-                    "dataset": job.dataset,
-                    "model": job.model,
-                    "batch_size": job.batch_size,
-                    "epochs": job.epochs,
-                    "lr": job.lr,
-                    "amp": job.amp,
-                },
-                "total_time_s": total_time_s,
-                "total_samples": train_size * job.epochs,
-                "throughput_sps": (train_size * job.epochs) / total_time_s,
-                "gpu_util_mean": None,
-                "gpu_util_max": None,
-                "vram_peak_mb": None,
-                "energy_j": None,
-                "final_train_loss": train_metrics["loss"],
-                "final_train_acc": train_metrics["acc"],
-                "final_val_loss": val_metrics["loss"],
-                "final_val_acc": val_metrics["acc"],
-                "gpu_samples": [],
-                "env": HardwareInfo.get_env_info(gpu_index=self.gpu_index),
-                "seed": seed,
-            }
+        result = {
+            "job_id": job.job_id,
+            "exp_id": job.exp_id,
+            "config": {
+                "dataset": job.dataset,
+                "model": job.model,
+                "batch_size": job.batch_size,
+                "epochs": job.epochs,
+                "lr": job.lr,
+                "amp": job.amp,
+            },
+            "total_time_s": total_time_s,
+            "total_samples": train_size * job.epochs,
+            "throughput_sps": (train_size * job.epochs) / total_time_s,
+            "gpu_util_mean": None,
+            "gpu_util_max": None,
+            "vram_peak_mb": None,
+            "energy_j": None,
+            "final_train_loss": train_metrics["loss"],
+            "final_train_acc": train_metrics["acc"],
+            "final_val_loss": val_metrics["loss"],
+            "final_val_acc": val_metrics["acc"],
+            "gpu_samples": [],
+            "env": HardwareInfo.get_env_info(gpu_index=self.gpu_index),
+            "seed": seed,
+        }
 
-            # Free per-job objects; dataset and CUDA context stay alive in actor
-            del model, opt, scaler, train_loader, val_loader
-            if self.device.type == "cuda":
-                torch.cuda.empty_cache()
+        # Free per-job objects; dataset and CUDA context stay alive in actor
+        del model, opt, scaler, train_loader, val_loader
+        if self.device.type == "cuda":
+            torch.cuda.empty_cache()
 
-            return result
+        return result
 
 def _job_to_ray_dict(job: JobSpec, seed: int, gpu_index: int) -> dict:
     """Serialize a JobSpec to a picklable dict for Ray tasks or Tune."""
@@ -576,13 +609,32 @@ class RayExecutor(ExecutionStrategy):
         RemoteActor = ray.remote(_TrainActor).options(
             num_gpus=1.0 / eff_parallel, num_cpus=0.5
         )
+        K = len(jobs)
         actors = [
-            RemoteActor.remote(jobs[0].dataset, gpu_index, effective_nw, eff_parallel)
+            RemoteActor.remote(
+                jobs[0].dataset, gpu_index, effective_nw, eff_parallel, K
+            )
             for _ in range(eff_parallel)
         ]
         pool = ActorPool(actors)
         try:
-            return list(pool.map(lambda a, jd: a.run.remote(jd), job_dicts))
+            # Greedy scheduling: seed the pool, then fill each freed slot
+            # immediately with the next job instead of round-robin assignment.
+            results: list[dict[str, Any]] = []
+            pending = iter(job_dicts)
+            in_flight = 0
+            for jd in itertools.islice(pending, eff_parallel):
+                pool.submit(lambda a, jd=jd: a.run.remote(jd), jd)
+                in_flight += 1
+            for jd in pending:
+                results.append(pool.get_next_unordered())
+                in_flight -= 1
+                pool.submit(lambda a, jd=jd: a.run.remote(jd), jd)
+                in_flight += 1
+            while in_flight > 0:
+                results.append(pool.get_next_unordered())
+                in_flight -= 1
+            return results
         finally:
             for a in actors:
                 ray.kill(a)
@@ -609,20 +661,26 @@ class RayExecutor(ExecutionStrategy):
             _job_to_ray_dict(job, seed + i, gpu_index) for i, job in enumerate(jobs)
         ]
         job_dict_by_id = {d["job_id"]: d for d in job_dicts}
+        K = len(jobs)
+
+        # Process-level cache: a local _TrainActor is created once per Tune
+        # worker process and reused across trials (reuse_actors=True).
+        # This eliminates per-trial cold-start: dataset loading, CUDA context
+        # init, and DataLoader worker spawning happen only once.
+        _actor_cache: dict[str, _TrainActor] = {}
 
         def _trainable(config):
-            job, trial_seed, trial_gpu = _ray_dict_to_job(config["job_dict"])
-            if torch.cuda.is_available() and eff_parallel > 1:
-                torch.cuda.set_per_process_memory_fraction(
-                    1.0 / eff_parallel, trial_gpu
+            job_dict = config["job_dict"]
+            job, _, trial_gpu = _ray_dict_to_job(job_dict)
+            if "actor" not in _actor_cache:
+                _actor_cache["actor"] = _TrainActor(
+                    dataset_name=job.dataset,
+                    gpu_index=trial_gpu,
+                    num_workers=effective_nw,
+                    eff_parallel=eff_parallel,
+                    k_jobs=K,
                 )
-            return train_one(
-                job,
-                gpu_index=trial_gpu,
-                seed=trial_seed,
-                num_workers=effective_nw,
-                monitor_gpu=False,
-            )
+            return _actor_cache["actor"].run(job_dict)
 
         tuner = tune.Tuner(
             tune.with_resources(
@@ -698,7 +756,7 @@ class RayExecutor(ExecutionStrategy):
         os.environ.setdefault("RAY_DEDUP_LOGS", "0")
         os.environ.setdefault("RAY_AIR_NEW_OUTPUT", "0")
         os.environ.setdefault("RAY_ACCEL_ENV_VAR_OVERRIDE_ON_ZERO", "0")
-        os.environ["RAY_memory_usage_threshold"] = "0.98"
+        os.environ["RAY_memory_usage_threshold"] = "0.90"
         os.environ["RAY_ROTATION_MAX_BYTES"] = "1000"
         os.environ["RAY_ROTATION_BACKUP_COUNT"] = "0"
 
@@ -719,7 +777,8 @@ class RayExecutor(ExecutionStrategy):
             object_store_memory=_obj_store_mb * 1024 * 1024,
             ignore_reinit_error=True,
             logging_level="error",
-            configure_logging=True,
+            configure_logging=False,
+            log_to_driver=False,
             include_dashboard=False,
         )
         _ram_after_mb = _get_available_ram_mb()
