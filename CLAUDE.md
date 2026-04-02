@@ -97,6 +97,8 @@ MPSExecutor uses one pass; RayExecutor uses two passes (head overhead → worker
 Conventional Commits — `feat`, `fix`, `refactor`, `add`, `docs`, `test`, `chore`, `perf`.
 `add:` is used for non-code additions (results, plots, papers).
 
+**Never add `Co-Authored-By: Claude` (or any Claude/Anthropic trailer) to commits.**
+
 ## Available skills
 
 Use `/skill-name` or describe the task — Claude will invoke the right skill automatically:
