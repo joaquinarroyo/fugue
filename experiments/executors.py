@@ -23,7 +23,6 @@ from helpers.training import (
     JobSpec,
     TrainActor,
     TrainingManager,
-    job_to_ray_dict,
 )
 
 
@@ -60,6 +59,7 @@ class ExecutionStrategy(ABC):
         gpu_group: dict[str, Any],
         eff_parallel: int,
         effective_nw: int,
+        compile: bool = False,
     ) -> dict[str, Any]:
         """Build the group-level metrics dict from a completed parallel run."""
         total_samples = sum(r.get("total_samples", 0) for r in results)
@@ -75,6 +75,7 @@ class ExecutionStrategy(ABC):
             "vram_peak_mb": gpu_group.get("vram_peak_mb"),
             "K": K,
             "executor": executor,
+            "compile": compile,
             "max_parallel": eff_parallel,
             "num_workers": effective_nw,
         }
@@ -123,6 +124,7 @@ class SequentialExecutor(ExecutionStrategy):
             "energy_group": energy_group,
             "K": len(jobs),
             "executor": "seq",
+            "compile": jobs[0].compile if jobs else False,
             "num_workers": effective_nw,
         }
         return results, group_metrics
@@ -288,6 +290,7 @@ class MPSExecutor(ExecutionStrategy):
                 gpu_group,
                 eff_parallel,
                 effective_nw,
+                compile=jobs[0].compile if jobs else False,
             )
             return results, group_metrics
         finally:
@@ -364,7 +367,7 @@ class RayExecutor(ExecutionStrategy):
         from ray.util import ActorPool
 
         job_dicts = [
-            job_to_ray_dict(job, seed + i, gpu_index) for i, job in enumerate(jobs)
+            TrainingManager.job_to_ray_dict(job, seed + i, gpu_index) for i, job in enumerate(jobs)
         ]
         RemoteActor = ray.remote(TrainActor).options(
             num_gpus=1.0 / eff_parallel, num_cpus=0.5
@@ -398,6 +401,101 @@ class RayExecutor(ExecutionStrategy):
         finally:
             for a in actors:
                 ray.kill(a)
+
+    def _execute_hpo_with_asha(
+        self,
+        jobs: list[JobSpec],
+        gpu_index: int,
+        seed: int,
+        effective_nw: int,
+        eff_parallel: int,
+    ) -> list[dict[str, Any]]:
+        """HPO execution using ASHA early-stopping via Ray Tune.
+
+        Runs eff_parallel concurrent trials.  The ASHA scheduler prunes
+        low-performing trials after each epoch rung, saving GPU energy
+        compared to MPS which always runs every trial to completion.
+        """
+        from ray import tune
+        from ray.tune.schedulers import ASHAScheduler
+
+        from helpers.training import HpoTrainable
+
+        max_epochs = jobs[0].epochs
+        job_dicts = [
+            TrainingManager.job_to_ray_dict(j, seed + i, gpu_index) for i, j in enumerate(jobs)
+        ]
+
+        scheduler = ASHAScheduler(
+            metric="val_loss",
+            mode="min",
+            max_t=max_epochs,
+            grace_period=min(2, max_epochs),
+            reduction_factor=2,
+        )
+
+        tuner = tune.Tuner(
+            tune.with_resources(
+                HpoTrainable(),
+                resources={"gpu": 1.0 / eff_parallel, "cpu": 0.5},
+            ),
+            param_space={
+                "job_dict": tune.grid_search(job_dicts),
+                "num_workers": effective_nw,
+                "eff_parallel": eff_parallel,
+            },
+            tune_config=tune.TuneConfig(scheduler=scheduler, num_samples=1),
+            run_config=tune.RunConfig(
+                name=f"hpo_{uuid.uuid4().hex[:8]}",
+                storage_path="/tmp/ray_tune",
+                verbose=0,
+                log_to_file=False,
+            ),
+        )
+        result_grid = tuner.fit()
+        return [self._build_result_from_tune(r) for r in result_grid]
+
+    @staticmethod
+    def _build_result_from_tune(tune_result) -> dict[str, Any]:
+        """Convert a Ray Tune Result to the standard benchmark result dict."""
+        metrics = tune_result.metrics or {}
+        config = tune_result.config or {}
+        job_dict = config.get("job_dict", {})
+        epochs_run = int(metrics.get("epoch", 0)) + 1
+        max_epochs = job_dict.get("epochs", epochs_run)
+        early_stopped = epochs_run < max_epochs
+        total_time_s = float(metrics.get("total_time_s", 0.0))
+        total_samples = int(metrics.get("total_samples", 0))
+        throughput_sps = total_samples / total_time_s if total_time_s > 0 else 0.0
+        return {
+            "job_id": job_dict.get("job_id"),
+            "exp_id": job_dict.get("exp_id"),
+            "config": {
+                "dataset": job_dict.get("dataset"),
+                "model": job_dict.get("model"),
+                "batch_size": job_dict.get("batch_size"),
+                "epochs": job_dict.get("epochs"),
+                "lr": job_dict.get("lr"),
+                "amp": job_dict.get("amp"),
+            },
+            "compile": job_dict.get("compile", False),
+            "total_time_s": total_time_s,
+            "total_samples": total_samples,
+            "throughput_sps": throughput_sps,
+            "gpu_util_mean": None,
+            "gpu_util_max": None,
+            "vram_peak_mb": None,
+            "energy_j": None,
+            "final_train_loss": None,
+            "final_train_acc": None,
+            "final_val_loss": metrics.get("val_loss"),
+            "final_val_acc": metrics.get("val_acc"),
+            "gpu_samples": [],
+            "env": {},
+            "seed": job_dict.get("seed"),
+            "early_stopped": early_stopped,
+            "epochs_run": epochs_run,
+        }
 
     def execute(
         self,
@@ -435,7 +533,7 @@ class RayExecutor(ExecutionStrategy):
             ignore_reinit_error=True,
             logging_level="error",
             configure_logging=False,
-            log_to_driver=False,
+            log_to_driver=True,
             include_dashboard=False,
         )
         _ram_after_mb = get_available_ram_mb()
@@ -454,9 +552,15 @@ class RayExecutor(ExecutionStrategy):
             group_mon.start()
             t0 = time.perf_counter()
 
-            results = self._execute_tasks(
-                jobs, gpu_index, seed, effective_nw, eff_parallel, cpu_per_trial
-            )
+            exp_type = Registries.RUNS.get(jobs[0].exp_id, {}).get("type")
+            if exp_type == "hpo":
+                results = self._execute_hpo_with_asha(
+                    jobs, gpu_index, seed, effective_nw, eff_parallel
+                )
+            else:
+                results = self._execute_tasks(
+                    jobs, gpu_index, seed, effective_nw, eff_parallel, cpu_per_trial
+                )
 
             T_group = time.perf_counter() - t0
             group_mon.stop()
@@ -471,6 +575,7 @@ class RayExecutor(ExecutionStrategy):
                 gpu_group,
                 eff_parallel,
                 effective_nw,
+                compile=jobs[0].compile if jobs else False,
             )
             return results, group_metrics
         finally:

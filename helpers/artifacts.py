@@ -17,6 +17,7 @@ INDIVIDUAL_COLUMNS = [
     "dataset",
     "model",
     "executor",
+    "compile",
     "num_workers",
     "total_time_s",
     "total_samples",
@@ -25,12 +26,15 @@ INDIVIDUAL_COLUMNS = [
     "gpu_util_max",
     "vram_peak_mb",
     "energy_j",
+    "early_stopped",
+    "epochs_run",
 ]
 
 GROUP_COLUMNS = [
     "group_id",
     "exp_id",
     "executor",
+    "compile",
     "mode",
     "size",
     "K",
@@ -163,6 +167,7 @@ class ArtifactManager:
             "dataset": config.get("dataset"),
             "model": config.get("model"),
             "executor": executor,
+            "compile": result.get("compile", False),
             "num_workers": num_workers,
             "total_time_s": result.get("total_time_s"),
             "total_samples": result.get("total_samples"),
@@ -171,6 +176,8 @@ class ArtifactManager:
             "gpu_util_max": result.get("gpu_util_max"),
             "vram_peak_mb": result.get("vram_peak_mb"),
             "energy_j": result.get("energy_j"),
+            "early_stopped": result.get("early_stopped", False),
+            "epochs_run": result.get("epochs_run"),
         }
 
         file_exists = master_path.exists()
@@ -195,6 +202,7 @@ class ArtifactManager:
             "group_id": group_metrics.get("group_id"),
             "exp_id": group_metrics.get("exp_id"),
             "executor": group_metrics.get("executor"),
+            "compile": group_metrics.get("compile", False),
             "mode": group_metrics.get("mode"),
             "size": group_metrics.get("size"),
             "K": group_metrics.get("K"),

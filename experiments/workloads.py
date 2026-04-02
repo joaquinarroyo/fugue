@@ -34,6 +34,7 @@ class WorkloadStrategy(ABC):
         job_id: str,
         split: SplitSpec,
         overrides: dict[Any, Any] | None = None,
+        compile: bool = False,
     ) -> JobSpec:
         """
         Create a JobSpec from experiment config with optional overrides.
@@ -84,6 +85,7 @@ class WorkloadStrategy(ABC):
             optimizer=opt_name,
             optimizer_kwargs=opt_kw,
             task=task,
+            compile=compile,
         )
 
 
@@ -106,12 +108,13 @@ class EnsembleWorkload(WorkloadStrategy):
             raise ValueError(
                 f"Missing 'committee_size' parameter for ensemble workload in experiment {exp_id}"
             )
-
+        compile: bool = kwargs.get("compile", False)
         return [
             self._make_job(
                 exp_id=exp_id,
                 job_id=f"{exp_id}_ens_s{s}",
                 split=SplitSpec(kind="fixed"),
+                compile=compile,
             )
             for s in range(committee_size)
         ]
@@ -139,11 +142,13 @@ class CVWorkload(WorkloadStrategy):
             )
 
         split_seed = kwargs.get("split_seed", 0)
+        compile: bool = kwargs.get("compile", False)
         return [
             self._make_job(
                 exp_id=exp_id,
                 job_id=f"{exp_id}_fold{fold}",
                 split=SplitSpec(kind="kfold", split_id=fold, seed=split_seed, k=k),
+                compile=compile,
             )
             for fold in range(k)
         ]
@@ -187,6 +192,7 @@ class HPOWorkload(WorkloadStrategy):
             raise ValueError(f"No HPO search space defined for experiment {exp_id}")
 
         split_seed = kwargs.get("split_seed", 0)
+        compile: bool = kwargs.get("compile", False)
         trials = self._search_space(space)
         return [
             self._make_job(
@@ -196,6 +202,7 @@ class HPOWorkload(WorkloadStrategy):
                     kind="holdout", split_id=tid, seed=split_seed, holdout=0.2
                 ),
                 overrides=trial,
+                compile=compile,
             )
             for tid, trial in enumerate(trials)
         ]
