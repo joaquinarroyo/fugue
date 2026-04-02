@@ -167,6 +167,10 @@ def estimate_max_parallel(
     ram_safety: float = 0.95,
     vram_safety: float = 0.95,
     ray_overhead_mb: float = 0.0,
+    verbose: bool = True,
+    _cached_ram: float | None = None,
+    _cached_vram: float | None = None,
+    _cached_cpus: int | None = None,
 ) -> int:
     """
     Estimate the maximum number of parallel training processes the machine can handle without triggering OOM.
@@ -179,6 +183,10 @@ def estimate_max_parallel(
         ram_safety: Fraction of available RAM to consider usable
         vram_safety: Fraction of free VRAM to consider usable
         ray_overhead_mb: Fixed RAM overhead for Ray infrastructure (head, dashboard)
+        verbose: Print per-limit breakdown (set False when called in a sweep loop)
+        _cached_ram: Pre-read available RAM in MB (skips /proc/meminfo read)
+        _cached_vram: Pre-read free VRAM in MB (skips NVML call)
+        _cached_cpus: Pre-read CPU count (skips os.cpu_count())
     Returns:
         Maximum number of parallel jobs (minimum value is 1)
     """
@@ -191,7 +199,7 @@ def estimate_max_parallel(
     #    2× oversubscription is safe since workers spend most time idle.
     #    No hard ceiling of cpus-1: that was too conservative on machines with
     #    few cores (e.g. 4-core → max 3). RAM/VRAM are the real bottlenecks.
-    cpus = os.cpu_count()
+    cpus = _cached_cpus if _cached_cpus is not None else os.cpu_count()
     MAIN_WEIGHT = 0.5  # GPU-bound main loop
     WORKER_WEIGHT = 0.25  # I/O-bound DataLoader workers
     OVERSUB = 2  # moderate oversubscription
@@ -206,7 +214,7 @@ def estimate_max_parallel(
     )
 
     # 2. RAM limit — base process + DataLoader worker overhead + Ray overhead
-    avail_ram = _get_available_ram_mb()
+    avail_ram = _cached_ram if _cached_ram is not None else _get_available_ram_mb()
     if avail_ram is not None:
         usable_ram = (avail_ram - ray_overhead_mb) * ram_safety
         worker_overhead = num_workers * 2 * _WORKER_RAM_MB  # train+val loaders
@@ -222,7 +230,9 @@ def estimate_max_parallel(
         )
 
     # 3. VRAM limit
-    free_vram = _get_free_vram_mb(gpu_index)
+    free_vram = (
+        _cached_vram if _cached_vram is not None else _get_free_vram_mb(gpu_index)
+    )
     if free_vram is not None:
         usable_vram = free_vram * vram_safety
         vram_per_job = vram_mb
@@ -235,12 +245,13 @@ def estimate_max_parallel(
 
     result = min(limits) if limits else 1
     result = max(1, result)
-    print(
-        f"  [AUTO] estimate_max_parallel(vram={vram_mb}MB, ram={ram_mb}MB, "
-        f"workers={num_workers}) -> {result}"
-    )
-    for r in reasons:
-        print(f"         {r}")
+    if verbose:
+        print(
+            f"  [AUTO] estimate_max_parallel(vram={vram_mb}MB, ram={ram_mb}MB, "
+            f"workers={num_workers}) -> {result}"
+        )
+        for r in reasons:
+            print(f"         {r}")
     return result
 
 
@@ -271,16 +282,24 @@ def optimize_cluster_layout(
     Returns:
         Dict with keys ``"jobs"`` (int) and ``"workers"`` (int).
     """
-    best: dict = {"jobs": 1, "workers": 0}
-    max_possible_workers = os.cpu_count() or 1
+    # Cache hardware readings once — they don't change within the sweep loop.
+    _cached_cpus = os.cpu_count() or 1
+    _cached_ram = _get_available_ram_mb()
+    _cached_vram = _get_free_vram_mb(gpu_index)
 
-    for w in range(max_possible_workers + 1):
+    best: dict = {"jobs": 1, "workers": 0}
+
+    for w in range(_cached_cpus + 1):
         hw_jobs = estimate_max_parallel(
             vram_mb=vram_mb,
             ram_mb=ram_mb,
             num_workers=w,
             gpu_index=gpu_index,
             ray_overhead_mb=ray_overhead_mb,
+            verbose=False,
+            _cached_ram=_cached_ram,
+            _cached_vram=_cached_vram,
+            _cached_cpus=_cached_cpus,
         )
         effective = min(max_jobs, hw_jobs) if max_jobs is not None else hw_jobs
         if effective > best["jobs"] or (
