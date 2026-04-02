@@ -12,8 +12,6 @@ import uuid
 from abc import ABC, abstractmethod
 from typing import Any
 
-import torch
-
 from helpers.hardware import (
     GPUMonitor,
     get_available_ram_mb,
@@ -26,7 +24,6 @@ from helpers.training import (
     TrainActor,
     TrainingManager,
     job_to_ray_dict,
-    ray_dict_to_job,
 )
 
 
@@ -302,21 +299,13 @@ class RayExecutor(ExecutionStrategy):
     """
     Executor using Ray for parallel training.
 
-    Dispatches to two different Ray APIs based on workload type:
-    - Ensemble / CV  → ray.remote tasks (Ray Core): K independent jobs submitted
-      as futures; Ray auto-queues them using fractional GPU allocation.
-    - HPO            → ray.tune grid search (Ray Tune): native hyperparameter
-      search with per-trial resource management.
+    All workloads (ensemble, CV, HPO) use the same ActorPool path:
+    eff_parallel pre-warmed actors share CUDA context and dataset,
+    with greedy scheduling via ActorPool.
     """
 
-    _RAY_HEAD_OVERHEAD_MB: float = 400  # Ray head only (tasks path)
-    _TUNE_HEAD_OVERHEAD_MB: float = 700  # Ray head + Tune dashboard
+    _RAY_HEAD_OVERHEAD_MB: float = 400  # Ray head overhead
     _RAY_WORKER_OVERHEAD_MB: float = 150  # Per-worker RAM overhead
-
-    @staticmethod
-    def _is_hpo(jobs: list[JobSpec]) -> bool:
-        """Return True if jobs represent an HPO sweep (varying lr or batch_size)."""
-        return len({(j.lr, j.batch_size) for j in jobs}) > 1
 
     def _estimate_parallelism(
         self,
@@ -369,7 +358,7 @@ class RayExecutor(ExecutionStrategy):
         eff_parallel: int,
         cpu_per_trial: int,
     ) -> list[dict[str, Any]]:
-        """Ensemble / CV path: eff_parallel pre-warmed actors share CUDA context
+        """All workloads: eff_parallel pre-warmed actors share CUDA context
         and dataset across all K jobs, eliminating per-job cold-start overhead."""
         import ray
         from ray.util import ActorPool
@@ -410,107 +399,6 @@ class RayExecutor(ExecutionStrategy):
             for a in actors:
                 ray.kill(a)
 
-    def _execute_tune(
-        self,
-        jobs: list[JobSpec],
-        gpu_index: int,
-        seed: int,
-        effective_nw: int,
-        eff_parallel: int,
-        cpu_per_trial: int,
-    ) -> list[dict[str, Any]]:
-        """
-        HPO path: run all trials via Ray Tune grid search.
-
-        Each trial corresponds to one (lr, batch_size, ...) combination.
-        Tune manages concurrency via resources_per_trial and max_concurrent_trials.
-        """
-        from ray import tune
-        from ray.tune import FailureConfig, RunConfig
-
-        job_dicts = [
-            job_to_ray_dict(job, seed + i, gpu_index) for i, job in enumerate(jobs)
-        ]
-        job_dict_by_id = {d["job_id"]: d for d in job_dicts}
-        K = len(jobs)
-
-        # Process-level cache: a local TrainActor is created once per Tune
-        # worker process and reused across trials (reuse_actors=True).
-        # This eliminates per-trial cold-start: dataset loading, CUDA context
-        # init, and DataLoader worker spawning happen only once.
-        _actor_cache: dict[str, TrainActor] = {}
-
-        def _trainable(config):
-            job_dict = config["job_dict"]
-            job, _, trial_gpu = ray_dict_to_job(job_dict)
-            if "actor" not in _actor_cache:
-                _actor_cache["actor"] = TrainActor(
-                    dataset_name=job.dataset,
-                    gpu_index=trial_gpu,
-                    num_workers=effective_nw,
-                    eff_parallel=eff_parallel,
-                    k_jobs=K,
-                )
-            return _actor_cache["actor"].run(job_dict)
-
-        tuner = tune.Tuner(
-            tune.with_resources(
-                _trainable,
-                resources={"cpu": 0.5, "gpu": 1.0 / eff_parallel},
-            ),
-            param_space={"job_dict": tune.grid_search(job_dicts)},
-            tune_config=tune.TuneConfig(
-                max_concurrent_trials=eff_parallel,
-                reuse_actors=True,
-            ),
-            run_config=RunConfig(
-                storage_path="/tmp/ray_results",
-                verbose=0,
-                failure_config=FailureConfig(fail_fast=True),
-            ),
-        )
-        result_grid = tuner.fit()
-
-        if result_grid.num_errors > 0:
-            raise RuntimeError(f"Ray Tune had {result_grid.num_errors} failed trial(s)")
-
-        # Ray overwrites result["config"] with its own trial config;
-        # rebuild it from the original job_dict.
-        _skip = {
-            "config",
-            "time_this_iter_s",
-            "done",
-            "training_iteration",
-            "trial_id",
-            "date",
-            "timestamp",
-            "time_total_s",
-            "pid",
-            "hostname",
-            "node_ip",
-            "time_since_restore",
-            "iterations_since_restore",
-            "experiment_id",
-            "experiment_tag",
-        }
-        results = []
-        for i in range(len(result_grid)):
-            result = result_grid[i]
-            metrics = result.metrics or {}
-            if "job_id" in metrics:
-                row = {k: v for k, v in metrics.items() if k not in _skip}
-                jd = job_dict_by_id.get(row["job_id"], {})
-                row["config"] = {
-                    "dataset": jd.get("dataset"),
-                    "model": jd.get("model"),
-                    "batch_size": jd.get("batch_size"),
-                    "epochs": jd.get("epochs"),
-                    "lr": jd.get("lr"),
-                    "amp": jd.get("amp"),
-                }
-                results.append(row)
-        return results
-
     def execute(
         self,
         jobs: list[JobSpec],
@@ -520,9 +408,8 @@ class RayExecutor(ExecutionStrategy):
         """
         Execute jobs using Ray.
 
-        Detects workload type and dispatches to ray.remote tasks (ensemble/CV)
-        or Ray Tune grid search (HPO). Concurrency and DataLoader workers are
-        jointly optimised via optimize_cluster_layout.
+        All workloads use the ActorPool path. Concurrency and DataLoader
+        workers are jointly optimised via optimize_cluster_layout.
         """
         os.environ.setdefault("RAY_DEDUP_LOGS", "0")
         os.environ.setdefault("RAY_AIR_NEW_OUTPUT", "0")
@@ -538,7 +425,6 @@ class RayExecutor(ExecutionStrategy):
 
         group_id = f"ray_{uuid.uuid4().hex[:8]}"
         K = len(jobs)
-        is_hpo = self._is_hpo(jobs)
 
         _ram_before_mb = get_available_ram_mb() or 4096.0
         _obj_store_mb = 78  # Ray minimum; job dicts are ~1KB each
@@ -555,31 +441,22 @@ class RayExecutor(ExecutionStrategy):
         _ram_after_mb = get_available_ram_mb()
         if _ram_after_mb is not None:
             _measured_head_mb = max(50.0, _ram_before_mb - _ram_after_mb)
-            _measured_tune_mb = _measured_head_mb + 300.0
         else:
             _measured_head_mb = self._RAY_HEAD_OVERHEAD_MB
-            _measured_tune_mb = self._TUNE_HEAD_OVERHEAD_MB
         try:
-            head_overhead_mb = _measured_tune_mb if is_hpo else _measured_head_mb
             eff_parallel, effective_nw, cpu_per_trial = self._estimate_parallelism(
-                jobs, gpu_index, head_overhead_mb
+                jobs, gpu_index, _measured_head_mb
             )
             if eff_parallel < K:
-                mode_label = "HPO/Tune" if is_hpo else "tasks"
-                print(f"  [INFO] {K} jobs, max_parallel={eff_parallel} ({mode_label})")
+                print(f"  [INFO] {K} jobs, max_parallel={eff_parallel}")
 
             group_mon = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)
             group_mon.start()
             t0 = time.perf_counter()
 
-            if is_hpo:
-                results = self._execute_tune(
-                    jobs, gpu_index, seed, effective_nw, eff_parallel, cpu_per_trial
-                )
-            else:
-                results = self._execute_tasks(
-                    jobs, gpu_index, seed, effective_nw, eff_parallel, cpu_per_trial
-                )
+            results = self._execute_tasks(
+                jobs, gpu_index, seed, effective_nw, eff_parallel, cpu_per_trial
+            )
 
             T_group = time.perf_counter() - t0
             group_mon.stop()
@@ -601,7 +478,6 @@ class RayExecutor(ExecutionStrategy):
             import shutil
 
             shutil.rmtree("/tmp/ray", ignore_errors=True)
-            shutil.rmtree("/tmp/ray_results", ignore_errors=True)
 
 
 class UnifiedNNExecutor(ExecutionStrategy):

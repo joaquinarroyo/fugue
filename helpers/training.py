@@ -227,7 +227,6 @@ class TrainingManager:
         if device.type == "cuda":
             torch.cuda.empty_cache()
         torch.backends.cudnn.benchmark = True
-        torch.backends.cudnn.deterministic = True
 
         # num_workers priority: direct param > auto-detect
         if num_workers is None:
@@ -383,7 +382,9 @@ class TrainActor:
         # ── CUDA setup (once) ─────────────────────────────────────────
         self.device, self.device_type = Utils.get_device(gpu_index)
         if self.device.type == "cuda" and eff_parallel > 1:
-            torch.cuda.set_per_process_memory_fraction(1.0 / eff_parallel, gpu_index)
+            torch.cuda.set_per_process_memory_fraction(
+                min(1.0, 1.2 / eff_parallel), gpu_index
+            )
         torch.backends.cudnn.benchmark = True
 
         # ── Dataset (once) ────────────────────────────────────────────
@@ -498,8 +499,6 @@ class TrainActor:
         }
 
         # Free per-job objects; dataset and CUDA context stay alive in actor
-        del model, train_loader, val_loader
-        if self.device.type == "cuda" and self.eff_parallel > 1:
-            torch.cuda.empty_cache()
+        del model
 
         return result
