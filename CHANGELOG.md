@@ -5,6 +5,23 @@ Results, formatting, and paper additions are not recorded.
 
 ---
 
+## [Unreleased] — branch `main`
+
+### `helpers/training.py`
+- **`TrainActor`, `job_to_ray_dict`, `ray_dict_to_job` consolidated here.** These three Ray-specific helpers lived in `experiments/executors.py`, tightly coupling the executor module to Ray internals. Moving them into `helpers/training.py` alongside `TrainingManager` means all training logic — sequential and actor-based — lives in one place, and `executors.py` only orchestrates scheduling.
+- **`_run_training_loop()` extracted as a shared inner loop.** Previously `TrainingManager.train_one()` (used by seq/MPS) and `TrainActor.run()` (used by Ray) both contained an independent epoch loop with diverging behaviour. Extracting the loop into a single function eliminates the duplication and ensures both paths behave identically.
+
+### `experiments/executors.py`
+- **`_build_group_metrics()` extracted to `ExecutionStrategy`.** Both `MPSExecutor` and `RayExecutor` independently assembled the same group-level metrics dict. The duplicated logic is now a single static method on the base class, making the output schema a single source of truth.
+
+### `helpers/hardware.py`
+- **Hardware reads cached once per `optimize_cluster_layout` sweep.** `/proc/meminfo`, NVML free VRAM, and `cpu_count` were previously re-read on every inner iteration of the `num_workers` sweep (~34 iterations). They are now read once before the loop and passed as `_cached_*` arguments to `estimate_max_parallel()`. This is correct because hardware state does not change mid-sweep, and eliminates ~34 redundant syscalls per executor invocation.
+- **Object store fixed at 78 MB (Ray minimum).** The previous formula (`max(256, min(512, ram * 0.05))`) over-allocated up to 512 MB of RAM to Ray's object store. Job dicts are ~1 KB each, so the minimum is sufficient; the reclaimed RAM increases the budget available for concurrent workers.
+- **DataLoader LRU cache key narrowed to `(batch_size,)`.** The previous key `(batch_size, split)` caused a cache miss — and therefore persistent-worker teardown and respawn — on every CV fold, even when the DataLoader configuration was identical. The new key matches on batch size alone; on a hit, the `.dataset` attribute is swapped in-place on the cached loader. This preserves persistent workers across folds and saves ~200–400 ms per fold on E07–E11.
+- **`torch.cuda.empty_cache()` skipped when `eff_parallel == 1`.** When only one actor runs on the GPU it holds the full VRAM budget, so cache eviction between jobs is unnecessary and just adds latency.
+
+---
+
 ## 2026-03-18 — `da0a3ba`
 
 ### `experiments/executors.py`
