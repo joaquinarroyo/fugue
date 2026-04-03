@@ -5,13 +5,19 @@ Results, formatting, and paper additions are not recorded.
 
 ---
 
-## [Unreleased] — branch `main`
+## 2026-04-03 — `ec400f2`
 
 ### `helpers/training.py`
+- **`JobSpec.compile` field added.** A new `compile: bool = False` field enables `torch.compile(model)` before training when the device is CUDA. Applies uniformly to `TrainingManager.train_one()`, `TrainActor.run()`, and `HpoTrainable`. Serialised through `job_to_ray_dict`/`ray_dict_to_job` and persisted to both master CSVs as a new `compile` column. Lets experiments opt in to graph compilation without touching any other field.
+
 - **`TrainActor`, `job_to_ray_dict`, `ray_dict_to_job` consolidated here.** These three Ray-specific helpers lived in `experiments/executors.py`, tightly coupling the executor module to Ray internals. Moving them into `helpers/training.py` alongside `TrainingManager` means all training logic — sequential and actor-based — lives in one place, and `executors.py` only orchestrates scheduling.
 - **`_run_training_loop()` extracted as a shared inner loop.** Previously `TrainingManager.train_one()` (used by seq/MPS) and `TrainActor.run()` (used by Ray) both contained an independent epoch loop with diverging behaviour. Extracting the loop into a single function eliminates the duplication and ensures both paths behave identically.
 
 ### `experiments/executors.py`
+- **`RayExecutor` unified to a single `ActorPool` path.** The former two-path design — `_is_hpo()` detection routing ensemble/CV to `ray.remote` tasks and HPO to `_execute_tune()` — was removed. All workloads (ensemble, CV, HPO) now route through the same pre-warmed `ActorPool` path. This eliminates the overhead asymmetry between the two constants (`_TUNE_HEAD_OVERHEAD_MB = 700` vs `_RAY_HEAD_OVERHEAD_MB = 400`) and removes ~140 lines of duplicated executor logic. `ray_dict_to_job` is no longer imported in `executors.py`.
+- **`_make_tune_scheduler()` static factory introduced; `_execute_hpo_with_asha` renamed `_execute_hpo`.** HPO trials now use a configurable Ray Tune scheduler (`fifo`, `asha`, `median`, `hyperband`) instead of ASHA being hardcoded. The factory builds the correct `ray.tune.schedulers` object from a name string and keeps all scheduler-specific imports local, so adding schedulers requires touching only this method.
+- **`RayExecutor.__init__(scheduler)` and `--scheduler` CLI flag added.** The trial scheduler is injected at construction time, forwarded to `_execute_hpo`, and persisted to `master_groups.csv` and `group_summary.json` via `_build_group_metrics()`. Enables A/B comparison between scheduling strategies in the same experiment without code changes.
+- **ASHA `grace_period` formula changed to `max(2, max_epochs // 2)`.** The previous `min(2, max_epochs)` capped grace at 2 for all run lengths. The new formula scales with job length: 5-epoch HPO runs keep `grace=2` (same aggressive pruning); 10-epoch runs use `grace=5`, reducing false eliminations while still cutting ~20% wall-clock time.
 - **`_build_group_metrics()` extracted to `ExecutionStrategy`.** Both `MPSExecutor` and `RayExecutor` independently assembled the same group-level metrics dict. The duplicated logic is now a single static method on the base class, making the output schema a single source of truth.
 
 ### `helpers/hardware.py`
