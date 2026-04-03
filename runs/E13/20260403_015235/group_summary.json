@@ -1,0 +1,22 @@
+{
+  "group_id": "ray_8ffe4820",
+  "exp_id": "E13",
+  "executor": "ray",
+  "mode": "hpo",
+  "K": 6,
+  "max_parallel": 6,
+  "T_group": 529.0044476620005,
+  "total_samples": 880000,
+  "throughput_group": 1663.502081862009,
+  "energy_group": 35187.869093224515,
+  "timestamp": "20260403_015235",
+  "job_ids": [
+    "E13_t0",
+    "E13_t1",
+    "E13_t2",
+    "E13_t3",
+    "E13_t4",
+    "E13_t5"
+  ],
+  "env": {}
+}
