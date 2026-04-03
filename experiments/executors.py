@@ -60,6 +60,7 @@ class ExecutionStrategy(ABC):
         eff_parallel: int,
         effective_nw: int,
         compile: bool = False,
+        scheduler: str | None = None,
     ) -> dict[str, Any]:
         """Build the group-level metrics dict from a completed parallel run."""
         total_samples = sum(r.get("total_samples", 0) for r in results)
@@ -78,6 +79,7 @@ class ExecutionStrategy(ABC):
             "compile": compile,
             "max_parallel": eff_parallel,
             "num_workers": effective_nw,
+            "scheduler": scheduler,
         }
 
 
@@ -310,6 +312,13 @@ class RayExecutor(ExecutionStrategy):
     _RAY_HEAD_OVERHEAD_MB: float = 400  # Ray head overhead
     _RAY_WORKER_OVERHEAD_MB: float = 150  # Per-worker RAM overhead
 
+    def __init__(self, scheduler: str = "fifo") -> None:
+        """Args:
+            scheduler: Ray Tune trial scheduler for HPO runs.
+                       Supported values: fifo, asha, median, hyperband.
+        """
+        self._scheduler = scheduler
+
     def _estimate_parallelism(
         self,
         jobs: list[JobSpec],
@@ -402,37 +411,79 @@ class RayExecutor(ExecutionStrategy):
             for a in actors:
                 ray.kill(a)
 
-    def _execute_hpo_with_asha(
+    @staticmethod
+    def _make_tune_scheduler(name: str, max_epochs: int, grace_period: int):
+        """Factory for Ray Tune trial schedulers.
+
+        Supported names:
+            fifo      – FIFOScheduler (naive, no early stopping).
+            asha      – ASHAScheduler (async successive halving).
+            median    – MedianStoppingRule (stops trials below running median).
+            hyperband – HyperBandScheduler (synchronous successive halving).
+        """
+        from ray.tune.schedulers import (
+            ASHAScheduler,
+            FIFOScheduler,
+            HyperBandScheduler,
+            MedianStoppingRule,
+        )
+
+        name = name.lower()
+        if name == "fifo":
+            return FIFOScheduler()
+        elif name == "asha":
+            return ASHAScheduler(
+                metric="val_loss",
+                mode="min",
+                max_t=max_epochs,
+                grace_period=grace_period,
+                reduction_factor=2,
+            )
+        elif name == "median":
+            return MedianStoppingRule(
+                metric="val_loss",
+                mode="min",
+                grace_period=grace_period,
+            )
+        elif name == "hyperband":
+            return HyperBandScheduler(
+                metric="val_loss",
+                mode="min",
+                max_t=max_epochs,
+            )
+        else:
+            raise ValueError(
+                f"Unknown scheduler '{name}'. Supported: fifo, asha, median, hyperband"
+            )
+
+    def _execute_hpo(
         self,
         jobs: list[JobSpec],
         gpu_index: int,
         seed: int,
         effective_nw: int,
         eff_parallel: int,
+        scheduler: str = "fifo",
     ) -> list[dict[str, Any]]:
-        """HPO execution using ASHA early-stopping via Ray Tune.
+        """HPO execution via Ray Tune with a configurable trial scheduler.
 
-        Runs eff_parallel concurrent trials.  The ASHA scheduler prunes
-        low-performing trials after each epoch rung, saving GPU energy
-        compared to MPS which always runs every trial to completion.
+        Runs eff_parallel concurrent trials. The scheduler controls early
+        stopping: 'asha' prunes low-performing trials after each epoch rung;
+        'fifo' runs all trials to completion (naive baseline); 'median' stops
+        trials whose val_loss falls below the running median; 'hyperband' uses
+        synchronous successive halving.
         """
         from ray import tune
-        from ray.tune.schedulers import ASHAScheduler
 
         from helpers.training import HpoTrainable
 
         max_epochs = jobs[0].epochs
+        grace_period = max(2, max_epochs // 2)
         job_dicts = [
             TrainingManager.job_to_ray_dict(j, seed + i, gpu_index) for i, j in enumerate(jobs)
         ]
 
-        scheduler = ASHAScheduler(
-            metric="val_loss",
-            mode="min",
-            max_t=max_epochs,
-            grace_period=max(2, max_epochs // 2),
-            reduction_factor=2,
-        )
+        tune_scheduler = self._make_tune_scheduler(scheduler, max_epochs, grace_period)
 
         tuner = tune.Tuner(
             tune.with_resources(
@@ -444,7 +495,7 @@ class RayExecutor(ExecutionStrategy):
                 "num_workers": effective_nw,
                 "eff_parallel": eff_parallel,
             },
-            tune_config=tune.TuneConfig(scheduler=scheduler, num_samples=1),
+            tune_config=tune.TuneConfig(scheduler=tune_scheduler, num_samples=1),
             run_config=tune.RunConfig(
                 name=f"hpo_{uuid.uuid4().hex[:8]}",
                 storage_path="/tmp/ray_tune",
@@ -554,8 +605,8 @@ class RayExecutor(ExecutionStrategy):
 
             exp_type = Registries.RUNS.get(jobs[0].exp_id, {}).get("type")
             if exp_type == "hpo":
-                results = self._execute_hpo_with_asha(
-                    jobs, gpu_index, seed, effective_nw, eff_parallel
+                results = self._execute_hpo(
+                    jobs, gpu_index, seed, effective_nw, eff_parallel, self._scheduler
                 )
             else:
                 results = self._execute_tasks(
@@ -576,6 +627,7 @@ class RayExecutor(ExecutionStrategy):
                 eff_parallel,
                 effective_nw,
                 compile=jobs[0].compile if jobs else False,
+                scheduler=self._scheduler if exp_type == "hpo" else None,
             )
             return results, group_metrics
         finally:
