@@ -23,10 +23,13 @@ All results accumulate in two master CSV files under `runs/`:
 | `group_id` | Timestamp-based unique run ID |
 | `exp_id` | Experiment (E01–E15) |
 | `executor` | `seq`, `mp`, `ray` |
+| `compile` | Whether `torch.compile` was used (`True`/`False`) |
 | `mode` | Workload type: `ensemble`, `cv`, `hpo` |
 | `size` | `small`, `medium`, `large` |
 | `K` | Total number of jobs in the group |
 | `max_parallel` | Concurrency actually used (from `estimate_max_parallel()`) |
+| `num_workers` | DataLoader workers per job |
+| `scheduler` | Ray Tune trial scheduler for HPO+ray runs (`asha`, `fifo`, …); empty otherwise |
 | `T_group` | Wall-clock time for the whole group (seconds) |
 | `total_samples` | Total training samples processed |
 | `throughput_group` | `total_samples / T_group` (samples/sec) |
@@ -47,12 +50,16 @@ All results accumulate in two master CSV files under `runs/`:
 | `exp_id` | Experiment ID |
 | `dataset`, `model` | Job configuration |
 | `executor` | Which executor ran this job |
+| `compile` | Whether `torch.compile` was used (`True`/`False`) |
+| `num_workers` | DataLoader workers used for this job |
 | `total_time_s` | Wall-clock time for this single job |
 | `total_samples` | Samples processed by this job |
 | `throughput_sps` | `total_samples / total_time_s` |
 | `gpu_util_mean`, `gpu_util_max` | Per-job GPU stats (populated for `seq`; NaN for `mp`/`ray`) |
 | `vram_peak_mb` | Peak VRAM for this job |
 | `energy_j` | Energy consumed by this job (Joules) |
+| `early_stopped` | Whether the trial was pruned by a Tune scheduler (`True`/`False`) |
+| `epochs_run` | Epochs actually completed (< configured epochs if early_stopped) |
 
 ## Key Derived Metrics
 
@@ -87,6 +94,7 @@ Plots are saved to `runs/plots/` (or current directory — check `plotter.py` fo
 |------|--------------|
 | `scatter_util_vs_time.png` | GPU util (x) vs T_group (y); ideal = bottom-right; color=executor, marker=size |
 | `wallclock.png` | T_group by experiment and executor |
+| `throughput.png` | Group throughput (samples/s) by experiment and executor |
 | `speedup.png` | Speedup over sequential baseline |
 | `energy.png` | Total energy (J) by group |
 | `energy_efficiency.png` | Samples/J by executor |
@@ -123,3 +131,69 @@ groups["efficiency"] = groups.total_samples / groups.energy_group
 - **High VRAM peak**: approaching saturation; max_parallel may have been constrained by VRAM
 - **max_parallel < K**: jobs were batched — not all ran simultaneously
 - **Energy increase with speedup**: expected; higher power draw may still be worth it if throughput increases proportionally
+
+---
+
+## LaTeX Tables
+
+Comparison tables for the thesis live in `docs/tex/`. Two templates exist:
+
+| File | Content |
+|------|---------|
+| `docs/tex/tabla_seq_vs_mps.tex` | Two-executor comparison: seq vs MPS |
+| `docs/tex/tabla_seq_vs_mps_vs_ray.tex` | Full three-executor comparison: seq, MPS, Ray |
+
+### Structure and conventions
+
+- Standalone `article` document, landscape A4, compiled independently.
+- Packages used: `booktabs`, `multirow`, `xcolor`, `colortbl`, `array`, `caption`, `amsmath`, `makecell`.
+- Custom column types: `C{<width>}` (centered fixed-width) and `L{<width>}` (left-aligned fixed-width).
+- Row highlighting: `\rowcolor{toprow}` (green, `RGB{198,224,180}`) for experiments where parallel executors recover underutilized GPU; `\rowcolor{negrow}` (red, `RGB{255,235,235}`) for negative energy savings.
+- Experiments are grouped by sequential GPU utilization range, with `\multicolumn` section headers.
+- Footnotes go in a `\noindent{\scriptsize ...}` block below the table.
+
+### When to create a new table
+
+Create a new `.tex` file in `docs/tex/` when:
+- Adding a new executor (new column group needed)
+- Isolating a specific workload type (e.g., HPO-only table)
+- A thesis section needs a focused subset of experiments
+
+Prefer editing an existing table if only data values changed.
+
+### Compiling to PDF
+
+```bash
+cd docs/tex
+
+# Single compile (no cross-references needed)
+pdflatex tabla_seq_vs_mps_vs_ray.tex
+
+# Clean auxiliary files after compilation
+rm -f *.aux *.log *.out
+```
+
+Prerequisites: a TeX distribution with `pdflatex` (e.g., TeX Live, MacTeX).
+On the server: `sudo apt install texlive-latex-recommended texlive-latex-extra`.
+
+### Quick data → table workflow
+
+1. Query `master_groups.csv` with pandas to get the numbers.
+2. Average across the three runs per `(exp_id, executor)`:
+   ```python
+   agg = groups.groupby(["exp_id", "executor"]).agg(
+       T_group=("T_group", "mean"),
+       gpu_util_mean=("gpu_util_mean", "mean"),
+       energy_group=("energy_group", "mean"),
+   ).reset_index()
+   ```
+3. Compute speedup and energy savings:
+   ```python
+   seq = agg[agg.executor == "seq"].set_index("exp_id")
+   for ex in ["mp", "ray"]:
+       par = agg[agg.executor == ex].set_index("exp_id")
+       par["speedup"] = seq["T_group"] / par["T_group"]
+       par["energy_saving"] = 1 - par["energy_group"] / seq["energy_group"]
+   ```
+4. Paste the resulting numbers directly into the `.tex` table rows.
+5. Compile with `pdflatex` and verify the PDF.

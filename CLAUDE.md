@@ -13,7 +13,7 @@ Results accumulate in `runs/master_groups.csv` and `runs/master_individual.csv`.
 source venv/bin/activate
 
 # Run a single experiment (example: E01 with MPS)
-python -m experiments.cli --exp E01 --executor mp
+python -m experiments.cli --exp E01 --exec mp
 
 # Run all experiments (sequential baseline)
 bash scripts/run_baseline.sh
@@ -78,9 +78,9 @@ MPSExecutor uses one pass; RayExecutor uses two passes (head overhead → worker
 
 ## CSV schema
 
-**master_groups.csv**: `group_id, exp_id, executor, mode, size, K, max_parallel, T_group, total_samples, throughput_group, energy_group, gpu_util_mean, gpu_util_max, vram_peak_mb, timestamp`
+**master_groups.csv**: `group_id, exp_id, executor, compile, mode, size, K, max_parallel, num_workers, scheduler, T_group, total_samples, throughput_group, energy_group, gpu_util_mean, gpu_util_max, vram_peak_mb, timestamp`
 
-**master_individual.csv**: `group_id, job_id, exp_id, dataset, model, executor, total_time_s, total_samples, throughput_sps, gpu_util_mean, gpu_util_max, vram_peak_mb, energy_j`
+**master_individual.csv**: `group_id, job_id, exp_id, dataset, model, executor, compile, num_workers, total_time_s, total_samples, throughput_sps, gpu_util_mean, gpu_util_max, vram_peak_mb, energy_j, early_stopped, epochs_run`
 
 > `gpu_util_mean` is NaN in master_groups for `seq` — use per-job individual rows instead.
 
@@ -111,5 +111,6 @@ Use `/skill-name` or describe the task — Claude will invoke the right skill au
 | `analyze-results` | Reading CSVs, generating plots, computing metrics |
 | `python-refactor` | Restructuring code, applying patterns |
 | `git-commit` | Committing changes |
+| `update-docs` | Auto-updating CHANGELOG, CLAUDE.md, README before a commit |
 | `thesis-writing` | Drafting thesis sections |
 | `research` | Finding papers, related work, state of the art, literature review |
