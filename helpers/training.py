@@ -102,15 +102,12 @@ class TrainingManager:
             }
 
     @staticmethod
-    def _run_training_loop(
+    def _make_optimizer_scaler_crit(
         job: JobSpec,
         model: nn.Module,
-        train_loader: DataLoader,
-        val_loader: DataLoader,
         device: torch.device,
-        device_type: str,
-    ) -> tuple[float, dict, dict]:
-        """Run the epoch loop and return (total_time_s, train_metrics, val_metrics)."""
+    ) -> tuple[optim.Optimizer, torch.amp.GradScaler | None, nn.Module]:
+        """Build optimizer, AMP scaler, and loss criterion from a JobSpec."""
         opt_kwargs = dict(job.optimizer_kwargs)
         match job.optimizer.lower():
             case "sgd":
@@ -121,7 +118,6 @@ class TrainingManager:
                 opt = optim.AdamW(model.parameters(), lr=job.lr, **opt_kwargs)
             case _:
                 raise ValueError(f"Unsupported optimizer: {job.optimizer}")
-
         scaler = (
             torch.amp.GradScaler("cuda")
             if (job.amp and device.type == "cuda")
@@ -130,31 +126,58 @@ class TrainingManager:
         crit: nn.Module = (
             nn.MSELoss() if job.task == "regression" else nn.CrossEntropyLoss()
         )
+        return opt, scaler, crit
 
-        t0 = time.time()
-        for epoch in range(job.epochs):
-            model.train()
-            for x, y in train_loader:
-                x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
-                opt.zero_grad(set_to_none=True)
-                if scaler is not None:
-                    with torch.amp.autocast(device_type):
-                        out = model(x)
-                        if job.task == "regression":
-                            out = out.squeeze(-1)
-                        loss = crit(out, y)
-                    scaler.scale(loss).backward()
-                    scaler.step(opt)
-                    scaler.update()
-                else:
+    @staticmethod
+    def _run_one_epoch(
+        model: nn.Module,
+        train_loader: DataLoader,
+        opt: optim.Optimizer,
+        scaler: torch.amp.GradScaler | None,
+        crit: nn.Module,
+        device: torch.device,
+        device_type: str,
+        job: JobSpec,
+    ) -> None:
+        """Run one training epoch (forward + backward + optimizer step)."""
+        model.train()
+        for x, y in train_loader:
+            x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
+            opt.zero_grad(set_to_none=True)
+            if scaler is not None:
+                with torch.amp.autocast(device_type):
                     out = model(x)
                     if job.task == "regression":
                         out = out.squeeze(-1)
                     loss = crit(out, y)
-                    loss.backward()
-                    opt.step()
-            print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
+                scaler.scale(loss).backward()
+                scaler.step(opt)
+                scaler.update()
+            else:
+                out = model(x)
+                if job.task == "regression":
+                    out = out.squeeze(-1)
+                loss = crit(out, y)
+                loss.backward()
+                opt.step()
 
+    @staticmethod
+    def _run_training_loop(
+        job: JobSpec,
+        model: nn.Module,
+        train_loader: DataLoader,
+        val_loader: DataLoader,
+        device: torch.device,
+        device_type: str,
+    ) -> tuple[float, dict, dict]:
+        """Run the full epoch loop and return (total_time_s, train_metrics, val_metrics)."""
+        opt, scaler, crit = TrainingManager._make_optimizer_scaler_crit(job, model, device)
+        t0 = time.time()
+        for epoch in range(job.epochs):
+            TrainingManager._run_one_epoch(
+                model, train_loader, opt, scaler, crit, device, device_type, job
+            )
+            print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
         total_time_s = time.time() - t0
         train_metrics = TrainingManager._evaluate(
             model, train_loader, device, task=job.task
@@ -574,50 +597,14 @@ class HpoTrainable:
             train_subset, val_subset, job.batch_size, num_workers, device, seed
         )
 
-        opt_kwargs = dict(job.optimizer_kwargs)
-        match job.optimizer.lower():
-            case "sgd":
-                opt = optim.SGD(model.parameters(), lr=job.lr, **opt_kwargs)
-            case "adam":
-                opt = optim.Adam(model.parameters(), lr=job.lr, **opt_kwargs)
-            case "adamw":
-                opt = optim.AdamW(model.parameters(), lr=job.lr, **opt_kwargs)
-            case _:
-                raise ValueError(f"Unsupported optimizer: {job.optimizer}")
-
-        scaler = (
-            torch.amp.GradScaler("cuda")
-            if (job.amp and device.type == "cuda")
-            else None
-        )
-        crit: nn.Module = (
-            nn.MSELoss() if job.task == "regression" else nn.CrossEntropyLoss()
-        )
-
+        opt, scaler, crit = TrainingManager._make_optimizer_scaler_crit(job, model, device)
         train_size = len(train_subset)
         t0 = time.time()
         for epoch in range(job.epochs):
-            model.train()
-            for x, y in train_loader:
-                x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
-                opt.zero_grad(set_to_none=True)
-                if scaler is not None:
-                    with torch.amp.autocast(device_type):
-                        out = model(x)
-                        if job.task == "regression":
-                            out = out.squeeze(-1)
-                        loss = crit(out, y)
-                    scaler.scale(loss).backward()
-                    scaler.step(opt)
-                    scaler.update()
-                else:
-                    out = model(x)
-                    if job.task == "regression":
-                        out = out.squeeze(-1)
-                    loss = crit(out, y)
-                    loss.backward()
-                    opt.step()
-
+            TrainingManager._run_one_epoch(
+                model, train_loader, opt, scaler, crit, device, device_type, job
+            )
+            print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
             val_metrics = TrainingManager._evaluate(
                 model, val_loader, device, task=job.task
             )
