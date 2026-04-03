@@ -607,6 +607,7 @@ class RayExecutor(ExecutionStrategy):
 
             exp_type = Registries.RUNS.get(jobs[0].exp_id, {}).get("type")
             if exp_type == "hpo":
+                print(f"  [ray] scheduler={self._scheduler}")
                 results = self._execute_hpo(
                     jobs, gpu_index, seed, effective_nw, eff_parallel, self._scheduler
                 )
