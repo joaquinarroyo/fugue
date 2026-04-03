@@ -334,6 +334,21 @@ def plot_wallclock(
     _save(fig, output_dir, "wallclock.png")
 
 
+def plot_throughput(
+    groups_df: pd.DataFrame,
+    experiments: list[str],
+    executors: list[str],
+    output_dir: Path,
+) -> None:
+    agg = agg_groups(groups_df, "throughput_group")
+    fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
+    _bar_plot(ax, agg, experiments, executors, "mean", "std", fmt=".0f")
+    ax.set_xlabel("Experiment")
+    ax.set_ylabel("Throughput (samples/s)")
+    ax.set_title("Group Throughput by Executor")
+    _save(fig, output_dir, "throughput.png")
+
+
 def plot_energy(
     groups_df: pd.DataFrame,
     experiments: list[str],
@@ -869,6 +884,7 @@ def main() -> None:
 
     print(f"Generating plots → {output_dir}")
     plot_wallclock(groups_f, experiments, executors, output_dir)
+    plot_throughput(groups_f, experiments, executors, output_dir)
     plot_energy(groups_f, experiments, executors, output_dir)
     plot_energy_efficiency(groups_f, experiments, executors, output_dir)
     plot_speedup(groups_f, experiments, executors, output_dir)
