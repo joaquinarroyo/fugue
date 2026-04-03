@@ -430,7 +430,7 @@ class RayExecutor(ExecutionStrategy):
             metric="val_loss",
             mode="min",
             max_t=max_epochs,
-            grace_period=min(2, max_epochs),
+            grace_period=max(2, max_epochs // 2),
             reduction_factor=2,
         )
 
