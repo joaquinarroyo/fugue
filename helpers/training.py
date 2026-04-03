@@ -247,6 +247,19 @@ class TrainingManager:
         return train_loader, val_loader
 
     @staticmethod
+    def maybe_compile(model: nn.Module, job: JobSpec, device: torch.device) -> nn.Module:
+        """Apply torch.compile if requested and device is CUDA, with logging."""
+        if not (job.compile and device.type == "cuda"):
+            return model
+        try:
+            print(f"  [compile] torch.compile({job.model}) [{job.job_id}]")
+            model = torch.compile(model)
+            print(f"  [compile] ok ({job.model}) [{job.job_id}]")
+        except Exception as exc:
+            print(f"  [compile] failed ({job.model}) [{job.job_id}]: {exc}")
+        return model
+
+    @staticmethod
     def train_one(
         job: JobSpec,
         gpu_index: int = 0,
@@ -294,11 +307,7 @@ class TrainingManager:
         model = Registries.get_model(
             job.model, n_classes=n_classes, in_shape=in_shape, dataset=job.dataset
         ).to(device)
-        if job.compile and device.type == "cuda":
-            try:
-                model = torch.compile(model)
-            except Exception:
-                pass
+        model = TrainingManager.maybe_compile(model, job, device)
 
         train_loader, val_loader = TrainingManager.make_dataloaders(
             train_subset, val_subset, job.batch_size, num_workers, device, seed
@@ -466,11 +475,7 @@ class TrainActor:
             in_shape=self.in_shape,
             dataset=job.dataset,
         ).to(self.device)
-        if job.compile and self.device.type == "cuda":
-            try:
-                model = torch.compile(model)
-            except Exception:
-                pass
+        model = TrainingManager.maybe_compile(model, job, self.device)
 
         train_loader, val_loader = self._get_or_create_loaders(
             job, train_subset, val_subset, seed
@@ -563,11 +568,7 @@ class HpoTrainable:
         model = Registries.get_model(
             job.model, n_classes=n_classes, in_shape=in_shape, dataset=job.dataset
         ).to(device)
-        if job.compile and device.type == "cuda":
-            try:
-                model = torch.compile(model)
-            except Exception:
-                pass
+        model = TrainingManager.maybe_compile(model, job, device)
 
         train_loader, val_loader = TrainingManager.make_dataloaders(
             train_subset, val_subset, job.batch_size, num_workers, device, seed
