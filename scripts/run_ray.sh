@@ -88,22 +88,22 @@ fi
 
 if should_run 12; then
     echo -e "\n[12/15] E12: CIFAR-10 + ResNet18 (HPO 6 trials)"
-    python -m experiments.cli --exp E12 --exec ray --seed $SEED
+    python -m experiments.cli --exp E12 --exec ray --scheduler asha --seed $SEED
 fi
 
 if should_run 13; then
     echo -e "\n[13/15] E13: CIFAR-10 + ResNet50 (HPO 6 trials)"
-    python -m experiments.cli --exp E13 --exec ray --seed $SEED
+    python -m experiments.cli --exp E13 --exec ray --scheduler asha --seed $SEED
 fi
 
 if should_run 14; then
     echo -e "\n[14/15] E14: CIFAR-10 + SimpleCNN (HPO 8 trials)"
-    python -m experiments.cli --exp E14 --exec ray --seed $SEED
+    python -m experiments.cli --exp E14 --exec ray --scheduler asha --seed $SEED
 fi
 
 if should_run 15; then
     echo -e "\n[15/15] E15: CIFAR-100 + MobileNetV3 (HPO 9 trials)"
-    python -m experiments.cli --exp E15 --exec ray --seed $SEED
+    python -m experiments.cli --exp E15 --exec ray --scheduler asha --seed $SEED
 fi
 
 echo -e "\n======================================================================"

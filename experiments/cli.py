@@ -221,6 +221,7 @@ class ExperimentRunner:
         split_seed: int = 0,
         save_results: bool = True,
         compile: bool = False,
+        scheduler: str = "fifo",
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """
         Run a complete experiment: configure, generate jobs, and execute.
@@ -232,6 +233,7 @@ class ExperimentRunner:
             seed: Random seed for reproducibility
             split_seed: Seed for data splitting
             save_results: Whether to save results to disk
+            scheduler: Ray Tune trial scheduler for HPO+ray runs (fifo, asha, median, hyperband)
 
         Returns:
             Tuple of (results list, group_metrics dict)
@@ -267,7 +269,7 @@ class ExperimentRunner:
             case "mp":
                 self.set_executor_strategy(MPSExecutor())
             case "ray":
-                self.set_executor_strategy(RayExecutor())
+                self.set_executor_strategy(RayExecutor(scheduler=scheduler))
             case "unifiednn":
                 self.set_executor_strategy(UnifiedNNExecutor())
             case _:
@@ -336,6 +338,13 @@ def main():
         default=False,
         help="Apply torch.compile to models (T4 kernel fusion, requires PyTorch 2.0+)",
     )
+    p.add_argument(
+        "--scheduler",
+        type=str,
+        default="fifo",
+        choices=["fifo", "asha", "median", "hyperband"],
+        help="Ray Tune trial scheduler for HPO+ray runs (default: fifo)",
+    )
     args = p.parse_args()
 
     if args.list:
@@ -355,6 +364,7 @@ def main():
         split_seed=args.split_seed,
         save_results=not args.no_save_results,
         compile=args.compile,
+        scheduler=args.scheduler,
     )
 
 
