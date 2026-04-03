@@ -65,7 +65,9 @@ class TrainingManager:
 
             with torch.no_grad():
                 for x, y in loader:
-                    x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
+                    x, y = x.to(device, non_blocking=True), y.to(
+                        device, non_blocking=True
+                    )
                     pred = model(x).squeeze(-1)
                     ss_res += ((pred - y) ** 2).sum().item()
                     y_sum += y.sum().item()
@@ -85,7 +87,9 @@ class TrainingManager:
 
             with torch.no_grad():
                 for x, y in loader:
-                    x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
+                    x, y = x.to(device, non_blocking=True), y.to(
+                        device, non_blocking=True
+                    )
                     logits = model(x)
                     loss = crit(logits, y)
                     total_loss += loss.item() * x.size(0)
@@ -119,7 +123,9 @@ class TrainingManager:
                 raise ValueError(f"Unsupported optimizer: {job.optimizer}")
 
         scaler = (
-            torch.amp.GradScaler("cuda") if (job.amp and device.type == "cuda") else None
+            torch.amp.GradScaler("cuda")
+            if (job.amp and device.type == "cuda")
+            else None
         )
         crit: nn.Module = (
             nn.MSELoss() if job.task == "regression" else nn.CrossEntropyLoss()
@@ -150,8 +156,12 @@ class TrainingManager:
             print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
 
         total_time_s = time.time() - t0
-        train_metrics = TrainingManager._evaluate(model, train_loader, device, task=job.task)
-        val_metrics = TrainingManager._evaluate(model, val_loader, device, task=job.task)
+        train_metrics = TrainingManager._evaluate(
+            model, train_loader, device, task=job.task
+        )
+        val_metrics = TrainingManager._evaluate(
+            model, val_loader, device, task=job.task
+        )
         return total_time_s, train_metrics, val_metrics
 
     @staticmethod
@@ -575,7 +585,9 @@ class HpoTrainable:
                 raise ValueError(f"Unsupported optimizer: {job.optimizer}")
 
         scaler = (
-            torch.amp.GradScaler("cuda") if (job.amp and device.type == "cuda") else None
+            torch.amp.GradScaler("cuda")
+            if (job.amp and device.type == "cuda")
+            else None
         )
         crit: nn.Module = (
             nn.MSELoss() if job.task == "regression" else nn.CrossEntropyLoss()
@@ -605,12 +617,16 @@ class HpoTrainable:
                     loss.backward()
                     opt.step()
 
-            val_metrics = TrainingManager._evaluate(model, val_loader, device, task=job.task)
+            val_metrics = TrainingManager._evaluate(
+                model, val_loader, device, task=job.task
+            )
             elapsed = time.time() - t0
-            ray.tune.report({
-                "val_loss": val_metrics["loss"],
-                "val_acc": val_metrics["acc"],
-                "epoch": epoch,
-                "total_time_s": elapsed,
-                "total_samples": train_size * (epoch + 1),
-            })
+            ray.tune.report(
+                {
+                    "val_loss": val_metrics["loss"],
+                    "val_acc": val_metrics["acc"],
+                    "epoch": epoch,
+                    "total_time_s": elapsed,
+                    "total_samples": train_size * (epoch + 1),
+                }
+            )

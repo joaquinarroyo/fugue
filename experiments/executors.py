@@ -314,8 +314,8 @@ class RayExecutor(ExecutionStrategy):
 
     def __init__(self, scheduler: str = "fifo") -> None:
         """Args:
-            scheduler: Ray Tune trial scheduler for HPO runs.
-                       Supported values: fifo, asha, median, hyperband.
+        scheduler: Ray Tune trial scheduler for HPO runs.
+                   Supported values: fifo, asha, median, hyperband.
         """
         self._scheduler = scheduler
 
@@ -376,7 +376,8 @@ class RayExecutor(ExecutionStrategy):
         from ray.util import ActorPool
 
         job_dicts = [
-            TrainingManager.job_to_ray_dict(job, seed + i, gpu_index) for i, job in enumerate(jobs)
+            TrainingManager.job_to_ray_dict(job, seed + i, gpu_index)
+            for i, job in enumerate(jobs)
         ]
         RemoteActor = ray.remote(TrainActor).options(
             num_gpus=1.0 / eff_parallel, num_cpus=0.5
@@ -480,7 +481,8 @@ class RayExecutor(ExecutionStrategy):
         max_epochs = jobs[0].epochs
         grace_period = max(2, max_epochs // 2)
         job_dicts = [
-            TrainingManager.job_to_ray_dict(j, seed + i, gpu_index) for i, j in enumerate(jobs)
+            TrainingManager.job_to_ray_dict(j, seed + i, gpu_index)
+            for i, j in enumerate(jobs)
         ]
 
         tune_scheduler = self._make_tune_scheduler(scheduler, max_epochs, grace_period)
