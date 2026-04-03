@@ -607,12 +607,10 @@ class HpoTrainable:
 
             val_metrics = TrainingManager._evaluate(model, val_loader, device, task=job.task)
             elapsed = time.time() - t0
-            ray.train.report(
-                {
-                    "val_loss": val_metrics["loss"],
-                    "val_acc": val_metrics["acc"],
-                    "epoch": epoch,
-                    "total_time_s": elapsed,
-                    "total_samples": train_size * (epoch + 1),
-                }
-            )
+            ray.tune.report({
+                "val_loss": val_metrics["loss"],
+                "val_acc": val_metrics["acc"],
+                "epoch": epoch,
+                "total_time_s": elapsed,
+                "total_samples": train_size * (epoch + 1),
+            })
