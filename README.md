@@ -407,6 +407,8 @@ runs/
 | dataset        | Dataset usado                                                                    |
 | model          | Modelo entrenado                                                                 |
 | executor       | `seq`, `mp`, `ray`, `unifiednn`                                                  |
+| compile        | Si se usó `torch.compile` (`True`/`False`)                                       |
+| num_workers    | DataLoader workers usados                                                        |
 | total_time_s   | Tiempo de entrenamiento (segundos)                                               |
 | total_samples  | Muestras procesadas (train_size × epochs)                                        |
 | throughput_sps | Throughput (samples/segundo)                                                     |
@@ -414,6 +416,8 @@ runs/
 | gpu_util_max   | Utilización GPU máxima (%) — vacío en `mp`/`ray`/`unifiednn` ¹                  |
 | vram_peak_mb   | Pico de memoria VRAM (MB) — vacío en `mp`/`ray`/`unifiednn` ¹                   |
 | energy_j       | Energía consumida (Joules)                                                       |
+| early_stopped  | Si el trial fue interrumpido por el scheduler (`True`/`False`)                   |
+| epochs_run     | Epochs efectivamente ejecutados (< epochs configurados si early_stopped)         |
 
 > ¹ En executors paralelos el monitoreo GPU se realiza a nivel de grupo (dispositivo completo), no por job individual. Ver `gpu_util_mean/max` y `vram_peak_mb` en `master_groups.csv`.
 
@@ -424,10 +428,13 @@ runs/
 | group_id         | ID único del grupo de ejecución                                              |
 | exp_id           | Experimento (E01-E15)                                                        |
 | executor         | `seq`, `mp`, `ray`, `unifiednn`                                              |
+| compile          | Si se usó `torch.compile` (`True`/`False`)                                   |
 | mode             | `ensemble`, `cv`, `hpo`                                                      |
 | size             | Categoría de tamaño del job: `small`, `medium`, `large`                      |
 | K                | Número de jobs en el grupo                                                   |
 | max_parallel     | Concurrencia efectiva usada — vacío en `seq`                                 |
+| num_workers      | DataLoader workers por job — vacío en `seq`                                  |
+| scheduler        | Scheduler Ray Tune usado en HPO+ray (`asha`, `fifo`, etc.) — vacío si no aplica |
 | T_group          | **Makespan**: tiempo wall-clock del grupo                                    |
 | total_samples    | Total de muestras procesadas                                                 |
 | throughput_group | **total_samples / T_group** (samples/s)                                      |

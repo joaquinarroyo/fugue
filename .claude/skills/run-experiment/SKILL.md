@@ -37,6 +37,12 @@ python -m experiments.cli --exp E01 --exec ray
 Flags:
 - `--exp` — experiment ID (E01–E15)
 - `--exec` — executor: `seq`, `mp`, `ray`
+- `--seed` — random seed (default: 42)
+- `--gpu` — GPU index (default: 0)
+- `--split-seed` — seed for data splitting (default: 0)
+- `--compile` — apply `torch.compile` to models
+- `--scheduler` — Ray Tune trial scheduler for HPO+ray runs: `fifo` (default), `asha`, `median`, `hyperband`
+- `--no-save-results` — run without writing to disk
 
 ## Shell Scripts
 
