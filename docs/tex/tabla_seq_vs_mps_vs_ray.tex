@@ -1,5 +1,5 @@
 \documentclass[11pt]{article}
-\usepackage[a4paper, margin=1.5cm, landscape]{geometry}
+\usepackage[a4paper, top=1.2cm, bottom=1.0cm, left=1.5cm, right=1.5cm, landscape]{geometry}
 \usepackage[utf8]{inputenc}
 \usepackage[T1]{fontenc}
 \usepackage[spanish]{babel}
@@ -9,7 +9,6 @@
 \usepackage{colortbl}
 \usepackage{array}
 \usepackage{caption}
-\usepackage{siunitx}
 \usepackage{amsmath}
 \usepackage{makecell}
 
@@ -31,16 +30,17 @@
   Se muestran utilización de GPU por \emph{job} (secuencial) y agregada (MPS/Ray),
   wall-clock time, speedup y ahorro energético.
   Experimentos ejecutados sobre una NVIDIA Tesla T4 (15\,GB VRAM).
-  Las filas en \colorbox{toprow}{verde} son aquellas donde ambos ejecutores paralelos
-  recuperan efectivamente la subutilización GPU (utilización secuencial 47--65\,\%),
-  alcanzando saturación casi completa (79--99\,\%).
-  La fila sombreada en \colorbox{negrow}{rojo} (E14) presenta
-  \emph{ahorro energético negativo}: la mayor demanda de potencia bajo paralelismo
-  supera el beneficio de la reducción en wall-clock time.
+  Las filas resaltadas en verde son aquellas donde ambos ejecutores paralelos
+  recuperan efectivamente la subutilizaci\'{o}n GPU (utilizaci\'{o}n secuencial 47--65\,\%),
+  alcanzando niveles muy superiores de utilizaci\'{o}n (74--99\,\%).
+  La fila sombreada en rojo (E14) presenta
+  \emph{ahorro energ\'{e}tico negativo}: la mayor demanda de potencia bajo paralelismo
+  supera el beneficio de la reducci\'{o}n en wall-clock time
+  (MPS: $-42$\,\%; Ray: $-17$\,\%).
 }
 \label{tab:all_executors}
 \small
-\renewcommand{\arraystretch}{1.2}
+\renewcommand{\arraystretch}{1.1}
 \setlength{\tabcolsep}{3pt}
 \begin{tabular}{
   @{}
@@ -83,48 +83,49 @@
 
 %% ---- Grupo: utilización BAJA en seq (<15%) ----
 \multicolumn{16}{@{}l}{\textit{\small Utilización baja en secuencial (\textless{}15\,\%)}} \\[1pt]
-E05 & MLP           & Cal.\ Housing & Ens. & 256     &  5 & \phantom{0}8.3 & \phantom{0}13.0 & \phantom{0}39.9 & \phantom{00}36.8 & \phantom{0}20.5 & \phantom{0}19.3 & 1.8$\times$ & 1.9$\times$ & 28\,\% & \phantom{0}6\,\% \\
-E06 & MLP           & Cal.\ Housing & Ens. & 256     & 15 & \phantom{0}8.5 & \phantom{0}22.7 & \phantom{0}47.9 & \phantom{00}88.9 & \phantom{0}43.3 & \phantom{0}46.5 & 2.1$\times$ & 1.9$\times$ & 49\,\% & 20\,\% \\
+E05 & MLP           & Cal.\ Housing & Ens. & 256     &  5 & \phantom{0}8.3 & \phantom{0}13.0 & \phantom{0}38.8 & \phantom{00}36.8 & \phantom{0}20.5 & \phantom{0}18.8 & 1.8$\times$ & 2.0$\times$ & 28\,\% & 12\,\% \\
+E06 & MLP           & Cal.\ Housing & Ens. & 256     & 15 & \phantom{0}8.5 & \phantom{0}22.7 & \phantom{0}50.2 & \phantom{00}88.9 & \phantom{0}43.3 & \phantom{0}41.6 & 2.1$\times$ & 2.1$\times$ & 49\,\% & 31\,\% \\
 \midrule
 
 %% ---- Grupo: utilización MEDIA-BAJA (18-43%) ----
 \multicolumn{16}{@{}l}{\textit{\small Utilización media-baja en secuencial (18--43\,\%)}} \\[1pt]
-E07 & MobileNetV3-S & CIFAR-10  & CV   & 256     &  3 & 18.4 & \phantom{0}39.0 & \phantom{0}41.3 & \phantom{0}147.1 & \phantom{0}84.2 & \phantom{0}89.3 & 1.7$\times$ & 1.6$\times$ & 18\,\% & \phantom{0}8\,\% \\
+E07 & MobileNetV3-S & CIFAR-10  & CV   & 256     &  3 & 18.4 & \phantom{0}39.0 & \phantom{0}41.0 & \phantom{0}147.1 & \phantom{0}84.2 & \phantom{0}86.1 & 1.7$\times$ & 1.7$\times$ & 18\,\% & 14\,\% \\
 \rowcolor{negrow}
-E14 & SimpleCNN     & CIFAR-10  & HPO  & 32--64  &  8 & 35.6 & \phantom{0}65.0 & \phantom{0}43.2 & \phantom{0}382.3 & 278.1           & 318.0           & 1.4$\times$ & 1.2$\times$ & $-$42\,\% & $-$46\,\% \\
-E15 & MobileNetV3-S & CIFAR-100 & HPO  & 32--128 &  9 & 35.5 & \phantom{0}86.3 & \phantom{0}85.7 & 1797.7           & 699.8           & 835.7           & 2.6$\times$ & 2.2$\times$ & 20\,\% & \phantom{0}7\,\% \\
-E09 & MobileNetV3-S & CIFAR-100 & CV   & 64      &  5 & 34.4 & \phantom{0}69.0 & \phantom{0}89.3 & \phantom{0}816.3 & 279.2           & 295.6           & 2.9$\times$ & 2.8$\times$ & 37\,\% & 31\,\% \\
-E01 & ResNet-18     & CIFAR-10  & Ens. & 128     &  3 & 42.2 & \phantom{0}80.6 & \phantom{0}75.9 & \phantom{0}237.1 & 153.5           & 160.5           & 1.5$\times$ & 1.5$\times$ & 23\,\% & 20\,\% \\
-E02 & ResNet-18     & CIFAR-10  & Ens. & 128     &  7 & 42.4 & \phantom{0}92.9 & \phantom{0}82.6 & \phantom{0}552.3 & 344.4           & 354.7           & 1.6$\times$ & 1.6$\times$ & 27\,\% & 26\,\% \\
-E08 & ResNet-18     & CIFAR-100 & CV   & 128     &  3 & 41.2 & \phantom{0}70.3 & \phantom{0}67.9 & \phantom{0}113.6 & \phantom{0}73.7 & \phantom{0}80.2 & 1.5$\times$ & 1.4$\times$ & 24\,\% & 16\,\% \\
+E14 & SimpleCNN     & CIFAR-10  & HPO  & 32--64  &  8 & 35.6 & \phantom{0}65.0 & \phantom{0}37.5 & \phantom{0}382.3 & 278.1           & 252.2           & 1.4$\times$ & 1.5$\times$ & $-$42\,\% & $-$17\,\% \\
+E15 & MobileNetV3-S & CIFAR-100 & HPO  & 32--128 &  9 & 35.5 & \phantom{0}86.3 & \phantom{0}74.1 & 1797.7           & 699.8           & 645.5           & 2.6$\times$ & 2.8$\times$ & 20\,\% & 32\,\% \\
+E09 & MobileNetV3-S & CIFAR-100 & CV   & 64      &  5 & 34.4 & \phantom{0}69.0 & \phantom{0}89.8 & \phantom{0}816.3 & 279.2           & 275.4           & 2.9$\times$ & 3.0$\times$ & 37\,\% & 37\,\% \\
+E01 & ResNet-18     & CIFAR-10  & Ens. & 128     &  3 & 42.2 & \phantom{0}80.6 & \phantom{0}75.6 & \phantom{0}237.1 & 153.5           & 158.9           & 1.5$\times$ & 1.5$\times$ & 23\,\% & 22\,\% \\
+E02 & ResNet-18     & CIFAR-10  & Ens. & 128     &  7 & 42.4 & \phantom{0}92.9 & \phantom{0}83.0 & \phantom{0}552.3 & 344.4           & 343.3           & 1.6$\times$ & 1.6$\times$ & 27\,\% & 28\,\% \\
+E08 & ResNet-18     & CIFAR-100 & CV   & 128     &  3 & 41.2 & \phantom{0}70.3 & \phantom{0}67.9 & \phantom{0}113.6 & \phantom{0}73.7 & \phantom{0}78.5 & 1.5$\times$ & 1.4$\times$ & 24\,\% & 18\,\% \\
 \midrule
 
 %% ---- Grupo: utilización MODERADA (47-65%) -- ambos ejecutores saturan GPU ----
 \multicolumn{16}{@{}l}{\textit{\small Utilización moderada en secuencial (47--65\,\%) --- MPS y Ray recuperan la subutilización}} \\[1pt]
 \rowcolor{toprow}
-E03 & ResNet-50 & CIFAR-100 & Ens. & 64      & 2 & 46.7 & \phantom{0}92.2 & \phantom{0}94.4 & \phantom{0}783.9 & 425.4           & 483.3           & 1.8$\times$ & 1.6$\times$ & 43\,\% & 35\,\% \\
+E03 & ResNet-50 & CIFAR-100 & Ens. & 64      & 2 & 46.7 & \phantom{0}92.2 & \phantom{0}94.0 & \phantom{0}783.9 & 425.4           & 471.7           & 1.8$\times$ & 1.7$\times$ & 43\,\% & 37\,\% \\
 \rowcolor{toprow}
-E04 & ResNet-50 & CIFAR-100 & Ens. & 64      & 5 & 53.6 & \phantom{0}97.7 & \phantom{0}97.4 & 1725.1           & 904.5           & 1148.3          & 1.9$\times$ & 1.5$\times$ & 44\,\% & 30\,\% \\
+E04 & ResNet-50 & CIFAR-100 & Ens. & 64      & 5 & 53.6 & \phantom{0}97.7 & \phantom{0}97.9 & 1725.1           & 904.5           & 1128.5          & 1.9$\times$ & 1.5$\times$ & 44\,\% & 31\,\% \\
 \rowcolor{toprow}
-E10 & ResNet-18 & CIFAR-10  & CV   & 32      & 5 & 55.4 & \phantom{0}95.7 & \phantom{0}96.9 & \phantom{0}769.6 & 375.2           & 507.5           & 2.0$\times$ & 1.5$\times$ & 45\,\% & 25\,\% \\
+E10 & ResNet-18 & CIFAR-10  & CV   & 32      & 5 & 55.4 & \phantom{0}95.7 & \phantom{0}97.1 & \phantom{0}769.6 & 375.2           & 500.4           & 2.0$\times$ & 1.5$\times$ & 45\,\% & 26\,\% \\
 \rowcolor{toprow}
-E11 & ResNet-50 & CIFAR-100 & CV   & 16      & 5 & 56.1 & \phantom{0}98.4 & \phantom{0}98.7 & 1972.5           & 985.7           & 1291.1          & 2.0$\times$ & 1.5$\times$ & 43\,\% & 25\,\% \\
+E11 & ResNet-50 & CIFAR-100 & CV   & 16      & 5 & 56.1 & \phantom{0}98.4 & \phantom{0}98.8 & 1972.5           & 985.7           & 1281.2          & 2.0$\times$ & 1.5$\times$ & 43\,\% & 26\,\% \\
 \rowcolor{toprow}
-E12 & ResNet-18 & CIFAR-10  & HPO  & 64--128 & 6 & 52.9 & \phantom{0}90.5 & \phantom{0}79.0 & \phantom{0}276.2 & 169.5           & 209.6           & 1.6$\times$ & 1.3$\times$ & 27\,\% & 15\,\% \\
+E12 & ResNet-18 & CIFAR-10  & HPO  & 64--128 & 6 & 52.9 & \phantom{0}90.5 & \phantom{0}74.1 & \phantom{0}276.2 & 169.5           & 153.1           & 1.6$\times$ & 1.8$\times$ & 27\,\% & 40\,\% \\
 \rowcolor{toprow}
-E13 & ResNet-50 & CIFAR-10  & HPO  & 32--64  & 6 & 65.2 & \phantom{0}96.8 & \phantom{0}95.1 & \phantom{0}878.5 & 542.6           & 689.5           & 1.6$\times$ & 1.3$\times$ & 31\,\% & 13\,\% \\
+E13 & ResNet-50 & CIFAR-10  & HPO  & 32--64  & 6 & 65.2 & \phantom{0}96.8 & \phantom{0}89.2 & \phantom{0}878.5 & 542.6           & 529.0           & 1.6$\times$ & 1.7$\times$ & 31\,\% & 35\,\% \\
 \bottomrule
 \end{tabular}
 
-\smallskip
-\noindent
-\footnotesize
+\vspace{3pt}
+\noindent{\scriptsize
 \textbf{BS}: batch size por job.
-\quad\textbf{$N$}: número de jobs del grupo (miembros del ensemble, folds de CV, o trials de HPO).
-\quad\textbf{Util.\ Seq}: utilización GPU promedio por job en modo secuencial.
-\quad\textbf{Util.\ MPS/Ray}: utilización GPU agregada del dispositivo durante la ejecución paralela.
+\quad\textbf{$N$}: n\'{u}mero de jobs del grupo (miembros del ensemble, folds de CV, o trials de HPO).
+\quad\textbf{Util.\ Seq}: utilizaci\'{o}n GPU promedio por job en modo secuencial.
+\quad\textbf{Util.\ MPS/Ray}: utilizaci\'{o}n GPU agregada del dispositivo durante la ejecuci\'{o}n paralela.
 \quad\textbf{Wall-clock}: tiempo total para completar los $N$ jobs.
-\quad\textbf{Ahorro E.}: $1 - E_{\text{par}}/E_{\text{seq}}$ (negativo indica mayor consumo energético).
+\quad\textbf{Ahorro E.}: $1 - E_{\text{par}}/E_{\text{seq}}$ (negativo indica mayor consumo energ\'{e}tico).
+\quad\textbf{Ray HPO (E12--E15)}: utiliza ASHA (\emph{Asynchronous Successive Halving Algorithm}) como scheduler de early-stopping;
+los trials de bajo rendimiento se interrumpen tempranamente, reduciendo el tiempo total y explicando las menores GPU-util respecto a MPS.}
 \end{table}
 
 \end{document}
