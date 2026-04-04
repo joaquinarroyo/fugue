@@ -79,3 +79,7 @@ git commit -m "feat(executors): add RayExecutor ensemble support
 Uses per-workload Ray remote functions instead of generic actor pool.
 Reduces scheduling overhead ~20% on E01–E03."
 ```
+
+## Changelog updates
+
+When a commit introduces a new feature or fixes a bug, also update `CHANGELOG.md` with a brief description under the appropriate section (e.g., "Added", "Fixed"). This helps track changes for users and maintainers. You can use the `update-docs` skill to update the changelog if needed.
