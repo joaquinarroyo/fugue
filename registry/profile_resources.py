@@ -185,7 +185,9 @@ def profile_one(cfg: dict[str, Any], gpu: int, compile_: bool = False) -> dict[s
         samples += data.size(0)
 
     elapsed = time.perf_counter() - t0
-    ram_net = rss_mb() - ram_before
+    # Compiled runs: use peak RSS (VmHWM) to capture torch.compile spike.
+    # Baseline runs: use current RSS — no transient spike to worry about.
+    ram_net = (hwm_mb() if compile_ else rss_mb()) - ram_before
     vram_peak = torch.cuda.max_memory_allocated(gpu) / (1024**2)
 
     del model, optimizer, criterion, scaler, loader, train_ds
