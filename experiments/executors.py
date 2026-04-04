@@ -14,6 +14,7 @@ from typing import Any
 
 from helpers.hardware import (
     GPUMonitor,
+    HardwareInfo,
     get_available_ram_mb,
     get_process_rss_mb,
     optimize_cluster_layout,
@@ -544,7 +545,7 @@ class RayExecutor(ExecutionStrategy):
             "final_val_loss": metrics.get("val_loss"),
             "final_val_acc": metrics.get("val_acc"),
             "gpu_samples": [],
-            "env": {},
+            "env": HardwareInfo.get_env_info(gpu_index=0),
             "seed": job_dict.get("seed"),
             "early_stopped": early_stopped,
             "epochs_run": epochs_run,

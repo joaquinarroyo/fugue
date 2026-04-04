@@ -58,13 +58,16 @@ class ArtifactManager:
     """
 
     @staticmethod
-    def save_run(run_dir: Path, result: dict[str, Any]) -> None:
+    def save_run(
+        run_dir: Path, result: dict[str, Any], num_workers: int | None = None
+    ) -> None:
         """
         Save individual run artifacts including config, metrics, and GPU samples.
 
         Args:
             run_dir: Directory path where run artifacts will be saved
             result: Dictionary containing run results and configuration
+            num_workers: Number of DataLoader workers used for this job
         """
         run_dir = Path(run_dir)
         Utils.safe_mkdir(run_dir)
@@ -79,6 +82,9 @@ class ArtifactManager:
 
         # Metrics (benchmark + validation)
         metrics = {
+            # Job configuration
+            "compile": result.get("compile", False),
+            "num_workers": num_workers,
             # Benchmark metrics
             "total_time_s": result.get("total_time_s"),
             "total_samples": result.get("total_samples"),
@@ -87,6 +93,8 @@ class ArtifactManager:
             "gpu_util_max": result.get("gpu_util_max"),
             "vram_peak_mb": result.get("vram_peak_mb"),
             "energy_j": result.get("energy_j"),
+            "early_stopped": result.get("early_stopped", False),
+            "epochs_run": result.get("epochs_run"),
             # Validation metrics (for CV/HPO realism)
             "final_train_loss": result.get("final_train_loss"),
             "final_train_acc": result.get("final_train_acc"),
@@ -130,6 +138,7 @@ class ArtifactManager:
             "exp_id": group_metrics.get("exp_id"),
             "executor": group_metrics.get("executor"),
             "mode": group_metrics.get("mode"),
+            "size": group_metrics.get("size"),
             "K": group_metrics.get("K"),
             "max_parallel": group_metrics.get("max_parallel"),
             "scheduler": group_metrics.get("scheduler"),
