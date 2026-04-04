@@ -16,7 +16,6 @@ from helpers.hardware import (
     GPUMonitor,
     HardwareInfo,
     get_available_ram_mb,
-    get_process_rss_mb,
     optimize_cluster_layout,
 )
 from helpers.registries import Registries
@@ -202,10 +201,9 @@ class MPSExecutor(ExecutionStrategy):
         # Jointly optimise parallel jobs and DataLoader workers for this hardware
         K = len(jobs)
         profile = Registries.PROFILES[f"{jobs[0].model.lower()}__{jobs[0].dataset}"]
-        spawn_baseline_mb = get_process_rss_mb()
         layout = optimize_cluster_layout(
             vram_mb=profile["vram_mb"],
-            ram_mb=profile["ram_mb"] + spawn_baseline_mb,
+            ram_mb=profile["ram_mb"],
             gpu_index=gpu_index,
             max_jobs=K,
         )
@@ -335,8 +333,8 @@ class RayExecutor(ExecutionStrategy):
         """
         K = len(jobs)
         profile = Registries.PROFILES[f"{jobs[0].model.lower()}__{jobs[0].dataset}"]
-        spawn_baseline_mb = get_process_rss_mb()
-        ram_per_job = profile["ram_mb"] + spawn_baseline_mb
+        use_compiled = jobs[0].compile and "ram_mb_compiled" in profile
+        ram_per_job = profile["ram_mb_compiled"] if use_compiled else profile["ram_mb"]
 
         # Pass 1: estimate per-worker overhead using uncapped hardware max
         preliminary_layout = optimize_cluster_layout(
@@ -566,7 +564,7 @@ class RayExecutor(ExecutionStrategy):
         os.environ.setdefault("RAY_DEDUP_LOGS", "0")
         os.environ.setdefault("RAY_AIR_NEW_OUTPUT", "0")
         os.environ.setdefault("RAY_ACCEL_ENV_VAR_OVERRIDE_ON_ZERO", "0")
-        os.environ["RAY_memory_usage_threshold"] = "0.90"
+        os.environ["RAY_memory_usage_threshold"] = "0.95"
         os.environ["RAY_ROTATION_MAX_BYTES"] = "1000"
         os.environ["RAY_ROTATION_BACKUP_COUNT"] = "0"
 

@@ -1,34 +1,42 @@
 {
   "resnet18__cifar10": {
-    "vram_mb": 229,
-    "ram_mb": 1008
+    "vram_mb": 228,
+    "ram_mb": 894,
+    "ram_mb_compiled": 1039
   },
   "resnet50__cifar100": {
     "vram_mb": 446,
-    "ram_mb": 241
+    "ram_mb": 942,
+    "ram_mb_compiled": 1222
   },
   "mlp__cal_housing": {
     "vram_mb": 20,
-    "ram_mb": 165
+    "ram_mb": 392,
+    "ram_mb_compiled": 419
   },
   "mobilenet_v3_small__cifar10": {
     "vram_mb": 97,
-    "ram_mb": 453
+    "ram_mb": 1030,
+    "ram_mb_compiled": 1539
   },
   "resnet18__cifar100": {
     "vram_mb": 229,
-    "ram_mb": 192
+    "ram_mb": 848,
+    "ram_mb_compiled": 992
   },
   "mobilenet_v3_small__cifar100": {
-    "vram_mb": 70,
-    "ram_mb": 150
+    "vram_mb": 71,
+    "ram_mb": 1006,
+    "ram_mb_compiled": 1450
   },
   "resnet50__cifar10": {
-    "vram_mb": 443,
-    "ram_mb": 155
+    "vram_mb": 444,
+    "ram_mb": 944,
+    "ram_mb_compiled": 1216
   },
   "simplecnn__cifar10": {
     "vram_mb": 39,
-    "ram_mb": 164
+    "ram_mb": 784,
+    "ram_mb_compiled": 814
   }
 }
