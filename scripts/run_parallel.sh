@@ -5,7 +5,8 @@
 # Usage:
 #   ./run_parallel.sh                   # run all (E01-E15)
 #   ./run_parallel.sh 8 12              # run E08-E12
-#   ./run_parallel.sh 8 15 --compile    # run E08-E15 with torch.compile
+#   ./run_parallel.sh 8 --compile       # run E08-E15 with torch.compile
+#   ./run_parallel.sh 8 12 --compile    # run E08-E12 with torch.compile
 
 set -euo pipefail
 
@@ -17,15 +18,25 @@ echo "[INFO] Setting GPU compute mode to EXCLUSIVE_PROCESS..."
 sudo nvidia-smi -i 0 -c EXCLUSIVE_PROCESS 2>/dev/null || \
     echo "[WARN] Could not set compute mode (may need sudo). Continuing..."
 
-START=${1:-1}
-END=${2:-15}
-COMPILE=${3:-}
-[[ "$COMPILE" == "--compile" ]] && COMPILE="--compile" || COMPILE=""
+# Parse args: positional START/END + optional --compile anywhere
+START=1
+END=15
+COMPILE=""
+POSITIONAL=()
+for arg in "$@"; do
+    if [[ "$arg" == "--compile" ]]; then
+        COMPILE="--compile"
+    else
+        POSITIONAL+=("$arg")
+    fi
+done
+[[ ${#POSITIONAL[@]} -ge 1 ]] && START=${POSITIONAL[0]}
+[[ ${#POSITIONAL[@]} -ge 2 ]] && END=${POSITIONAL[1]}
 
 should_run() { [[ $1 -ge $START && $1 -le $END ]]; }
 
 echo "======================================================================"
-echo "PARALLEL: Multiprocess Execution  (E$(printf '%02d' $START)..E$(printf '%02d' $END))"
+echo "PARALLEL: Multiprocess Execution  (E$(printf '%02d' $START)..E$(printf '%02d' $END))  compile=${COMPILE:-off}"
 echo "======================================================================"
 
 SEED=42
