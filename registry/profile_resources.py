@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import logging
 import math
 import multiprocessing as mp
 import resource
@@ -24,6 +25,8 @@ from typing import Any
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
+
+logging.getLogger("torch._inductor").setLevel(logging.ERROR)
 
 from helpers.registries import Registries
 
@@ -139,12 +142,15 @@ def profile_one(cfg: dict[str, Any], gpu: int, compile_: bool = False) -> dict[s
         Dictionary with ram_net_mb, vram_peak_mb, epoch_s, and samples
     """
     gc.collect()
+    # Measure RAM before CUDA init so the profile includes the host-side
+    # CUDA context cost (~150-250 MB) that each parallel worker pays.
+    ram_before = rss_mb()
+
     torch.cuda.set_device(gpu)
     torch.cuda.empty_cache()
     torch.cuda.reset_peak_memory_stats(gpu)
 
     device = torch.device(f"cuda:{gpu}")
-    ram_before = rss_mb()
 
     train_ds, _, n_classes, in_shape = Registries.get_dataset(cfg["dataset"])
     model: nn.Module = Registries.get_model(
