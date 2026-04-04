@@ -1,0 +1,11 @@
+{
+  "dataset": "cifar10",
+  "model": "resnet50",
+  "batch_size": 64,
+  "epochs": 5,
+  "lr": 0.0001,
+  "amp": true,
+  "job_id": "E13_t1",
+  "exp_id": "E13",
+  "seed": 43
+}
