@@ -5,6 +5,22 @@ Results, formatting, and paper additions are not recorded.
 
 ---
 
+## 2026-04-04 — `a7049fb`
+
+### `registry/profile_resources.py`
+- **`profile_isolated()` introduced; subprocess-per-config isolation.** Profiling now spawns a fresh `multiprocessing` subprocess for each `(model, dataset)` configuration, so Python, PyTorch, and CUDA initialisation are measured from a clean state. This matches the actual per-worker memory footprint of a Ray worker and eliminates cross-contamination between configs when profiling in a long-running parent process.
+- **`profile_one()` gains `compile_` flag; two-pass profiling loop.** A second profiling pass applies `torch.compile(model)` and records `ram_mb_compiled` alongside the baseline `ram_mb`. The JSON output schema for `ram_profiles.json` now always includes both fields.
+
+### `helpers/registries.py`
+- **`ModelSpec.ram_mb_compiled` optional attribute added.** Stores the empirically measured RAM footprint when `torch.compile` is active. Defaults to `None` (falls back to `ram_mb`) so existing profiles without the field remain valid.
+
+### `experiments/executors.py`
+- **`RayExecutor` and `MPSExecutor` drop `get_process_rss_mb()` overhead.** The previous RAM budget added the parent process RSS as a per-job overhead. Since profiles are now measured in isolated subprocesses, this double-counting is eliminated; `ram_mb` (or `ram_mb_compiled`) is used directly.
+- **`RayExecutor` selects `ram_mb_compiled` for compiled jobs.** When `JobSpec.compile` is set and the profile contains `ram_mb_compiled`, that value is used for concurrency estimation, giving a more accurate parallel-job count for compiled workloads.
+- **`RAY_memory_usage_threshold` raised from 0.90 to 0.95.** Tighter RAM profiles (no longer inflated by parent-process RSS) leave enough headroom to safely raise the threshold and reduce unnecessary Ray OOM kill events.
+
+---
+
 ## 2026-04-03 — `ec400f2`
 
 ### `helpers/training.py`
