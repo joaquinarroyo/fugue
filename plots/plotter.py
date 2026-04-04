@@ -19,6 +19,18 @@ Usage:
     python -m plots.plotter --executors seq mp --experiments E01 E02 E03
     python -m plots.plotter -e seq mp ray -x E01 E03 E05 E07
     python -m plots.plotter -e seq mp -x E01 E02
+
+    # Group by executor + compile flag (split bars per compile value)
+    python -m plots.plotter --group-by executor compile
+
+    # Only Ray runs with asha scheduler
+    python -m plots.plotter -e ray --group-by executor scheduler
+
+    # Pre-filter to compile=True rows only
+    python -m plots.plotter --filter compile=True
+
+    # Combine: filter then group
+    python -m plots.plotter --filter scheduler=asha --group-by executor scheduler
 """
 
 from __future__ import annotations
@@ -94,6 +106,136 @@ def filter_data(
     return g, ind
 
 
+# ── Series-key helpers ───────────────────────────────────────────────────────
+
+
+def _parse_filters(filter_args: list[str]) -> dict[str, object]:
+    """
+    Parse a list of ``"KEY=VALUE"`` strings into a dict, coercing values:
+      ``"True"``/``"False"`` → bool, then int, then float, else str.
+    """
+    result: dict[str, object] = {}
+    for item in filter_args:
+        if "=" not in item:
+            print(f"  Warning: ignoring malformed filter {item!r} (expected KEY=VALUE)")
+            continue
+        key, raw = item.split("=", 1)
+        if raw == "True":
+            val: object = True
+        elif raw == "False":
+            val = False
+        else:
+            try:
+                val = int(raw)
+            except ValueError:
+                try:
+                    val = float(raw)
+                except ValueError:
+                    val = raw
+        result[key.strip()] = val
+    return result
+
+
+def apply_col_filters(df: pd.DataFrame, filters: dict[str, object]) -> pd.DataFrame:
+    """Keep only rows where every (col, val) in *filters* matches."""
+    for col, val in filters.items():
+        if col not in df.columns:
+            print(f"  Warning: filter column {col!r} not found — skipping")
+            continue
+        df = df[df[col] == val]
+    return df
+
+
+def _add_series_key(df: pd.DataFrame, group_by: list[str]) -> pd.DataFrame:
+    """
+    Return a copy of *df* with a ``series_key`` column that serves as the
+    plot-series identifier.
+
+    - ``group_by == ["executor"]``  →  series_key = executor label (e.g. "Ray")
+    - ``group_by`` includes "executor" + extras  →
+          ``"Ray (compile=True, scheduler=asha)"``
+    - ``group_by`` has no "executor"  →
+          ``"compile=True"`` / ``"compile=True, scheduler=asha"`` etc.
+    """
+    df = df.copy()
+    has_executor = "executor" in group_by
+    extras = [c for c in group_by if c != "executor"]
+
+    if not extras:
+        # Default mode: series_key == executor label
+        df["series_key"] = df["executor"].map(
+            lambda e: EXECUTOR_LABELS.get(e, e)
+        )
+    elif has_executor:
+        def _label(row: pd.Series) -> str:
+            base = EXECUTOR_LABELS.get(row["executor"], row["executor"])
+            parts = [
+                str(row[c])
+                for c in extras
+                if not (pd.isna(row[c]) if not isinstance(row[c], str) else row[c] in ("", "nan", "None"))
+            ]
+            return f"{base} ({', '.join(parts)})" if parts else base
+        df["series_key"] = df.apply(_label, axis=1)
+    else:
+        def _label_no_exec(row: pd.Series) -> str:
+            parts = [
+                str(row[c])
+                for c in group_by
+                if not (pd.isna(row[c]) if not isinstance(row[c], str) else row[c] in ("", "nan", "None"))
+            ]
+            return ", ".join(parts) if parts else "(all)"
+        df["series_key"] = df.apply(_label_no_exec, axis=1)
+
+    return df
+
+
+def _make_series_palette(
+    series_keys: list[str], group_by: list[str]
+) -> dict[str, str]:
+    """
+    Return a colour mapping for each series key.
+
+    - Default mode (``group_by == ["executor"]``): use ``EXECUTOR_COLORS`` via
+      reverse-lookup of the label back to the executor token.
+    - Compound mode: cycle through ``tab10``.
+    """
+    if group_by == ["executor"]:
+        label_to_color = {
+            EXECUTOR_LABELS.get(e, e): c for e, c in EXECUTOR_COLORS.items()
+        }
+        return {sk: label_to_color.get(sk, "#999999") for sk in series_keys}
+
+    cmap = matplotlib.colormaps["tab10"]
+    return {sk: matplotlib.colors.to_hex(cmap(i % 10)) for i, sk in enumerate(series_keys)}
+
+
+def _series_order(
+    groups_df: pd.DataFrame,
+    requested_executors: list[str],
+    group_by: list[str],
+) -> list[str]:
+    """
+    Return the ordered list of unique series keys present in *groups_df*,
+    sorted first by the position of their executor in *requested_executors*,
+    then alphabetically by the full key string.
+    """
+    if "series_key" not in groups_df.columns:
+        return []
+
+    exec_rank = {e: i for i, e in enumerate(requested_executors)}
+
+    def _sort_key(sk: str) -> tuple[int, str]:
+        # Find which executor this series belongs to (executor col is still present)
+        sub = groups_df[groups_df["series_key"] == sk]
+        if sub.empty or "executor" not in sub.columns:
+            return (999, sk)
+        exec_val = sub["executor"].iloc[0]
+        return (exec_rank.get(exec_val, 999), sk)
+
+    unique_keys = sorted(groups_df["series_key"].dropna().unique(), key=_sort_key)
+    return unique_keys
+
+
 # ── GPU util: unified view ───────────────────────────────────────────────────
 
 
@@ -103,16 +245,24 @@ def build_gpu_util_df(
     executors: list[str],
 ) -> pd.DataFrame:
     """
-    Return a DataFrame with columns [exp_id, executor, gpu_util_mean, gpu_util_max]
+    Return a DataFrame with columns [exp_id, series_key, gpu_util_mean, gpu_util_max]
     aggregated at group level, using the right source per executor:
 
       - seq (and any executor NOT in _GROUP_GPU_EXECUTORS):
             individual CSV → mean of per-job gpu_util_mean, weighted by total_time_s.
-            Peak = mean of per-job gpu_util_max (max VRAM ever seen per job, averaged).
+            Peak = mean of per-job gpu_util_max.
       - mp / ray / unifiednn:
             groups CSV → gpu_util_mean / gpu_util_max already at device level.
+
+    Groups by ``series_key`` when present, falls back to ``executor``.
     """
-    rows: list[dict] = []
+    series_col = "series_key" if "series_key" in groups_df.columns else "executor"
+    ind_series_col = (
+        "series_key"
+        if not individual_df.empty and "series_key" in individual_df.columns
+        else "executor"
+    )
+    rows: list[pd.DataFrame] = []
 
     # --- executors that use individual-level GPU monitoring (seq) ---
     ind_executors = [e for e in executors if e not in _GROUP_GPU_EXECUTORS]
@@ -122,11 +272,11 @@ def build_gpu_util_df(
             "gpu_util_mean" in ind_sub.columns
             and ind_sub["gpu_util_mean"].notna().any()
         ):
-            # Time-weighted mean of gpu_util_mean per (group_id, exp_id, executor)
+            # Time-weighted mean of gpu_util_mean per (exp_id, series_key)
             ind_sub["w"] = ind_sub["total_time_s"].fillna(1.0)
             ind_sub["weighted_util"] = ind_sub["gpu_util_mean"] * ind_sub["w"]
             agg = (
-                ind_sub.groupby(["exp_id", "executor"])
+                ind_sub.groupby(["exp_id", ind_series_col])
                 .apply(
                     lambda d: pd.Series(
                         {
@@ -141,6 +291,7 @@ def build_gpu_util_df(
                     include_groups=False,
                 )
                 .reset_index()
+                .rename(columns={ind_series_col: "series_key"})
             )
             rows.append(agg)
 
@@ -150,21 +301,21 @@ def build_gpu_util_df(
         grp_sub = groups_df[
             groups_df["executor"].isin(grp_executors)
             & groups_df[["gpu_util_mean", "gpu_util_max"]].notna().any(axis=1)
-        ][["exp_id", "executor", "gpu_util_mean", "gpu_util_max"]].copy()
+        ][["exp_id", series_col, "gpu_util_mean", "gpu_util_max"]].copy()
         if not grp_sub.empty:
-            # Average across multiple runs of same (exp_id, executor)
             grp_agg = (
-                grp_sub.groupby(["exp_id", "executor"])[
+                grp_sub.groupby(["exp_id", series_col])[
                     ["gpu_util_mean", "gpu_util_max"]
                 ]
                 .mean()
                 .reset_index()
+                .rename(columns={series_col: "series_key"})
             )
             rows.append(grp_agg)
 
     if not rows:
         return pd.DataFrame(
-            columns=["exp_id", "executor", "gpu_util_mean", "gpu_util_max"]
+            columns=["exp_id", "series_key", "gpu_util_mean", "gpu_util_max"]
         )
 
     return pd.concat(rows, ignore_index=True)
@@ -176,22 +327,29 @@ def build_vram_df(
     executors: list[str],
 ) -> pd.DataFrame:
     """
-    Return DataFrame with [exp_id, executor, vram_peak_mb]:
-      - seq : max vram_peak_mb across individual jobs in the group (peak ever seen
-              by any single job; since they run sequentially this is the VRAM headroom
-              needed).
+    Return DataFrame with [exp_id, series_key, vram_peak_mb]:
+      - seq : max vram_peak_mb across individual jobs in the group.
       - mp/ray/unifiednn: vram_peak_mb from groups CSV (device-wide peak).
+
+    Groups by ``series_key`` when present, falls back to ``executor``.
     """
-    rows: list[dict] = []
+    series_col = "series_key" if "series_key" in groups_df.columns else "executor"
+    ind_series_col = (
+        "series_key"
+        if not individual_df.empty and "series_key" in individual_df.columns
+        else "executor"
+    )
+    rows: list[pd.DataFrame] = []
 
     ind_executors = [e for e in executors if e not in _GROUP_GPU_EXECUTORS]
     if ind_executors and not individual_df.empty:
         ind_sub = individual_df[individual_df["executor"].isin(ind_executors)].copy()
         if "vram_peak_mb" in ind_sub.columns and ind_sub["vram_peak_mb"].notna().any():
             agg = (
-                ind_sub.groupby(["exp_id", "executor"])["vram_peak_mb"]
+                ind_sub.groupby(["exp_id", ind_series_col])["vram_peak_mb"]
                 .max()
                 .reset_index()
+                .rename(columns={ind_series_col: "series_key"})
             )
             rows.append(agg)
 
@@ -200,17 +358,18 @@ def build_vram_df(
         grp_sub = groups_df[
             groups_df["executor"].isin(grp_executors)
             & groups_df["vram_peak_mb"].notna()
-        ][["exp_id", "executor", "vram_peak_mb"]].copy()
+        ][["exp_id", series_col, "vram_peak_mb"]].copy()
         if not grp_sub.empty:
             agg = (
-                grp_sub.groupby(["exp_id", "executor"])["vram_peak_mb"]
+                grp_sub.groupby(["exp_id", series_col])["vram_peak_mb"]
                 .mean()
                 .reset_index()
+                .rename(columns={series_col: "series_key"})
             )
             rows.append(agg)
 
     if not rows:
-        return pd.DataFrame(columns=["exp_id", "executor", "vram_peak_mb"])
+        return pd.DataFrame(columns=["exp_id", "series_key", "vram_peak_mb"])
     return pd.concat(rows, ignore_index=True)
 
 
@@ -219,18 +378,25 @@ def build_vram_df(
 
 def agg_groups(groups_df: pd.DataFrame, metric: str) -> pd.DataFrame:
     """
-    Return DataFrame with [exp_id, executor, mean, std] for a groups metric.
-    Multiple runs of the same (exp_id, executor) are averaged.
+    Return DataFrame with [exp_id, series_key, mean, std] for a groups metric.
+    Multiple runs of the same (exp_id, series_key) are averaged.
+    Uses ``series_key`` when present, falls back to ``executor``.
     """
+    series_col = "series_key" if "series_key" in groups_df.columns else "executor"
     return (
-        groups_df.groupby(["exp_id", "executor"])[metric]
+        groups_df.groupby(["exp_id", series_col])[metric]
         .agg(mean="mean", std="std")
         .reset_index()
+        .rename(columns={series_col: "series_key"})
     )
 
 
 def compute_speedup(groups_df: pd.DataFrame) -> pd.DataFrame:
-    """Add 'speedup' column relative to seq baseline (per exp_id)."""
+    """Add 'speedup' column relative to seq baseline (per exp_id).
+    Returns df unchanged (without 'speedup') if no seq rows are present.
+    """
+    if "seq" not in groups_df["executor"].unique():
+        return groups_df.copy()
     df = groups_df.copy()
     seq_T = (
         df[df["executor"] == "seq"].groupby("exp_id")["T_group"].mean().rename("T_seq")
@@ -247,20 +413,25 @@ def _bar_plot(
     ax: plt.Axes,
     df: pd.DataFrame,
     experiments: list[str],
-    executors: list[str],
+    series_keys: list[str],
+    series_colors: dict[str, str],
     metric_mean: str,
     metric_std: str | None = None,
     fmt: str = ".1f",
     show_labels: bool = True,
 ) -> None:
-    """Draw a grouped-bar chart on *ax*."""
-    present = [e for e in executors if e in df["executor"].unique()]
+    """Draw a grouped-bar chart on *ax*.
+
+    *df* must have a ``series_key`` column identifying each plot series.
+    """
+    series_col = "series_key" if "series_key" in df.columns else "executor"
+    present = [sk for sk in series_keys if sk in df[series_col].unique()]
     n = len(present)
     x = np.arange(len(experiments))
     width = 0.75 / max(n, 1)
 
-    for i, exc in enumerate(present):
-        sub = df[df["executor"] == exc].set_index("exp_id")
+    for i, sk in enumerate(present):
+        sub = df[df[series_col] == sk].set_index("exp_id")
         vals = [
             sub.loc[exp, metric_mean] if exp in sub.index else np.nan
             for exp in experiments
@@ -283,8 +454,8 @@ def _bar_plot(
             x + i * width,
             [v if not pd.isna(v) else 0 for v in vals],
             width,
-            label=EXECUTOR_LABELS.get(exc, exc),
-            color=EXECUTOR_COLORS.get(exc, "#999999"),
+            label=sk,
+            color=series_colors.get(sk, "#999999"),
             yerr=errs_clean if errs_clean else None,
             capsize=3,
             error_kw={"elinewidth": 1, "alpha": 0.7},
@@ -322,12 +493,13 @@ def _save(fig: plt.Figure, output_dir: Path, fname: str) -> None:
 def plot_wallclock(
     groups_df: pd.DataFrame,
     experiments: list[str],
-    executors: list[str],
+    series_keys: list[str],
+    series_colors: dict[str, str],
     output_dir: Path,
 ) -> None:
     agg = agg_groups(groups_df, "T_group")
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
-    _bar_plot(ax, agg, experiments, executors, "mean", "std", fmt=".1f")
+    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".1f")
     ax.set_xlabel("Experiment")
     ax.set_ylabel("Wall-clock time (s)")
     ax.set_title("Total Wall-Clock Time by Executor")
@@ -337,12 +509,13 @@ def plot_wallclock(
 def plot_throughput(
     groups_df: pd.DataFrame,
     experiments: list[str],
-    executors: list[str],
+    series_keys: list[str],
+    series_colors: dict[str, str],
     output_dir: Path,
 ) -> None:
     agg = agg_groups(groups_df, "throughput_group")
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
-    _bar_plot(ax, agg, experiments, executors, "mean", "std", fmt=".0f")
+    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".0f")
     ax.set_xlabel("Experiment")
     ax.set_ylabel("Throughput (samples/s)")
     ax.set_title("Group Throughput by Executor")
@@ -352,12 +525,13 @@ def plot_throughput(
 def plot_energy(
     groups_df: pd.DataFrame,
     experiments: list[str],
-    executors: list[str],
+    series_keys: list[str],
+    series_colors: dict[str, str],
     output_dir: Path,
 ) -> None:
     agg = agg_groups(groups_df, "energy_group")
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
-    _bar_plot(ax, agg, experiments, executors, "mean", "std", fmt=".0f")
+    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".0f")
     ax.set_xlabel("Experiment")
     ax.set_ylabel("Energy (J)")
     ax.set_title("Energy Consumption by Executor")
@@ -367,18 +541,21 @@ def plot_energy(
 def plot_energy_efficiency(
     groups_df: pd.DataFrame,
     experiments: list[str],
-    executors: list[str],
+    series_keys: list[str],
+    series_colors: dict[str, str],
     output_dir: Path,
 ) -> None:
     df = groups_df.copy()
     df["samples_per_j"] = df["total_samples"] / df["energy_group"].replace(0, np.nan)
+    series_col = "series_key" if "series_key" in df.columns else "executor"
     agg = (
-        df.groupby(["exp_id", "executor"])["samples_per_j"]
+        df.groupby(["exp_id", series_col])["samples_per_j"]
         .agg(mean="mean", std="std")
         .reset_index()
+        .rename(columns={series_col: "series_key"})
     )
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
-    _bar_plot(ax, agg, experiments, executors, "mean", "std", fmt=".1f")
+    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".1f")
     ax.set_xlabel("Experiment")
     ax.set_ylabel("Energy Efficiency (samples/J)")
     ax.set_title("Energy Efficiency by Executor")
@@ -388,20 +565,26 @@ def plot_energy_efficiency(
 def plot_speedup(
     groups_df: pd.DataFrame,
     experiments: list[str],
-    executors: list[str],
+    series_keys: list[str],
+    series_colors: dict[str, str],
     output_dir: Path,
 ) -> None:
     if "seq" not in groups_df["executor"].unique():
         print("  Skipping speedup plot: no seq baseline in data")
         return
     df = compute_speedup(groups_df)
+    if "speedup" not in df.columns:
+        print("  Skipping speedup plot: speedup could not be computed")
+        return
+    series_col = "series_key" if "series_key" in df.columns else "executor"
     agg = (
-        df.groupby(["exp_id", "executor"])["speedup"]
+        df.groupby(["exp_id", series_col])["speedup"]
         .agg(mean="mean", std="std")
         .reset_index()
+        .rename(columns={series_col: "series_key"})
     )
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
-    _bar_plot(ax, agg, experiments, executors, "mean", "std", fmt=".2f")
+    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".2f")
     ax.axhline(y=1.0, color="gray", linestyle="--", alpha=0.6, label="Baseline (seq=1)")
     ax.set_xlabel("Experiment")
     ax.set_ylabel("Speedup (vs Sequential)")
@@ -414,6 +597,8 @@ def plot_gpu_util(
     groups_df: pd.DataFrame,
     individual_df: pd.DataFrame,
     experiments: list[str],
+    series_keys: list[str],
+    series_colors: dict[str, str],
     executors: list[str],
     output_dir: Path,
 ) -> None:
@@ -422,14 +607,16 @@ def plot_gpu_util(
         print("  Skipping GPU util plot: no data")
         return
 
+    series_col = "series_key" if "series_key" in gpu_df.columns else "executor"
     agg = (
-        gpu_df.groupby(["exp_id", "executor"])["gpu_util_mean"]
+        gpu_df.groupby(["exp_id", series_col])["gpu_util_mean"]
         .agg(mean="mean", std="std")
         .reset_index()
+        .rename(columns={series_col: "series_key"})
     )
 
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
-    _bar_plot(ax, agg, experiments, executors, "mean", "std", fmt=".1f")
+    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".1f")
     ax.set_ylim(0, 105)
     ax.axhline(y=100, color="red", linestyle=":", alpha=0.4, linewidth=1)
     ax.set_xlabel("Experiment")
@@ -445,6 +632,8 @@ def plot_vram(
     groups_df: pd.DataFrame,
     individual_df: pd.DataFrame,
     experiments: list[str],
+    series_keys: list[str],
+    series_colors: dict[str, str],
     executors: list[str],
     output_dir: Path,
 ) -> None:
@@ -453,14 +642,16 @@ def plot_vram(
         print("  Skipping VRAM plot: no data")
         return
 
+    series_col = "series_key" if "series_key" in vram_df.columns else "executor"
     agg = (
-        vram_df.groupby(["exp_id", "executor"])["vram_peak_mb"]
+        vram_df.groupby(["exp_id", series_col])["vram_peak_mb"]
         .agg(mean="mean", std="std")
         .reset_index()
+        .rename(columns={series_col: "series_key"})
     )
 
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
-    _bar_plot(ax, agg, experiments, executors, "mean", "std", fmt=".0f")
+    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".0f")
     ax.set_xlabel("Experiment")
     ax.set_ylabel("Peak VRAM (MB)")
     ax.set_title(
@@ -524,11 +715,21 @@ def plot_scatter_util_vs_time(
     The ideal strategy lives in the **bottom-right** corner:
     high GPU utilization AND low total time.
     """
-    gpu_df = build_gpu_util_df(groups_df, individual_df, executors)
+    # Scatter is always executor-centric: use executor as grouping key directly
+    # by stripping series_key so build_gpu_util_df falls back to executor column.
+    _grp_bare = groups_df.drop(columns=["series_key"], errors="ignore")
+    _ind_bare = (
+        individual_df.drop(columns=["series_key"], errors="ignore")
+        if not individual_df.empty
+        else individual_df
+    )
+    gpu_df = build_gpu_util_df(_grp_bare, _ind_bare, executors)
     if gpu_df.empty or gpu_df["gpu_util_mean"].isna().all():
         print("  Skipping scatter plot: no GPU util data")
         return
 
+    # build_gpu_util_df always outputs 'series_key'; rename to 'executor' for this plot
+    gpu_df = gpu_df.rename(columns={"series_key": "executor"})
     time_agg = groups_df.groupby(["exp_id", "executor"])["T_group"].mean().reset_index()
 
     scatter_df = (
@@ -744,7 +945,9 @@ def plot_scatter_util_vs_time(
 
 
 def print_summary(
-    groups_df: pd.DataFrame, executors: list[str], experiments: list[str]
+    groups_df: pd.DataFrame,
+    series_keys: list[str],
+    experiments: list[str],
 ) -> None:
     df = (
         compute_speedup(groups_df)
@@ -752,33 +955,33 @@ def print_summary(
         else groups_df.copy()
     )
     has_speedup = "speedup" in df.columns
+    series_col = "series_key" if "series_key" in df.columns else "executor"
 
     col_w = 14
-    header = f"{'Exp':<6}" + "".join(
-        f"{EXECUTOR_LABELS.get(e, e):>{col_w*3}}"
-        for e in executors
-        if e in df["executor"].unique()
-    )
     sub_hdr = f"{'':6}" + "".join(
         f"{'T(s)':>{col_w}}{'Thr':>{col_w}}{'E(J)':>{col_w}}"
-        for e in executors
-        if e in df["executor"].unique()
+        for sk in series_keys
+        if sk in df[series_col].unique()
     )
-    if has_speedup:
-        header += ""
-        sub_hdr += ""
 
     sep = "─" * len(sub_hdr)
     print(f"\n{sep}")
     print("BENCHMARK SUMMARY  (T=wall-clock, Thr=samples/s, E=joules)")
     print(sep)
+    # Header row: series key names above their columns
+    hdr = f"{'Exp':<6}" + "".join(
+        f"{sk:>{col_w*3}}"
+        for sk in series_keys
+        if sk in df[series_col].unique()
+    )
+    print(hdr)
     print(sub_hdr)
     print(sep)
 
     for exp in experiments:
         row = f"{exp:<6}"
-        for exc in executors:
-            sub = df[(df["exp_id"] == exp) & (df["executor"] == exc)]
+        for sk in series_keys:
+            sub = df[(df["exp_id"] == exp) & (df[series_col] == sk)]
             if sub.empty:
                 row += f"{'—':>{col_w}}{'—':>{col_w}}{'—':>{col_w}}"
             else:
@@ -791,11 +994,13 @@ def print_summary(
     if has_speedup:
         print(sep)
         print(f"{'Speedup':6}", end="")
-        for exc in executors:
-            if exc == "seq":
+        for sk in series_keys:
+            sub = df[df[series_col] == sk]
+            if sub.empty:
+                print(f"{'—':>{col_w}}{'':>{col_w}}{'':>{col_w}}", end="")
+            elif sub["executor"].iloc[0] == "seq":
                 print(f"{'1.00×':>{col_w}}{'':>{col_w}}{'':>{col_w}}", end="")
-            elif exc in df["executor"].unique():
-                sub = df[df["executor"] == exc]
+            elif "speedup" in sub.columns:
                 spd = sub["speedup"].mean()
                 print(f"{f'{spd:.2f}×':>{col_w}}{'':>{col_w}}{'':>{col_w}}", end="")
         print()
@@ -840,6 +1045,30 @@ def main() -> None:
         action="store_true",
         help="Skip printing the summary table",
     )
+    parser.add_argument(
+        "--group-by",
+        nargs="+",
+        default=["executor"],
+        metavar="COL",
+        dest="group_by",
+        help=(
+            "Columns to use as series keys (default: executor). "
+            "Any column from master_groups.csv is valid, e.g. '--group-by executor compile' "
+            "or '--group-by executor scheduler'."
+        ),
+    )
+    parser.add_argument(
+        "--filter",
+        nargs="*",
+        default=[],
+        metavar="KEY=VALUE",
+        dest="filter",
+        help=(
+            "Pre-filter rows before plotting. Each value is KEY=VALUE. "
+            "Values 'True'/'False' are coerced to bool. "
+            "Example: --filter compile=True scheduler=asha"
+        ),
+    )
 
     args = parser.parse_args()
     runs_dir = Path(args.runs_dir)
@@ -870,7 +1099,61 @@ def main() -> None:
         groups_df, individual_df, executors, experiments
     )
 
+    # Apply column filters (--filter KEY=VALUE ...)
+    filters = _parse_filters(args.filter or [])
+    if filters:
+        print(f"Applying filters: {filters}")
+        groups_f = apply_col_filters(groups_f, filters)
+        if not individual_f.empty:
+            # individual CSV may not have all columns (e.g. 'scheduler') — filter
+            # only on columns that exist; silently ignore missing ones here.
+            ind_filters = {k: v for k, v in filters.items() if k in individual_f.columns}
+            individual_f = apply_col_filters(individual_f, ind_filters)
+
+    # Build series keys from --group-by
+    groups_f = _add_series_key(groups_f, args.group_by)
+
+    # Propagate series_key to individual_f via group_id join
+    # (needed so seq GPU util aggregation uses correct series keys)
+    if not individual_f.empty and "group_id" in individual_f.columns:
+        individual_f = individual_f.merge(
+            groups_f[["group_id", "series_key"]].drop_duplicates(),
+            on="group_id",
+            how="left",
+        )
+
+    series_keys = _series_order(groups_f, executors, args.group_by)
+    series_colors = _make_series_palette(series_keys, args.group_by)
+
+    # After all filters, trim experiments to those that actually have data.
+    # This avoids empty-bar columns when --filter removes whole experiments.
+    experiments = [e for e in experiments if e in groups_f["exp_id"].unique()]
+
+    # For compound group-by, further restrict x-axis to experiments where at least
+    # one of the extra grouping columns has a non-null value.  This ensures only
+    # experiments relevant to the comparison appear (e.g. --group-by executor
+    # scheduler shows only HPO experiments where scheduler is set, not all ray runs).
+    non_exec_cols = [c for c in args.group_by if c != "executor"]
+    if non_exec_cols:
+        def _has_groupby_data(exp_id: str) -> bool:
+            sub = groups_f[groups_f["exp_id"] == exp_id]
+            return any(
+                col in sub.columns and sub[col].notna().any()
+                for col in non_exec_cols
+            )
+        experiments = [e for e in experiments if _has_groupby_data(e)]
+
+    # Recompute series_keys from only the experiments that will be shown,
+    # so series absent from the visible x-axis don't appear in the legend.
+    visible_groups = groups_f[groups_f["exp_id"].isin(experiments)]
+    series_keys = _series_order(visible_groups, executors, args.group_by)
+    series_colors = _make_series_palette(series_keys, args.group_by)
+
     print(f"Executors : {executors}")
+    print(f"Group-by  : {args.group_by}")
+    if filters:
+        print(f"Filters   : {filters}")
+    print(f"Series    : {series_keys}")
     print(f"Experiments: {experiments}")
     print(f"Groups found: {len(groups_f)}")
     print(f"Individual jobs found: {len(individual_f)}")
@@ -880,16 +1163,16 @@ def main() -> None:
         return
 
     if not args.no_summary:
-        print_summary(groups_f, executors, experiments)
+        print_summary(groups_f, series_keys, experiments)
 
     print(f"Generating plots → {output_dir}")
-    plot_wallclock(groups_f, experiments, executors, output_dir)
-    plot_throughput(groups_f, experiments, executors, output_dir)
-    plot_energy(groups_f, experiments, executors, output_dir)
-    plot_energy_efficiency(groups_f, experiments, executors, output_dir)
-    plot_speedup(groups_f, experiments, executors, output_dir)
-    plot_gpu_util(groups_f, individual_f, experiments, executors, output_dir)
-    plot_vram(groups_f, individual_f, experiments, executors, output_dir)
+    plot_wallclock(groups_f, experiments, series_keys, series_colors, output_dir)
+    plot_throughput(groups_f, experiments, series_keys, series_colors, output_dir)
+    plot_energy(groups_f, experiments, series_keys, series_colors, output_dir)
+    plot_energy_efficiency(groups_f, experiments, series_keys, series_colors, output_dir)
+    plot_speedup(groups_f, experiments, series_keys, series_colors, output_dir)
+    plot_gpu_util(groups_f, individual_f, experiments, series_keys, series_colors, executors, output_dir)
+    plot_vram(groups_f, individual_f, experiments, series_keys, series_colors, executors, output_dir)
     plot_scatter_util_vs_time(
         groups_f, individual_f, experiments, executors, output_dir
     )

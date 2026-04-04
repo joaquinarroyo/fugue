@@ -86,7 +86,45 @@ source venv/bin/activate
 python -m plots.plotter
 ```
 
-Plots are saved to `runs/plots/` (or current directory — check `plotter.py` for output path).
+Plots are saved under `plots/` in a timestamped subfolder.
+
+### Filtering and Grouping
+
+The plotter supports two extra CLI arguments for subset analysis:
+
+**`--filter KEY=VALUE [...]`** — pre-filter rows before plotting:
+```bash
+# Only show HPO experiments (those with an asha scheduler)
+python -m plots.plotter --filter scheduler=asha
+
+# Only runs without torch.compile
+python -m plots.plotter --filter compile=False
+```
+Filters that reference columns absent from `master_individual.csv` (e.g. `scheduler`) are silently skipped for the individual CSV.
+
+**`--group-by COL [COL ...]`** — split bars by any combination of columns (default: `executor`):
+```bash
+# Compare Ray+asha vs Ray+fifo side-by-side (once fifo runs exist)
+python -m plots.plotter -e ray --group-by executor scheduler
+
+# Compare compiled vs non-compiled runs within each executor
+python -m plots.plotter --group-by executor compile
+```
+
+When `--group-by` includes columns beyond `executor`:
+- Series labels show only the distinguishing value: `"Ray (asha)"` not `"Ray (scheduler=asha)"`.
+- X-axis is trimmed to only the experiments where the extra columns have non-null data (e.g. E12–E15 for `scheduler`).
+- Legend series are recomputed from the visible data, so no ghost entries appear.
+- Colors: single `executor` group-by uses the fixed `EXECUTOR_COLORS` palette; compound group-by cycles through `tab10`.
+
+**Typical use cases:**
+
+| Goal | Command |
+|------|---------|
+| Ray HPO: asha vs fifo | `python -m plots.plotter -e ray --group-by executor scheduler` |
+| Effect of torch.compile | `python -m plots.plotter --group-by executor compile` |
+| HPO-only subset, all executors | `python -m plots.plotter --filter mode=hpo` |
+| Ray large experiments only | `python -m plots.plotter -e ray --filter size=large` |
 
 ### Available Plots
 
