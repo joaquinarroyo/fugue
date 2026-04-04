@@ -549,7 +549,7 @@ class TrainActor:
 
 
 class HpoTrainable:
-    """Ray Tune trainable for HPO with per-epoch metric reporting (ASHA-compatible).
+    """Ray Tune trainable for HPO with per-epoch metric reporting.
 
     Implemented as a callable class following the project's class-based convention.
     Ray Tune accepts any callable as a trainable, so this is passed directly to

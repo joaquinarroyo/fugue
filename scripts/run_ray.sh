@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Ray executor wrapper
 # Usage:
-#   ./run_ray.sh                    # run all (E01-E15)
-#   ./run_ray.sh 8                  # run E08-E15
-#   ./run_ray.sh 8 12               # run E08-E12
-#   ./run_ray.sh 8 15 --compile     # run E08-E15 with torch.compile
+#   ./run_ray.sh                                 # run all (E01-E15), scheduler=fifo
+#   ./run_ray.sh 8                               # run E08-E15
+#   ./run_ray.sh 8 12                            # run E08-E12
+#   ./run_ray.sh 8 --compile                     # run E08-E15 with torch.compile
+#   ./run_ray.sh 8 12 --compile                  # run E08-E12 with torch.compile
+#   ./run_ray.sh 12 --scheduler fifo             # HPO with fifo scheduler
+#   ./run_ray.sh 12 15 --compile --scheduler median  # combined
 
 set -euo pipefail
 
@@ -15,15 +18,32 @@ echo "[INFO] Resetting GPU compute mode to DEFAULT for Ray..."
 sudo nvidia-smi -i 0 -c DEFAULT 2>/dev/null || \
     echo "[WARN] Could not reset compute mode (may need sudo). Continuing..."
 
-START=${1:-1}
-END=${2:-15}
-COMPILE=${3:-}
-[[ "$COMPILE" == "--compile" ]] && COMPILE="--compile" || COMPILE=""
+# Parse args: positional START/END + optional --compile/--scheduler anywhere
+START=1
+END=15
+COMPILE=""
+SCHEDULER="fifo"
+POSITIONAL=()
+SKIP_NEXT=0
+for arg in "$@"; do
+    if [[ $SKIP_NEXT -eq 1 ]]; then
+        SCHEDULER="$arg"
+        SKIP_NEXT=0
+    elif [[ "$arg" == "--compile" ]]; then
+        COMPILE="--compile"
+    elif [[ "$arg" == "--scheduler" ]]; then
+        SKIP_NEXT=1
+    else
+        POSITIONAL+=("$arg")
+    fi
+done
+[[ ${#POSITIONAL[@]} -ge 1 ]] && START=${POSITIONAL[0]}
+[[ ${#POSITIONAL[@]} -ge 2 ]] && END=${POSITIONAL[1]}
 
 should_run() { [[ $1 -ge $START && $1 -le $END ]]; }
 
 echo "======================================================================"
-echo "RAY: Ray executor wrapper  (E$(printf '%02d' $START)..E$(printf '%02d' $END))"
+echo "RAY: Ray executor wrapper  (E$(printf '%02d' $START)..E$(printf '%02d' $END))  scheduler=$SCHEDULER  compile=${COMPILE:-off}"
 echo "======================================================================"
 
 SEED=42
@@ -91,22 +111,22 @@ fi
 
 if should_run 12; then
     echo -e "\n[12/15] E12: CIFAR-10 + ResNet18 (HPO 6 trials)"
-    python -m experiments.cli --exp E12 --exec ray --scheduler asha --seed $SEED $COMPILE
+    python -m experiments.cli --exp E12 --exec ray --scheduler $SCHEDULER --seed $SEED $COMPILE
 fi
 
 if should_run 13; then
     echo -e "\n[13/15] E13: CIFAR-10 + ResNet50 (HPO 6 trials)"
-    python -m experiments.cli --exp E13 --exec ray --scheduler asha --seed $SEED $COMPILE
+    python -m experiments.cli --exp E13 --exec ray --scheduler $SCHEDULER --seed $SEED $COMPILE
 fi
 
 if should_run 14; then
     echo -e "\n[14/15] E14: CIFAR-10 + SimpleCNN (HPO 8 trials)"
-    python -m experiments.cli --exp E14 --exec ray --scheduler asha --seed $SEED $COMPILE
+    python -m experiments.cli --exp E14 --exec ray --scheduler $SCHEDULER --seed $SEED $COMPILE
 fi
 
 if should_run 15; then
     echo -e "\n[15/15] E15: CIFAR-100 + MobileNetV3 (HPO 9 trials)"
-    python -m experiments.cli --exp E15 --exec ray --scheduler asha --seed $SEED $COMPILE
+    python -m experiments.cli --exp E15 --exec ray --scheduler $SCHEDULER --seed $SEED $COMPILE
 fi
 
 echo -e "\n======================================================================"
