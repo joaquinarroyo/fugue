@@ -187,7 +187,9 @@ class ExperimentRunner:
             run_dir = group_dir / job_id
 
             if save_results:
-                ArtifactManager.save_run(run_dir, result)
+                ArtifactManager.save_run(
+                    run_dir, result, num_workers=group_metrics.get("num_workers")
+                )
                 ArtifactManager.append_individual(
                     result,
                     group_id=group_id,
