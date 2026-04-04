@@ -4,18 +4,37 @@
 #
 # Usage:
 #   ./run_baseline.sh              # run all (E01-E15)
-#   ./run_baseline.sh 8            # run E08-E15
-#   ./run_baseline.sh 8 10         # run E08-E10
+#   ./run_baseline.sh 8:           # run E08-E15
+#   ./run_baseline.sh 8:10         # run E08-E10 (inclusive)
+#   ./run_baseline.sh 1,4,5,6      # run only E01, E04, E05, E06
 
 set -euo pipefail
 
-START=${1:-1}
-END=${2:-15}
+SELECTION="${1:-}"
 
-should_run() { [[ $1 -ge $START && $1 -le $END ]]; }
+# Build SELECTED array from selection spec
+# Formats: empty → all, "a:b" → range a..b, "a:" → range a..15, "a,b,c" → list
+SELECTED=()
+if [[ -z "$SELECTION" ]]; then
+    for ((i=1; i<=15; i++)); do SELECTED+=($i); done
+elif [[ "$SELECTION" == *","* ]]; then
+    IFS=',' read -ra SELECTED <<< "$SELECTION"
+elif [[ "$SELECTION" == *":"* ]]; then
+    _a="${SELECTION%%:*}"
+    _b="${SELECTION##*:}"
+    [[ -z "$_b" ]] && _b=15
+    for ((i=_a; i<=_b; i++)); do SELECTED+=($i); done
+else
+    SELECTED=("$SELECTION")
+fi
 
+should_run() {
+    local n; for n in "${SELECTED[@]}"; do [[ "$n" -eq "$1" ]] && return 0; done; return 1
+}
+
+SEL_DISPLAY=$(IFS=','; echo "${SELECTED[*]}")
 echo "======================================================================"
-echo "BASELINE: Sequential Execution  (E$(printf '%02d' $START)..E$(printf '%02d' $END))"
+echo "BASELINE: Sequential Execution  ([${SEL_DISPLAY}])"
 echo "======================================================================"
 
 SEED=42

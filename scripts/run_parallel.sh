@@ -4,9 +4,10 @@
 #
 # Usage:
 #   ./run_parallel.sh                   # run all (E01-E15)
-#   ./run_parallel.sh 8 12              # run E08-E12
-#   ./run_parallel.sh 8 --compile       # run E08-E15 with torch.compile
-#   ./run_parallel.sh 8 12 --compile    # run E08-E12 with torch.compile
+#   ./run_parallel.sh 8:12              # run E08-E12 (inclusive)
+#   ./run_parallel.sh 8:               # run E08-E15
+#   ./run_parallel.sh 1,4,5,6          # run only E01, E04, E05, E06
+#   ./run_parallel.sh 8: --compile     # run E08-E15 with torch.compile
 
 set -euo pipefail
 
@@ -18,25 +19,40 @@ echo "[INFO] Setting GPU compute mode to EXCLUSIVE_PROCESS..."
 sudo nvidia-smi -i 0 -c EXCLUSIVE_PROCESS 2>/dev/null || \
     echo "[WARN] Could not set compute mode (may need sudo). Continuing..."
 
-# Parse args: positional START/END + optional --compile anywhere
-START=1
-END=15
+# Parse args: optional selection spec + optional --compile anywhere
+SELECTION=""
 COMPILE=""
-POSITIONAL=()
 for arg in "$@"; do
     if [[ "$arg" == "--compile" ]]; then
         COMPILE="--compile"
-    else
-        POSITIONAL+=("$arg")
+    elif [[ -z "$SELECTION" ]]; then
+        SELECTION="$arg"
     fi
 done
-[[ ${#POSITIONAL[@]} -ge 1 ]] && START=${POSITIONAL[0]}
-[[ ${#POSITIONAL[@]} -ge 2 ]] && END=${POSITIONAL[1]}
 
-should_run() { [[ $1 -ge $START && $1 -le $END ]]; }
+# Build SELECTED array from selection spec
+# Formats: empty → all, "a:b" → range a..b, "a:" → range a..15, "a,b,c" → list
+SELECTED=()
+if [[ -z "$SELECTION" ]]; then
+    for ((i=1; i<=15; i++)); do SELECTED+=($i); done
+elif [[ "$SELECTION" == *","* ]]; then
+    IFS=',' read -ra SELECTED <<< "$SELECTION"
+elif [[ "$SELECTION" == *":"* ]]; then
+    _a="${SELECTION%%:*}"
+    _b="${SELECTION##*:}"
+    [[ -z "$_b" ]] && _b=15
+    for ((i=_a; i<=_b; i++)); do SELECTED+=($i); done
+else
+    SELECTED=("$SELECTION")
+fi
 
+should_run() {
+    local n; for n in "${SELECTED[@]}"; do [[ "$n" -eq "$1" ]] && return 0; done; return 1
+}
+
+SEL_DISPLAY=$(IFS=','; echo "${SELECTED[*]}")
 echo "======================================================================"
-echo "PARALLEL: Multiprocess Execution  (E$(printf '%02d' $START)..E$(printf '%02d' $END))  compile=${COMPILE:-off}"
+echo "PARALLEL: Multiprocess Execution  ([${SEL_DISPLAY}])  compile=${COMPILE:-off}"
 echo "======================================================================"
 
 SEED=42
