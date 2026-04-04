@@ -1,18 +1,22 @@
 """
 profile_resources.py — Empirical RAM/VRAM profiling per (model, dataset).
 
-Runs 1 epoch with num_workers=0 for each unique (model, dataset, max_bs)
-derived from experiments.json. Outputs ram_profiles.json with keys
-in the format "model__dataset".
+Each config is profiled in an isolated subprocess so that dataset loading and
+PyTorch/CUDA initialisation are measured from a clean process state — matching
+the actual memory footprint of a Ray worker.  Two passes are run per config:
+one without torch.compile and one with, producing ram_mb and ram_mb_compiled.
 
 Usage:
-    python -m registry.profile_resources [--gpu 0] [--output]
+    python -m registry.profile_resources [--gpu 0] [--output PATH] [--margin 1.1]
 """
+
+from __future__ import annotations
 
 import argparse
 import gc
 import json
 import math
+import multiprocessing as mp
 import resource
 import time
 from typing import Any
@@ -122,18 +126,20 @@ def hwm_mb() -> float:
 # ============================================================
 
 
-def profile_one(cfg: dict[str, Any], gpu: int) -> dict[str, Any]:
+def profile_one(cfg: dict[str, Any], gpu: int, compile_: bool = False) -> dict[str, Any]:
     """
     Profile RAM and VRAM usage for one model-dataset configuration.
 
     Args:
         cfg: Configuration dictionary with model, dataset, batch_size, lr, amp
         gpu: CUDA device index
+        compile_: Whether to apply torch.compile before training
 
     Returns:
         Dictionary with ram_net_mb, vram_peak_mb, epoch_s, and samples
     """
     gc.collect()
+    torch.cuda.set_device(gpu)
     torch.cuda.empty_cache()
     torch.cuda.reset_peak_memory_stats(gpu)
 
@@ -141,9 +147,12 @@ def profile_one(cfg: dict[str, Any], gpu: int) -> dict[str, Any]:
     ram_before = rss_mb()
 
     train_ds, _, n_classes, in_shape = Registries.get_dataset(cfg["dataset"])
-    model = Registries.get_model(
+    model: nn.Module = Registries.get_model(
         cfg["model"], n_classes, in_shape, dataset=cfg["dataset"]
     ).to(device)
+
+    if compile_:
+        model = torch.compile(model)
 
     loader = DataLoader(
         train_ds,
@@ -192,6 +201,51 @@ def profile_one(cfg: dict[str, Any], gpu: int) -> dict[str, Any]:
 
 
 # ============================================================
+# Subprocess isolation
+# ============================================================
+
+
+def _subprocess_worker(
+    cfg: dict[str, Any], gpu: int, compile_: bool, queue: mp.Queue
+) -> None:
+    """Entry point for isolated profiling subprocess."""
+    try:
+        result = profile_one(cfg, gpu, compile_=compile_)
+        queue.put(result)
+    except Exception as exc:
+        queue.put(exc)
+
+
+def profile_isolated(
+    cfg: dict[str, Any], gpu: int, compile_: bool = False
+) -> dict[str, Any]:
+    """
+    Run profile_one in a fresh subprocess.
+
+    Each subprocess starts with a clean Python/PyTorch/CUDA state, so the
+    measured RAM delta reflects the true per-worker footprint rather than
+    the incremental cost on top of a pre-warmed process.
+
+    Args:
+        cfg: Config dict passed to profile_one
+        gpu: CUDA device index
+        compile_: Whether to apply torch.compile
+
+    Returns:
+        Profile result dict from profile_one
+    """
+    ctx = mp.get_context("spawn")
+    queue: mp.Queue = ctx.Queue()
+    proc = ctx.Process(target=_subprocess_worker, args=(cfg, gpu, compile_, queue))
+    proc.start()
+    result = queue.get()
+    proc.join()
+    if isinstance(result, Exception):
+        raise result
+    return result
+
+
+# ============================================================
 # Main
 # ============================================================
 
@@ -201,7 +255,7 @@ def main():
     Main entry point for profiling resources.
     """
     parser = argparse.ArgumentParser()
-    parser.add_argument("--output", type=str, default="registries/ram_profiles.json")
+    parser.add_argument("--output", type=str, default="registry/ram_profiles.json")
     parser.add_argument(
         "--margin",
         type=float,
@@ -215,30 +269,40 @@ def main():
     gpu_name = torch.cuda.get_device_name(args.gpu)
 
     print(f"GPU: {gpu_name} | Configs: {len(configs)} | Margin: {args.margin:.0%}")
+    print("Each config runs in an isolated subprocess (no cross-contamination).\n")
 
     profiles = {}
 
     for i, cfg in enumerate(configs):
         key = f"{cfg['model']}__{cfg['dataset']}"
-        print(
-            f"  [{i+1}/{len(configs)}] {key} (bs={cfg['batch_size']}) ... ",
-            end="",
-            flush=True,
-        )
 
-        result = profile_one(cfg, args.gpu)
-
+        # --- baseline (no compile) ---
+        print(f"  [{i+1}/{len(configs)}] {key} (bs={cfg['batch_size']})")
+        print("    base    ... ", end="", flush=True)
+        result = profile_isolated(cfg, args.gpu, compile_=False)
         vram = math.ceil(result["vram_peak_mb"] * args.margin)
         ram = math.ceil(result["ram_net_mb"] * args.margin)
-        profiles[key] = {"vram_mb": vram, "ram_mb": ram}
-
         print(f"RAM={ram}MB  VRAM={vram}MB  ({result['epoch_s']}s)")
 
+        # --- compiled ---
+        print("    compiled... ", end="", flush=True)
+        result_c = profile_isolated(cfg, args.gpu, compile_=True)
+        ram_compiled = math.ceil(result_c["ram_net_mb"] * args.margin)
+        print(f"RAM={ram_compiled}MB  ({result_c['epoch_s']}s)")
+
+        profiles[key] = {
+            "vram_mb": vram,
+            "ram_mb": ram,
+            "ram_mb_compiled": ram_compiled,
+        }
+
     # Summary
-    print(f"\n{'Key':<40} {'VRAM':>6} {'RAM':>6}")
-    print("-" * 54)
+    print(f"\n{'Key':<40} {'VRAM':>6} {'RAM':>8} {'RAM(c)':>8}")
+    print("-" * 66)
     for k, p in profiles.items():
-        print(f"{k:<40} {p['vram_mb']:>5}M {p['ram_mb']:>5}M")
+        print(
+            f"{k:<40} {p['vram_mb']:>5}M {p['ram_mb']:>7}M {p['ram_mb_compiled']:>7}M"
+        )
 
     with open(args.output, "w") as f:
         json.dump(profiles, f, indent=2)

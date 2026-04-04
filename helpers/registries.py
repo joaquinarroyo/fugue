@@ -30,13 +30,22 @@ class ModelSpec(nn.Module):
         module: The neural network module to wrap
         vram_mb: Estimated VRAM consumption in megabytes
         ram_mb: Estimated RAM consumption in megabytes
+        ram_mb_compiled: Estimated RAM when torch.compile is active (None = use ram_mb)
     """
 
-    def __init__(self, module: nn.Module, *, vram_mb: float, ram_mb: float):
+    def __init__(
+        self,
+        module: nn.Module,
+        *,
+        vram_mb: float,
+        ram_mb: float,
+        ram_mb_compiled: float | None = None,
+    ):
         super().__init__()
         self.module = module
         self.vram_mb = vram_mb
         self.ram_mb = ram_mb
+        self.ram_mb_compiled = ram_mb_compiled
 
     # ---- nn.Module delegation ---- #
     def forward(self, *args, **kwargs):
