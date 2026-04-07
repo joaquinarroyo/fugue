@@ -240,6 +240,46 @@ def _get_mem_available_mb() -> float | None:
     return None
 
 
+class _MemSampler:
+    """Background thread that samples MemAvailable at a fixed interval.
+
+    Tracks the minimum MemAvailable observed, which corresponds to the
+    peak memory consumption of whatever is running concurrently.
+    """
+
+    def __init__(self, interval_s: float = 0.2):
+        import threading
+
+        self._interval = interval_s
+        self._stop = threading.Event()
+        self._min: float | None = None
+        self._baseline: float | None = _get_mem_available_mb()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> "_MemSampler":
+        self._thread.start()
+        return self
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            val = _get_mem_available_mb()
+            if val is not None:
+                if self._min is None or val < self._min:
+                    self._min = val
+            self._stop.wait(self._interval)
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=2.0)
+
+    @property
+    def peak_consumption_mb(self) -> float | None:
+        """Return baseline - min_observed (= peak RAM consumed)."""
+        if self._baseline is not None and self._min is not None:
+            return max(0.0, self._baseline - self._min)
+        return None
+
+
 
 
 def profile_subprocess(
@@ -248,8 +288,8 @@ def profile_subprocess(
     """
     Profile in a single spawned subprocess — matches MPS worker behaviour.
 
-    Measures the MemAvailable delta from the parent while the child is alive.
-    This captures everything the job costs the system (RSS, mmap, page cache).
+    Uses continuous MemAvailable sampling from the parent while the child trains.
+    The minimum MemAvailable observed corresponds to peak consumption.
 
     Returns:
         Profile result dict with ram_net_mb, vram_peak_mb, epoch_s.
@@ -257,17 +297,19 @@ def profile_subprocess(
     ctx = mp.get_context("spawn")
     queue: mp.Queue = ctx.Queue()
 
-    mem_before = _get_mem_available_mb()
+    sampler = _MemSampler(interval_s=0.2).start()
 
     proc = ctx.Process(target=_subprocess_worker, args=(cfg, gpu, compile_, queue))
     proc.start()
 
     msg_type, payload = queue.get()
     if msg_type == "error":
+        sampler.stop()
         proc.join()
         raise payload
 
-    mem_after = _get_mem_available_mb()
+    # Child is done training, still alive — capture final sample
+    sampler.stop()
     queue.put("done")
 
     msg_type, result = queue.get()
@@ -275,9 +317,10 @@ def profile_subprocess(
     if msg_type == "error":
         raise result
 
-    if mem_before is not None and mem_after is not None:
-        result["ram_net_mb"] = round(max(0.0, mem_before - mem_after), 1)
-        result["ram_method"] = "memavailable"
+    peak = sampler.peak_consumption_mb
+    if peak is not None:
+        result["ram_net_mb"] = round(peak, 1)
+        result["ram_method"] = "memavailable_sampled"
     else:
         result["ram_method"] = "rss"
 
@@ -291,15 +334,16 @@ def profile_ray_actor(
     Profile inside a real Ray actor — captures actor overhead, object store,
     CUDA context, and triton cache costs that plain subprocesses don't have.
 
-    Starts Ray (if not running), creates one actor, runs training, measures
-    MemAvailable delta, then tears down.
+    Uses continuous MemAvailable sampling.  The sampler starts *after* Ray init
+    so the measured delta reflects only the actor cost (the estimator accounts
+    for Ray head overhead separately).
 
     Returns:
         Profile result dict with ram_net_mb, vram_peak_mb, epoch_s.
     """
     import ray
 
-    mem_before = _get_mem_available_mb()
+    mem_before_ray = _get_mem_available_mb()
 
     was_init = ray.is_initialized()
     if not was_init:
@@ -316,6 +360,9 @@ def profile_ray_actor(
 
     mem_after_init = _get_mem_available_mb()
 
+    # Start sampling *after* ray.init — we only want the per-actor cost
+    sampler = _MemSampler(interval_s=0.2).start()
+
     @ray.remote(num_gpus=1.0, num_cpus=0.5)
     class _ProfileActor:
         def run(self, cfg: dict, gpu: int, compile_: bool) -> dict:
@@ -324,7 +371,7 @@ def profile_ray_actor(
     actor = _ProfileActor.remote()
     result = ray.get(actor.run.remote(cfg, gpu, compile_))
 
-    mem_after_actor = _get_mem_available_mb()
+    sampler.stop()
 
     ray.kill(actor)
     del actor
@@ -332,17 +379,17 @@ def profile_ray_actor(
     if not was_init:
         ray.shutdown()
 
-    # Total delta includes Ray init + actor — matches what real experiments see.
-    # We subtract the Ray init cost since the estimator accounts for that
-    # separately via measured head overhead.
-    if mem_before is not None and mem_after_init is not None and mem_after_actor is not None:
-        ray_init_cost = max(0.0, mem_before - mem_after_init)
-        actor_cost = max(0.0, mem_after_init - mem_after_actor)
-        result["ram_net_mb"] = round(actor_cost, 1)
-        result["ram_ray_init_mb"] = round(ray_init_cost, 1)
-        result["ram_method"] = "memavailable_ray"
+    peak = sampler.peak_consumption_mb
+    if peak is not None:
+        result["ram_net_mb"] = round(peak, 1)
+        result["ram_method"] = "memavailable_ray_sampled"
     else:
         result["ram_method"] = "rss"
+
+    if mem_before_ray is not None and mem_after_init is not None:
+        result["ram_ray_init_mb"] = round(
+            max(0.0, mem_before_ray - mem_after_init), 1
+        )
 
     return result
 
@@ -429,6 +476,13 @@ def main():
 
         profiles[key]["ram_mb_ray"] = ram_ray
         profiles[key]["ram_mb_ray_compiled"] = ram_ray_c
+
+    # --- Invariant: ray >= subprocess ---
+    # A Ray actor has strictly more overhead than a plain subprocess.
+    # Noisy measurements can violate this; clamp to the subprocess floor.
+    for key, p in profiles.items():
+        p["ram_mb_ray"] = max(p["ram_mb_ray"], p["ram_mb"])
+        p["ram_mb_ray_compiled"] = max(p["ram_mb_ray_compiled"], p["ram_mb_compiled"])
 
     # Summary
     print(

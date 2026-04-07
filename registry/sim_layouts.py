@@ -1,4 +1,8 @@
-"""Simulate layout impact of MemAvailable-based profiles."""
+"""Simulate layout impact of executor-specific profiles.
+
+Compares OLD profiles (subprocess-only, shared by MPS and Ray)
+vs NEW profiles (subprocess for MPS, Ray-actor for Ray).
+"""
 import math
 import json
 
@@ -13,20 +17,8 @@ VRAM_SAFETY = 0.95
 RAY_HEAD = 400
 RAY_WORKER = 150
 
-# Old profiles (VmRSS-based)
+# Old profiles (subprocess-only, same value used for MPS and Ray)
 old_profiles = {
-    "resnet18__cifar10":             {"vram_mb": 228, "ram_mb": 894,  "ram_mb_compiled": 1039},
-    "resnet50__cifar100":            {"vram_mb": 446, "ram_mb": 942,  "ram_mb_compiled": 1222},
-    "mlp__cal_housing":              {"vram_mb": 20,  "ram_mb": 392,  "ram_mb_compiled": 419},
-    "mobilenet_v3_small__cifar10":   {"vram_mb": 97,  "ram_mb": 1030, "ram_mb_compiled": 1539},
-    "resnet18__cifar100":            {"vram_mb": 229, "ram_mb": 848,  "ram_mb_compiled": 992},
-    "mobilenet_v3_small__cifar100":  {"vram_mb": 71,  "ram_mb": 1006, "ram_mb_compiled": 1450},
-    "resnet50__cifar10":             {"vram_mb": 444, "ram_mb": 944,  "ram_mb_compiled": 1216},
-    "simplecnn__cifar10":            {"vram_mb": 39,  "ram_mb": 784,  "ram_mb_compiled": 814},
-}
-
-# New profiles (MemAvailable-based)
-new_profiles = {
     "resnet18__cifar10":             {"vram_mb": 229, "ram_mb": 1118, "ram_mb_compiled": 1708},
     "resnet50__cifar100":            {"vram_mb": 446, "ram_mb": 1015, "ram_mb_compiled": 1867},
     "mlp__cal_housing":              {"vram_mb": 20,  "ram_mb": 749,  "ram_mb_compiled": 1147},
@@ -35,6 +27,18 @@ new_profiles = {
     "mobilenet_v3_small__cifar100":  {"vram_mb": 71,  "ram_mb": 1165, "ram_mb_compiled": 2060},
     "resnet50__cifar10":             {"vram_mb": 444, "ram_mb": 1071, "ram_mb_compiled": 1822},
     "simplecnn__cifar10":            {"vram_mb": 39,  "ram_mb": 1051, "ram_mb_compiled": 1366},
+}
+
+# New profiles (executor-specific: ram_mb for MPS, ram_mb_ray for Ray)
+new_profiles = {
+    "resnet18__cifar10":             {"vram_mb": 229, "ram_mb": 1126, "ram_mb_compiled": 1677, "ram_mb_ray": 1227, "ram_mb_ray_compiled": 2017},
+    "resnet50__cifar100":            {"vram_mb": 446, "ram_mb": 1161, "ram_mb_compiled": 1830, "ram_mb_ray": 683,  "ram_mb_ray_compiled": 2217},
+    "mlp__cal_housing":              {"vram_mb": 20,  "ram_mb": 742,  "ram_mb_compiled": 1115, "ram_mb_ray": 875,  "ram_mb_ray_compiled": 1521},
+    "mobilenet_v3_small__cifar10":   {"vram_mb": 97,  "ram_mb": 1211, "ram_mb_compiled": 2037, "ram_mb_ray": 807,  "ram_mb_ray_compiled": 1983},
+    "resnet18__cifar100":            {"vram_mb": 229, "ram_mb": 1014, "ram_mb_compiled": 1557, "ram_mb_ray": 1197, "ram_mb_ray_compiled": 1440},
+    "mobilenet_v3_small__cifar100":  {"vram_mb": 71,  "ram_mb": 1203, "ram_mb_compiled": 2099, "ram_mb_ray": 1316, "ram_mb_ray_compiled": 2444},
+    "resnet50__cifar10":             {"vram_mb": 444, "ram_mb": 1001, "ram_mb_compiled": 1811, "ram_mb_ray": 1257, "ram_mb_ray_compiled": 2223},
+    "simplecnn__cifar10":            {"vram_mb": 39,  "ram_mb": 1071, "ram_mb_compiled": 1363, "ram_mb_ray": 632,  "ram_mb_ray_compiled": 1730},
 }
 
 experiments = [
@@ -80,8 +84,21 @@ def optimize_layout(vram_mb, ram_mb, ray_overhead_mb, max_jobs=None):
     return best
 
 
-def ray_two_pass(profile, K):
-    ram = profile.get("ram_mb_compiled", profile["ram_mb"])
+def _get_ram(profile, executor, compiled):
+    """Pick the right RAM field for a given executor and compile mode."""
+    if executor == "ray":
+        if compiled:
+            return profile.get("ram_mb_ray_compiled",
+                               profile.get("ram_mb_compiled", profile["ram_mb"]))
+        return profile.get("ram_mb_ray", profile["ram_mb"])
+    # MPS / subprocess
+    if compiled:
+        return profile.get("ram_mb_compiled", profile["ram_mb"])
+    return profile["ram_mb"]
+
+
+def ray_two_pass(profile, K, compiled):
+    ram = _get_ram(profile, "ray", compiled)
     vram = profile["vram_mb"]
     p1 = optimize_layout(vram, ram, RAY_HEAD)
     total_oh = RAY_HEAD + p1["jobs"] * RAY_WORKER
@@ -89,8 +106,8 @@ def ray_two_pass(profile, K):
     return p2
 
 
-def mps_layout(profile, K):
-    ram = profile.get("ram_mb_compiled", profile["ram_mb"])
+def mps_layout(profile, K, compiled):
+    ram = _get_ram(profile, "mps", compiled)
     vram = profile["vram_mb"]
     return optimize_layout(vram, ram, 0, max_jobs=K)
 
@@ -107,14 +124,12 @@ for exp_id, profile_key, K in experiments:
     np_ = new_profiles[profile_key]
     for executor in ["mps", "ray"]:
         for compiled in [False, True]:
-            op_use = {"vram_mb": op["vram_mb"], "ram_mb": op["ram_mb_compiled"] if compiled else op["ram_mb"]}
-            np_use = {"vram_mb": np_["vram_mb"], "ram_mb": np_["ram_mb_compiled"] if compiled else np_["ram_mb"]}
             if executor == "ray":
-                old = ray_two_pass(op_use, K)
-                new = ray_two_pass(np_use, K)
+                old = ray_two_pass(op, K, compiled)
+                new = ray_two_pass(np_, K, compiled)
             else:
-                old = mps_layout(op_use, K)
-                new = mps_layout(np_use, K)
+                old = mps_layout(op, K, compiled)
+                new = mps_layout(np_, K, compiled)
             dj = new["jobs"] - old["jobs"]
             dw = new["workers"] - old["workers"]
             flag = " <--" if dj != 0 else ""
@@ -137,4 +152,3 @@ if changed:
         print(f"  {e} {ex} compiled={c}: {oj} -> {nj} (dJ={dj:+d})")
 else:
     print("NO layouts changed.")
-    print("NO layouts changed. All experiments keep the same max_parallel.")
