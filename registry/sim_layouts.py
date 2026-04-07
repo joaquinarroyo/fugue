@@ -1,8 +1,10 @@
-"""Quick simulation: compare old vs new (+200 MB) profiles on all layouts."""
+"""Simulate layout impact of changing RAY_WORKER_OVERHEAD_MB from 150 to 300."""
 import math
 import json
 
-AVAIL_RAM = 26880  # ~29.4 GB total - ~2.5 GB OS
+# Derived from pass-1 log output: jobs=15 with workers=0, overhead=400
+# → 25679 ≤ MemAvail < 27364. Use midpoint.
+AVAIL_RAM = 26500
 FREE_VRAM = 15000
 CPUS = 8
 
@@ -11,18 +13,11 @@ CUDA_CTX_MB = 250
 RAM_SAFETY = 0.95
 VRAM_SAFETY = 0.95
 RAY_HEAD = 400
-RAY_WORKER = 150
+OLD_RAY_WORKER = 150
+NEW_RAY_WORKER = 300
 
 with open("registry/ram_profiles.json") as f:
-    profiles_old = json.load(f)
-
-profiles_new = {}
-for k, v in profiles_old.items():
-    profiles_new[k] = {
-        "vram_mb": v["vram_mb"],
-        "ram_mb": v["ram_mb"] + 200,
-        "ram_mb_compiled": v["ram_mb_compiled"] + 200,
-    }
+    profiles = json.load(f)
 
 experiments = [
     ("E01", "resnet18__cifar10", 3),
@@ -57,7 +52,7 @@ def estimate(vram_mb, ram_mb, num_workers, ray_overhead_mb):
     return min(cpu_limit, ram_limit, vram_limit)
 
 
-def optimize_layout(vram_mb, ram_mb, ray_overhead_mb, max_jobs=None):
+def optimize_layout(vram_mb, ram_mb, ray_overhead_mb, max_jobs=None, ray_worker_oh=0):
     best = {"jobs": 1, "workers": 0}
     for w in range(CPUS + 1):
         hw = estimate(vram_mb, ram_mb, w, ray_overhead_mb)
@@ -67,12 +62,12 @@ def optimize_layout(vram_mb, ram_mb, ray_overhead_mb, max_jobs=None):
     return best
 
 
-def ray_two_pass(profile, K, compiled):
+def ray_two_pass(profile, K, compiled, ray_worker_oh):
     ram = profile["ram_mb_compiled"] if compiled else profile["ram_mb"]
     vram = profile["vram_mb"]
-    p1 = optimize_layout(vram, ram, RAY_HEAD)
-    total_oh = RAY_HEAD + p1["jobs"] * RAY_WORKER
-    p2 = optimize_layout(vram, ram, total_oh, max_jobs=K)
+    p1 = optimize_layout(vram, ram, RAY_HEAD, ray_worker_oh=ray_worker_oh)
+    total_oh = RAY_HEAD + p1["jobs"] * ray_worker_oh
+    p2 = optimize_layout(vram, ram, total_oh, max_jobs=K, ray_worker_oh=ray_worker_oh)
     return p2
 
 
@@ -90,16 +85,15 @@ print("-" * len(header))
 
 changed = []
 for exp_id, profile_key, K in experiments:
-    p_old = profiles_old[profile_key]
-    p_new = profiles_new[profile_key]
+    p = profiles[profile_key]
     for executor in ["mps", "ray"]:
         for compiled in [False, True]:
             if executor == "ray":
-                old = ray_two_pass(p_old, K, compiled)
-                new = ray_two_pass(p_new, K, compiled)
+                old = ray_two_pass(p, K, compiled, OLD_RAY_WORKER)
+                new = ray_two_pass(p, K, compiled, NEW_RAY_WORKER)
             else:
-                old = mps_layout(p_old, K, compiled)
-                new = mps_layout(p_new, K, compiled)
+                old = mps_layout(p, K, compiled)
+                new = old  # MPS unaffected
             dj = new["jobs"] - old["jobs"]
             dw = new["workers"] - old["workers"]
             flag = " <-- CHANGED!" if dj != 0 else ""
