@@ -1,20 +1,16 @@
-"""Simulate layout impact of changing RAY_WORKER_OVERHEAD_MB from 150 to 300."""
+"""Simulate layout impact of lowering ram_safety for compiled ray runs."""
 import math
 import json
 
-# Derived from pass-1 log output: jobs=15 with workers=0, overhead=400
-# → 25679 ≤ MemAvail < 27364. Use midpoint.
 AVAIL_RAM = 26500
 FREE_VRAM = 15000
 CPUS = 8
 
 WORKER_RAM_MB = 200
 CUDA_CTX_MB = 250
-RAM_SAFETY = 0.95
 VRAM_SAFETY = 0.95
 RAY_HEAD = 400
-OLD_RAY_WORKER = 150
-NEW_RAY_WORKER = 300
+RAY_WORKER = 150
 
 with open("registry/ram_profiles.json") as f:
     profiles = json.load(f)
@@ -38,10 +34,10 @@ experiments = [
 ]
 
 
-def estimate(vram_mb, ram_mb, num_workers, ray_overhead_mb):
+def estimate(vram_mb, ram_mb, num_workers, ray_overhead_mb, ram_safety):
     eff_cores = 0.5 + 2 * max(num_workers, 0) * 0.25
     cpu_limit = max(1, math.floor((CPUS * 2) / eff_cores))
-    usable_ram = (AVAIL_RAM - ray_overhead_mb) * RAM_SAFETY
+    usable_ram = (AVAIL_RAM - ray_overhead_mb) * ram_safety
     worker_oh = num_workers * 2 * WORKER_RAM_MB
     ram_per_job = ram_mb + worker_oh
     ram_limit = max(1, math.floor(usable_ram / ram_per_job))
@@ -52,22 +48,22 @@ def estimate(vram_mb, ram_mb, num_workers, ray_overhead_mb):
     return min(cpu_limit, ram_limit, vram_limit)
 
 
-def optimize_layout(vram_mb, ram_mb, ray_overhead_mb, max_jobs=None, ray_worker_oh=0):
+def optimize_layout(vram_mb, ram_mb, ray_overhead_mb, max_jobs=None, ram_safety=0.95):
     best = {"jobs": 1, "workers": 0}
     for w in range(CPUS + 1):
-        hw = estimate(vram_mb, ram_mb, w, ray_overhead_mb)
+        hw = estimate(vram_mb, ram_mb, w, ray_overhead_mb, ram_safety)
         eff = min(max_jobs, hw) if max_jobs else hw
         if eff > best["jobs"] or (eff == best["jobs"] and w > best["workers"]):
             best = {"jobs": eff, "workers": w}
     return best
 
 
-def ray_two_pass(profile, K, compiled, ray_worker_oh):
+def ray_two_pass(profile, K, compiled, ram_safety=0.95):
     ram = profile["ram_mb_compiled"] if compiled else profile["ram_mb"]
     vram = profile["vram_mb"]
-    p1 = optimize_layout(vram, ram, RAY_HEAD, ray_worker_oh=ray_worker_oh)
-    total_oh = RAY_HEAD + p1["jobs"] * ray_worker_oh
-    p2 = optimize_layout(vram, ram, total_oh, max_jobs=K, ray_worker_oh=ray_worker_oh)
+    p1 = optimize_layout(vram, ram, RAY_HEAD, ram_safety=ram_safety)
+    total_oh = RAY_HEAD + p1["jobs"] * RAY_WORKER
+    p2 = optimize_layout(vram, ram, total_oh, max_jobs=K, ram_safety=ram_safety)
     return p2
 
 
@@ -77,42 +73,48 @@ def mps_layout(profile, K, compiled):
     return optimize_layout(vram, ram, 0, max_jobs=K)
 
 
-header = "{:<5} {:<6} {:<6} {:>3}  {:>5} {:>5}  {:>5} {:>5}  {:>4}".format(
-    "Exp", "Exec", "Comp", "K", "Old_J", "Old_W", "New_J", "New_W", "dJ"
-)
-print(header)
-print("-" * len(header))
+# Baseline: ram_safety=0.95 for everything
+BASELINE_SAFETY = 0.95
+TEST_SAFETIES = [0.90, 0.85, 0.80, 0.75, 0.70]
 
-changed = []
-for exp_id, profile_key, K in experiments:
-    p = profiles[profile_key]
-    for executor in ["mps", "ray"]:
+for test_safety in TEST_SAFETIES:
+    print(f"\n{'='*70}")
+    print(f"  ram_safety for compiled ray: {test_safety}  (baseline: {BASELINE_SAFETY})")
+    print(f"{'='*70}")
+    header = "{:<5} {:<6} {:>3}  {:>5} {:>5}  {:>5} {:>5}  {:>4}".format(
+        "Exp", "Comp", "K", "Old_J", "Old_W", "New_J", "New_W", "dJ"
+    )
+    print(header)
+    print("-" * len(header))
+
+    changed = []
+    for exp_id, profile_key, K in experiments:
+        p = profiles[profile_key]
         for compiled in [False, True]:
-            if executor == "ray":
-                old = ray_two_pass(p, K, compiled, OLD_RAY_WORKER)
-                new = ray_two_pass(p, K, compiled, NEW_RAY_WORKER)
+            old = ray_two_pass(p, K, compiled, ram_safety=BASELINE_SAFETY)
+            if compiled:
+                new = ray_two_pass(p, K, compiled, ram_safety=test_safety)
             else:
-                old = mps_layout(p, K, compiled)
-                new = old  # MPS unaffected
+                new = old  # non-compiled unaffected
             dj = new["jobs"] - old["jobs"]
             dw = new["workers"] - old["workers"]
-            flag = " <-- CHANGED!" if dj != 0 else ""
+            flag = " <--" if dj != 0 else ""
             wflag = " (w{:+d})".format(dw) if dw != 0 and dj == 0 else ""
             print(
-                "{:<5} {:<6} {:<6} {:>3}  {:>5} {:>5}  {:>5} {:>5}  {:>+4}{}{}".format(
-                    exp_id, executor, str(compiled), K,
+                "{:<5} {:<6} {:>3}  {:>5} {:>5}  {:>5} {:>5}  {:>+4}{}{}".format(
+                    exp_id, str(compiled), K,
                     old["jobs"], old["workers"],
                     new["jobs"], new["workers"],
                     dj, flag, wflag,
                 )
             )
             if dj != 0:
-                changed.append((exp_id, executor, compiled, dj))
+                changed.append((exp_id, compiled, dj))
 
-print()
-if changed:
-    print("CHANGED layouts:")
-    for e, ex, c, dj in changed:
-        print("  {} {} compiled={}: dJ={:+d}".format(e, ex, c, dj))
-else:
+    if changed:
+        print(f"\n  CHANGED: {len(changed)} layouts")
+        for e, c, dj in changed:
+            print(f"    {e} compiled={c}: dJ={dj:+d}")
+    else:
+        print("\n  NO layouts changed.")
     print("NO layouts changed. All experiments keep the same max_parallel.")
