@@ -175,16 +175,22 @@ def estimate_max_parallel(
     _cached_ram: float | None = None,
     _cached_vram: float | None = None,
     _cached_cpus: int | None = None,
+    ram_marginal_mb: float | None = None,
 ) -> int:
     """
     Estimate the maximum number of parallel training processes the machine can handle without triggering OOM.
     Considers CPU cores, RAM, and VRAM bottlenecks.
 
-    Uses a uniform RAM model: N = usable_ram / (ram_mb + worker_overhead).
+    When ram_marginal_mb is provided and less than ram_mb, uses a two-value
+    model: first job pays ram_mb (cold page-cache), subsequent jobs pay
+    ram_marginal_mb (warm).  N = 1 + floor((usable - first) / marginal).
+    Otherwise falls back to the uniform model: N = usable / ram_mb.
 
     Args:
         vram_mb: Estimated peak GPU VRAM per job (from ModelSpec)
-        ram_mb: Estimated RAM per job (from profile — executor-specific)
+        ram_mb: Estimated RAM per job — first-process cost (cold page-cache)
+        ram_marginal_mb: Marginal RAM per additional job (warm page-cache).
+            When None or >= ram_mb, falls back to uniform model.
         num_workers: DataLoader workers per job
         gpu_index: CUDA device ordinal
         ram_safety: Fraction of available RAM to consider usable
@@ -220,20 +226,34 @@ def estimate_max_parallel(
         f"CPU: {cpus} cores x {OVERSUB}x / {eff_cores_per_job:.1f} eff-cores/job -> {cpu_limit}"
     )
 
-    # 2. RAM limit — uniform model: N = usable / (ram_mb + worker_overhead)
+    # 2. RAM limit
     avail_ram = _cached_ram if _cached_ram is not None else get_available_ram_mb()
     if avail_ram is not None:
         usable_ram = (avail_ram - ray_overhead_mb) * ram_safety
         worker_overhead = num_workers * 2 * _WORKER_RAM_MB  # train+val loaders
-        ram_per_job = ram_mb + worker_overhead
-        ram_limit = max(1, math.floor(usable_ram / ram_per_job))
         overhead_note = (
             f" (- {ray_overhead_mb:.0f}MB overhead)" if ray_overhead_mb > 0 else ""
         )
-        reasons.append(
-            f"RAM: {avail_ram:.0f} MB free{overhead_note} × {ram_safety:.0%} / "
-            f"{ram_per_job:.0f} MB/job = {ram_limit}"
-        )
+        if ram_marginal_mb is not None and ram_marginal_mb < ram_mb:
+            # Two-value model: first job pays ram_mb (cold), rest pay ram_marginal_mb (warm)
+            first_cost = ram_mb + worker_overhead
+            marginal_cost = ram_marginal_mb + worker_overhead
+            if usable_ram < first_cost:
+                ram_limit = 1
+            else:
+                ram_limit = max(1, 1 + math.floor((usable_ram - first_cost) / marginal_cost))
+            reasons.append(
+                f"RAM: {avail_ram:.0f} MB free{overhead_note} × {ram_safety:.0%} | "
+                f"first={first_cost:.0f}MB + (N-1)×{marginal_cost:.0f}MB = {ram_limit}"
+            )
+        else:
+            # Uniform model: all jobs pay ram_mb
+            ram_per_job = ram_mb + worker_overhead
+            ram_limit = max(1, math.floor(usable_ram / ram_per_job))
+            reasons.append(
+                f"RAM: {avail_ram:.0f} MB free{overhead_note} × {ram_safety:.0%} / "
+                f"{ram_per_job:.0f} MB/job = {ram_limit}"
+            )
         limits.append(ram_limit)
 
     # 3. VRAM limit
@@ -270,6 +290,7 @@ def optimize_cluster_layout(
     gpu_index: int,
     ray_overhead_mb: float = 0.0,
     max_jobs: int | None = None,
+    ram_marginal_mb: float | None = None,
 ) -> dict:
     """
     Find the optimal (jobs, num_workers) layout for the current hardware.
@@ -309,6 +330,7 @@ def optimize_cluster_layout(
             _cached_ram=_cached_ram,
             _cached_vram=_cached_vram,
             _cached_cpus=_cached_cpus,
+            ram_marginal_mb=ram_marginal_mb,
         )
         effective = min(max_jobs, hw_jobs) if max_jobs is not None else hw_jobs
         if effective > best["jobs"] or (
