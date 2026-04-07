@@ -479,23 +479,34 @@ def profile_subprocess_n(
     if baseline is None:
         raise RuntimeError("Cannot read /proc/meminfo")
 
+    # Launch procs one by one.  Each proc pauses at peak (hold_queue) and waits
+    # for "done" before cleaning up.  We do NOT send "done" until all n procs
+    # have reached their peak so that procs 0..i-1 remain alive (holding their
+    # peak RAM) while proc i trains.  This gives the correct incremental deltas:
+    #   cost[0] = proc0 alone at peak
+    #   cost[1] = additional cost of proc1 while proc0 is still at peak
+    #   cost[2] = additional cost of proc2 while proc0+proc1 are at peak
     for i in range(n):
         proc = ctx.Process(target=_subprocess_worker, args=(cfg, gpu, compile_, queues[i]))
         proc.start()
         procs.append(proc)
 
-        msg_type, _ = queues[i].get()  # ("ready", None) — proc at peak, before cleanup
+        msg_type, _ = queues[i].get()  # ("ready", None) — proc i at peak, before cleanup
         if msg_type == "error":
-            # Release already-waiting procs before bailing out
             for j in range(i):
                 queues[j].put("done")
             for p in procs:
                 p.join()
             raise _
 
-        time.sleep(0.5)  # let memory settle at peak before sampling
+        time.sleep(0.5)  # let memory settle with all procs 0..i at peak
         mem_samples.append(_get_mem_available_mb() or baseline)
-        queues[i].put("done")  # release proc to cleanup; next proc starts after this
+        # Do NOT send "done" here — proc i stays paused so the next proc trains
+        # against the combined memory footprint of procs 0..i.
+
+    # All n procs are now paused at their peak.  Release them all to clean up.
+    for q in queues:
+        q.put("done")
 
     # Collect results (each proc sends ("result", dict) after cleanup)
     results: list[dict[str, Any]] = []
