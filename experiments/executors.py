@@ -26,6 +26,14 @@ from helpers.training import (
 )
 
 
+def _ram_from_profile(profile: dict, compile_mode: bool) -> tuple[float, float]:
+    """Return (ram_per_job, ram_marginal) from a ram_profiles entry."""
+    use_compiled = compile_mode and "ram_mb_compiled" in profile
+    ram = profile["ram_mb_compiled"] if use_compiled else profile["ram_mb"]
+    key = "ram_mb_compiled_marginal" if use_compiled else "ram_mb_marginal"
+    return ram, profile.get(key, 0.0)
+
+
 class ExecutionStrategy(ABC):
     """Abstract base class for execution strategies."""
 
@@ -201,11 +209,13 @@ class MPSExecutor(ExecutionStrategy):
         # Jointly optimise parallel jobs and DataLoader workers for this hardware
         K = len(jobs)
         profile = Registries.PROFILES[f"{jobs[0].model.lower()}__{jobs[0].dataset}"]
+        ram_per_job, ram_marginal = _ram_from_profile(profile, jobs[0].compile)
         layout = optimize_cluster_layout(
             vram_mb=profile["vram_mb"],
-            ram_mb=profile["ram_mb"],
+            ram_mb=ram_per_job,
             gpu_index=gpu_index,
             max_jobs=K,
+            ram_mb_marginal=ram_marginal,
         )
         eff_parallel = layout["jobs"]
         effective_nw = layout["workers"]
@@ -333,8 +343,7 @@ class RayExecutor(ExecutionStrategy):
         """
         K = len(jobs)
         profile = Registries.PROFILES[f"{jobs[0].model.lower()}__{jobs[0].dataset}"]
-        use_compiled = jobs[0].compile and "ram_mb_compiled" in profile
-        ram_per_job = profile["ram_mb_compiled"] if use_compiled else profile["ram_mb"]
+        ram_per_job, ram_marginal = _ram_from_profile(profile, jobs[0].compile)
 
         # Pass 1: estimate per-worker overhead using uncapped hardware max
         preliminary_layout = optimize_cluster_layout(
@@ -342,6 +351,7 @@ class RayExecutor(ExecutionStrategy):
             ram_mb=ram_per_job,
             gpu_index=gpu_index,
             ray_overhead_mb=head_overhead_mb,
+            ram_mb_marginal=ram_marginal,
         )
         total_overhead_mb = (
             head_overhead_mb + preliminary_layout["jobs"] * self._RAY_WORKER_OVERHEAD_MB
@@ -354,6 +364,7 @@ class RayExecutor(ExecutionStrategy):
             gpu_index=gpu_index,
             ray_overhead_mb=total_overhead_mb,
             max_jobs=K,
+            ram_mb_marginal=ram_marginal,
         )
         eff_parallel = final_layout["jobs"]
         effective_nw = final_layout["workers"]

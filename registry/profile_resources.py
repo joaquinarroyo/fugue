@@ -239,54 +239,73 @@ def _get_mem_available_mb() -> float | None:
     return None
 
 
-def profile_isolated(
+
+
+def profile_isolated_pair(
     cfg: dict[str, Any], gpu: int, compile_: bool = False
 ) -> dict[str, Any]:
     """
-    Run profile_one in a fresh subprocess, measuring system-level RAM impact.
+    Spawn two concurrent processes to measure first-job and marginal RAM cost.
 
-    Measures the MemAvailable delta from the parent process while the child
-    is alive. This captures everything the job costs the system — RSS, mmap'd
-    shared objects, page cache for triton/inductor .so files, tmpfs, etc. —
-    not just what VmRSS reports inside the child process.
-
-    Args:
-        cfg: Config dict passed to profile_one
-        gpu: CUDA device index
-        compile_: Whether to apply torch.compile
+    Process 1 is spawned and measured (delta_1 = MemAvail drop).
+    While process 1 is still alive, process 2 is spawned and measured
+    (delta_marginal = additional MemAvail drop).  This captures the real
+    cost of each additional concurrent job, including duplicated triton/
+    inductor caches, COW page divergence, etc.
 
     Returns:
-        Profile result dict with ram_net_mb from system-level measurement
+        Profile result dict with ram_net_mb (first), ram_marginal_mb (each
+        additional), vram_peak_mb, epoch_s.
     """
     ctx = mp.get_context("spawn")
-    queue: mp.Queue = ctx.Queue()
+    q1: mp.Queue = ctx.Queue()
+    q2: mp.Queue = ctx.Queue()
 
-    mem_before = _get_mem_available_mb()
+    mem_0 = _get_mem_available_mb()
 
-    proc = ctx.Process(target=_subprocess_worker, args=(cfg, gpu, compile_, queue))
-    proc.start()
+    # --- Process 1 ---
+    p1 = ctx.Process(target=_subprocess_worker, args=(cfg, gpu, compile_, q1))
+    p1.start()
 
-    msg_type, payload = queue.get()
-    if msg_type == "error":
-        proc.join()
-        raise payload
+    msg1, payload1 = q1.get()
+    if msg1 == "error":
+        p1.join()
+        raise payload1
 
-    # Child finished training and is idle — sample MemAvailable now
-    mem_after = _get_mem_available_mb()
-    queue.put("done")  # release child
+    mem_1 = _get_mem_available_mb()
 
-    msg_type, result = queue.get()
-    proc.join()
-    if msg_type == "error":
-        raise result
+    # --- Process 2 (while process 1 is still alive) ---
+    p2 = ctx.Process(target=_subprocess_worker, args=(cfg, gpu, compile_, q2))
+    p2.start()
 
-    # Override RAM measurement with system-level delta
-    if mem_before is not None and mem_after is not None:
-        system_delta = max(0.0, mem_before - mem_after)
-        result["ram_net_mb"] = round(system_delta, 1)
-        result["ram_method"] = "memavailable"
+    msg2, payload2 = q2.get()
+    if msg2 == "error":
+        # Clean up process 1 before raising
+        q1.put("done")
+        q1.get()
+        p1.join()
+        p2.join()
+        raise payload2
+
+    mem_2 = _get_mem_available_mb()
+
+    # Release both
+    q1.put("done")
+    q2.put("done")
+
+    _, result1 = q1.get()
+    _, result2 = q2.get()
+    p1.join()
+    p2.join()
+
+    result = result1  # use first process's timing/vram data
+    if mem_0 is not None and mem_1 is not None and mem_2 is not None:
+        delta_1 = max(0.0, mem_0 - mem_1)
+        delta_marginal = max(0.0, mem_1 - mem_2)
+        result["ram_net_mb"] = round(delta_1, 1)
+        result["ram_marginal_mb"] = round(delta_marginal, 1)
+        result["ram_method"] = "memavailable_pair"
     else:
-        # Fallback: keep process-level measurement (non-Linux)
         result["ram_method"] = "rss"
 
     return result
@@ -326,29 +345,40 @@ def main():
         # --- baseline (no compile) ---
         print(f"  [{i+1}/{len(configs)}] {key} (bs={cfg['batch_size']})")
         print("    base    ... ", end="", flush=True)
-        result = profile_isolated(cfg, args.gpu, compile_=False)
+        result = profile_isolated_pair(cfg, args.gpu, compile_=False)
         vram = math.ceil(result["vram_peak_mb"] * args.margin)
         ram = math.ceil(result["ram_net_mb"] * args.margin)
-        print(f"RAM={ram}MB  VRAM={vram}MB  ({result['epoch_s']}s, {result.get('ram_method', '?')})")
+        ram_m = math.ceil(result["ram_marginal_mb"] * args.margin) if "ram_marginal_mb" in result else ram
+        print(
+            f"RAM={ram}MB  RAM_m={ram_m}MB  VRAM={vram}MB  "
+            f"({result['epoch_s']}s, {result.get('ram_method', '?')})"
+        )
 
         # --- compiled ---
         print("    compiled... ", end="", flush=True)
-        result_c = profile_isolated(cfg, args.gpu, compile_=True)
+        result_c = profile_isolated_pair(cfg, args.gpu, compile_=True)
         ram_compiled = math.ceil(result_c["ram_net_mb"] * args.margin)
-        print(f"RAM={ram_compiled}MB  ({result_c['epoch_s']}s, {result_c.get('ram_method', '?')})")
+        ram_compiled_m = math.ceil(result_c["ram_marginal_mb"] * args.margin) if "ram_marginal_mb" in result_c else ram_compiled
+        print(
+            f"RAM={ram_compiled}MB  RAM_m={ram_compiled_m}MB  "
+            f"({result_c['epoch_s']}s, {result_c.get('ram_method', '?')})"
+        )
 
         profiles[key] = {
             "vram_mb": vram,
             "ram_mb": ram,
+            "ram_mb_marginal": ram_m,
             "ram_mb_compiled": ram_compiled,
+            "ram_mb_compiled_marginal": ram_compiled_m,
         }
 
     # Summary
-    print(f"\n{'Key':<40} {'VRAM':>6} {'RAM':>8} {'RAM(c)':>8}")
-    print("-" * 66)
+    print(f"\n{'Key':<35} {'VRAM':>5} {'RAM':>6} {'RAM_m':>6} {'RAM(c)':>7} {'RAM_m(c)':>9}")
+    print("-" * 75)
     for k, p in profiles.items():
         print(
-            f"{k:<40} {p['vram_mb']:>5}M {p['ram_mb']:>7}M {p['ram_mb_compiled']:>7}M"
+            f"{k:<35} {p['vram_mb']:>4}M {p['ram_mb']:>5}M {p['ram_mb_marginal']:>5}M "
+            f"{p['ram_mb_compiled']:>6}M {p['ram_mb_compiled_marginal']:>8}M"
         )
 
     with open(args.output, "w") as f:
