@@ -310,6 +310,11 @@ class _MemSampler:
         self._thread.join(timeout=2.0)
 
     @property
+    def min_observed(self) -> float | None:
+        """Return the minimum MemAvailable seen since the sampler started."""
+        return self._min
+
+    @property
     def peak_consumption_mb(self) -> float | None:
         """Return baseline - min_observed (= peak RAM consumed)."""
         if self._baseline is not None and self._min is not None:
@@ -479,30 +484,41 @@ def profile_subprocess_n(
     if baseline is None:
         raise RuntimeError("Cannot read /proc/meminfo")
 
-    # Launch procs one by one.  Each proc pauses at peak (hold_queue) and waits
-    # for "done" before cleaning up.  We do NOT send "done" until all n procs
-    # have reached their peak so that procs 0..i-1 remain alive (holding their
-    # peak RAM) while proc i trains.  This gives the correct incremental deltas:
-    #   cost[0] = proc0 alone at peak
-    #   cost[1] = additional cost of proc1 while proc0 is still at peak
-    #   cost[2] = additional cost of proc2 while proc0+proc1 are at peak
+    # _MemSampler runs throughout all n processes so that transient spikes
+    # (e.g. torch.compile daemon subprocesses) are captured even if they
+    # terminate before the hold_queue pause.  We record the sampler's running
+    # minimum after each proc reaches its hold point; the deepest drop seen
+    # so far is the peak including any compile spike.
+    sampler = _MemSampler(interval_s=0.1).start()
+
+    # Launch procs one by one.  Each proc pauses at peak (hold_queue) and
+    # waits for "done" before cleaning up.  We do NOT send "done" until all n
+    # procs have reached their peak so that procs 0..i-1 remain alive while
+    # proc i trains:
+    #   cost[0] = deepest MemAvailable drop during proc0's training (incl. compile)
+    #   cost[1] = additional drop while proc1 trains with proc0 alive
+    #   cost[2] = idem with proc0+proc1 alive
     for i in range(n):
         proc = ctx.Process(target=_subprocess_worker, args=(cfg, gpu, compile_, queues[i]))
         proc.start()
         procs.append(proc)
 
-        msg_type, _ = queues[i].get()  # ("ready", None) — proc i at peak, before cleanup
+        msg_type, _ = queues[i].get()  # ("ready", None) — proc i at hold, before cleanup
         if msg_type == "error":
+            sampler.stop()
             for j in range(i):
                 queues[j].put("done")
             for p in procs:
                 p.join()
             raise _
 
-        time.sleep(0.5)  # let memory settle with all procs 0..i at peak
-        mem_samples.append(_get_mem_available_mb() or baseline)
-        # Do NOT send "done" here — proc i stays paused so the next proc trains
-        # against the combined memory footprint of procs 0..i.
+        time.sleep(0.5)  # let compile daemons settle / memory stabilise
+        # Use sampler minimum — captures the true peak including compile spike,
+        # even if daemons already terminated by the hold_queue pause.
+        mem_samples.append(sampler.min_observed or _get_mem_available_mb() or baseline)
+        # Keep proc i alive so the next proc trains against procs 0..i footprint.
+
+    sampler.stop()
 
     # All n procs are now paused at their peak.  Release them all to clean up.
     for q in queues:

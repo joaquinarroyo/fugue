@@ -48,9 +48,16 @@ def _ray_ram(profile: dict, compile_mode: bool) -> float:
 
 
 def _ray_ram_marginal(profile: dict, compile_mode: bool) -> float | None:
-    """Return marginal RAM per additional Ray actor (warm cost). None if not profiled."""
+    """Return marginal RAM per additional Ray actor (warm cost). None if not profiled.
+
+    For compiled jobs, always returns None so the estimator uses the uniform
+    model with ram_first as the per-actor cost.  Rationale: torch.compile
+    spawns triton daemon subprocesses per actor; when N actors compile
+    simultaneously each pays the full compilation spike independently — there
+    is no page-cache sharing benefit for the compilation overhead.
+    """
     if compile_mode:
-        return profile.get("ram_mb_ray_marginal_compiled", profile.get("ram_mb_ray_marginal"))
+        return None
     return profile.get("ram_mb_ray_marginal")
 
 
