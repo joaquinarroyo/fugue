@@ -29,9 +29,13 @@ class ModelSpec(nn.Module):
     Fields:
         module: The neural network module to wrap
         vram_mb: Estimated VRAM consumption in megabytes
-        ram_mb: Estimated RAM consumption in megabytes
+        ram_mb: Estimated RAM consumption in megabytes (subprocess / MPS)
         ram_mb_compiled: Estimated RAM when torch.compile is active (None = use ram_mb)
+        ram_mb_ray: Estimated RAM per Ray actor (None = use ram_mb)
+        ram_mb_ray_compiled: Estimated RAM per compiled Ray actor (None = use ram_mb_compiled)
     """
+
+    _KNOWN_FIELDS = {"vram_mb", "ram_mb", "ram_mb_compiled", "ram_mb_ray", "ram_mb_ray_compiled"}
 
     def __init__(
         self,
@@ -40,12 +44,16 @@ class ModelSpec(nn.Module):
         vram_mb: float,
         ram_mb: float,
         ram_mb_compiled: float | None = None,
+        ram_mb_ray: float | None = None,
+        ram_mb_ray_compiled: float | None = None,
     ):
         super().__init__()
         self.module = module
         self.vram_mb = vram_mb
         self.ram_mb = ram_mb
         self.ram_mb_compiled = ram_mb_compiled
+        self.ram_mb_ray = ram_mb_ray
+        self.ram_mb_ray_compiled = ram_mb_ray_compiled
 
     # ---- nn.Module delegation ---- #
     def forward(self, *args, **kwargs):
@@ -221,7 +229,8 @@ class Registries:
                 # Should never reach here if PROFILES is in sync
                 raise ValueError(f"Model not supported: {name}")
 
-        return ModelSpec(module, **profile)
+        spec_fields = {k: v for k, v in profile.items() if k in ModelSpec._KNOWN_FIELDS}
+        return ModelSpec(module, **spec_fields)
 
     @staticmethod
     def get_dataset(name: str, root: str = "./data"):
