@@ -564,9 +564,7 @@ class RayExecutor(ExecutionStrategy):
         os.environ.setdefault("RAY_DEDUP_LOGS", "0")
         os.environ.setdefault("RAY_AIR_NEW_OUTPUT", "0")
         os.environ.setdefault("RAY_ACCEL_ENV_VAR_OVERRIDE_ON_ZERO", "0")
-        # 0.99: torch.compile causes a transient RAM spike during simultaneous
-        # compilation that briefly exceeds 95%; post-compile steady state fits.
-        os.environ["RAY_memory_usage_threshold"] = "0.99"
+        os.environ.setdefault("RAY_memory_usage_threshold", "0.95")
         os.environ["RAY_ROTATION_MAX_BYTES"] = "1000"
         os.environ["RAY_ROTATION_BACKUP_COUNT"] = "0"
 

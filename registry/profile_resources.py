@@ -219,20 +219,36 @@ def _subprocess_worker(
     """Entry point for isolated profiling subprocess."""
     try:
         result = profile_one(cfg, gpu, compile_=compile_)
-        queue.put(result)
+        queue.put(("ready", None))  # signal parent to sample MemAvailable
+        # Block until parent reads MemAvailable while we're still alive
+        queue.get()  # wait for "done" from parent
+        queue.put(("result", result))
     except Exception as exc:
-        queue.put(exc)
+        queue.put(("error", exc))
+
+
+def _get_mem_available_mb() -> float | None:
+    """Read MemAvailable from /proc/meminfo (Linux only)."""
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return float(line.split()[1]) / 1024.0
+    except Exception:
+        pass
+    return None
 
 
 def profile_isolated(
     cfg: dict[str, Any], gpu: int, compile_: bool = False
 ) -> dict[str, Any]:
     """
-    Run profile_one in a fresh subprocess.
+    Run profile_one in a fresh subprocess, measuring system-level RAM impact.
 
-    Each subprocess starts with a clean Python/PyTorch/CUDA state, so the
-    measured RAM delta reflects the true per-worker footprint rather than
-    the incremental cost on top of a pre-warmed process.
+    Measures the MemAvailable delta from the parent process while the child
+    is alive. This captures everything the job costs the system — RSS, mmap'd
+    shared objects, page cache for triton/inductor .so files, tmpfs, etc. —
+    not just what VmRSS reports inside the child process.
 
     Args:
         cfg: Config dict passed to profile_one
@@ -240,16 +256,39 @@ def profile_isolated(
         compile_: Whether to apply torch.compile
 
     Returns:
-        Profile result dict from profile_one
+        Profile result dict with ram_net_mb from system-level measurement
     """
     ctx = mp.get_context("spawn")
     queue: mp.Queue = ctx.Queue()
+
+    mem_before = _get_mem_available_mb()
+
     proc = ctx.Process(target=_subprocess_worker, args=(cfg, gpu, compile_, queue))
     proc.start()
-    result = queue.get()
+
+    msg_type, payload = queue.get()
+    if msg_type == "error":
+        proc.join()
+        raise payload
+
+    # Child finished training and is idle — sample MemAvailable now
+    mem_after = _get_mem_available_mb()
+    queue.put("done")  # release child
+
+    msg_type, result = queue.get()
     proc.join()
-    if isinstance(result, Exception):
+    if msg_type == "error":
         raise result
+
+    # Override RAM measurement with system-level delta
+    if mem_before is not None and mem_after is not None:
+        system_delta = max(0.0, mem_before - mem_after)
+        result["ram_net_mb"] = round(system_delta, 1)
+        result["ram_method"] = "memavailable"
+    else:
+        # Fallback: keep process-level measurement (non-Linux)
+        result["ram_method"] = "rss"
+
     return result
 
 
@@ -290,13 +329,13 @@ def main():
         result = profile_isolated(cfg, args.gpu, compile_=False)
         vram = math.ceil(result["vram_peak_mb"] * args.margin)
         ram = math.ceil(result["ram_net_mb"] * args.margin)
-        print(f"RAM={ram}MB  VRAM={vram}MB  ({result['epoch_s']}s)")
+        print(f"RAM={ram}MB  VRAM={vram}MB  ({result['epoch_s']}s, {result.get('ram_method', '?')})")
 
         # --- compiled ---
         print("    compiled... ", end="", flush=True)
         result_c = profile_isolated(cfg, args.gpu, compile_=True)
         ram_compiled = math.ceil(result_c["ram_net_mb"] * args.margin)
-        print(f"RAM={ram_compiled}MB  ({result_c['epoch_s']}s)")
+        print(f"RAM={ram_compiled}MB  ({result_c['epoch_s']}s, {result_c.get('ram_method', '?')})")
 
         profiles[key] = {
             "vram_mb": vram,
