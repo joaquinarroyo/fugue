@@ -130,7 +130,12 @@ def hwm_mb() -> float:
 # ============================================================
 
 
-def profile_one(cfg: dict[str, Any], gpu: int, compile_: bool = False) -> dict[str, Any]:
+def profile_one(
+    cfg: dict[str, Any],
+    gpu: int,
+    compile_: bool = False,
+    hold_queue: "mp.Queue | None" = None,
+) -> dict[str, Any]:
     """
     Profile RAM and VRAM usage for one model-dataset configuration.
 
@@ -138,6 +143,10 @@ def profile_one(cfg: dict[str, Any], gpu: int, compile_: bool = False) -> dict[s
         cfg: Configuration dictionary with model, dataset, batch_size, lr, amp
         gpu: CUDA device index
         compile_: Whether to apply torch.compile before training
+        hold_queue: If provided, the process pauses at peak memory (before
+            cleanup) by sending ("ready", None) and waiting for "done".
+            Used by profile_subprocess_n so the parent can sample MemAvailable
+            while the process is still at its training peak.
 
     Returns:
         Dictionary with ram_net_mb, vram_peak_mb, epoch_s, and samples
@@ -197,6 +206,12 @@ def profile_one(cfg: dict[str, Any], gpu: int, compile_: bool = False) -> dict[s
     ram_net = (hwm_mb() if compile_ else rss_mb()) - ram_before
     vram_peak = torch.cuda.max_memory_allocated(gpu) / (1024**2)
 
+    # Pause at peak (model + optimizer still allocated) so the parent can
+    # sample MemAvailable before we free anything.
+    if hold_queue is not None:
+        hold_queue.put(("ready", None))
+        hold_queue.get()  # wait for "done" from parent
+
     del model, optimizer, criterion, scaler, loader, train_ds
     gc.collect()
     torch.cuda.empty_cache()
@@ -217,11 +232,16 @@ def profile_one(cfg: dict[str, Any], gpu: int, compile_: bool = False) -> dict[s
 def _subprocess_worker(
     cfg: dict[str, Any], gpu: int, compile_: bool, queue: mp.Queue
 ) -> None:
-    """Entry point for isolated profiling subprocess."""
+    """Entry point for isolated profiling subprocess.
+
+    Protocol (via queue):
+      proc  → parent : ("ready", None)   — training done, at peak, before cleanup
+      parent→ proc   : "done"            — parent sampled MemAvailable, ok to cleanup
+      proc  → parent : ("result", dict)  — cleanup done, result available
+    """
     try:
-        result = profile_one(cfg, gpu, compile_=compile_)
-        queue.put(("ready", result))  # send result immediately; stay alive for RAM sampling
-        queue.get()  # wait for "done" from parent before exiting
+        result = profile_one(cfg, gpu, compile_=compile_, hold_queue=queue)
+        queue.put(("result", result))
     except Exception as exc:
         queue.put(("error", exc))
 
@@ -236,6 +256,25 @@ def _get_mem_available_mb() -> float | None:
     except Exception:
         pass
     return None
+
+
+def _drop_page_cache() -> bool:
+    """Drop Linux page/dentry/inode cache (requires root or CAP_SYS_ADMIN).
+
+    Must be called before taking the baseline MemAvailable for the first
+    process so that proc1 measures a true cold-start cost (libs loaded from
+    disk).  Do NOT call between proc1 and proc2 — the warm marginal should
+    reflect the real page-cache sharing that happens in production.
+
+    Returns True if the drop succeeded, False if permissions were denied.
+    """
+    try:
+        with open("/proc/sys/vm/drop_caches", "w") as f:
+            f.write("3\n")
+        time.sleep(0.3)  # let the kernel finish evicting before sampling
+        return True
+    except PermissionError:
+        return False
 
 
 class _MemSampler:
@@ -300,17 +339,21 @@ def profile_subprocess(
     proc = ctx.Process(target=_subprocess_worker, args=(cfg, gpu, compile_, queue))
     proc.start()
 
-    msg_type, payload = queue.get()
+    msg_type, _ = queue.get()  # ("ready", None) — child at peak, before cleanup
     if msg_type == "error":
         sampler.stop()
         proc.join()
-        raise payload
+        raise _
 
-    # Child is done training (result is in payload), still alive — capture final sample
-    result = payload
+    # Child is at peak (model+optimizer still allocated) — capture final sample
     sampler.stop()
-    queue.put("done")
+    queue.put("done")  # release child to proceed with cleanup
+
+    msg_type, payload = queue.get()  # ("result", dict) — after cleanup
     proc.join()
+    if msg_type == "error":
+        raise payload
+    result = payload
 
     peak = sampler.peak_consumption_mb
     if peak is not None:
@@ -429,6 +472,9 @@ def profile_subprocess_n(
     mem_samples: list[float] = []
     first_result: dict[str, Any] | None = None
 
+    dropped = _drop_page_cache()
+    if not dropped:
+        print("    [warn] drop_caches failed (no root?) — first cost may be underestimated")
     baseline = _get_mem_available_mb()
     if baseline is None:
         raise RuntimeError("Cannot read /proc/meminfo")
@@ -438,26 +484,31 @@ def profile_subprocess_n(
         proc.start()
         procs.append(proc)
 
-        msg_type, payload = queues[i].get()
+        msg_type, _ = queues[i].get()  # ("ready", None) — proc at peak, before cleanup
         if msg_type == "error":
+            # Release already-waiting procs before bailing out
             for j in range(i):
                 queues[j].put("done")
             for p in procs:
                 p.join()
-            raise payload
+            raise _
 
-        if first_result is None:
-            first_result = payload
-        time.sleep(0.5)  # let memory settle before sampling
+        time.sleep(0.5)  # let memory settle at peak before sampling
         mem_samples.append(_get_mem_available_mb() or baseline)
+        queues[i].put("done")  # release proc to cleanup; next proc starts after this
 
-    for q in queues:
-        q.put("done")
+    # Collect results (each proc sends ("result", dict) after cleanup)
+    results: list[dict[str, Any]] = []
+    for i in range(n):
+        msg_type, payload = queues[i].get()
+        if msg_type == "error":
+            raise payload
+        results.append(payload)
     for p in procs:
         p.join()
 
     costs, ram_marginal = _compute_marginal_costs(baseline, mem_samples)
-    assert first_result is not None
+    first_result = results[0]
     return {
         "costs_mb": [round(c, 1) for c in costs],
         "ram_first_mb": round(costs[0], 1),
@@ -502,6 +553,11 @@ def profile_ray_actor_n(
 
     mem_after_init = _get_mem_available_mb()
 
+    # Drop page cache after ray.init so actor1 measures a true cold-start cost.
+    # ray.init overhead is captured separately via mem_before_ray / mem_after_init.
+    dropped = _drop_page_cache()
+    if not dropped:
+        print("    [warn] drop_caches failed (no root?) — first actor cost may be underestimated")
     baseline = _get_mem_available_mb()
     if baseline is None:
         raise RuntimeError("Cannot read /proc/meminfo after ray.init")
