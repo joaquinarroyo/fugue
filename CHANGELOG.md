@@ -5,6 +5,20 @@ Results, formatting, and paper additions are not recorded.
 
 ---
 
+## 2026-04-06
+
+### `registry/profile_resources.py`
+- **`profile_isolated_pair()` replaces `profile_isolated()`.** Spawns two concurrent subprocesses instead of one. Measures `delta_1` (MemAvailable drop from the first process) and `delta_marginal` (additional drop when the second process is alive alongside the first). This captures per-process cost amplification from duplicated triton `.so` caches, COW page divergence, and mmap'd objects. JSON output gains `ram_mb_marginal` and `ram_mb_compiled_marginal` fields.
+
+### `helpers/hardware.py`
+- **`estimate_max_parallel()` uses a linear RAM model.** Instead of the uniform formula `N = usable / ram_per_job`, the estimator now uses `total(N) = ram_mb + (N-1) × ram_mb_marginal + N × worker_overhead`. When `ram_mb_marginal == ram_mb` (or is 0) the formula reduces to the previous uniform model. No magic constants — all values are empirically measured by the profiler.
+- **`optimize_cluster_layout()` threads `ram_mb_marginal` through** to `estimate_max_parallel` at every worker-count iteration.
+
+### `experiments/executors.py`
+- **`_ram_from_profile()` helper extracts RAM + marginal from profile.** Both `MPSExecutor` and `RayExecutor` now read compiled/non-compiled marginal values and pass them to `optimize_cluster_layout`, enabling the linear model for all executor paths.
+
+---
+
 ## 2026-04-04 — `a7049fb`
 
 ### `registry/profile_resources.py`
