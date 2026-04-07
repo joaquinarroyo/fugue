@@ -114,3 +114,4 @@ Use `/skill-name` or describe the task — Claude will invoke the right skill au
 | `update-docs` | Auto-updating CHANGELOG, CLAUDE.md, README before a commit |
 | `thesis-writing` | Drafting thesis sections |
 | `research` | Finding papers, related work, state of the art, literature review |
+| `profile-ram` | Re-profiling, reading `ram_profiles.json`, simulating layout impact with `sim_layouts.py` |
