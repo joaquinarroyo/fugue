@@ -1,10 +1,10 @@
 """
 profile_resources.py — Empirical RAM/VRAM profiling per (model, dataset).
 
-Each config is profiled in an isolated subprocess so that dataset loading and
-PyTorch/CUDA initialisation are measured from a clean process state — matching
-the actual memory footprint of a Ray worker.  Two passes are run per config:
-one without torch.compile and one with, producing ram_mb and ram_mb_compiled.
+Profiles are executor-specific: MPS jobs run in plain subprocesses, Ray jobs
+run inside real Ray actors, and UnifiedNN has a placeholder for future work.
+MemAvailable deltas from the parent capture the true system-level cost (RSS +
+mmap, page cache, triton .so caches, etc.).
 
 Usage:
     python -m registry.profile_resources [--gpu 0] [--output PATH] [--margin 1.1]
@@ -18,6 +18,7 @@ import json
 import logging
 import math
 import multiprocessing as mp
+import os
 import resource
 import time
 from typing import Any
@@ -241,74 +242,116 @@ def _get_mem_available_mb() -> float | None:
 
 
 
-def profile_isolated_pair(
+def profile_subprocess(
     cfg: dict[str, Any], gpu: int, compile_: bool = False
 ) -> dict[str, Any]:
     """
-    Spawn two concurrent processes to measure first-job and marginal RAM cost.
+    Profile in a single spawned subprocess — matches MPS worker behaviour.
 
-    Process 1 is spawned and measured (delta_1 = MemAvail drop).
-    While process 1 is still alive, process 2 is spawned and measured
-    (delta_marginal = additional MemAvail drop).  This captures the real
-    cost of each additional concurrent job, including duplicated triton/
-    inductor caches, COW page divergence, etc.
+    Measures the MemAvailable delta from the parent while the child is alive.
+    This captures everything the job costs the system (RSS, mmap, page cache).
 
     Returns:
-        Profile result dict with ram_net_mb (first), ram_marginal_mb (each
-        additional), vram_peak_mb, epoch_s.
+        Profile result dict with ram_net_mb, vram_peak_mb, epoch_s.
     """
     ctx = mp.get_context("spawn")
-    q1: mp.Queue = ctx.Queue()
-    q2: mp.Queue = ctx.Queue()
+    queue: mp.Queue = ctx.Queue()
 
-    mem_0 = _get_mem_available_mb()
+    mem_before = _get_mem_available_mb()
 
-    # --- Process 1 ---
-    p1 = ctx.Process(target=_subprocess_worker, args=(cfg, gpu, compile_, q1))
-    p1.start()
+    proc = ctx.Process(target=_subprocess_worker, args=(cfg, gpu, compile_, queue))
+    proc.start()
 
-    msg1, payload1 = q1.get()
-    if msg1 == "error":
-        p1.join()
-        raise payload1
+    msg_type, payload = queue.get()
+    if msg_type == "error":
+        proc.join()
+        raise payload
 
-    mem_1 = _get_mem_available_mb()
+    mem_after = _get_mem_available_mb()
+    queue.put("done")
 
-    # --- Process 2 (while process 1 is still alive) ---
-    p2 = ctx.Process(target=_subprocess_worker, args=(cfg, gpu, compile_, q2))
-    p2.start()
+    msg_type, result = queue.get()
+    proc.join()
+    if msg_type == "error":
+        raise result
 
-    msg2, payload2 = q2.get()
-    if msg2 == "error":
-        # Clean up process 1 before raising
-        q1.put("done")
-        q1.get()
-        p1.join()
-        p2.join()
-        raise payload2
-
-    mem_2 = _get_mem_available_mb()
-
-    # Release both
-    q1.put("done")
-    q2.put("done")
-
-    _, result1 = q1.get()
-    _, result2 = q2.get()
-    p1.join()
-    p2.join()
-
-    result = result1  # use first process's timing/vram data
-    if mem_0 is not None and mem_1 is not None and mem_2 is not None:
-        delta_1 = max(0.0, mem_0 - mem_1)
-        delta_marginal = max(0.0, mem_1 - mem_2)
-        result["ram_net_mb"] = round(delta_1, 1)
-        result["ram_marginal_mb"] = round(delta_marginal, 1)
-        result["ram_method"] = "memavailable_pair"
+    if mem_before is not None and mem_after is not None:
+        result["ram_net_mb"] = round(max(0.0, mem_before - mem_after), 1)
+        result["ram_method"] = "memavailable"
     else:
         result["ram_method"] = "rss"
 
     return result
+
+
+def profile_ray_actor(
+    cfg: dict[str, Any], gpu: int, compile_: bool = False
+) -> dict[str, Any]:
+    """
+    Profile inside a real Ray actor — captures actor overhead, object store,
+    CUDA context, and triton cache costs that plain subprocesses don't have.
+
+    Starts Ray (if not running), creates one actor, runs training, measures
+    MemAvailable delta, then tears down.
+
+    Returns:
+        Profile result dict with ram_net_mb, vram_peak_mb, epoch_s.
+    """
+    import ray
+
+    mem_before = _get_mem_available_mb()
+
+    was_init = ray.is_initialized()
+    if not was_init:
+        ray.init(
+            num_cpus=os.cpu_count() or 4,
+            num_gpus=1,
+            object_store_memory=78 * 1024 * 1024,
+            ignore_reinit_error=True,
+            logging_level="error",
+            configure_logging=False,
+            log_to_driver=False,
+            include_dashboard=False,
+        )
+
+    mem_after_init = _get_mem_available_mb()
+
+    @ray.remote(num_gpus=1.0, num_cpus=0.5)
+    class _ProfileActor:
+        def run(self, cfg: dict, gpu: int, compile_: bool) -> dict:
+            return profile_one(cfg, gpu, compile_=compile_)
+
+    actor = _ProfileActor.remote()
+    result = ray.get(actor.run.remote(cfg, gpu, compile_))
+
+    mem_after_actor = _get_mem_available_mb()
+
+    ray.kill(actor)
+    del actor
+
+    if not was_init:
+        ray.shutdown()
+
+    # Total delta includes Ray init + actor — matches what real experiments see.
+    # We subtract the Ray init cost since the estimator accounts for that
+    # separately via measured head overhead.
+    if mem_before is not None and mem_after_init is not None and mem_after_actor is not None:
+        ray_init_cost = max(0.0, mem_before - mem_after_init)
+        actor_cost = max(0.0, mem_after_init - mem_after_actor)
+        result["ram_net_mb"] = round(actor_cost, 1)
+        result["ram_ray_init_mb"] = round(ray_init_cost, 1)
+        result["ram_method"] = "memavailable_ray"
+    else:
+        result["ram_method"] = "rss"
+
+    return result
+
+
+def profile_unifiednn(
+    cfg: dict[str, Any], gpu: int, compile_: bool = False
+) -> dict[str, Any]:
+    """Placeholder for UnifiedNN executor profiling (not yet implemented)."""
+    raise NotImplementedError("UnifiedNN profiler not yet implemented")
 
 
 # ============================================================
@@ -319,6 +362,10 @@ def profile_isolated_pair(
 def main():
     """
     Main entry point for profiling resources.
+
+    For each (model, dataset) config, runs:
+      1. profile_subprocess (base + compiled) → ram_mb for MPS
+      2. profile_ray_actor  (base + compiled) → ram_mb_ray for Ray
     """
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=str, default="registry/ram_profiles.json")
@@ -335,50 +382,64 @@ def main():
     gpu_name = torch.cuda.get_device_name(args.gpu)
 
     print(f"GPU: {gpu_name} | Configs: {len(configs)} | Margin: {args.margin:.0%}")
-    print("Each config runs in an isolated subprocess (no cross-contamination).\n")
+    print("Phase 1: subprocess profiler (MPS)")
+    print("Phase 2: Ray actor profiler\n")
 
-    profiles = {}
+    profiles: dict[str, dict[str, Any]] = {}
 
+    # --- Phase 1: subprocess (MPS) ---
     for i, cfg in enumerate(configs):
         key = f"{cfg['model']}__{cfg['dataset']}"
-
-        # --- baseline (no compile) ---
         print(f"  [{i+1}/{len(configs)}] {key} (bs={cfg['batch_size']})")
-        print("    base    ... ", end="", flush=True)
-        result = profile_isolated_pair(cfg, args.gpu, compile_=False)
-        vram = math.ceil(result["vram_peak_mb"] * args.margin)
-        ram = math.ceil(result["ram_net_mb"] * args.margin)
-        ram_m = math.ceil(result["ram_marginal_mb"] * args.margin) if "ram_marginal_mb" in result else ram
-        print(
-            f"RAM={ram}MB  RAM_m={ram_m}MB  VRAM={vram}MB  "
-            f"({result['epoch_s']}s, {result.get('ram_method', '?')})"
-        )
 
-        # --- compiled ---
-        print("    compiled... ", end="", flush=True)
-        result_c = profile_isolated_pair(cfg, args.gpu, compile_=True)
-        ram_compiled = math.ceil(result_c["ram_net_mb"] * args.margin)
-        ram_compiled_m = math.ceil(result_c["ram_marginal_mb"] * args.margin) if "ram_marginal_mb" in result_c else ram_compiled
-        print(
-            f"RAM={ram_compiled}MB  RAM_m={ram_compiled_m}MB  "
-            f"({result_c['epoch_s']}s, {result_c.get('ram_method', '?')})"
-        )
+        print("    MPS base    ... ", end="", flush=True)
+        r = profile_subprocess(cfg, args.gpu, compile_=False)
+        ram = math.ceil(r["ram_net_mb"] * args.margin)
+        vram = math.ceil(r["vram_peak_mb"] * args.margin)
+        print(f"RAM={ram}MB  VRAM={vram}MB  ({r['epoch_s']}s)")
+
+        print("    MPS compiled... ", end="", flush=True)
+        rc = profile_subprocess(cfg, args.gpu, compile_=True)
+        ram_c = math.ceil(rc["ram_net_mb"] * args.margin)
+        print(f"RAM={ram_c}MB  ({rc['epoch_s']}s)")
 
         profiles[key] = {
             "vram_mb": vram,
             "ram_mb": ram,
-            "ram_mb_marginal": ram_m,
-            "ram_mb_compiled": ram_compiled,
-            "ram_mb_compiled_marginal": ram_compiled_m,
+            "ram_mb_compiled": ram_c,
         }
 
+    # --- Phase 2: Ray actor ---
+    print("\n--- Ray actor profiling ---\n")
+    for i, cfg in enumerate(configs):
+        key = f"{cfg['model']}__{cfg['dataset']}"
+        print(f"  [{i+1}/{len(configs)}] {key}")
+
+        print("    Ray base    ... ", end="", flush=True)
+        r = profile_ray_actor(cfg, args.gpu, compile_=False)
+        ram_ray = math.ceil(r["ram_net_mb"] * args.margin)
+        init_mb = r.get("ram_ray_init_mb", 0)
+        print(f"RAM={ram_ray}MB  (init={init_mb:.0f}MB, {r['epoch_s']}s)")
+
+        print("    Ray compiled... ", end="", flush=True)
+        rc = profile_ray_actor(cfg, args.gpu, compile_=True)
+        ram_ray_c = math.ceil(rc["ram_net_mb"] * args.margin)
+        init_mb_c = rc.get("ram_ray_init_mb", 0)
+        print(f"RAM={ram_ray_c}MB  (init={init_mb_c:.0f}MB, {rc['epoch_s']}s)")
+
+        profiles[key]["ram_mb_ray"] = ram_ray
+        profiles[key]["ram_mb_ray_compiled"] = ram_ray_c
+
     # Summary
-    print(f"\n{'Key':<35} {'VRAM':>5} {'RAM':>6} {'RAM_m':>6} {'RAM(c)':>7} {'RAM_m(c)':>9}")
+    print(
+        f"\n{'Key':<35} {'VRAM':>5} {'MPS':>6} {'MPS(c)':>7}"
+        f" {'Ray':>6} {'Ray(c)':>7}"
+    )
     print("-" * 75)
     for k, p in profiles.items():
         print(
-            f"{k:<35} {p['vram_mb']:>4}M {p['ram_mb']:>5}M {p['ram_mb_marginal']:>5}M "
-            f"{p['ram_mb_compiled']:>6}M {p['ram_mb_compiled_marginal']:>8}M"
+            f"{k:<35} {p['vram_mb']:>4}M {p['ram_mb']:>5}M {p['ram_mb_compiled']:>6}M"
+            f" {p.get('ram_mb_ray', 0):>5}M {p.get('ram_mb_ray_compiled', 0):>6}M"
         )
 
     with open(args.output, "w") as f:
