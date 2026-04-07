@@ -175,21 +175,16 @@ def estimate_max_parallel(
     _cached_ram: float | None = None,
     _cached_vram: float | None = None,
     _cached_cpus: int | None = None,
-    ram_mb_marginal: float = 0.0,
 ) -> int:
     """
     Estimate the maximum number of parallel training processes the machine can handle without triggering OOM.
     Considers CPU cores, RAM, and VRAM bottlenecks.
 
-    Uses a linear RAM model:
-        total_ram(N) = ram_mb + (N-1)*ram_mb_marginal + N*worker_overhead
-
-    When ram_mb_marginal == ram_mb the formula reduces to the classic uniform
-    model N = usable / (ram_mb + worker_overhead).
+    Uses a uniform RAM model: N = usable_ram / (ram_mb + worker_overhead).
 
     Args:
         vram_mb: Estimated peak GPU VRAM per job (from ModelSpec)
-        ram_mb: Estimated base process RAM for the first job
+        ram_mb: Estimated RAM per job (from profile — executor-specific)
         num_workers: DataLoader workers per job
         gpu_index: CUDA device ordinal
         ram_safety: Fraction of available RAM to consider usable
@@ -199,13 +194,9 @@ def estimate_max_parallel(
         _cached_ram: Pre-read available RAM in MB (skips /proc/meminfo read)
         _cached_vram: Pre-read free VRAM in MB (skips NVML call)
         _cached_cpus: Pre-read CPU count (skips os.cpu_count())
-        ram_mb_marginal: Measured MemAvailable cost of each additional concurrent
-            job beyond the first.
     Returns:
         Maximum number of parallel jobs (minimum value is 1)
-    """
-    if ram_mb_marginal <= 0.0:
-        ram_mb_marginal = ram_mb
+    """""
     limits: list[int] = []
     reasons: list[str] = []
 
@@ -229,22 +220,19 @@ def estimate_max_parallel(
         f"CPU: {cpus} cores x {OVERSUB}x / {eff_cores_per_job:.1f} eff-cores/job -> {cpu_limit}"
     )
 
-    # 2. RAM limit — linear model: first job costs ram_mb, each additional ram_mb_marginal
-    #    total(N) = (ram_mb - ram_mb_marginal) + N*(ram_mb_marginal + worker_overhead)
+    # 2. RAM limit — uniform model: N = usable / (ram_mb + worker_overhead)
     avail_ram = _cached_ram if _cached_ram is not None else get_available_ram_mb()
     if avail_ram is not None:
         usable_ram = (avail_ram - ray_overhead_mb) * ram_safety
         worker_overhead = num_workers * 2 * _WORKER_RAM_MB  # train+val loaders
-        first_premium = ram_mb - ram_mb_marginal
-        per_job = ram_mb_marginal + worker_overhead
-        ram_limit = max(1, math.floor((usable_ram - first_premium) / per_job))
+        ram_per_job = ram_mb + worker_overhead
+        ram_limit = max(1, math.floor(usable_ram / ram_per_job))
         overhead_note = (
             f" (- {ray_overhead_mb:.0f}MB overhead)" if ray_overhead_mb > 0 else ""
         )
         reasons.append(
             f"RAM: {avail_ram:.0f} MB free{overhead_note} × {ram_safety:.0%} / "
-            f"first={ram_mb:.0f} + marginal={ram_mb_marginal:.0f} MB/job "
-            f"+ {worker_overhead:.0f} workers = {ram_limit}"
+            f"{ram_per_job:.0f} MB/job = {ram_limit}"
         )
         limits.append(ram_limit)
 
@@ -282,7 +270,6 @@ def optimize_cluster_layout(
     gpu_index: int,
     ray_overhead_mb: float = 0.0,
     max_jobs: int | None = None,
-    ram_mb_marginal: float = 0.0,
 ) -> dict:
     """
     Find the optimal (jobs, num_workers) layout for the current hardware.
@@ -293,16 +280,13 @@ def optimize_cluster_layout(
 
     Args:
         vram_mb: Peak GPU VRAM per job (from ModelSpec / profile)
-        ram_mb: Base process RAM per job (including spawn baseline)
+        ram_mb: RAM per job (executor-specific — subprocess for MPS, actor for Ray)
         gpu_index: CUDA device ordinal
         ray_overhead_mb: Fixed RAM overhead for Ray infrastructure (pass 0 for MPS)
         max_jobs: Hard cap on parallel jobs (e.g. K, the number of actual jobs in the
             group). When set, the search re-optimises worker count for this cap so that
             spare RAM/CPU headroom is allocated to DataLoader workers instead of being
             wasted on phantom extra jobs.
-        ram_mb_marginal: Marginal RAM cost per additional concurrent job beyond the
-            first.  Passed through to estimate_max_parallel.  0 means unknown
-            (falls back to ram_mb inside estimate_max_parallel).
 
     Returns:
         Dict with keys ``"jobs"`` (int) and ``"workers"`` (int).
@@ -325,7 +309,6 @@ def optimize_cluster_layout(
             _cached_ram=_cached_ram,
             _cached_vram=_cached_vram,
             _cached_cpus=_cached_cpus,
-            ram_mb_marginal=ram_mb_marginal,
         )
         effective = min(max_jobs, hw_jobs) if max_jobs is not None else hw_jobs
         if effective > best["jobs"] or (
