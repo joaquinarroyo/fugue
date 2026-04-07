@@ -27,17 +27,31 @@ from helpers.training import (
 
 
 def _mps_ram(profile: dict, compile_mode: bool) -> float:
-    """Return subprocess-profiled RAM for MPS executor."""
+    """Return first-process RAM for MPS executor (cold page-cache cost)."""
     if compile_mode and "ram_mb_compiled" in profile:
         return profile["ram_mb_compiled"]
     return profile["ram_mb"]
 
 
+def _mps_ram_marginal(profile: dict, compile_mode: bool) -> float | None:
+    """Return marginal RAM for MPS executor (warm page-cache cost). None if not profiled."""
+    if compile_mode:
+        return profile.get("ram_mb_marginal_compiled", profile.get("ram_mb_marginal"))
+    return profile.get("ram_mb_marginal")
+
+
 def _ray_ram(profile: dict, compile_mode: bool) -> float:
-    """Return Ray-actor-profiled RAM.  Falls back to subprocess profile."""
+    """Return first-actor RAM for Ray executor (cold cost). Falls back to subprocess profile."""
     if compile_mode:
         return profile.get("ram_mb_ray_compiled", profile.get("ram_mb_compiled", profile["ram_mb"]))
     return profile.get("ram_mb_ray", profile["ram_mb"])
+
+
+def _ray_ram_marginal(profile: dict, compile_mode: bool) -> float | None:
+    """Return marginal RAM per additional Ray actor (warm cost). None if not profiled."""
+    if compile_mode:
+        return profile.get("ram_mb_ray_marginal_compiled", profile.get("ram_mb_ray_marginal"))
+    return profile.get("ram_mb_ray_marginal")
 
 
 class ExecutionStrategy(ABC):
@@ -221,6 +235,7 @@ class MPSExecutor(ExecutionStrategy):
             ram_mb=ram_per_job,
             gpu_index=gpu_index,
             max_jobs=K,
+            ram_marginal_mb=_mps_ram_marginal(profile, jobs[0].compile),
         )
         eff_parallel = layout["jobs"]
         effective_nw = layout["workers"]
@@ -349,6 +364,7 @@ class RayExecutor(ExecutionStrategy):
         K = len(jobs)
         profile = Registries.PROFILES[f"{jobs[0].model.lower()}__{jobs[0].dataset}"]
         ram_per_job = _ray_ram(profile, jobs[0].compile)
+        ram_marginal = _ray_ram_marginal(profile, jobs[0].compile)
 
         # Pass 1: estimate per-worker overhead using uncapped hardware max
         preliminary_layout = optimize_cluster_layout(
@@ -356,6 +372,7 @@ class RayExecutor(ExecutionStrategy):
             ram_mb=ram_per_job,
             gpu_index=gpu_index,
             ray_overhead_mb=head_overhead_mb,
+            ram_marginal_mb=ram_marginal,
         )
         total_overhead_mb = (
             head_overhead_mb + preliminary_layout["jobs"] * self._RAY_WORKER_OVERHEAD_MB
@@ -368,6 +385,7 @@ class RayExecutor(ExecutionStrategy):
             gpu_index=gpu_index,
             ray_overhead_mb=total_overhead_mb,
             max_jobs=K,
+            ram_marginal_mb=ram_marginal,
         )
         eff_parallel = final_layout["jobs"]
         effective_nw = final_layout["workers"]

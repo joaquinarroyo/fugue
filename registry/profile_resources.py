@@ -220,10 +220,8 @@ def _subprocess_worker(
     """Entry point for isolated profiling subprocess."""
     try:
         result = profile_one(cfg, gpu, compile_=compile_)
-        queue.put(("ready", None))  # signal parent to sample MemAvailable
-        # Block until parent reads MemAvailable while we're still alive
-        queue.get()  # wait for "done" from parent
-        queue.put(("result", result))
+        queue.put(("ready", result))  # send result immediately; stay alive for RAM sampling
+        queue.get()  # wait for "done" from parent before exiting
     except Exception as exc:
         queue.put(("error", exc))
 
@@ -308,14 +306,11 @@ def profile_subprocess(
         proc.join()
         raise payload
 
-    # Child is done training, still alive — capture final sample
+    # Child is done training (result is in payload), still alive — capture final sample
+    result = payload
     sampler.stop()
     queue.put("done")
-
-    msg_type, result = queue.get()
     proc.join()
-    if msg_type == "error":
-        raise result
 
     peak = sampler.peak_consumption_mb
     if peak is not None:
@@ -394,6 +389,165 @@ def profile_ray_actor(
     return result
 
 
+def _compute_marginal_costs(
+    baseline: float, mem_samples: list[float]
+) -> tuple[list[float], float]:
+    """Compute incremental MemAvailable drops and average marginal cost.
+
+    Returns (costs, ram_marginal) where costs[0] is the cold first-process
+    cost and costs[1:] are warm subsequent deltas.
+    """
+    prev = baseline
+    costs: list[float] = []
+    for mem in mem_samples:
+        costs.append(max(0.0, prev - mem))
+        prev = mem
+    ram_marginal = sum(costs[1:]) / len(costs[1:]) if len(costs) > 1 else costs[0]
+    return costs, ram_marginal
+
+
+def profile_subprocess_n(
+    cfg: dict[str, Any], gpu: int, n: int = 3, compile_: bool = False
+) -> dict[str, Any]:
+    """
+    Launch n subprocesses sequentially, each staying alive, to measure how
+    RAM cost changes from cold to warm page-cache.
+
+    Each subprocess trains, sends its result, then waits. Once proc i signals
+    ready, MemAvailable is sampled while all procs 0..i are alive. This gives:
+      cost_1 = baseline - mem_1  (cold libs)
+      cost_2 = mem_1 - mem_2     (warm libs, only private mem)
+      cost_3 = mem_2 - mem_3     (idem)
+
+    Returns:
+        Dict with ram_first_mb (cold), ram_marginal_mb (avg of subsequent
+        deltas), vram_peak_mb, epoch_s, and costs_mb list.
+    """
+    ctx = mp.get_context("spawn")
+    queues: list[mp.Queue] = [ctx.Queue() for _ in range(n)]
+    procs: list[mp.Process] = []
+    mem_samples: list[float] = []
+    first_result: dict[str, Any] | None = None
+
+    baseline = _get_mem_available_mb()
+    if baseline is None:
+        raise RuntimeError("Cannot read /proc/meminfo")
+
+    for i in range(n):
+        proc = ctx.Process(target=_subprocess_worker, args=(cfg, gpu, compile_, queues[i]))
+        proc.start()
+        procs.append(proc)
+
+        msg_type, payload = queues[i].get()
+        if msg_type == "error":
+            for j in range(i):
+                queues[j].put("done")
+            for p in procs:
+                p.join()
+            raise payload
+
+        if first_result is None:
+            first_result = payload
+        time.sleep(0.5)  # let memory settle before sampling
+        mem_samples.append(_get_mem_available_mb() or baseline)
+
+    for q in queues:
+        q.put("done")
+    for p in procs:
+        p.join()
+
+    costs, ram_marginal = _compute_marginal_costs(baseline, mem_samples)
+    assert first_result is not None
+    return {
+        "costs_mb": [round(c, 1) for c in costs],
+        "ram_first_mb": round(costs[0], 1),
+        "ram_marginal_mb": round(ram_marginal, 1),
+        "vram_peak_mb": first_result["vram_peak_mb"],
+        "epoch_s": first_result["epoch_s"],
+    }
+
+
+def profile_ray_actor_n(
+    cfg: dict[str, Any], gpu: int, n: int = 3, compile_: bool = False
+) -> dict[str, Any]:
+    """
+    Launch n Ray actors sequentially, each staying alive, to measure
+    incremental RAM costs inside the Ray runtime.
+
+    Because the Ray head already loaded torch/cuda before actor 1 starts,
+    all actors typically pay the marginal cost (no cold-cache spike). This
+    function verifies that empirically via the same delta approach as
+    profile_subprocess_n.
+
+    Returns:
+        Dict with ram_first_mb, ram_marginal_mb, vram_peak_mb, epoch_s,
+        costs_mb list, and ram_ray_init_mb.
+    """
+    import ray
+
+    mem_before_ray = _get_mem_available_mb()
+
+    was_init = ray.is_initialized()
+    if not was_init:
+        ray.init(
+            num_cpus=os.cpu_count() or 4,
+            num_gpus=1,
+            object_store_memory=78 * 1024 * 1024,
+            ignore_reinit_error=True,
+            logging_level="error",
+            configure_logging=False,
+            log_to_driver=False,
+            include_dashboard=False,
+        )
+
+    mem_after_init = _get_mem_available_mb()
+
+    baseline = _get_mem_available_mb()
+    if baseline is None:
+        raise RuntimeError("Cannot read /proc/meminfo after ray.init")
+
+    gpu_frac = 1.0 / n
+
+    @ray.remote(num_gpus=gpu_frac, num_cpus=0.5)
+    class _ProfileActorN:
+        def run(self, cfg: dict, gpu: int, compile_: bool) -> dict:
+            return profile_one(cfg, gpu, compile_=compile_)
+
+    actors = []
+    mem_samples: list[float] = []
+    first_result: dict[str, Any] | None = None
+
+    for _ in range(n):
+        actor = _ProfileActorN.remote()
+        actors.append(actor)
+        result = ray.get(actor.run.remote(cfg, gpu, compile_))
+        if first_result is None:
+            first_result = result
+        time.sleep(0.5)
+        mem_samples.append(_get_mem_available_mb() or baseline)
+
+    for actor in actors:
+        ray.kill(actor)
+
+    if not was_init:
+        ray.shutdown()
+
+    costs, ram_marginal = _compute_marginal_costs(baseline, mem_samples)
+    assert first_result is not None
+    out: dict[str, Any] = {
+        "costs_mb": [round(c, 1) for c in costs],
+        "ram_first_mb": round(costs[0], 1),
+        "ram_marginal_mb": round(ram_marginal, 1),
+        "vram_peak_mb": first_result["vram_peak_mb"],
+        "epoch_s": first_result["epoch_s"],
+    }
+
+    if mem_before_ray is not None and mem_after_init is not None:
+        out["ram_ray_init_mb"] = round(max(0.0, mem_before_ray - mem_after_init), 1)
+
+    return out
+
+
 def profile_unifiednn(
     cfg: dict[str, Any], gpu: int, compile_: bool = False
 ) -> dict[str, Any]:
@@ -410,9 +564,11 @@ def main():
     """
     Main entry point for profiling resources.
 
-    For each (model, dataset) config, runs:
-      1. profile_subprocess (base + compiled) → ram_mb for MPS
-      2. profile_ray_actor  (base + compiled) → ram_mb_ray for Ray
+    For each (model, dataset) config, launches 3 processes sequentially (each
+    staying alive) and measures incremental MemAvailable drops.  This separates
+    the cold page-cache cost (ram_mb / ram_mb_ray — first process) from the
+    warm marginal cost (ram_mb_marginal / ram_mb_ray_marginal — subsequent
+    processes).  The estimator uses N = 1 + floor((RAM - first) / marginal).
     """
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=str, default="registry/ram_profiles.json")
@@ -423,14 +579,17 @@ def main():
         help="Safety margin multiplier (default 1.1 = 10%%)",
     )
     parser.add_argument("--gpu", type=int, default=0)
+    parser.add_argument(
+        "--n", type=int, default=3, help="Number of simultaneous processes to profile"
+    )
     args = parser.parse_args()
 
     configs = build_profile_configs()
     gpu_name = torch.cuda.get_device_name(args.gpu)
 
-    print(f"GPU: {gpu_name} | Configs: {len(configs)} | Margin: {args.margin:.0%}")
-    print("Phase 1: subprocess profiler (MPS)")
-    print("Phase 2: Ray actor profiler\n")
+    print(f"GPU: {gpu_name} | Configs: {len(configs)} | Margin: {args.margin:.0%} | N={args.n}")
+    print("Phase 1: subprocess profiler (MPS) — 3-process incremental")
+    print("Phase 2: Ray actor profiler — 3-actor incremental\n")
 
     profiles: dict[str, dict[str, Any]] = {}
 
@@ -440,20 +599,24 @@ def main():
         print(f"  [{i+1}/{len(configs)}] {key} (bs={cfg['batch_size']})")
 
         print("    MPS base    ... ", end="", flush=True)
-        r = profile_subprocess(cfg, args.gpu, compile_=False)
-        ram = math.ceil(r["ram_net_mb"] * args.margin)
+        r = profile_subprocess_n(cfg, args.gpu, n=args.n, compile_=False)
+        ram = math.ceil(r["ram_first_mb"] * args.margin)
+        ram_m = math.ceil(r["ram_marginal_mb"] * args.margin)
         vram = math.ceil(r["vram_peak_mb"] * args.margin)
-        print(f"RAM={ram}MB  VRAM={vram}MB  ({r['epoch_s']}s)")
+        print(f"RAM first={ram}MB  marginal={ram_m}MB  VRAM={vram}MB  costs={r['costs_mb']}")
 
         print("    MPS compiled... ", end="", flush=True)
-        rc = profile_subprocess(cfg, args.gpu, compile_=True)
-        ram_c = math.ceil(rc["ram_net_mb"] * args.margin)
-        print(f"RAM={ram_c}MB  ({rc['epoch_s']}s)")
+        rc = profile_subprocess_n(cfg, args.gpu, n=args.n, compile_=True)
+        ram_c = math.ceil(rc["ram_first_mb"] * args.margin)
+        ram_mc = math.ceil(rc["ram_marginal_mb"] * args.margin)
+        print(f"RAM first={ram_c}MB  marginal={ram_mc}MB  costs={rc['costs_mb']}")
 
         profiles[key] = {
             "vram_mb": vram,
             "ram_mb": ram,
+            "ram_mb_marginal": ram_m,
             "ram_mb_compiled": ram_c,
+            "ram_mb_marginal_compiled": ram_mc,
         }
 
     # --- Phase 2: Ray actor ---
@@ -463,37 +626,37 @@ def main():
         print(f"  [{i+1}/{len(configs)}] {key}")
 
         print("    Ray base    ... ", end="", flush=True)
-        r = profile_ray_actor(cfg, args.gpu, compile_=False)
-        ram_ray = math.ceil(r["ram_net_mb"] * args.margin)
+        r = profile_ray_actor_n(cfg, args.gpu, n=args.n, compile_=False)
+        ram_ray = math.ceil(r["ram_first_mb"] * args.margin)
+        ram_ray_m = math.ceil(r["ram_marginal_mb"] * args.margin)
         init_mb = r.get("ram_ray_init_mb", 0)
-        print(f"RAM={ram_ray}MB  (init={init_mb:.0f}MB, {r['epoch_s']}s)")
+        print(f"RAM first={ram_ray}MB  marginal={ram_ray_m}MB  (init={init_mb:.0f}MB)  costs={r['costs_mb']}")
 
         print("    Ray compiled... ", end="", flush=True)
-        rc = profile_ray_actor(cfg, args.gpu, compile_=True)
-        ram_ray_c = math.ceil(rc["ram_net_mb"] * args.margin)
+        rc = profile_ray_actor_n(cfg, args.gpu, n=args.n, compile_=True)
+        ram_ray_c = math.ceil(rc["ram_first_mb"] * args.margin)
+        ram_ray_mc = math.ceil(rc["ram_marginal_mb"] * args.margin)
         init_mb_c = rc.get("ram_ray_init_mb", 0)
-        print(f"RAM={ram_ray_c}MB  (init={init_mb_c:.0f}MB, {rc['epoch_s']}s)")
+        print(f"RAM first={ram_ray_c}MB  marginal={ram_ray_mc}MB  (init={init_mb_c:.0f}MB)  costs={rc['costs_mb']}")
 
         profiles[key]["ram_mb_ray"] = ram_ray
+        profiles[key]["ram_mb_ray_marginal"] = ram_ray_m
         profiles[key]["ram_mb_ray_compiled"] = ram_ray_c
-
-    # --- Invariant: ray >= subprocess ---
-    # A Ray actor has strictly more overhead than a plain subprocess.
-    # Noisy measurements can violate this; clamp to the subprocess floor.
-    for key, p in profiles.items():
-        p["ram_mb_ray"] = max(p["ram_mb_ray"], p["ram_mb"])
-        p["ram_mb_ray_compiled"] = max(p["ram_mb_ray_compiled"], p["ram_mb_compiled"])
+        profiles[key]["ram_mb_ray_marginal_compiled"] = ram_ray_mc
 
     # Summary
     print(
-        f"\n{'Key':<35} {'VRAM':>5} {'MPS':>6} {'MPS(c)':>7}"
-        f" {'Ray':>6} {'Ray(c)':>7}"
+        f"\n{'Key':<35} {'VRAM':>5} {'MPS-1st':>8} {'MPS-mrg':>8} {'MPS(c)-1st':>11} {'MPS(c)-mrg':>11}"
+        f" {'Ray-1st':>8} {'Ray-mrg':>8} {'Ray(c)-1st':>11} {'Ray(c)-mrg':>11}"
     )
-    print("-" * 75)
+    print("-" * 120)
     for k, p in profiles.items():
         print(
-            f"{k:<35} {p['vram_mb']:>4}M {p['ram_mb']:>5}M {p['ram_mb_compiled']:>6}M"
-            f" {p.get('ram_mb_ray', 0):>5}M {p.get('ram_mb_ray_compiled', 0):>6}M"
+            f"{k:<35} {p['vram_mb']:>4}M"
+            f" {p['ram_mb']:>7}M {p['ram_mb_marginal']:>7}M"
+            f" {p['ram_mb_compiled']:>10}M {p['ram_mb_marginal_compiled']:>10}M"
+            f" {p.get('ram_mb_ray', 0):>7}M {p.get('ram_mb_ray_marginal', 0):>7}M"
+            f" {p.get('ram_mb_ray_compiled', 0):>10}M {p.get('ram_mb_ray_marginal_compiled', 0):>10}M"
         )
 
     with open(args.output, "w") as f:
