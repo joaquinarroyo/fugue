@@ -5,6 +5,23 @@ Results, formatting, and paper additions are not recorded.
 
 ---
 
+## 2026-04-07
+
+### `registry/profile_resources.py`
+- **N-process incremental profiler replaces single-process measurement.** `profile_subprocess_n()` and `profile_ray_actor_n()` launch `n` processes/actors sequentially, each pausing at peak memory (before cleanup) while the previous ones stay alive. MemAvailable is sampled once all `n` processes are at peak, giving incremental deltas: `cost[0]` = first-process cold cost, `cost[1..n-1]` = per-additional-process marginal cost (warm page-cache). This separates the one-time library-load cost from the per-job private memory cost.
+- **`profile_one()` gains `hold_queue` parameter.** When provided, the function pauses after the training loop (model + optimizer still allocated, before `gc.collect()`/`empty_cache()`) and signals the parent to sample MemAvailable. Previously "ready" was sent after cleanup, so the parent measured the post-GC footprint instead of the training peak.
+- **`_drop_page_cache()` introduced; called before the baseline read.** Writes `3` to `/proc/sys/vm/drop_caches` (requires root) so proc1 measures a true cold-start cost (shared libs loaded from disk). Without this, if the profiler parent already had PyTorch in RSS, proc1's "first" cost equalled the marginal, defeating the purpose of the two-value model. **Limitation:** for Ray, the head process loads PyTorch into its own RSS before drop_caches runs, so actor1 still sees warm libs → `ram_mb_ray` (first actor) is unreliable; only `ram_mb_ray_marginal` is trustworthy.
+
+### `registry/sim_layouts.py`
+- **Redesigned to compare current vs future profiles with different estimation models.** `current_profiles` holds the single-process executor-specific measurements; `future_profiles` holds N-process incremental measurements with `_marginal` fields. The comparison uses the uniform model for current and the two-value model for future.
+- **Two-value estimator added: `N = 1 + floor((usable − first) / marginal)`.** Mirrors `hardware.py` logic exactly, including fallback to uniform when `marginal ≥ first` (noisy measurement). Separate `_estimate_uniform` / `_estimate_two_value` functions replace the single `estimate()`.
+- **Simulation finding:** for all E01–E15, the binding constraint is VRAM or K (experiment job count), not RAM. The new two-value model does not change any layout — RAM headroom is sufficient under both models.
+
+### `helpers/hardware.py`
+- **`estimate_max_parallel()` gains `ram_marginal_mb` parameter; two-value RAM model.** When `ram_marginal_mb < ram_mb`, the estimator uses `N = 1 + floor((usable − first) / marginal)` instead of the uniform formula. Falls back to uniform when the parameter is absent or ≥ `ram_mb`. Executors pass the marginal from the profile when available.
+
+---
+
 ## 2026-04-06
 
 ### `registry/profile_resources.py`
