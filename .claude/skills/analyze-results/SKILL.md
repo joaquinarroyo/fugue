@@ -201,15 +201,14 @@ Prefer editing an existing table if only data values changed.
 
 ### Compiling to PDF
 
+The available LaTeX compiler on this machine is **`tectonic`** (at `/opt/homebrew/bin/tectonic`). `pdflatex` is not installed. Tectonic auto-downloads missing packages and handles reruns automatically — no need to clean aux files.
+
 ```bash
 cd docs/tex
-
-# Single compile (no cross-references needed)
-pdflatex tabla_seq_vs_mps_vs_ray.tex
-
-# Clean auxiliary files after compilation
-rm -f *.aux *.log *.out
+tectonic tabla_seq_vs_mps_vs_ray.tex
 ```
+
+Output: `tabla_seq_vs_mps_vs_ray.pdf` in the same directory.
 
 Prerequisites: a TeX distribution with `pdflatex` (e.g., TeX Live, MacTeX).
 On the server: `sudo apt install texlive-latex-recommended texlive-latex-extra`.
