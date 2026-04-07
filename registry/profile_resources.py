@@ -706,10 +706,13 @@ def main():
         init_mb_c = rc.get("ram_ray_init_mb", 0)
         print(f"RAM first={ram_ray_c}MB  marginal={ram_ray_mc}MB  (init={init_mb_c:.0f}MB)  costs={rc['costs_mb']}")
 
-        profiles[key]["ram_mb_ray"] = ram_ray
-        profiles[key]["ram_mb_ray_marginal"] = ram_ray_m
-        profiles[key]["ram_mb_ray_compiled"] = ram_ray_c
-        profiles[key]["ram_mb_ray_marginal_compiled"] = ram_ray_mc
+        # Invariant: Ray actor cost >= subprocess cost.
+        # Ray-first is unreliable (head keeps libs in RSS after drop_caches),
+        # so clamp it to the subprocess floor to avoid underestimating.
+        profiles[key]["ram_mb_ray"] = max(ram_ray, profiles[key]["ram_mb"])
+        profiles[key]["ram_mb_ray_marginal"] = max(ram_ray_m, profiles[key]["ram_mb_marginal"])
+        profiles[key]["ram_mb_ray_compiled"] = max(ram_ray_c, profiles[key]["ram_mb_compiled"])
+        profiles[key]["ram_mb_ray_marginal_compiled"] = max(ram_ray_mc, profiles[key]["ram_mb_marginal_compiled"])
 
     # Summary
     print(
