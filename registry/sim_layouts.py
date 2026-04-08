@@ -54,18 +54,18 @@ current_profiles = {
 # noise; those rows will produce the same layout as current.
 # ---------------------------------------------------------------------------
 future_profiles = {
-    # MPS: marginal < first for 6/8 models → two-value model applies.
-    # Ray: Ray-first is anomalously low (Ray head keeps PyTorch in RSS after
-    # drop_caches, so actors don't pay cold-start cost). Clamped to marginal
-    # so the uniform fallback uses a conservative per-actor estimate.
-    "resnet18__cifar10":            {"vram_mb": 229, "ram_mb": 1333, "ram_mb_marginal": 1268, "ram_mb_compiled": 2366, "ram_mb_marginal_compiled": 1730, "ram_mb_ray": 1168, "ram_mb_ray_marginal": 1116, "ram_mb_ray_compiled": 1904, "ram_mb_ray_marginal_compiled": 1561},
-    "resnet50__cifar100":           {"vram_mb": 446, "ram_mb": 1271, "ram_mb_marginal": 1328, "ram_mb_compiled": 2730, "ram_mb_marginal_compiled": 1623, "ram_mb_ray": 1149, "ram_mb_ray_marginal": 1149, "ram_mb_ray_compiled": 2212, "ram_mb_ray_marginal_compiled": 1588},
-    "mlp__cal_housing":             {"vram_mb": 20,  "ram_mb": 828,  "ram_mb_marginal": 785,  "ram_mb_compiled": 1612, "ram_mb_marginal_compiled": 1148, "ram_mb_ray": 768,  "ram_mb_ray_marginal": 566,  "ram_mb_ray_compiled": 1576, "ram_mb_ray_marginal_compiled": 1175},
-    "mobilenet_v3_small__cifar10":  {"vram_mb": 97,  "ram_mb": 1241, "ram_mb_marginal": 1369, "ram_mb_compiled": 3624, "ram_mb_marginal_compiled": 1692, "ram_mb_ray": 1021, "ram_mb_ray_marginal": 1021, "ram_mb_ray_compiled": 2392, "ram_mb_ray_marginal_compiled": 1976},
-    "resnet18__cifar100":           {"vram_mb": 229, "ram_mb": 1311, "ram_mb_marginal": 1214, "ram_mb_compiled": 2195, "ram_mb_marginal_compiled": 1698, "ram_mb_ray": 1065, "ram_mb_ray_marginal": 1065, "ram_mb_ray_compiled": 1915, "ram_mb_ray_marginal_compiled": 1546},
-    "mobilenet_v3_small__cifar100": {"vram_mb": 71,  "ram_mb": 1409, "ram_mb_marginal": 1353, "ram_mb_compiled": 2850, "ram_mb_marginal_compiled": 1951, "ram_mb_ray": 1193, "ram_mb_ray_marginal": 1193, "ram_mb_ray_compiled": 2399, "ram_mb_ray_marginal_compiled": 1919},
-    "resnet50__cifar10":            {"vram_mb": 443, "ram_mb": 1384, "ram_mb_marginal": 1288, "ram_mb_compiled": 2470, "ram_mb_marginal_compiled": 1704, "ram_mb_ray": 1151, "ram_mb_ray_marginal": 1151, "ram_mb_ray_compiled": 2169, "ram_mb_ray_marginal_compiled": 1601},
-    "simplecnn__cifar10":           {"vram_mb": 39,  "ram_mb": 1221, "ram_mb_marginal": 1184, "ram_mb_compiled": 2004, "ram_mb_marginal_compiled": 1520, "ram_mb_ray": 797,  "ram_mb_ray_marginal": 797,  "ram_mb_ray_compiled": 1669, "ram_mb_ray_marginal_compiled": 1413},
+    # MPS: N-process sequential with _MemSampler + drop_caches.
+    # Ray base: sequential, clamped to max(ray, mps) invariant.
+    # Ray compiled: concurrent N-actor measurement, clamped to max(concurrent, mps_compiled).
+    # ram_mb_ray_marginal_compiled: None — executor forces uniform for compiled Ray.
+    "resnet18__cifar10":            {"vram_mb": 223, "ram_mb": 1318, "ram_mb_marginal": 1286, "ram_mb_compiled": 1781, "ram_mb_marginal_compiled": 1733, "ram_mb_ray": 1318, "ram_mb_ray_marginal": 1286, "ram_mb_ray_compiled": 1781, "ram_mb_ray_marginal_compiled": None},
+    "resnet50__cifar100":           {"vram_mb": 431, "ram_mb": 1362, "ram_mb_marginal": 1275, "ram_mb_compiled": 1955, "ram_mb_marginal_compiled": 1883, "ram_mb_ray": 1362, "ram_mb_ray_marginal": 1275, "ram_mb_ray_compiled": 1955, "ram_mb_ray_marginal_compiled": None},
+    "mlp__cal_housing":             {"vram_mb": 20,  "ram_mb": 810,  "ram_mb_marginal": 838,  "ram_mb_compiled": 1220, "ram_mb_marginal_compiled": 1172, "ram_mb_ray": 873,  "ram_mb_ray_marginal": 838,  "ram_mb_ray_compiled": 1230, "ram_mb_ray_marginal_compiled": None},
+    "mobilenet_v3_small__cifar10":  {"vram_mb": 96,  "ram_mb": 1237, "ram_mb_marginal": 1298, "ram_mb_compiled": 2257, "ram_mb_marginal_compiled": 2141, "ram_mb_ray": 1237, "ram_mb_ray_marginal": 1298, "ram_mb_ray_compiled": 2257, "ram_mb_ray_marginal_compiled": None},
+    "resnet18__cifar100":           {"vram_mb": 224, "ram_mb": 1257, "ram_mb_marginal": 1220, "ram_mb_compiled": 1705, "ram_mb_marginal_compiled": 1688, "ram_mb_ray": 1257, "ram_mb_ray_marginal": 1220, "ram_mb_ray_compiled": 1705, "ram_mb_ray_marginal_compiled": None},
+    "mobilenet_v3_small__cifar100": {"vram_mb": 70,  "ram_mb": 1270, "ram_mb_marginal": 1381, "ram_mb_compiled": 2322, "ram_mb_marginal_compiled": 2059, "ram_mb_ray": 1270, "ram_mb_ray_marginal": 1381, "ram_mb_ray_compiled": 2322, "ram_mb_ray_marginal_compiled": None},
+    "resnet50__cifar10":            {"vram_mb": 428, "ram_mb": 1344, "ram_mb_marginal": 1339, "ram_mb_compiled": 1913, "ram_mb_marginal_compiled": 1866, "ram_mb_ray": 1344, "ram_mb_ray_marginal": 1339, "ram_mb_ray_compiled": 1913, "ram_mb_ray_marginal_compiled": None},
+    "simplecnn__cifar10":           {"vram_mb": 39,  "ram_mb": 1206, "ram_mb_marginal": 1171, "ram_mb_compiled": 1567, "ram_mb_marginal_compiled": 1545, "ram_mb_ray": 1206, "ram_mb_ray_marginal": 1171, "ram_mb_ray_compiled": 1599, "ram_mb_ray_marginal_compiled": None},
 }
 
 experiments = [
@@ -192,9 +192,14 @@ def _layout_current_mps(profile, K, compiled):
 
 def _layout_future_ray(profile, K, compiled):
     first, marg = _get_ram_future(profile, "ray", compiled)
-    if first is None or marg is None:
+    if first is None:
         return None
     vram = profile["vram_mb"]
+    if marg is None:
+        # Compiled Ray: uniform model (concurrent measurement, no marginal)
+        p1 = _optimize_uniform(vram, first, RAY_HEAD)
+        total_oh = RAY_HEAD + p1["jobs"] * RAY_WORKER
+        return _optimize_uniform(vram, first, total_oh, max_jobs=K)
     p1 = _optimize_two_value(vram, first, marg, RAY_HEAD)
     total_oh = RAY_HEAD + p1["jobs"] * RAY_WORKER
     return _optimize_two_value(vram, first, marg, total_oh, max_jobs=K)
