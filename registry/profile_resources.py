@@ -840,7 +840,7 @@ def main():
             f" {p['ram_mb']:>7}M {p['ram_mb_marginal']:>7}M"
             f" {p['ram_mb_compiled']:>10}M {p['ram_mb_marginal_compiled']:>10}M"
             f" {p.get('ram_mb_ray', 0):>7}M {p.get('ram_mb_ray_marginal', 0):>7}M"
-            f" {p.get('ram_mb_ray_compiled', 0):>10}M {p.get('ram_mb_ray_marginal_compiled', 0):>10}M"
+            f" {p.get('ram_mb_ray_compiled', 0):>10}M {p.get('ram_mb_ray_marginal_compiled') or '-':>10}"
         )
 
     with open(args.output, "w") as f:
