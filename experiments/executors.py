@@ -171,6 +171,19 @@ class MPSExecutor(ExecutionStrategy):
     """Execute jobs in parallel using multiprocessing with CUDA MPS for GPU time-slicing."""
 
     @staticmethod
+    def setup_env() -> None:
+        """Configure PyTorch and TorchInductor env vars for multi-process MPS execution.
+
+        Sets memory fragmentation mitigation and shared compilation cache so that
+        concurrent MPS workers don't each recompile from scratch. Call this before
+        spawning worker subprocesses (or at the top of each worker).
+        """
+        os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
+        os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
+        os.environ.setdefault("TORCHINDUCTOR_AUTOGRAD_CACHE", "1")
+        os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", os.path.expanduser("~/.cache/torchinductor"))
+
+    @staticmethod
     def _mp_worker(
         job: JobSpec,
         gpu_index: int,
@@ -191,6 +204,7 @@ class MPSExecutor(ExecutionStrategy):
             out_q: Queue for sending results back to parent
         """
         try:
+            MPSExecutor.setup_env()
             os.environ["CUDA_MPS_ACTIVE_THREAD_PERCENTAGE"] = str(100 // eff_parallel)
             res = TrainingManager.train_one(
                 job,
@@ -347,6 +361,25 @@ class RayExecutor(ExecutionStrategy):
 
     _RAY_HEAD_OVERHEAD_MB: float = 400  # Ray head overhead
     _RAY_WORKER_OVERHEAD_MB: float = 150  # Per-worker RAM overhead
+
+    @staticmethod
+    def setup_env() -> None:
+        """Configure env vars for Ray actor execution.
+
+        Sets PyTorch memory fragmentation mitigation, shared compilation cache,
+        and Ray logging/rotation settings. Must be called before ray.init() so
+        all actors inherit these settings.
+        """
+        os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
+        os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
+        os.environ.setdefault("TORCHINDUCTOR_AUTOGRAD_CACHE", "1")
+        os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", os.path.expanduser("~/.cache/torchinductor"))
+        os.environ.setdefault("RAY_DEDUP_LOGS", "0")
+        os.environ.setdefault("RAY_AIR_NEW_OUTPUT", "0")
+        os.environ.setdefault("RAY_ACCEL_ENV_VAR_OVERRIDE_ON_ZERO", "0")
+        os.environ.setdefault("RAY_memory_usage_threshold", "0.95")
+        os.environ["RAY_ROTATION_MAX_BYTES"] = "1000"
+        os.environ["RAY_ROTATION_BACKUP_COUNT"] = "0"
 
     def __init__(self, scheduler: str = "fifo") -> None:
         """Args:
@@ -600,12 +633,7 @@ class RayExecutor(ExecutionStrategy):
         All workloads use the ActorPool path. Concurrency and DataLoader
         workers are jointly optimised via optimize_cluster_layout.
         """
-        os.environ.setdefault("RAY_DEDUP_LOGS", "0")
-        os.environ.setdefault("RAY_AIR_NEW_OUTPUT", "0")
-        os.environ.setdefault("RAY_ACCEL_ENV_VAR_OVERRIDE_ON_ZERO", "0")
-        os.environ.setdefault("RAY_memory_usage_threshold", "0.95")
-        os.environ["RAY_ROTATION_MAX_BYTES"] = "1000"
-        os.environ["RAY_ROTATION_BACKUP_COUNT"] = "0"
+        RayExecutor.setup_env()
 
         import ray
 
