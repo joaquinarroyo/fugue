@@ -14,135 +14,116 @@ Each profile is keyed by `"{model}__{dataset}"` and carries executor-specific fi
 
 ## Profile fields
 
-| Field | Executor | Compile | Description |
-|-------|----------|---------|-------------|
-| `vram_mb` | all | no | Peak GPU VRAM per job (shared across executors) |
-| `ram_mb` | MPS / subprocess | no | Host RAM per MPS worker (MemAvailable delta) |
-| `ram_mb_compiled` | MPS / subprocess | yes | Host RAM per MPS worker with `torch.compile` |
-| `ram_mb_ray` | Ray actor | no | Host RAM per Ray actor (≥ `ram_mb` by invariant) |
-| `ram_mb_ray_compiled` | Ray actor | yes | Host RAM per compiled Ray actor |
+| Field | Executor | Compile | How measured | Description |
+|-------|----------|---------|--------------|-------------|
+| `vram_mb` | all | no | subprocess | Peak GPU VRAM per job |
+| `ram_mb` | MPS | no | N-process sequential | First-process cold cost (libs from disk) |
+| `ram_mb_marginal` | MPS | no | N-process sequential | Warm marginal per additional process |
+| `ram_mb_compiled` | MPS | yes | N-process sequential | First-process cold cost with `torch.compile` |
+| `ram_mb_marginal_compiled` | MPS | yes | N-process sequential | Warm marginal per additional compiled process |
+| `ram_mb_ray` | Ray | no | N-actor sequential | Per-actor cost, clamped to `≥ ram_mb` |
+| `ram_mb_ray_marginal` | Ray | no | N-actor sequential | Warm marginal per additional Ray actor |
+| `ram_mb_ray_compiled` | Ray | yes | **N-actor concurrent** | True peak per actor when N compile simultaneously |
+| `ram_mb_ray_marginal_compiled` | Ray | yes | — | Always `null` — compiled Ray uses uniform model |
 
-> **Note:** The current `ram_profiles.json` may be missing `ram_mb_ray` / `ram_mb_ray_compiled` if only Phase 1 of the profiler has been run. `ModelSpec` treats `None` as a fallback to `ram_mb` / `ram_mb_compiled`.
+### Why two different methods for Ray compiled?
 
-### How `ModelSpec` resolves RAM at runtime (`helpers/registries.py`)
+Ray actors are pre-warmed **all at once** by Tune. When `compile=True`, all N actors compile on their first forward pass simultaneously, spawning N sets of triton daemon subprocesses. Sequential profiling can't capture this:
 
-```python
-spec.ram_mb                  # always present
-spec.ram_mb_compiled         # None → fall back to ram_mb
-spec.ram_mb_ray              # None → fall back to ram_mb
-spec.ram_mb_ray_compiled     # None → fall back to ram_mb_compiled
-```
+- Sequential: proc1 compiles → daemons terminate → proc2 compiles → ... → underestimates peak
+- **Concurrent**: all N compile at the same time → `ram_per_actor = total_drop / N` → correct peak
 
-The executor-specific value is selected inside each `ExecutorStrategy` before calling `optimize_cluster_layout()`.
+### How the estimator uses these fields (`experiments/executors.py`)
+
+| Case | Field used | Model |
+|------|-----------|-------|
+| MPS base | `ram_mb` + `ram_mb_marginal` | Two-value if `marginal < first`, else uniform |
+| MPS compiled | `ram_mb_compiled` + `ram_mb_marginal_compiled` | Two-value if `marginal < first`, else uniform |
+| Ray base | `ram_mb_ray` + `ram_mb_ray_marginal` | Two-value if `marginal < first`, else uniform |
+| Ray compiled | `ram_mb_ray_compiled` | **Always uniform** — `_ray_ram_marginal` returns `None` for compiled |
+
+### ModelSpec (`helpers/registries.py`)
+
+All fields are loaded via `ModelSpec._KNOWN_FIELDS` filter. Executors read directly from `Registries.PROFILES` dict (not `ModelSpec`) for marginal fields.
 
 ---
 
 ## Profiler (`registry/profile_resources.py`)
 
-### Two-phase design
+### Three profiling strategies
 
-**Phase 1 — subprocess (MPS):** each config is trained in a fresh `spawn` subprocess. The parent samples `/proc/meminfo`→`MemAvailable` continuously at 200 ms intervals; the minimum observed value gives the peak consumption delta.
+**`profile_subprocess_n(cfg, gpu, n, compile_)`** — MPS, sequential with sampler
+- Drops page cache before proc1 (cold start)
+- Launches procs one by one; each pauses at peak via `hold_queue` before cleanup
+- All procs stay alive until all are sampled (incremental MemAvailable deltas)
+- `_MemSampler` at 100ms captures triton daemons even if they die before hold_queue pause
+- Returns `ram_first_mb`, `ram_marginal_mb`, `costs_mb`
 
-**Phase 2 — Ray actor:** same measurement, but the training job runs inside a real Ray actor so actor overhead, object store, Plasma, triton `.so` caches, and CUDA context are all captured.
+**`profile_ray_actor_n(cfg, gpu, n, compile_)`** — Ray base, sequential
+- Drops page cache after `ray.init` (limited effect — head keeps libs in RSS)
+- Launches actors one by one, samples MemAvailable after each
+- Used only for base (non-compiled) Ray profiles
+- Ray-first is unreliable → profiler invariant clamps `ram_mb_ray ≥ ram_mb`
 
-### Invariant enforced after Phase 2
-
-```python
-ram_mb_ray = max(ram_mb_ray, ram_mb)             # Ray actor ≥ subprocess
-ram_mb_ray_compiled = max(ram_mb_ray_compiled, ram_mb_compiled)
-```
+**`profile_ray_concurrent(cfg, gpu, n, compile_)`** — Ray compiled, concurrent
+- Launches all N actors simultaneously
+- `_MemSampler` runs during concurrent training (compilation + first epochs)
+- `ram_per_actor = (baseline − min_MemAvailable) / n`
+- Captures the true peak: N actors compiling simultaneously, all `.so` files mapped
 
 ### Running the profiler
 
 ```bash
-source venv/bin/activate
+# Full re-profile (all 8 model-dataset combos)
+sudo venv/bin/python -m registry.profile_resources --gpu 0 --n 3
 
-# Full re-profile (both phases, writes registry/ram_profiles.json)
-python -m registry.profile_resources
+# Single config (fast validation)
+sudo venv/bin/python -m registry.profile_resources --gpu 0 --n 3 \
+  --filter mobilenet_v3_small__cifar100
 
-# Custom output path or safety margin
-python -m registry.profile_resources --output registry/ram_profiles.json --margin 1.1 --gpu 0
+# For Ray compiled, use N matching the real experiment K
+sudo venv/bin/python -m registry.profile_resources --gpu 0 --n 9 \
+  --filter mobilenet_v3_small__cifar100
 ```
 
-The `--margin` flag multiplies every measured value before rounding up (`math.ceil`). Default is `1.10` (10 % headroom).
+`sudo` is required for `drop_caches` (cold start measurement for MPS).
 
-### Output example (printed summary)
+### Invariants enforced after Phase 2
 
-```
-Key                                 VRAM    MPS  MPS(c)    Ray  Ray(c)
------------------------------------------------------------------------
-resnet18__cifar10                   228M   894M   1039M   1403M  1869M
+```python
+ram_mb_ray         = max(measured_ray,   ram_mb)
+ram_mb_ray_marginal = max(measured_marg, ram_mb_marginal)
+ram_mb_ray_compiled = max(concurrent_per_actor, ram_mb_compiled)
+ram_mb_ray_marginal_compiled = None  # always
 ```
 
 ---
 
 ## Simulating layout impact (`registry/sim_layouts.py`)
 
-Before committing new profiles, run the simulator to preview which experiments change their `max_parallel` or `num_workers`.
-
 ```bash
 source venv/bin/activate
 python registry/sim_layouts.py
 ```
 
-The script compares hardcoded `old_profiles` vs `new_profiles` for all 15 experiments across MPS and Ray, compiled and non-compiled. Output example:
+Compares `current_profiles` (single-process, uniform model) vs `future_profiles` (N-process, two-value model). Output shows `Cur_J` vs `Fut_J` and `dJ` for each experiment.
+
+### Workflow: re-profile → simulate → commit
 
 ```
-Exp   Exec  Comp    K  Old_J Old_W  New_J New_W    dJ
-------------------------------------------------------
-E01   mps   False   3      3     2      2     2    -1 <--
-E06   ray   True   15      5     4      5     4    +0
-```
-
-A `<--` flag marks any row where `dJ ≠ 0` (parallel count changed). A `(w±N)` suffix marks worker-count-only changes.
-
-### Updating `sim_layouts.py` with new profiles
-
-When you re-run the profiler and get new numbers:
-
-1. Copy the current content of `new_profiles` dict in `sim_layouts.py` → paste it as `old_profiles`.
-2. Fill `new_profiles` with the freshly measured values from `ram_profiles.json`.
-3. Re-run `python registry/sim_layouts.py` and review the diff.
-
-> `sim_layouts.py` is a simulation script, not a library. It prints directly and has no imports from the project beyond `math` and `json`. Keep it self-contained.
-
----
-
-## Interpreting layout changes
-
-| Change | Meaning | Action |
-|--------|---------|--------|
-| `dJ > 0` | New profile is more conservative → fewer parallel jobs | Check if measurement was noisy; re-run if doubtful |
-| `dJ < 0` | New profile allows more parallel jobs | Verify VRAM limit isn't the real bottleneck |
-| `dJ = 0, dw ≠ 0` | Same job count, different DataLoader workers | Usually benign |
-| All `dJ = 0` | Profiles changed but layouts are stable | Safe to commit |
-
----
-
-## Workflow: re-profile → validate → commit
-
-```
-1. python -m registry.profile_resources          # re-measure
-2. Update new_profiles in registry/sim_layouts.py
-3. python registry/sim_layouts.py                # review dJ
-4. If layouts look reasonable → commit ram_profiles.json + sim_layouts.py
+1. sudo venv/bin/python -m registry.profile_resources [--filter KEY] [--n N]
+2. Update future_profiles in registry/sim_layouts.py with new values
+3. python registry/sim_layouts.py   # review dJ
+4. Commit ram_profiles.json + sim_layouts.py
 ```
 
 ---
 
-## Debugging tips
+## Debugging
 
-**RAM seems too high after re-profile:**
-- Check if another process was running during profiling (noise in MemAvailable).
-- Re-run with `--margin 1.0` to see raw numbers, then decide on margin.
-
-**Ray RAM < subprocess RAM (invariant violated before clamping):**
-- Expected occasionally due to measurement noise. The profiler clamps it automatically.
-- If consistently inverted, Ray init may not be completing before sampling starts.
-
-**`ram_profiles.json` missing `ram_mb_ray` fields:**
-- Phase 2 was skipped or failed. Re-run the profiler; Phase 1 completes first so MPS fields are safe.
-
-**`optimize_cluster_layout()` picks fewer workers than expected:**
-- Verify the `ram_mb` value passed: for Ray it should be `spec.ram_mb_ray` (or `ram_mb` as fallback), not `spec.ram_mb`.
-- Check `RAY_HEAD` and `RAY_WORKER` constants in `sim_layouts.py` match the values in `helpers/hardware.py`.
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| `marginal ≈ first` for MPS | drop_caches failed (no sudo) | Run with `sudo` |
+| `marginal = 0` for all procs | Old bug: "done" sent before next proc started | Fixed in current code |
+| Ray compiled OOM despite estimate | Sequential profiler missed concurrent compile spike | Use `profile_ray_concurrent` with `--n K` |
+| `ram_mb_ray` anomalously low | Ray head keeps libs in RSS → invariant clamps it | Expected behavior, invariant handles it |
