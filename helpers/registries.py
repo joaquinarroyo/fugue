@@ -29,13 +29,23 @@ class ModelSpec(nn.Module):
     Fields:
         module: The neural network module to wrap
         vram_mb: Estimated VRAM consumption in megabytes
-        ram_mb: Estimated RAM consumption in megabytes (subprocess / MPS)
-        ram_mb_compiled: Estimated RAM when torch.compile is active (None = use ram_mb)
-        ram_mb_ray: Estimated RAM per Ray actor (None = use ram_mb)
-        ram_mb_ray_compiled: Estimated RAM per compiled Ray actor (None = use ram_mb_compiled)
+        ram_mb: First-process RAM for MPS/subprocess (cold page-cache cost)
+        ram_mb_marginal: Warm marginal RAM per additional MPS process (None = use ram_mb)
+        ram_mb_compiled: First-process RAM for compiled MPS (None = use ram_mb)
+        ram_mb_marginal_compiled: Warm marginal RAM per additional compiled MPS process (None = use ram_mb_compiled)
+        ram_mb_ray: First-actor RAM for Ray base (None = use ram_mb)
+        ram_mb_ray_marginal: Warm marginal RAM per additional Ray actor (None = use ram_mb_ray)
+        ram_mb_ray_compiled: Per-actor RAM for compiled Ray — measured concurrently (None = use ram_mb_compiled)
+        ram_mb_ray_marginal_compiled: Not used (compiled Ray forces uniform model); always None
     """
 
-    _KNOWN_FIELDS = {"vram_mb", "ram_mb", "ram_mb_compiled", "ram_mb_ray", "ram_mb_ray_compiled"}
+    _KNOWN_FIELDS = {
+        "vram_mb",
+        "ram_mb", "ram_mb_marginal",
+        "ram_mb_compiled", "ram_mb_marginal_compiled",
+        "ram_mb_ray", "ram_mb_ray_marginal",
+        "ram_mb_ray_compiled", "ram_mb_ray_marginal_compiled",
+    }
 
     def __init__(
         self,
@@ -43,17 +53,25 @@ class ModelSpec(nn.Module):
         *,
         vram_mb: float,
         ram_mb: float,
+        ram_mb_marginal: float | None = None,
         ram_mb_compiled: float | None = None,
+        ram_mb_marginal_compiled: float | None = None,
         ram_mb_ray: float | None = None,
+        ram_mb_ray_marginal: float | None = None,
         ram_mb_ray_compiled: float | None = None,
+        ram_mb_ray_marginal_compiled: float | None = None,
     ):
         super().__init__()
         self.module = module
         self.vram_mb = vram_mb
         self.ram_mb = ram_mb
+        self.ram_mb_marginal = ram_mb_marginal
         self.ram_mb_compiled = ram_mb_compiled
+        self.ram_mb_marginal_compiled = ram_mb_marginal_compiled
         self.ram_mb_ray = ram_mb_ray
+        self.ram_mb_ray_marginal = ram_mb_ray_marginal
         self.ram_mb_ray_compiled = ram_mb_ray_compiled
+        self.ram_mb_ray_marginal_compiled = ram_mb_ray_marginal_compiled
 
     # ---- nn.Module delegation ---- #
     def forward(self, *args, **kwargs):
