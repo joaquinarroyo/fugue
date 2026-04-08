@@ -656,6 +656,7 @@ def profile_ray_concurrent(
     """
     import ray
 
+    RayExecutor.setup_env()
     was_init = ray.is_initialized()
     if not was_init:
         ray.init(
