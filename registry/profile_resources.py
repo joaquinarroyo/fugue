@@ -665,9 +665,20 @@ def main():
     parser.add_argument(
         "--n", type=int, default=3, help="Number of simultaneous processes to profile"
     )
+    parser.add_argument(
+        "--filter",
+        type=str,
+        default=None,
+        metavar="MODEL__DATASET",
+        help="Only profile this key, e.g. mobilenet_v3_small__cifar100",
+    )
     args = parser.parse_args()
 
     configs = build_profile_configs()
+    if args.filter:
+        configs = [c for c in configs if f"{c['model']}__{c['dataset']}" == args.filter]
+        if not configs:
+            raise SystemExit(f"No config matched --filter {args.filter!r}")
     gpu_name = torch.cuda.get_device_name(args.gpu)
 
     print(f"GPU: {gpu_name} | Configs: {len(configs)} | Margin: {args.margin:.0%} | N={args.n}")
