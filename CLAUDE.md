@@ -12,6 +12,9 @@ Results accumulate in `runs/master_groups.csv` and `runs/master_individual.csv`.
 # Activate environment
 source venv/bin/activate
 
+# Compile LaTeX tables (tectonic is installed at /opt/homebrew/bin/tectonic)
+cd docs/tex && tectonic tabla_seq_vs_mps_vs_ray.tex
+
 # Run a single experiment (example: E01 with MPS)
 python -m experiments.cli --exp E01 --exec mp
 
