@@ -957,20 +957,55 @@ def print_summary(
     has_speedup = "speedup" in df.columns
     series_col = "series_key" if "series_key" in df.columns else "executor"
 
+    # Detect whether scheduler / compile metadata columns are present
+    has_meta = "scheduler" in df.columns or "compile" in df.columns
+    SCH_W = 6   # width for scheduler abbreviation column
+    CMP_W = 4   # width for compile flag column
+
+    _SCHED_ABBR: dict[str, str] = {
+        "asha": "asha",
+        "median": "med",
+        "hyperband": "hband",
+        "fifo": "fifo",
+    }
+
+    def _meta(sub: pd.DataFrame) -> str:
+        """Return compact 'Sch Cmp' string for a subset of rows."""
+        if sub.empty:
+            sch = "—"
+            cmp = "—"
+        else:
+            raw_sch = sub["scheduler"].iloc[0] if "scheduler" in sub.columns else float("nan")
+            raw_cmp = sub["compile"].iloc[0] if "compile" in sub.columns else float("nan")
+            sch = (
+                _SCHED_ABBR.get(str(raw_sch), str(raw_sch))
+                if not (isinstance(raw_sch, float) and pd.isna(raw_sch))
+                else "—"
+            )
+            cmp = (
+                ("T" if raw_cmp else "F")
+                if not (isinstance(raw_cmp, float) and pd.isna(raw_cmp))
+                else "—"
+            )
+        return f"{sch:>{SCH_W}}{cmp:>{CMP_W}}"
+
     col_w = 14
+    meta_w = (SCH_W + CMP_W) if has_meta else 0
+
     sub_hdr = f"{'':6}" + "".join(
         f"{'T(s)':>{col_w}}{'Thr':>{col_w}}{'E(J)':>{col_w}}"
+        + (f"{'Sch':>{SCH_W}}{'Cmp':>{CMP_W}}" if has_meta else "")
         for sk in series_keys
         if sk in df[series_col].unique()
     )
 
     sep = "─" * len(sub_hdr)
     print(f"\n{sep}")
-    print("BENCHMARK SUMMARY  (T=wall-clock, Thr=samples/s, E=joules)")
+    print("BENCHMARK SUMMARY  (T=wall-clock, Thr=samples/s, E=joules, Sch=scheduler, Cmp=compile)")
     print(sep)
     # Header row: series key names above their columns
     hdr = f"{'Exp':<6}" + "".join(
-        f"{sk:>{col_w*3}}"
+        f"{sk:>{col_w*3 + meta_w}}"
         for sk in series_keys
         if sk in df[series_col].unique()
     )
@@ -984,11 +1019,15 @@ def print_summary(
             sub = df[(df["exp_id"] == exp) & (df[series_col] == sk)]
             if sub.empty:
                 row += f"{'—':>{col_w}}{'—':>{col_w}}{'—':>{col_w}}"
+                if has_meta:
+                    row += f"{'—':>{SCH_W}}{'—':>{CMP_W}}"
             else:
                 t = sub["T_group"].mean()
                 thr = sub["throughput_group"].mean()
                 e = sub["energy_group"].mean()
                 row += f"{t:>{col_w}.1f}{thr:>{col_w}.0f}{e:>{col_w}.0f}"
+                if has_meta:
+                    row += _meta(sub)
         print(row)
 
     if has_speedup:
@@ -998,11 +1037,17 @@ def print_summary(
             sub = df[df[series_col] == sk]
             if sub.empty:
                 print(f"{'—':>{col_w}}{'':>{col_w}}{'':>{col_w}}", end="")
+                if has_meta:
+                    print(f"{'':>{meta_w}}", end="")
             elif sub["executor"].iloc[0] == "seq":
                 print(f"{'1.00×':>{col_w}}{'':>{col_w}}{'':>{col_w}}", end="")
+                if has_meta:
+                    print(f"{'':>{meta_w}}", end="")
             elif "speedup" in sub.columns:
                 spd = sub["speedup"].mean()
                 print(f"{f'{spd:.2f}×':>{col_w}}{'':>{col_w}}{'':>{col_w}}", end="")
+                if has_meta:
+                    print(f"{'':>{meta_w}}", end="")
         print()
 
     print(f"{sep}\n")
