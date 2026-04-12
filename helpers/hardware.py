@@ -109,9 +109,55 @@ class HardwareInfo:
 # Each DataLoader worker (forked process) holds its own copy of transforms + batch buffer
 _WORKER_RAM_MB = 200  # ~200 MB per worker process overhead
 
-# Each independent CUDA context (Ray actors) costs ~250 MB VRAM overhead;
+# Measured once per GPU via subprocess (see get_cuda_context_mb).
+# Each independent CUDA context (Ray actors) costs this much VRAM;
 # MPS clients share a single context so this only applies to Ray.
-_CUDA_CONTEXT_MB = 250
+_cuda_context_cache: dict[int, float] = {}
+
+
+def _cuda_context_worker(gpu_index: int, out_q: object) -> None:
+    """Subprocess entry: measure VRAM consumed by creating a CUDA context."""
+    try:
+        import nvidia_ml_py as _pynvml  # type: ignore
+
+        _pynvml.nvmlInit()
+        handle = _pynvml.nvmlDeviceGetHandleByIndex(gpu_index)
+        before = _pynvml.nvmlDeviceGetMemoryInfo(handle).free / (1024**2)
+        import torch as _torch
+
+        _torch.zeros(1, device=f"cuda:{gpu_index}")  # triggers context creation
+        after = _pynvml.nvmlDeviceGetMemoryInfo(handle).free / (1024**2)
+        out_q.put(max(0.0, before - after))  # type: ignore[attr-defined]
+    except Exception as exc:
+        out_q.put(exc)  # type: ignore[attr-defined]
+
+
+def get_cuda_context_mb(gpu_index: int = 0) -> float:
+    """Return VRAM (MB) consumed by creating one CUDA context on *gpu_index*.
+
+    Measured once per GPU in a fresh subprocess (no prior CUDA state) and
+    cached for subsequent calls.  Raises RuntimeError if NVML is unavailable
+    or the measurement fails.
+    """
+    if gpu_index in _cuda_context_cache:
+        return _cuda_context_cache[gpu_index]
+
+    import multiprocessing as _mp
+
+    ctx = _mp.get_context("spawn")
+    q: _mp.Queue = ctx.Queue()
+    p = ctx.Process(target=_cuda_context_worker, args=(gpu_index, q))
+    p.start()
+    result = q.get(timeout=30)
+    p.join()
+
+    if isinstance(result, Exception):
+        raise RuntimeError(
+            f"Failed to measure CUDA context VRAM on GPU {gpu_index}: {result}"
+        ) from result
+    _cuda_context_cache[gpu_index] = float(result)
+    print(f"  [HW] cuda_context_mb={result:.0f} MB (GPU {gpu_index})")
+    return _cuda_context_cache[gpu_index]
 
 
 def get_available_ram_mb() -> float | None:
@@ -263,7 +309,7 @@ def estimate_max_parallel(
     if free_vram is not None:
         usable_vram = free_vram * vram_safety
         # Ray actors each create an independent CUDA context; MPS shares one.
-        ctx_overhead = _CUDA_CONTEXT_MB if ray_overhead_mb > 0 else 0
+        ctx_overhead = get_cuda_context_mb(gpu_index) if ray_overhead_mb > 0 else 0
         vram_per_job = vram_mb + ctx_overhead
         vram_limit = max(1, math.floor(usable_vram / vram_per_job))
         limits.append(vram_limit)

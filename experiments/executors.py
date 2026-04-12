@@ -359,7 +359,6 @@ class RayExecutor(ExecutionStrategy):
     with greedy scheduling via ActorPool.
     """
 
-    _RAY_HEAD_OVERHEAD_MB: float = 400  # Ray head overhead
     _RAY_WORKER_OVERHEAD_MB: float = 150  # Per-worker RAM overhead
 
     @staticmethod
@@ -643,7 +642,9 @@ class RayExecutor(ExecutionStrategy):
         group_id = f"ray_{uuid.uuid4().hex[:8]}"
         K = len(jobs)
 
-        _ram_before_mb = get_available_ram_mb() or 4096.0
+        _ram_before_mb = get_available_ram_mb()
+        if _ram_before_mb is None:
+            raise RuntimeError("Cannot read /proc/meminfo — Ray head overhead cannot be measured")
         _obj_store_mb = 78  # Ray minimum; job dicts are ~1KB each
         ray.init(
             num_cpus=os.cpu_count() or 4,
@@ -656,10 +657,9 @@ class RayExecutor(ExecutionStrategy):
             include_dashboard=False,
         )
         _ram_after_mb = get_available_ram_mb()
-        if _ram_after_mb is not None:
-            _measured_head_mb = max(50.0, _ram_before_mb - _ram_after_mb)
-        else:
-            _measured_head_mb = self._RAY_HEAD_OVERHEAD_MB
+        if _ram_after_mb is None:
+            raise RuntimeError("Cannot read /proc/meminfo after ray.init — head overhead cannot be measured")
+        _measured_head_mb = max(50.0, _ram_before_mb - _ram_after_mb)
         try:
             eff_parallel, effective_nw, cpu_per_trial = self._estimate_parallelism(
                 jobs, gpu_index, _measured_head_mb
