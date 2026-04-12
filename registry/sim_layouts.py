@@ -13,19 +13,31 @@ vs uniform:  N =     floor(usable / ram_mb)
 Fill in the _marginal fields in `future_profiles` after running:
     python -m registry.profile_resources --n 3
 Then re-run this script to review dJ before committing the new profiles.
+
+Runtime-measured constants (not hardcoded in production — update from experiment logs):
+  CUDA_CTX_MB  : from "[HW] cuda_context_mb=X MB" printed by get_cuda_context_mb()
+  RAY_HEAD     : from "[INFO]" delta printed by RayExecutor before/after ray.init()
 """
 import math
+
+from experiments.executors import RayExecutor
+from helpers.hardware import _WORKER_RAM_MB
 
 AVAIL_RAM = 26500
 FREE_VRAM = 15000
 CPUS = 8
 
-WORKER_RAM_MB = 200
-CUDA_CTX_MB = 250
+WORKER_RAM_MB = _WORKER_RAM_MB
+RAY_WORKER = RayExecutor._RAY_WORKER_OVERHEAD_MB
 RAM_SAFETY = 0.95
 VRAM_SAFETY = 0.95
+
+# Runtime-measured — no hardcoded value in production.
+# Update before re-running:
+#   CUDA_CTX_MB : get_cuda_context_mb() → "[HW] cuda_context_mb=X MB" in experiment logs
+#   RAY_HEAD    : RayExecutor.execute() before/after ray.init() delta
+CUDA_CTX_MB = 250
 RAY_HEAD = 400
-RAY_WORKER = 150
 
 # ---------------------------------------------------------------------------
 # Current profiles — from ram_profiles.json (single-process, uniform model)
