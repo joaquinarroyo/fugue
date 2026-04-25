@@ -5,6 +5,21 @@ Results, formatting, and paper additions are not recorded.
 
 ---
 
+## [Unreleased] — branch `main`
+
+### `figs/` module (replaces `plots/`)
+- **`plots/` module replaced by `figs/` with a 4-comparison output structure.** The old module produced 2 undifferentiated comparison sets with plots and tables in separate directories. The new module produces 4 named subfolders — `base_nocompile`, `base_compile`, `hpo_nocompile`, `hpo_compile` — each containing the full set of 8 plot PNGs and a `table.pdf` for that comparison. Co-location means every comparison is self-contained: opening one subfolder gives the complete picture without cross-referencing other directories.
+
+- **`gen_all_plots.py` master script: CSVs loaded once, all 4 comparisons in one pass.** Previously, table and plot scripts were run independently, each re-reading `master_groups.csv` and `master_individual.csv` from disk. The master script calls `load_data()` once at startup and passes the resulting DataFrames to both the plot functions and table loaders. Avoids redundant I/O when regenerating all outputs.
+
+- **`_slice()` always preserves seq rows regardless of the compile filter.** Sequential runs were never re-executed with `torch.compile`, so filtering on `compile=True` would drop the seq baseline entirely. `_slice()` applies the compile mask only to non-seq executors (`executor == baseline_executor` bypasses the filter), keeping seq as a valid wall-clock reference for both compile variants without requiring a separate run.
+
+- **Dynamic LaTeX column generation in `gen_tables.py` via `BASE_PARALLEL` and `HPO_BASE_SERIES` constants.** Previously the LaTeX `tabular` column spec and `\cmidrule` spans were hardcoded; adding a new executor required manually editing column counts, header strings, and footnotes. `_base_colspec()` and `_base_header()` now derive column widths and cmidrule ranges programmatically from the `BASE_PARALLEL` list. Similarly, `_hpo_colspec()` and `_hpo_header()` derive from `HPO_BASE_SERIES + HPO_EXTRA_SERIES`. Adding UnifiedNN requires only appending a tuple to the relevant constant — no LaTeX editing.
+
+- **`_make_latex_document()` helper factors out repeated document wrapper.** Both `gen_base_tex()` and `gen_hpo_tex()` independently assembled the same `\documentclass` + `\begin{document}` + `\begin{preview}` + `\end{preview}` + `\end{document}` wrapper, differing only in paper dimensions. The helper takes a `body` list and `(width, height)` parameters, eliminating the duplication and making paper size a single call-site decision.
+
+---
+
 ## 2026-04-07
 
 ### `registry/profile_resources.py`
