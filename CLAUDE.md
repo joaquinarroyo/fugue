@@ -3,7 +3,7 @@
 ## What this project does
 
 Benchmarks GPU concurrency strategies for neural network training on a **single NVIDIA T4 GPU (15 GB VRAM)**.
-Three executors (sequential, MPS multiprocessing, Ray) run the same workloads (ensemble, CV, HPO) across 15 experiments (E01–E15).
+Executors (sequential, MPS multiprocessing, Ray; plus an experimental UnifiedNN — WIP) run the same workloads (ensemble, CV, HPO) across 15 experiments (E01–E15).
 Results accumulate in `runs/master_groups.csv` and `runs/master_individual.csv`.
 
 ## Key commands
@@ -15,8 +15,11 @@ source venv/bin/activate
 # Compile LaTeX tables (tectonic is installed at /opt/homebrew/bin/tectonic)
 cd docs/tex && tectonic tabla_seq_vs_mps_vs_ray.tex
 
-# Run a single experiment (example: E01 with MPS)
-python -m experiments.cli --exp E01 --exec mp
+# Run a single experiment (example: E01 with MPS, optional torch.compile)
+python -m experiments.cli --exp E01 --exec mp --compile
+
+# Run an HPO experiment with a Ray Tune scheduler
+python -m experiments.cli --exp E12 --exec ray --scheduler asha
 
 # Run all experiments (sequential baseline)
 bash scripts/run_baseline.sh
@@ -27,11 +30,14 @@ bash scripts/run_parallel.sh
 # Run all experiments (Ray)
 bash scripts/run_ray.sh
 
-# Generate all plots
-python -m plots.plotter
+# Run HPO experiments only with Ray, sweeping schedulers/compile modes
+bash scripts/run_hpo_ray.sh
 
-# Sanity check (fast, one small experiment)
-bash scripts/run_sanity_check.sh
+# Generate all plots + tables (4 comparisons, structured output)
+python -m figs.gen_all_plots
+
+# Generate plots only (manual, flexible)
+python -m figs.plotter
 ```
 
 ## Architecture
@@ -41,7 +47,7 @@ Strategy pattern throughout `experiments/`:
 ```
 ExperimentRunner (cli.py)
   ├── WorkloadStrategy    → EnsembleWorkload | CVWorkload | HPOWorkload
-  └── ExecutionStrategy   → SequentialExecutor | MPSExecutor | RayExecutor
+  └── ExecutionStrategy   → SequentialExecutor | MPSExecutor | RayExecutor | UnifiedNNExecutor (WIP)
 ```
 
 Key files:
@@ -49,8 +55,8 @@ Key files:
 registry/experiments.json    # E01–E15 definitions (dataset, model, type, size, ...)
 registry/ram_profiles.json   # Empirical VRAM/RAM per (model, dataset) at max batch size
 
-experiments/cli.py           # ExperimentRunner + CLI entry point
-experiments/executors.py     # SequentialExecutor, MPSExecutor, RayExecutor
+experiments/cli.py           # ExperimentRunner + CLI entry point (--compile, --scheduler)
+experiments/executors.py     # SequentialExecutor, MPSExecutor, RayExecutor, UnifiedNNExecutor (WIP)
 experiments/workloads.py     # EnsembleWorkload, CVWorkload, HPOWorkload
 
 helpers/training.py          # JobSpec (frozen dataclass) + train_one()
@@ -59,8 +65,14 @@ helpers/artifacts.py         # ArtifactManager: CSV/JSON persistence
 helpers/registries.py        # ModelSpec, model/dataset registry
 helpers/mps.py               # MPSManager: start/stop CUDA MPS daemon
 helpers/splitting.py         # SplitSpec + make_split()
+helpers/utils.py             # Shared utilities
 
-plots/plotter.py             # All visualizations — reads master CSVs
+registry/profile_resources.py  # Empirical VRAM/RAM profiler — writes ram_profiles.json
+registry/sim_layouts.py        # Simulate cluster layout impact of profile changes
+
+figs/plotter.py              # Plot functions — reads master CSVs
+figs/gen_tables.py           # LaTeX table generators (4 tables, dynamic columns)
+figs/gen_all_plots.py        # Master script: plots + tables → figs/{timestamp}/{approach}/
 ```
 
 ## Code conventions
@@ -108,13 +120,15 @@ Use `/skill-name` or describe the task — Claude will invoke the right skill au
 
 | Skill | Triggers on |
 |-------|-------------|
-| `tesina-context` | Questions about project structure or design |
 | `run-experiment` | Running, monitoring, or debugging experiments |
 | `edit-experiment` | Adding or modifying experiments/registry |
 | `analyze-results` | Reading CSVs, generating plots, computing metrics |
 | `python-refactor` | Restructuring code, applying patterns |
 | `git-commit` | Committing changes |
 | `update-docs` | Auto-updating CHANGELOG, CLAUDE.md, README before a commit |
-| `thesis-writing` | Drafting thesis sections |
 | `research` | Finding papers, related work, state of the art, literature review |
 | `profile-ram` | Re-profiling, reading `ram_profiles.json`, simulating layout impact with `sim_layouts.py` |
+| `latex-tables` | Formatting/improving LaTeX tables (booktabs, academic style) |
+| `data-visualization` | Choosing chart types, building publication-quality figures with matplotlib/seaborn/plotly |
+| `pandas-pro` | DataFrame manipulation, joins, groupby, time series, performance |
+| `pytorch-patterns` | PyTorch best practices for training pipelines, model architectures, data loading |
