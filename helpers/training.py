@@ -455,15 +455,12 @@ class TrainActor:
         Uses an LRU eviction policy bounded by ``_max_cached`` entries so
         persistent-worker processes don't pile up across CV folds.
         """
-        cache_key = (job.batch_size,)
+        cache_key = (job.batch_size, id(train_subset), id(val_subset))
 
         if cache_key in self._loader_cache:
             self._loader_lru.remove(cache_key)
             self._loader_lru.append(cache_key)
-            cached_train, cached_val = self._loader_cache[cache_key]
-            cached_train.dataset = train_subset
-            cached_val.dataset = val_subset
-            return cached_train, cached_val
+            return self._loader_cache[cache_key]
 
         # Evict oldest entry when at capacity
         while len(self._loader_cache) >= self._max_cached:
