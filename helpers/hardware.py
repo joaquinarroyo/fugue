@@ -118,7 +118,7 @@ _cuda_context_cache: dict[int, float] = {}
 def _cuda_context_worker(gpu_index: int, out_q: object) -> None:
     """Subprocess entry: measure VRAM consumed by creating a CUDA context."""
     try:
-        import nvidia_ml_py as _pynvml  # type: ignore
+        import pynvml as _pynvml  # type: ignore
 
         _pynvml.nvmlInit()
         handle = _pynvml.nvmlDeviceGetHandleByIndex(gpu_index)
