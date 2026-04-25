@@ -79,52 +79,76 @@ efficiency = total_samples / energy_group   # samples per Joule
 seq_util = individual_df[individual_df.executor == "seq"].groupby("group_id")["gpu_util_mean"].mean()
 ```
 
-## Generating Plots
+## Generating Plots and Tables
+
+### Master script (recommended)
+
+Generates all 4 comparison sets (plots + PDF tables) into `figs/{timestamp}/`:
 
 ```bash
 source venv/bin/activate
-python -m plots.plotter
+python -m figs.gen_all_plots          # all 4 comparisons
+python -m figs.gen_all_plots --comparison base     # comparisons 1 + 2 only
+python -m figs.gen_all_plots --comparison hpo      # comparisons 3 + 4 only
+python -m figs.gen_all_plots --comparison 1 3      # specific comparisons
 ```
 
-Plots are saved under `plots/` in a timestamped subfolder.
+Output structure:
+```
+figs/{timestamp}/
+    base_nocompile/   → *.png + table.pdf  (seq/mps/ray, ensemble+CV, no compile)
+    base_compile/     → *.png + table.pdf  (seq/mps/ray, ensemble+CV, compiled)
+    hpo_nocompile/    → *.png + table.pdf  (MPS + Ray schedulers, HPO, no compile)
+    hpo_compile/      → *.png + table.pdf  (MPS + Ray schedulers, HPO, compiled)
+```
 
-### Filtering and Grouping
+The 4 comparisons:
+1. seq vs mps vs ray — no compile — ensemble + CV (E01–E11)
+2. seq vs mps vs ray — compiled — ensemble + CV (E01–E11)
+3. seq vs MPS + Ray schedulers — no compile — HPO (E12–E15)
+4. seq vs MPS + Ray schedulers — compiled — HPO (E12–E15)
 
-The plotter supports two extra CLI arguments for subset analysis:
+> `seq` is always the no-compile baseline, even in compiled comparisons (seq was never re-run with `torch.compile`).
+
+### Tables only
+
+```bash
+python -m figs.gen_tables                    # all 4 tables
+python -m figs.gen_tables --table base       # base_nocompile + base_compile
+python -m figs.gen_tables --table hpo        # hpo_nocompile + hpo_compile
+python -m figs.gen_tables --table base_nocompile
+```
+
+Output: `figs/tables/{timestamp}/tabla_*.pdf`
+
+### Manual plotter (flexible)
+
+```bash
+python -m figs.plotter
+```
+
+Supports extra CLI arguments for subset analysis:
 
 **`--filter KEY=VALUE [...]`** — pre-filter rows before plotting:
 ```bash
-# Only show HPO experiments (those with an asha scheduler)
-python -m plots.plotter --filter scheduler=asha
-
-# Only runs without torch.compile
-python -m plots.plotter --filter compile=False
+python -m figs.plotter --filter scheduler=asha
+python -m figs.plotter --filter compile=False
 ```
-Filters that reference columns absent from `master_individual.csv` (e.g. `scheduler`) are silently skipped for the individual CSV.
 
 **`--group-by COL [COL ...]`** — split bars by any combination of columns (default: `executor`):
 ```bash
-# Compare Ray+asha vs Ray+fifo side-by-side (once fifo runs exist)
-python -m plots.plotter -e ray --group-by executor scheduler
-
-# Compare compiled vs non-compiled runs within each executor
-python -m plots.plotter --group-by executor compile
+python -m figs.plotter -e ray --group-by executor scheduler
+python -m figs.plotter --group-by executor compile
 ```
-
-When `--group-by` includes columns beyond `executor`:
-- Series labels show only the distinguishing value: `"Ray (asha)"` not `"Ray (scheduler=asha)"`.
-- X-axis is trimmed to only the experiments where the extra columns have non-null data (e.g. E12–E15 for `scheduler`).
-- Legend series are recomputed from the visible data, so no ghost entries appear.
-- Colors: single `executor` group-by uses the fixed `EXECUTOR_COLORS` palette; compound group-by cycles through `tab10`.
 
 **Typical use cases:**
 
 | Goal | Command |
 |------|---------|
-| Ray HPO: asha vs fifo | `python -m plots.plotter -e ray --group-by executor scheduler` |
-| Effect of torch.compile | `python -m plots.plotter --group-by executor compile` |
-| HPO-only subset, all executors | `python -m plots.plotter --filter mode=hpo` |
-| Ray large experiments only | `python -m plots.plotter -e ray --filter size=large` |
+| Ray HPO: asha vs fifo | `python -m figs.plotter -e ray --group-by executor scheduler` |
+| Effect of torch.compile | `python -m figs.plotter --group-by executor compile` |
+| HPO-only subset, all executors | `python -m figs.plotter --filter mode=hpo` |
+| Ray large experiments only | `python -m figs.plotter -e ray --filter size=large` |
 
 ### Available Plots
 
@@ -138,7 +162,6 @@ When `--group-by` includes columns beyond `executor`:
 | `energy_efficiency.png` | Samples/J by executor |
 | `gpu_util.png` | Mean GPU utilization by executor |
 | `vram_peak.png` | Peak VRAM by experiment |
-| `accuracy_strip.png` | Validation accuracy distribution across jobs |
 
 ## Quick Pandas Analysis
 
@@ -174,63 +197,22 @@ groups["efficiency"] = groups.total_samples / groups.energy_group
 
 ## LaTeX Tables
 
-Comparison tables for the thesis live in `docs/tex/`. Two templates exist:
+Tables are generated programmatically from `figs/gen_tables.py`. There are 4 tables (one per comparison). The generator builds dynamic column specs and headers based on the executor list, so adding a new executor (e.g. UnifiedNN) only requires updating the extension constants at the top of `figs/gen_tables.py`:
 
-| File | Content |
-|------|---------|
-| `docs/tex/tabla_seq_vs_mps.tex` | Two-executor comparison: seq vs MPS |
-| `docs/tex/tabla_seq_vs_mps_vs_ray.tex` | Full three-executor comparison: seq, MPS, Ray |
-
-### Structure and conventions
-
-- Standalone `article` document, landscape A4, compiled independently.
-- Packages used: `booktabs`, `multirow`, `xcolor`, `colortbl`, `array`, `caption`, `amsmath`, `makecell`.
-- Custom column types: `C{<width>}` (centered fixed-width) and `L{<width>}` (left-aligned fixed-width).
-- Row highlighting: `\rowcolor{toprow}` (green, `RGB{198,224,180}`) for experiments where parallel executors recover underutilized GPU; `\rowcolor{negrow}` (red, `RGB{255,235,235}`) for negative energy savings.
-- Experiments are grouped by sequential GPU utilization range, with `\multicolumn` section headers.
-- Footnotes go in a `\noindent{\scriptsize ...}` block below the table.
-
-### When to create a new table
-
-Create a new `.tex` file in `docs/tex/` when:
-- Adding a new executor (new column group needed)
-- Isolating a specific workload type (e.g., HPO-only table)
-- A thesis section needs a focused subset of experiments
-
-Prefer editing an existing table if only data values changed.
+```python
+BASE_PARALLEL: list[tuple[str, str]] = [
+    ("mp",  "MPS"),
+    ("ray", "Ray"),
+    # ("unifiednn", "UnifiedNN"),  ← uncomment to add
+]
+```
 
 ### Compiling to PDF
 
-The available LaTeX compiler on this machine is **`tectonic`** (at `/opt/homebrew/bin/tectonic`). `pdflatex` is not installed. Tectonic auto-downloads missing packages and handles reruns automatically — no need to clean aux files.
+The LaTeX compiler on this machine is **`tectonic`** (at `/opt/homebrew/bin/tectonic`). `pdflatex` is not installed. The generator calls tectonic automatically and deletes the `.tex` file, leaving only `table.pdf`.
 
+To compile manually:
 ```bash
-cd docs/tex
-tectonic tabla_seq_vs_mps_vs_ray.tex
+cd figs/tables/<timestamp>
+/opt/homebrew/bin/tectonic tabla_base_nocompile.tex
 ```
-
-Output: `tabla_seq_vs_mps_vs_ray.pdf` in the same directory.
-
-Prerequisites: a TeX distribution with `pdflatex` (e.g., TeX Live, MacTeX).
-On the server: `sudo apt install texlive-latex-recommended texlive-latex-extra`.
-
-### Quick data → table workflow
-
-1. Query `master_groups.csv` with pandas to get the numbers.
-2. Average across the three runs per `(exp_id, executor)`:
-   ```python
-   agg = groups.groupby(["exp_id", "executor"]).agg(
-       T_group=("T_group", "mean"),
-       gpu_util_mean=("gpu_util_mean", "mean"),
-       energy_group=("energy_group", "mean"),
-   ).reset_index()
-   ```
-3. Compute speedup and energy savings:
-   ```python
-   seq = agg[agg.executor == "seq"].set_index("exp_id")
-   for ex in ["mp", "ray"]:
-       par = agg[agg.executor == ex].set_index("exp_id")
-       par["speedup"] = seq["T_group"] / par["T_group"]
-       par["energy_saving"] = 1 - par["energy_group"] / seq["energy_group"]
-   ```
-4. Paste the resulting numbers directly into the `.tex` table rows.
-5. Compile with `pdflatex` and verify the PDF.
