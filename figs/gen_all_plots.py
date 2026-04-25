@@ -1,0 +1,239 @@
+"""
+Generate all 4 benchmark comparison plot sets + tables.
+
+Output structure:
+    figs/{timestamp}/
+        base_nocompile/  → *.png + tabla_base_nocompile.pdf
+        base_compile/    → *.png + tabla_base_compile.pdf
+        hpo_nocompile/   → *.png + tabla_hpo_nocompile.pdf
+        hpo_compile/     → *.png + tabla_hpo_compile.pdf
+
+Comparisons:
+  1. seq vs mps vs ray — sin compilación — ensemble + CV  (E01–E11)
+  2. seq vs mps vs ray — con compilación — ensemble + CV  (E01–E11)
+  3. seq vs mps vs ray + schedulers Ray — sin compilación — HPO  (E12–E15)
+  4. seq vs mps vs ray + schedulers Ray — con compilación — HPO  (E12–E15)
+
+For compiled comparisons (2 and 4) the seq baseline always comes from
+compile=False rows (sequential was never re-run with torch.compile).
+
+Usage:
+    python -m figs.gen_all_plots
+    python -m figs.gen_all_plots --comparison 1 2
+    python -m figs.gen_all_plots --comparison base
+    python -m figs.gen_all_plots --comparison hpo
+"""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import pandas as pd
+
+from figs.gen_tables import (
+    BASE_PARALLEL,
+    HPO_BASE_SERIES,
+    HPO_SERIES_EXECUTOR,
+    compile_and_clean,
+    gen_base_tex,
+    gen_hpo_tex,
+    load_base,
+    load_hpo,
+    load_registry,
+)
+from figs.plotter import (
+    _add_series_key,
+    _make_series_palette,
+    _series_order,
+    load_data,
+    plot_energy,
+    plot_energy_efficiency,
+    plot_gpu_util,
+    plot_speedup,
+    plot_throughput,
+    plot_vram,
+    plot_wallclock,
+    print_summary,
+)
+
+BASE_EXPS         = ["E01", "E02", "E03", "E04", "E05", "E06", "E07", "E08", "E09", "E10", "E11"]
+HPO_EXPS          = ["E12", "E13", "E14", "E15"]
+DEFAULT_EXECUTORS = ["seq", "mp", "ray"]
+
+# Each entry: (subfolder_name, experiments, compile_, group_by, table_type)
+COMPARISONS: dict[str, tuple[str, list[str], bool, list[str], str]] = {
+    "1": ("base_nocompile", BASE_EXPS, False, ["executor"],              "base"),
+    "2": ("base_compile",   BASE_EXPS, True,  ["executor"],              "base"),
+    "3": ("hpo_nocompile",  HPO_EXPS,  False, ["executor", "scheduler"], "hpo"),
+    "4": ("hpo_compile",    HPO_EXPS,  True,  ["executor", "scheduler"], "hpo"),
+}
+
+
+# ── Data helpers ─────────────────────────────────────────────────────────────
+
+
+def _slice(
+    groups_raw: pd.DataFrame,
+    individual_raw: pd.DataFrame,
+    experiments: list[str],
+    compile_: bool,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    # Sequential is only run with compile=False but serves as baseline for both variants,
+    # so seq rows pass through unconditionally; everything else respects the compile flag.
+    gdf = groups_raw[groups_raw["exp_id"].isin(experiments)].copy()
+    idf = (
+        individual_raw[individual_raw["exp_id"].isin(experiments)].copy()
+        if not individual_raw.empty
+        else individual_raw
+    )
+    g_mask = (gdf["executor"] == "seq") | (gdf["compile"] == compile_)
+    gdf = gdf[g_mask]
+    if not idf.empty and "compile" in idf.columns:
+        i_mask = (idf["executor"] == "seq") | (idf["compile"] == compile_)
+        idf = idf[i_mask]
+    return gdf, idf
+
+
+# ── Single-comparison generator ───────────────────────────────────────────────
+
+
+def gen_comparison(
+    groups_raw: pd.DataFrame,
+    individual_raw: pd.DataFrame,
+    agg_base: pd.DataFrame | None,
+    agg_hpo: pd.DataFrame | None,
+    reg: dict,
+    experiments: list[str],
+    compile_: bool,
+    group_by: list[str],
+    table_type: str,
+    out_dir: Path,
+    *,
+    executors: list[str] | None = None,
+    no_summary: bool = False,
+) -> None:
+    """Generate plots + table for one comparison into *out_dir*."""
+    if executors is None:
+        executors = DEFAULT_EXECUTORS
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    gdf, idf = _slice(groups_raw, individual_raw, experiments, compile_)
+    gdf = gdf[gdf["executor"].isin(executors)]
+    if not idf.empty:
+        idf = idf[idf["executor"].isin(executors)]
+
+    gdf = _add_series_key(gdf, group_by)
+    if not idf.empty and "group_id" in idf.columns:
+        idf = idf.merge(
+            gdf[["group_id", "series_key"]].drop_duplicates(),
+            on="group_id",
+            how="left",
+        )
+
+    present_exps  = [e for e in experiments if e in gdf["exp_id"].unique()]
+    series_keys   = _series_order(gdf, executors, group_by)
+    series_colors = _make_series_palette(series_keys, group_by)
+
+    cmp_str = "compile" if compile_ else "no-compile"
+    print(f"  Experiments : {present_exps}")
+    print(f"  Executors   : {executors}  compile: {cmp_str}")
+    print(f"  Series      : {series_keys}")
+
+    if gdf.empty:
+        print("  No data — skipping.")
+        return
+
+    if not no_summary:
+        print_summary(gdf, series_keys, present_exps)
+
+    plot_wallclock(gdf, present_exps, series_keys, series_colors, out_dir)
+    plot_throughput(gdf, present_exps, series_keys, series_colors, out_dir)
+    plot_energy(gdf, present_exps, series_keys, series_colors, out_dir)
+    plot_energy_efficiency(gdf, present_exps, series_keys, series_colors, out_dir)
+    plot_speedup(gdf, present_exps, series_keys, series_colors, out_dir)
+    plot_gpu_util(gdf, idf, present_exps, series_keys, series_colors, executors, out_dir)
+    plot_vram(gdf, idf, present_exps, series_keys, series_colors, executors, out_dir)
+
+    if table_type == "base" and agg_base is not None:
+        parallel = [(k, n) for k, n in BASE_PARALLEL if k in executors]
+        if parallel:
+            tex_path = out_dir / "table.tex"
+            tex_path.write_text(gen_base_tex(agg_base, reg, compile_, parallel=parallel), encoding="utf-8")
+            compile_and_clean(tex_path)
+    elif table_type == "hpo" and agg_hpo is not None:
+        active_hpo = [
+            (k, n) for k, n in HPO_BASE_SERIES
+            if HPO_SERIES_EXECUTOR.get(k, k) in executors
+        ]
+        if active_hpo:
+            tex_path = out_dir / "table.tex"
+            tex_path.write_text(gen_hpo_tex(agg_hpo, reg, compile_, hpo_series=active_hpo), encoding="utf-8")
+            compile_and_clean(tex_path)
+
+
+# ── Main ──────────────────────────────────────────────────────────────────────
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--comparison", nargs="+", default=["all"], metavar="N",
+        help="1 2 3 4 or aliases base/hpo/all (default: all)",
+    )
+    parser.add_argument(
+        "--executors", nargs="+", default=None, metavar="EXECUTOR",
+        help="Executors to include (default: seq mp ray)",
+    )
+    parser.add_argument(
+        "--runs-dir", default="runs",
+        help="Directory with master CSVs (default: runs)",
+    )
+    parser.add_argument(
+        "--no-summary", action="store_true",
+        help="Skip printing the summary table",
+    )
+    args = parser.parse_args()
+
+    # Expand comparison aliases
+    requested: set[str] = set()
+    for c in args.comparison:
+        if c == "all":    requested.update({"1", "2", "3", "4"})
+        elif c == "base": requested.update({"1", "2"})
+        elif c == "hpo":  requested.update({"3", "4"})
+        else:             requested.add(c)
+
+    runs_dir = Path(args.runs_dir)
+
+    print("Loading data ...")
+    groups_raw, individual_raw = load_data(runs_dir)
+    reg      = load_registry()
+    agg_base = load_base(groups_raw) if {"1", "2"} & requested else None
+    agg_hpo  = load_hpo(groups_raw)  if {"3", "4"} & requested else None
+
+    timestamp = pd.Timestamp.now().strftime("%Y-%m-%d_%H-%M-%S")
+    root_dir  = Path("figs") / timestamp
+    root_dir.mkdir(parents=True, exist_ok=True)
+    print(f"Output → {root_dir}\n")
+
+    for comp_id in sorted(requested):
+        tag, exps, compile_, group_by, ttype = COMPARISONS[comp_id]
+        out_dir = root_dir / tag
+        print(f"{'='*60}")
+        print(f"  [{comp_id}] {tag}")
+        gen_comparison(
+            groups_raw, individual_raw, agg_base, agg_hpo, reg,
+            exps, compile_, group_by, ttype, out_dir,
+            executors=args.executors,
+            no_summary=args.no_summary,
+        )
+        print()
+
+    print(f"Done → {root_dir}")
+
+
+if __name__ == "__main__":
+    main()
