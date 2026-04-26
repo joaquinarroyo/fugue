@@ -107,23 +107,15 @@ class TrainingManager:
         model: nn.Module,
         device: torch.device,
     ) -> tuple[optim.Optimizer, torch.amp.GradScaler | None, nn.Module]:
-        """Build optimizer, AMP scaler, and loss criterion from a JobSpec.
-
-        ``fused=True`` is used on CUDA to launch one kernel per step instead of
-        one per parameter tensor (~80 for ResNet18). On host-bound regimes
-        (e.g. UnifiedNN's single-thread Python alimenting K sub-models) this
-        cuts dispatch overhead substantially; on multi-process executors
-        (MPS / Ray) the gain is per-process but still real.
-        """
+        """Build optimizer, AMP scaler, and loss criterion from a JobSpec."""
         opt_kwargs = dict(job.optimizer_kwargs)
-        fused = device.type == "cuda"
         match job.optimizer.lower():
             case "sgd":
-                opt = optim.SGD(model.parameters(), lr=job.lr, fused=fused, **opt_kwargs)
+                opt = optim.SGD(model.parameters(), lr=job.lr, **opt_kwargs)
             case "adam":
-                opt = optim.Adam(model.parameters(), lr=job.lr, fused=fused, **opt_kwargs)
+                opt = optim.Adam(model.parameters(), lr=job.lr, **opt_kwargs)
             case "adamw":
-                opt = optim.AdamW(model.parameters(), lr=job.lr, fused=fused, **opt_kwargs)
+                opt = optim.AdamW(model.parameters(), lr=job.lr, **opt_kwargs)
             case _:
                 raise ValueError(f"Unsupported optimizer: {job.optimizer}")
         scaler = (
@@ -251,15 +243,7 @@ class TrainingManager:
         device: torch.device,
         seed: int,
     ) -> tuple[DataLoader, DataLoader]:
-        """Create train and val DataLoaders with standard benchmark settings.
-
-        ``drop_last=True`` on the train loader keeps every minibatch the same
-        shape — that lets cuDNN reuse its algorithm cache and lets UnifiedNN's
-        homogeneous fast path skip the per-step ``min(x.size(0))`` truncation.
-        Loses 0–``bs-1`` samples per epoch (negligible vs the 2-3 % overhead
-        the variable-shape last batch otherwise costs).  ``val_loader`` keeps
-        ``drop_last=False`` so accuracy is computed over the entire holdout.
-        """
+        """Create train and val DataLoaders with standard benchmark settings."""
         use_pin = device.type == "cuda"
         mp_ctx = "fork" if num_workers > 0 else None
         w_init_fn = Utils.make_worker_init_fn(seed)
@@ -272,7 +256,6 @@ class TrainingManager:
             persistent_workers=(num_workers > 0),
             worker_init_fn=w_init_fn,
             multiprocessing_context=mp_ctx,
-            drop_last=True,
         )
         val_loader = DataLoader(
             val_subset,
