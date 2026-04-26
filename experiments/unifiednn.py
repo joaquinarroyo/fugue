@@ -625,12 +625,18 @@ class _BucketState:
         # Per-bucket "ambient" stream: forward+loss+backward+step queue here so
         # different buckets do not implicitly synchronise via the default
         # stream. Without this, two buckets' kernels serialise on launch even
-        # when they could run concurrently on idle SMs.  Compatible with
-        # mode="reduce-overhead": the captured graph is replayed on this same
-        # stream every step (issue #114320 only forbids USER streams INSIDE
-        # the captured region, not the outer enqueue stream).
+        # when they could run concurrently on idle SMs.  Disabled when
+        # ``ref.compile`` is on: with multiple buckets each holding its own
+        # captured CUDA Graph, replays on parallel ambient streams race on
+        # the CUDAGraph trees manager's internal state (manifests as an
+        # async device-side assert that disappears under
+        # ``CUDA_LAUNCH_BLOCKING=1``).  When compile is on we serialise on
+        # the default stream and rely on graph-replay throughput rather than
+        # cross-bucket stream interleaving.
         self.ambient_stream: torch.cuda.Stream | None = (
-            torch.cuda.Stream(device=device) if device.type == "cuda" else None
+            torch.cuda.Stream(device=device)
+            if (device.type == "cuda" and not ref.compile)
+            else None
         )
         self.jobs = jobs
         self.seeds = seeds
