@@ -582,6 +582,11 @@ class _BucketState:
         )
 
         K = len(jobs)
+        print(
+            f"  [unifiednn/bucket] {ref.exp_id} K={K} compile={ref.compile} "
+            f"device={device.type} use_streams={multi.use_streams}",
+            flush=True,
+        )
         # Bucket-wide single optimizer with one param_group per sub-model.
         # collapse=False is required so each sub-model's lr can be set to 0.0
         # individually when it finishes its epoch budget (freeze-on-finish),
@@ -600,15 +605,22 @@ class _BucketState:
         if ref.compile and device.type == "cuda":
             print(
                 f"  [compile] torch.compile({ref.model}.forward_per_sub, "
-                f"mode=reduce-overhead) [bucket]"
+                f"mode=reduce-overhead) [bucket]",
+                flush=True,
             )
             try:
                 multi.forward_per_sub = torch.compile(  # type: ignore[method-assign]
                     multi.forward_per_sub, mode="reduce-overhead"
                 )
-                print(f"  [compile] ok ({ref.model}.forward_per_sub)")
+                print(
+                    f"  [compile] ok ({ref.model}.forward_per_sub)",
+                    flush=True,
+                )
             except Exception as exc:
-                print(f"  [compile] failed ({ref.model}.forward_per_sub): {exc}")
+                print(
+                    f"  [compile] failed ({ref.model}.forward_per_sub): {exc}",
+                    flush=True,
+                )
 
         # Per-bucket "ambient" stream: forward+loss+backward+step queue here so
         # different buckets do not implicitly synchronise via the default

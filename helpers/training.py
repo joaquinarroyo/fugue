@@ -297,11 +297,17 @@ class TrainingManager:
         if not (job.compile and device.type == "cuda"):
             return model
         try:
-            print(f"  [compile] torch.compile({job.model}, mode={mode}) [{job.job_id}]")
+            print(
+                f"  [compile] torch.compile({job.model}, mode={mode}) [{job.job_id}]",
+                flush=True,
+            )
             model = torch.compile(model, mode=mode)
-            print(f"  [compile] ok ({job.model}) [{job.job_id}]")
+            print(f"  [compile] ok ({job.model}) [{job.job_id}]", flush=True)
         except Exception as exc:
-            print(f"  [compile] failed ({job.model}) [{job.job_id}]: {exc}")
+            print(
+                f"  [compile] failed ({job.model}) [{job.job_id}]: {exc}",
+                flush=True,
+            )
         return model
 
     @staticmethod
