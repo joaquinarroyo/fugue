@@ -1,16 +1,28 @@
 """Framework-level training utilities: run multiple models in a single process / CUDA context.
 
-Backend for ``UnifiedNNExecutor``.  Two execution modes:
+Backend for ``UnifiedNNExecutor``.  Three execution modes:
 
-* :class:`MultiModel` + :class:`UnifiedTrainerEnsemble` — POC-style ensemble
-  path used when all jobs share dataset, model and hyperparameters.  N
-  sub-models are wrapped in a single ``nn.Module`` and trained with one
-  optimizer step that backpropagates ``sum(per_model_losses)``.
+* :class:`MultiModel` + :class:`UnifiedTrainerEnsemble` — ensemble path used
+  when all jobs share dataset, model and hyperparameters.  N sub-models are
+  wrapped in a single ``nn.Module`` and trained with one optimizer step
+  that backpropagates ``sum(per_model_losses)``.
 
-* :class:`UnifiedTrainerPerModel` — Taki et al. style path used for CV/HPO
-  workloads.  Each sub-model owns its DataLoader, optimizer and AMP scaler;
-  a round-robin schedule advances one batch per sub-model on each step so
-  CUDA kernels overlap inside one process.
+* :class:`UnifiedTrainerHomogeneous` — CV / HPO path used when sub-models
+  share architecture and ``batch_size`` but vary in ``split`` / ``lr`` /
+  ``optimizer_kwargs`` / ``epochs``.  Sub-models are bucketed by
+  homogeneity, each bucket holds its own ``MultiModel`` and a single
+  bucket-wide fused optimizer with one ``param_group`` per sub-model;
+  finished sub-models are masked out via ``epoch_mask`` and frozen with
+  ``lr=0`` so the dispatched K stays static (CUDA-Graph-capture friendly).
+
+* :class:`UnifiedTrainerPerModel` — heterogeneous fallback for jobs that
+  cannot share a forward (different architecture or ``batch_size``).
+  Round-robin across K independent ``(model, optimizer, loader)`` triples.
+
+Performance levers (``mode="reduce-overhead"`` on ``torch.compile``,
+fused/foreach optimizers, vectorised loss) are gated to UnifiedNN call
+sites only — seq / MPS / Ray comparability with the existing master CSVs
+is preserved.
 """
 
 from __future__ import annotations
@@ -33,12 +45,19 @@ from helpers.utils import Utils
 class MultiModel(nn.Module):
     """Stack ``N`` sub-models so they all run on the same input batch.
 
-    Each sub-model is dispatched on its own CUDA stream when the wrapper
-    lives on a CUDA device, so the GPU scheduler can interleave kernels
-    of independent sub-models instead of serialising them on the default
-    stream.  Output tensors are joined with a single ``stack`` after a
-    device-wide synchronisation, which is the simplest correct way to
-    keep autograd happy across streams.
+    By default each sub-model is dispatched on its own CUDA stream when the
+    wrapper lives on a CUDA device, so the GPU scheduler can interleave
+    kernels of independent sub-models instead of serialising them on the
+    default stream.  Output tensors are joined with a single ``stack``
+    after a device-wide synchronisation, which is the simplest correct
+    way to keep autograd happy across streams.
+
+    Streams can be disabled via ``use_streams=False``.  This is required
+    when the wrapper will be wrapped in ``torch.compile(mode="reduce-overhead")``
+    because the ``cudagraphs`` backend does not support user-created streams
+    inside the captured region (PyTorch issues #114320, #155679, #170241);
+    on a single T4 with small models the launch-overhead reduction from
+    CUDA Graphs dominates any concurrency the manual streams could offer.
 
     Two forward modes:
 
@@ -52,13 +71,22 @@ class MultiModel(nn.Module):
     for regression the trailing dim is squeezed to ``(n_models, batch)``.
     """
 
-    def __init__(self, models: list[nn.Module], task: str):
+    def __init__(
+        self,
+        models: list[nn.Module],
+        task: str,
+        *,
+        use_streams: bool = True,
+    ):
         super().__init__()
         self.models = nn.ModuleList(models)
         self.task = task
+        self.use_streams = use_streams
         self._streams: list[torch.cuda.Stream] | None = None
 
     def _ensure_streams(self, device: torch.device) -> None:
+        if not self.use_streams:
+            return
         if self._streams is not None or device.type != "cuda":
             return
         self._streams = [torch.cuda.Stream(device=device) for _ in self.models]
@@ -111,6 +139,9 @@ class MultiModel(nn.Module):
 
         Used by the homogeneous CV/HPO trainer when some sub-models have
         already hit their epoch budget and dropped out of the active set.
+        Note: when ``use_streams=False`` (CUDA Graphs path) the homogeneous
+        trainer keeps the active set fixed at K via ``epoch_mask`` and
+        prefers :meth:`forward_per_sub` to avoid graph-breaking dynamism.
         """
         device = xs.device
         self._ensure_streams(device)
@@ -170,11 +201,11 @@ def evaluate_per_model(
                 yp = multi(x)
                 ss_res += ((yp - y.unsqueeze(0)) ** 2).sum(dim=-1)
                 y_sum += y.sum()
-                y_sq_sum += (y ** 2).sum()
+                y_sq_sum += (y**2).sum()
                 total += x.size(0)
         ss_res_cpu = ss_res.cpu()
         mean_y = (y_sum / total).item() if total > 0 else 0.0
-        ss_tot = y_sq_sum.item() - total * (mean_y ** 2)
+        ss_tot = y_sq_sum.item() - total * (mean_y**2)
         return [
             {
                 "loss": (ss_res_cpu[i].item() / total) if total > 0 else 0.0,
@@ -193,9 +224,11 @@ def evaluate_per_model(
             y = y.to(device, non_blocking=True)
             yp = multi(x)
             n_, b, c = yp.shape
-            loss_sum += F.cross_entropy(
-                yp.reshape(n_ * b, c), y.repeat(n_), reduction="none"
-            ).reshape(n_, b).sum(dim=-1)
+            loss_sum += (
+                F.cross_entropy(yp.reshape(n_ * b, c), y.repeat(n_), reduction="none")
+                .reshape(n_, b)
+                .sum(dim=-1)
+            )
             correct += (yp.argmax(dim=-1) == y.unsqueeze(0)).sum(dim=-1)
             total += b
     loss_cpu = loss_sum.cpu()
@@ -264,6 +297,61 @@ def _setup_device(gpu_index: int) -> tuple[torch.device, str]:
     return device, device_type
 
 
+def _build_bucket_optimizer(
+    jobs: list[JobSpec],
+    models: list[nn.Module],
+    device: torch.device,
+    *,
+    collapse: bool = True,
+) -> torch.optim.Optimizer:
+    """Build a bucket-wide optimizer with fused/foreach kernels on CUDA.
+
+    UnifiedNN-only helper: avoids touching the shared
+    ``TrainingManager._make_optimizer_scaler_crit`` so seq/MPS/Ray
+    comparability against existing master CSVs is preserved (commits
+    50357aa / 54fe9f0 attempted a global change and had to be reverted).
+
+    Two layouts:
+
+    * ``collapse=True`` (default) — when all jobs share ``lr`` and
+      ``optimizer_kwargs``, all parameters merge into a single
+      ``param_group`` so the fused kernel runs once per ``step()``.  Used
+      by the ensemble trainer where all K sub-models share hyperparameters.
+    * ``collapse=False`` — one ``param_group`` per sub-model.  Used by the
+      homogeneous bucket trainer where ``lr`` varies across CV folds /
+      HPO trials, and per-sub-model freeze-on-finish (``lr=0``) is
+      required when an ``epoch_mask`` is in play.
+    """
+    use_fused = device.type == "cuda"
+    name = jobs[0].optimizer.lower()
+    first_lr = jobs[0].lr
+    first_kwargs = dict(jobs[0].optimizer_kwargs)
+    all_same = all(
+        j.lr == first_lr and dict(j.optimizer_kwargs) == first_kwargs for j in jobs
+    )
+    if collapse and all_same:
+        all_params: list[torch.nn.Parameter] = []
+        for m in models:
+            all_params.extend(m.parameters())
+        param_groups: list[dict[str, Any]] = [
+            {"params": all_params, "lr": first_lr, **first_kwargs}
+        ]
+    else:
+        param_groups = [
+            {"params": list(m.parameters()), "lr": j.lr, **dict(j.optimizer_kwargs)}
+            for j, m in zip(jobs, models)
+        ]
+    match name:
+        case "sgd":
+            return torch.optim.SGD(param_groups, lr=first_lr, foreach=use_fused)
+        case "adam":
+            return torch.optim.Adam(param_groups, lr=first_lr, fused=use_fused)
+        case "adamw":
+            return torch.optim.AdamW(param_groups, lr=first_lr, fused=use_fused)
+        case _:
+            raise ValueError(f"Unsupported optimizer: {name}")
+
+
 class UnifiedTrainerEnsemble:
     """Train an ensemble group as one wrapped ``MultiModel`` (Phase 1)."""
 
@@ -302,17 +390,39 @@ class UnifiedTrainerEnsemble:
             )
         Utils.set_seed(base_seed)  # restore for shared dataloader shuffling
 
-        multi = MultiModel(sub_models, task=ref.task).to(device)
-        multi = TrainingManager.maybe_compile(multi, ref, device)
-
-        train_loader, val_loader = TrainingManager.make_dataloaders(
-            train_subset, val_subset, ref.batch_size, num_workers, device, base_seed
+        # Streams are mutually exclusive with torch.compile(mode="reduce-overhead"):
+        # the cudagraphs backend rejects user-created streams inside the captured
+        # region (PyTorch issues #114320, #155679, #170241).  When compile is on
+        # we drop streams in favor of CUDA Graph replay; when off we keep streams
+        # for the eager kernel-overlap path that drove the E01–E06 wins.
+        multi = MultiModel(sub_models, task=ref.task, use_streams=not ref.compile).to(
+            device
         )
 
-        optimizer, scaler, _ = TrainingManager._make_optimizer_scaler_crit(
-            ref, multi, device
+        # Build optimizer BEFORE compile so it holds refs to the original
+        # parameters; torch.compile's OptimizedModule proxies attribute access
+        # but binding the optimizer to the live params keeps grad ownership clear.
+        optimizer = _build_bucket_optimizer(jobs, list(multi.models), device)
+        scaler = (
+            torch.amp.GradScaler("cuda")
+            if (ref.amp and device.type == "cuda")
+            else None
         )
         crit = MultiLoss(task=ref.task)
+
+        multi = TrainingManager.maybe_compile(
+            multi, ref, device, mode="reduce-overhead"
+        )
+
+        train_loader, val_loader = TrainingManager.make_dataloaders(
+            train_subset,
+            val_subset,
+            ref.batch_size,
+            num_workers,
+            device,
+            base_seed,
+            drop_last_train=True,
+        )
 
         t0 = time.time()
         for epoch in range(ref.epochs):
@@ -337,7 +447,9 @@ class UnifiedTrainerEnsemble:
             )
         T_group = time.time() - t0
 
-        train_metrics_list = evaluate_per_model(multi, train_loader, device, task=ref.task)
+        train_metrics_list = evaluate_per_model(
+            multi, train_loader, device, task=ref.task
+        )
         val_metrics_list = evaluate_per_model(multi, val_loader, device, task=ref.task)
 
         env_info = HardwareInfo.get_env_info(gpu_index=gpu_index)
@@ -435,17 +547,32 @@ class _BucketState:
                 va = tr
             sub_models.append(
                 Registries.get_model(
-                    job.model, n_classes=n_classes, in_shape=in_shape, dataset=job.dataset
+                    job.model,
+                    n_classes=n_classes,
+                    in_shape=in_shape,
+                    dataset=job.dataset,
                 )
             )
+            # drop_last_train=True keeps train batches at static shape so the
+            # vectorised loss + (optional) CUDA Graph capture see uniform K*B*…
+            # tensors; val keeps drop_last=False so accuracy uses the full holdout.
             tl, vl = TrainingManager.make_dataloaders(
-                tr, va, job.batch_size, workers_per_loader, device, seeds[i]
+                tr,
+                va,
+                job.batch_size,
+                workers_per_loader,
+                device,
+                seeds[i],
+                drop_last_train=True,
             )
             loaders.append(tl)
             val_loaders.append(vl)
             sizes.append(len(tr))
 
-        multi = MultiModel(sub_models, task=ref.task).to(device)
+        # Streams are dropped when compile is on; see MultiModel docstring.
+        multi = MultiModel(sub_models, task=ref.task, use_streams=not ref.compile).to(
+            device
+        )
         multi.train()
 
         scaler = (
@@ -453,22 +580,43 @@ class _BucketState:
             if (ref.amp and device.type == "cuda")
             else None
         )
-        crit: nn.Module = (
-            nn.MSELoss(reduction="mean")
-            if ref.task == "regression"
-            else nn.CrossEntropyLoss(reduction="mean")
-        )
-
-        opts: list[torch.optim.Optimizer] = []
-        for job, m in zip(jobs, multi.models):
-            opt, _, _ = TrainingManager._make_optimizer_scaler_crit(job, m, device)
-            opts.append(opt)
 
         K = len(jobs)
+        # Bucket-wide single optimizer with one param_group per sub-model.
+        # collapse=False is required so each sub-model's lr can be set to 0.0
+        # individually when it finishes its epoch budget (freeze-on-finish),
+        # which lets us keep a fixed K active set for graph-capture stability.
+        opt_fused = _build_bucket_optimizer(
+            jobs, list(multi.models), device, collapse=False
+        )
+
+        # Compile AFTER optimizer is wired: parameters stay valid because
+        # ``torch.compile`` only rewrites the dispatch path, not the params.
+        # ``maybe_compile(multi, ...)`` would only compile ``multi.forward``;
+        # the homogeneous trainer calls ``forward_per_sub`` so we compile
+        # that method directly.  The two ``MultiModel`` forwards have
+        # incompatible input shapes ((B, …) vs (K, B, …)) so we cannot
+        # alias one to the other without a dispatch fork.
+        if ref.compile and device.type == "cuda":
+            print(
+                f"  [compile] torch.compile({ref.model}.forward_per_sub, "
+                f"mode=reduce-overhead) [bucket]"
+            )
+            try:
+                multi.forward_per_sub = torch.compile(  # type: ignore[method-assign]
+                    multi.forward_per_sub, mode="reduce-overhead"
+                )
+                print(f"  [compile] ok ({ref.model}.forward_per_sub)")
+            except Exception as exc:
+                print(f"  [compile] failed ({ref.model}.forward_per_sub): {exc}")
+
         # Per-bucket "ambient" stream: forward+loss+backward+step queue here so
         # different buckets do not implicitly synchronise via the default
         # stream. Without this, two buckets' kernels serialise on launch even
-        # when they could run concurrently on idle SMs.
+        # when they could run concurrently on idle SMs.  Compatible with
+        # mode="reduce-overhead": the captured graph is replayed on this same
+        # stream every step (issue #114320 only forbids USER streams INSIDE
+        # the captured region, not the outer enqueue stream).
         self.ambient_stream: torch.cuda.Stream | None = (
             torch.cuda.Stream(device=device) if device.type == "cuda" else None
         )
@@ -478,18 +626,22 @@ class _BucketState:
         self.loaders = loaders
         self.val_loaders = val_loaders
         self.sizes = sizes
-        self.opts = opts
+        self.opt_fused = opt_fused
         self.scaler = scaler
-        self.crit = crit
         self.device_type = device_type
         self.iters: list[Any] = [iter(tl) for tl in loaders]
         self.epochs_done = [0] * K
         self.max_epochs = [j.epochs for j in jobs]
         self.finish_times: list[float | None] = [None] * K
-        self.active = list(range(K))
+        # Per-sub-model loss-mask: 1.0 while training, 0.0 once the sub-model
+        # exhausts its epoch budget.  Combined with lr=0 freeze on the
+        # corresponding param_group, finished sub-models keep producing
+        # batches (for static shape) without their weights moving.
+        self.epoch_mask = torch.ones(K, device=device)
+        self.active_count = K
 
     def fully_done(self) -> bool:
-        return not self.active
+        return self.active_count == 0
 
 
 class UnifiedTrainerHomogeneous:
@@ -500,15 +652,24 @@ class UnifiedTrainerHomogeneous:
     buckets is impossible).  When more than one bucket is present the
     outer loop interleaves their batches so the GPU can overlap their
     kernels: while bucket 1 awaits its backward, bucket 2's forward
-    starts launching kernels on a different stream set.  Sequential
+    starts launching kernels on a different ambient stream.  Sequential
     bucket execution (the previous design) was effectively `seq`-equivalent
     for HPO and made E12 take ~2× the wall-clock of MPS/Ray.
 
     Why fast within each bucket:
     * One Python dispatch per step instead of K (sub-models share one
       ``forward_per_sub`` call).
-    * The K sub-models in one bucket run on independent CUDA streams.
-    * ``torch.compile`` cache is hit K-1 times within each bucket.
+    * One vectorised loss kernel and one fused optimizer step per training
+      iteration, regardless of K (see ``_vectorized_loss`` and
+      ``_build_bucket_optimizer``).
+    * When ``ref.compile`` is on: ``torch.compile(mode="reduce-overhead")``
+      captures the per-step kernel sequence into a CUDA Graph, replacing
+      per-launch CPU dispatch with graph replay.  Per-sub-model side
+      streams are dropped (incompatible with cudagraphs capture; see
+      ``MultiModel`` docstring) — kernel parallelism comes from graph
+      replay throughput, not stream interleaving.
+    * When ``ref.compile`` is off: per-sub-model side streams inside
+      ``MultiModel`` keep the eager kernel-overlap path active.
     """
 
     @staticmethod
@@ -532,8 +693,12 @@ class UnifiedTrainerHomogeneous:
         seed_for: dict[int, int] = {id(j): seeds[i] for i, j in enumerate(jobs)}
 
         K_total = len(jobs)
-        # K_total sub-models share the CPU; split workers proportionally.
-        workers_per_loader = max(0, num_workers // K_total)
+        # K_total sub-models share the CPU; split workers proportionally, but
+        # never collapse a loader to 0 workers when at least 2 are available
+        # globally — a 0-worker DataLoader runs in the main process and blocks
+        # the GPU enqueue loop on every batch (the dominant host-bound cost on
+        # E14/E15 with K large vs CPUs).
+        workers_per_loader = max(min(2, num_workers), num_workers // K_total)
 
         states: list[_BucketState] = [
             _BucketState(
@@ -597,7 +762,7 @@ class UnifiedTrainerHomogeneous:
                 )
 
         for s in states:
-            del s.multi, s.loaders, s.val_loaders, s.opts
+            del s.multi, s.loaders, s.val_loaders, s.opt_fused
         if device.type == "cuda":
             torch.cuda.empty_cache()
 
@@ -605,77 +770,99 @@ class UnifiedTrainerHomogeneous:
 
 
 def _step_bucket(s: _BucketState, device: torch.device, t0: float) -> None:
-    """Advance ``s`` by one batch over all its still-active sub-models.
+    """Advance ``s`` by one batch over all K sub-models (fixed shape).
+
+    All K sub-models always iterate so the dispatched forward shape stays
+    static — required for vectorised loss + CUDA Graph capture stability.
+    Sub-models that have exhausted their epoch budget keep consuming
+    batches but contribute zero to the loss (``epoch_mask[i]=0``) and have
+    their param_group lr frozen at 0, so their weights do not move.
 
     The body runs inside ``s.ambient_stream`` so kernels of different
     buckets can overlap on the GPU instead of serialising on the default
-    stream.  Sub-model forwards inside the MultiModel use the model's own
-    stream pool and synchronise back to the ambient stream via wait_stream.
+    stream.  When ``ref.compile`` is on, ``MultiModel.use_streams`` is
+    false: kernel-level overlap inside one bucket comes from CUDA Graph
+    replay rather than per-sub-model side streams.
     """
+    K = len(s.jobs)
+    ref = s.jobs[0]
     xs: list[torch.Tensor] = []
     ys: list[torch.Tensor] = []
-    still_active: list[int] = []
-    for i in list(s.active):
+    for i in range(K):
         try:
             x, y = next(s.iters[i])
         except StopIteration:
-            s.epochs_done[i] += 1
-            print(
-                f"[{s.jobs[i].job_id}/unifiednn] epoch {s.epochs_done[i]}/{s.max_epochs[i]}",
-                flush=True,
-            )
-            if s.epochs_done[i] >= s.max_epochs[i]:
-                s.finish_times[i] = time.time() - t0
-                s.active.remove(i)
-                continue
+            if s.epochs_done[i] < s.max_epochs[i]:
+                s.epochs_done[i] += 1
+                print(
+                    f"[{s.jobs[i].job_id}/unifiednn] "
+                    f"epoch {s.epochs_done[i]}/{s.max_epochs[i]}",
+                    flush=True,
+                )
+                if s.epochs_done[i] >= s.max_epochs[i]:
+                    # Transition to finished: freeze weights and mask out loss
+                    # contribution so the static-K forward keeps capturing
+                    # cleanly while the sub-model's parameters stay put.
+                    s.finish_times[i] = time.time() - t0
+                    s.epoch_mask[i] = 0.0
+                    s.opt_fused.param_groups[i]["lr"] = 0.0
+                    s.active_count -= 1
             s.iters[i] = iter(s.loaders[i])
-            try:
-                x, y = next(s.iters[i])
-            except StopIteration:
-                s.epochs_done[i] = s.max_epochs[i]
-                s.finish_times[i] = time.time() - t0
-                s.active.remove(i)
-                continue
+            x, y = next(s.iters[i])
         xs.append(x.to(device, non_blocking=True))
         ys.append(y.to(device, non_blocking=True))
-        still_active.append(i)
 
-    if not still_active:
-        return
-
-    # Truncate to the smallest active batch (CV last-batch handling).
-    min_b = min(x.size(0) for x in xs)
-    if any(x.size(0) != min_b for x in xs):
-        xs = [x[:min_b] for x in xs]
-        ys = [y[:min_b] for y in ys]
     X = torch.stack(xs, dim=0)
+    Y = torch.stack(ys, dim=0)
 
     def _do_step():
-        for i in still_active:
-            s.opts[i].zero_grad(set_to_none=True)
+        s.opt_fused.zero_grad(set_to_none=True)
 
         if s.scaler is not None:
             with torch.amp.autocast(s.device_type):
-                yp = s.multi.forward_per_sub_subset(X, still_active)
-                losses = [s.crit(yp[k], ys[k]) for k in range(len(still_active))]
-                total = torch.stack(losses).sum()
+                yp = s.multi.forward_per_sub(X)
+                total = _vectorized_loss(yp, Y, s.epoch_mask, ref.task)
             s.scaler.scale(total).backward()
-            for i in still_active:
-                s.scaler.step(s.opts[i])
+            s.scaler.step(s.opt_fused)
             s.scaler.update()
         else:
-            yp = s.multi.forward_per_sub_subset(X, still_active)
-            losses = [s.crit(yp[k], ys[k]) for k in range(len(still_active))]
-            total = torch.stack(losses).sum()
+            yp = s.multi.forward_per_sub(X)
+            total = _vectorized_loss(yp, Y, s.epoch_mask, ref.task)
             total.backward()
-            for i in still_active:
-                s.opts[i].step()
+            s.opt_fused.step()
 
     if s.ambient_stream is not None:
         with torch.cuda.stream(s.ambient_stream):
             _do_step()
     else:
         _do_step()
+
+
+def _vectorized_loss(
+    yp: torch.Tensor,
+    Y: torch.Tensor,
+    epoch_mask: torch.Tensor,
+    task: str,
+) -> torch.Tensor:
+    """Sum-of-mean per-sub-model loss in one fused kernel call.
+
+    Mirrors the :class:`MultiLoss` pattern (one ``cross_entropy`` over
+    ``(K*B, C)`` for classification; one elementwise MSE over ``(K, B)``
+    for regression) but takes a per-sub-model ``y`` (``Y`` shape
+    ``(K, B)``) since CV / HPO sub-models train on distinct folds.
+    ``epoch_mask`` zero-masks finished sub-models' contributions.
+    """
+    if task == "regression":
+        # yp: (K, B), Y: (K, B)
+        loss_per_sub = ((yp - Y) ** 2).mean(dim=-1) * epoch_mask
+        return loss_per_sub.sum()
+    # Classification: yp (K, B, C), Y (K, B)
+    n, b, c = yp.shape
+    per_sample = F.cross_entropy(
+        yp.reshape(n * b, c), Y.reshape(n * b), reduction="none"
+    )
+    loss_per_sub = per_sample.reshape(n, b).mean(dim=-1) * epoch_mask
+    return loss_per_sub.sum()
 
 
 class UnifiedTrainerPerModel:
@@ -716,8 +903,11 @@ class UnifiedTrainerPerModel:
         crits: list[nn.Module] = []
 
         # K loaders share one process: split the estimator's "workers per
-        # job" budget so total worker count matches what it planned for.
-        workers_per_loader = max(0, num_workers // K)
+        # job" budget proportionally, but never collapse a loader to 0
+        # workers when at least 2 are available globally — a 0-worker
+        # DataLoader runs in the main process and blocks the GPU enqueue
+        # loop on every batch.
+        workers_per_loader = max(min(2, num_workers), num_workers // K)
 
         for i, job in enumerate(jobs):
             Utils.set_seed(seeds[i])
@@ -732,23 +922,35 @@ class UnifiedTrainerPerModel:
                 in_shape=in_shape,
                 dataset=job.dataset,
             ).to(device)
-            m = TrainingManager.maybe_compile(m, job, device)
             m.train()  # set once; never switched off until evaluate()
-            models.append(m)
 
             tl, vl = TrainingManager.make_dataloaders(
-                train_subset, val_subset, job.batch_size, workers_per_loader, device, seeds[i]
+                train_subset,
+                val_subset,
+                job.batch_size,
+                workers_per_loader,
+                device,
+                seeds[i],
+                drop_last_train=True,
             )
             train_loaders.append(tl)
             val_loaders.append(vl)
             train_sizes.append(len(train_subset))
 
-            opt, scaler, crit = TrainingManager._make_optimizer_scaler_crit(
-                job, m, device
-            )
+            # Build optimizer BEFORE compile (fused/foreach kernels per-job).
+            opt = _build_bucket_optimizer([job], [m], device)
             opts.append(opt)
-            scalers.append(scaler)
-            crits.append(crit)
+            scalers.append(
+                torch.amp.GradScaler("cuda")
+                if (job.amp and device.type == "cuda")
+                else None
+            )
+            crits.append(
+                nn.MSELoss() if job.task == "regression" else nn.CrossEntropyLoss()
+            )
+
+            m = TrainingManager.maybe_compile(m, job, device, mode="reduce-overhead")
+            models.append(m)
 
         Utils.set_seed(base_seed)
 

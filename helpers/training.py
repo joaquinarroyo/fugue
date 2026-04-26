@@ -171,7 +171,9 @@ class TrainingManager:
         device_type: str,
     ) -> tuple[float, dict, dict]:
         """Run the full epoch loop and return (total_time_s, train_metrics, val_metrics)."""
-        opt, scaler, crit = TrainingManager._make_optimizer_scaler_crit(job, model, device)
+        opt, scaler, crit = TrainingManager._make_optimizer_scaler_crit(
+            job, model, device
+        )
         t0 = time.time()
         for epoch in range(job.epochs):
             TrainingManager._run_one_epoch(
@@ -242,8 +244,15 @@ class TrainingManager:
         num_workers: int,
         device: torch.device,
         seed: int,
+        *,
+        drop_last_train: bool = False,
     ) -> tuple[DataLoader, DataLoader]:
-        """Create train and val DataLoaders with standard benchmark settings."""
+        """Create train and val DataLoaders with standard benchmark settings.
+
+        ``drop_last_train`` is opt-in for callers that need static train-batch
+        shapes (e.g. UnifiedNN with ``mode='reduce-overhead'`` for CUDA Graph
+        capture).  Default preserves seq/MPS/Ray byte-identical behavior.
+        """
         use_pin = device.type == "cuda"
         mp_ctx = "fork" if num_workers > 0 else None
         w_init_fn = Utils.make_worker_init_fn(seed)
@@ -256,6 +265,7 @@ class TrainingManager:
             persistent_workers=(num_workers > 0),
             worker_init_fn=w_init_fn,
             multiprocessing_context=mp_ctx,
+            drop_last=drop_last_train,
         )
         val_loader = DataLoader(
             val_subset,
@@ -270,13 +280,25 @@ class TrainingManager:
         return train_loader, val_loader
 
     @staticmethod
-    def maybe_compile(model: nn.Module, job: JobSpec, device: torch.device) -> nn.Module:
-        """Apply torch.compile if requested and device is CUDA, with logging."""
+    def maybe_compile(
+        model: nn.Module,
+        job: JobSpec,
+        device: torch.device,
+        *,
+        mode: str = "default",
+    ) -> nn.Module:
+        """Apply torch.compile if requested and device is CUDA, with logging.
+
+        ``mode`` is forwarded to ``torch.compile``.  Default ``"default"``
+        preserves seq/MPS/Ray behavior; UnifiedNN passes ``"reduce-overhead"``
+        to enable CUDA Graphs (collapses K*M kernel launches into a single
+        replay per step, eliminating per-launch CPU dispatch cost).
+        """
         if not (job.compile and device.type == "cuda"):
             return model
         try:
-            print(f"  [compile] torch.compile({job.model}) [{job.job_id}]")
-            model = torch.compile(model)
+            print(f"  [compile] torch.compile({job.model}, mode={mode}) [{job.job_id}]")
+            model = torch.compile(model, mode=mode)
             print(f"  [compile] ok ({job.model}) [{job.job_id}]")
         except Exception as exc:
             print(f"  [compile] failed ({job.model}) [{job.job_id}]: {exc}")
@@ -594,7 +616,9 @@ class HpoTrainable:
             train_subset, val_subset, job.batch_size, num_workers, device, seed
         )
 
-        opt, scaler, crit = TrainingManager._make_optimizer_scaler_crit(job, model, device)
+        opt, scaler, crit = TrainingManager._make_optimizer_scaler_crit(
+            job, model, device
+        )
         train_size = len(train_subset)
         t0 = time.time()
         for epoch in range(job.epochs):
