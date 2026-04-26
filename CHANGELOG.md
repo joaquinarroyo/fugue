@@ -7,6 +7,10 @@ Results, formatting, and paper additions are not recorded.
 
 ## [Unreleased] — branch `main`
 
+### `helpers/training.py`
+- **`_make_optimizer_scaler_crit()` enables `fused=True` on CUDA.** PyTorch's fused optimizer launches a single kernel per `optimizer.step()` instead of one per parameter tensor (~80 for ResNet18). Applies uniformly to SGD / Adam / AdamW. The change is shared by every executor that calls `_make_optimizer_scaler_crit` (seq, mp, ray, unifiednn). Particularly visible for UnifiedNN's homogeneous CV/HPO path, where K optimizers ran sequentially under a single Python thread; the multi-process executors also benefit per-process. CPU fallback path is unchanged.
+- **`make_dataloaders()` sets `drop_last=True` on the train loader.** Keeps every minibatch the same shape so cuDNN can reuse its algorithm cache and so UnifiedNN's homogeneous fast path can skip the per-step `min(x.size(0))` truncation. Loses 0–`bs-1` samples per epoch (negligible). `val_loader` keeps `drop_last=False` so accuracy is computed over the entire holdout.
+
 ### `figs/` module (replaces `plots/`)
 - **`plots/` module replaced by `figs/` with a 4-comparison output structure.** The old module produced 2 undifferentiated comparison sets with plots and tables in separate directories. The new module produces 4 named subfolders — `base_nocompile`, `base_compile`, `hpo_nocompile`, `hpo_compile` — each containing the full set of 8 plot PNGs and a `table.pdf` for that comparison. Co-location means every comparison is self-contained: opening one subfolder gives the complete picture without cross-referencing other directories.
 
