@@ -16,6 +16,7 @@ from helpers.hardware import (
     GPUMonitor,
     HardwareInfo,
     get_available_ram_mb,
+    get_free_vram_mb,
     optimize_cluster_layout,
 )
 from helpers.registries import Registries
@@ -24,6 +25,18 @@ from helpers.training import (
     TrainActor,
     TrainingManager,
 )
+
+
+def _vram_fits(required_mb: float, gpu_index: int, safety: float = 0.95) -> bool:
+    """Whether ``required_mb`` is at most ``safety``× the free VRAM on ``gpu_index``.
+
+    Returns True when NVML cannot be queried (no way to validate, optimistic
+    behaviour matching the rest of the codebase).
+    """
+    free = get_free_vram_mb(gpu_index)
+    if free is None:
+        return True
+    return required_mb <= free * safety
 
 
 def _mps_ram(profile: dict, compile_mode: bool) -> float:
@@ -707,7 +720,19 @@ class RayExecutor(ExecutionStrategy):
 
 
 class UnifiedNNExecutor(ExecutionStrategy):
-    """Not yet implemented - placeholder for future executor that uses UnifiedNN for dynamic scheduling."""
+    """Framework-level executor: train multiple models in a single process / CUDA context.
+
+    Two paths, dispatched on the experiment ``type`` registered in ``Registries.RUNS``:
+
+    * ``ensemble`` → POC-style ``MultiModel`` wrapper: a single forward over N
+      sub-models on the same batch, sum-of-losses backward, one optimizer.
+    * ``cv`` / ``hpo`` → paper UnifiedNN style: each sub-model owns its loaders
+      and optimizer, round-robin batches inside the same process (Phase 2).
+
+    When the combined VRAM of all jobs would exceed the free VRAM, jobs are
+    chunked into sub-groups that fit and the sub-groups are run sequentially —
+    same pooling pattern as ``MPSExecutor`` when ``eff_parallel < K``.
+    """
 
     def execute(
         self,
@@ -716,7 +741,8 @@ class UnifiedNNExecutor(ExecutionStrategy):
         seed: int,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """
-        UnifiedNN executor - not yet implemented.
+        Execute jobs by dispatching to the ensemble or per-model path
+        depending on the workload type recorded in the registry.
 
         Args:
             jobs: List of JobSpec instances to execute
@@ -726,4 +752,181 @@ class UnifiedNNExecutor(ExecutionStrategy):
         Returns:
             Tuple of (results list, group_metrics dict)
         """
-        raise NotImplementedError("UnifiedNN executor not implemented")
+        if not jobs:
+            raise ValueError("No jobs to execute")
+
+        from experiments.unifiednn import (
+            UnifiedTrainerEnsemble,
+            UnifiedTrainerHomogeneous,
+            UnifiedTrainerPerModel,
+            group_by_homogeneity,
+        )
+
+        K_total = len(jobs)
+        profile = Registries.PROFILES[f"{jobs[0].model.lower()}__{jobs[0].dataset}"]
+        ram = _mps_ram(profile, jobs[0].compile)
+        exp_type = Registries.RUNS.get(jobs[0].exp_id, {}).get("type")
+
+        # Build the execution plan: list of (sub_jobs, num_workers, trainer).
+        # Different paths populate it differently; _execute_subgrouped iterates it.
+        plan: list[tuple[list[JobSpec], int, Any]] = []
+
+        match exp_type:
+            case "ensemble":
+                # All K sub-models in one process / one MultiModel.
+                layout = optimize_cluster_layout(
+                    vram_mb=profile["vram_mb"] * K_total,
+                    ram_mb=ram,
+                    gpu_index=gpu_index,
+                    max_jobs=1,
+                )
+                plan.append((jobs, layout["workers"], UnifiedTrainerEnsemble.run))
+            case "cv" | "hpo":
+                # Partition jobs by structural compatibility, then pool:
+                #   * fusable (buckets of size >= 2): handed to the
+                #     Homogeneous trainer in one call.  When >1 fusable
+                #     bucket exists, the trainer interleaves their batches
+                #     in a single outer loop so kernels of different
+                #     buckets overlap on CUDA streams instead of running
+                #     sequentially.
+                #   * loners (buckets of size 1): pooled into one Per-model
+                #     round-robin pass.  Wrapping a single sub-model in a
+                #     MultiModel adds streams + dispatch overhead with no
+                #     kernel-overlap benefit.
+                buckets = group_by_homogeneity(jobs)
+                fusable_buckets = [b for b in buckets if len(b) >= 2]
+                fusable_jobs = [j for b in fusable_buckets for j in b]
+                loners = [b[0] for b in buckets if len(b) == 1]
+
+                sizes = [len(b) for b in fusable_buckets]
+                if fusable_jobs and loners:
+                    print(
+                        f"  [unifiednn] mixed plan: {K_total} jobs → "
+                        f"homogeneous buckets {sizes} (interleaved) + "
+                        f"{len(loners)} loner(s) in a per-model round-robin"
+                    )
+                elif fusable_jobs:
+                    if len(fusable_buckets) == 1:
+                        print(
+                            f"  [unifiednn] homogeneous: {K_total} jobs → "
+                            f"1 bucket {sizes} (fused forward)"
+                        )
+                    else:
+                        print(
+                            f"  [unifiednn] homogeneous: {K_total} jobs → "
+                            f"{len(fusable_buckets)} buckets {sizes} (interleaved fused forwards)"
+                        )
+                else:
+                    print(
+                        f"  [unifiednn] per-model fallback "
+                        f"({K_total} sub-models, all structurally distinct → round-robin)"
+                    )
+
+                if fusable_jobs:
+                    # All fusable sub-models share one outer loop and live
+                    # in VRAM together → charge K_fusable × vram_mb to the
+                    # estimator.  Before committing to that, verify they
+                    # actually fit: if not, fall back to running each bucket
+                    # sequentially (each bucket is by construction the
+                    # minimum unit of homogeneity, so it fits on its own).
+                    fits_all = _vram_fits(
+                        profile["vram_mb"] * len(fusable_jobs), gpu_index
+                    )
+                    if fits_all:
+                        layout_f = optimize_cluster_layout(
+                            vram_mb=profile["vram_mb"] * len(fusable_jobs),
+                            ram_mb=ram,
+                            gpu_index=gpu_index,
+                            max_jobs=1,
+                        )
+                        plan.append(
+                            (fusable_jobs, layout_f["workers"], UnifiedTrainerHomogeneous.run)
+                        )
+                    else:
+                        print(
+                            f"  [unifiednn] interleaved fusables would need "
+                            f"{profile['vram_mb'] * len(fusable_jobs):.0f} MB of VRAM — "
+                            f"falling back to sequential buckets"
+                        )
+                        for b in fusable_buckets:
+                            layout_b = optimize_cluster_layout(
+                                vram_mb=profile["vram_mb"] * len(b),
+                                ram_mb=ram,
+                                gpu_index=gpu_index,
+                                max_jobs=1,
+                            )
+                            plan.append(
+                                (b, layout_b["workers"], UnifiedTrainerHomogeneous.run)
+                            )
+
+                if loners:
+                    layout_l = optimize_cluster_layout(
+                        vram_mb=profile["vram_mb"],
+                        ram_mb=ram,
+                        gpu_index=gpu_index,
+                        max_jobs=len(loners),
+                    )
+                    plan.append((loners, layout_l["workers"], UnifiedTrainerPerModel.run))
+            case _:
+                raise ValueError(
+                    f"UnifiedNNExecutor: unknown experiment type '{exp_type}' "
+                    f"for {jobs[0].exp_id}"
+                )
+
+        return self._execute_subgrouped(jobs, gpu_index, seed, plan)
+
+    def _execute_subgrouped(
+        self,
+        all_jobs: list[JobSpec],
+        gpu_index: int,
+        seed: int,
+        plan: list[tuple[list[JobSpec], int, Any]],
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """Run each (bucket, num_workers, trainer) tuple in ``plan`` sequentially
+        and aggregate group metrics.
+
+        Each tuple represents one structurally-coherent group of sub-models.
+        Buckets share the single GPUMonitor and the single CUDA context — only
+        the model/loader/optimizer state is reset between buckets.
+        """
+        group_id = f"unn_{uuid.uuid4().hex[:8]}"
+        K_total = len(all_jobs)
+
+        group_mon = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)
+        group_mon.start()
+        t0 = time.perf_counter()
+
+        # Bucketing reorders jobs, so a sequential seed_offset would assign
+        # job j_2 a seed of seed+0 inside its bucket instead of seed+2 like
+        # mp/ray do. Map each job back to its original index for reproducible
+        # cross-executor comparisons.
+        original_idx = {id(j): i for i, j in enumerate(all_jobs)}
+
+        results: list[dict[str, Any]] = []
+        for bucket, nw, trainer in plan:
+            seeds = [seed + original_idx[id(j)] for j in bucket]
+            sg_results, _ = trainer(bucket, gpu_index, seeds, nw)
+            results.extend(sg_results)
+            gc.collect()
+
+        T_group = time.perf_counter() - t0
+        group_mon.stop()
+        gpu_group = group_mon.summary()
+
+        # Group-level metrics report the largest bucket as max_parallel
+        # (peak co-resident sub-models) and the workers used for it.
+        biggest = max(plan, key=lambda p: len(p[0]))
+        K_eff = len(biggest[0])
+        num_workers = biggest[1]
+
+        return results, self._build_group_metrics(
+            group_id,
+            "unifiednn",
+            results,
+            T_group,
+            K_total,
+            gpu_group,
+            K_eff,
+            num_workers,
+            compile=all_jobs[0].compile,
+        )

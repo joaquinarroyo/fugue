@@ -339,24 +339,32 @@ def optimize_cluster_layout(
     ram_marginal_mb: float | None = None,
 ) -> dict:
     """
-    Find the optimal (jobs, num_workers) layout for the current hardware.
+    Find the optimal (concurrent_units, num_workers) layout for the current hardware.
+
+    A "concurrent unit" is whatever the caller treats as one parallel
+    consumer of VRAM/RAM/CPU: a process for ``MPSExecutor`` / ``RayExecutor``,
+    or a sub-model living inside the single process for ``UnifiedNNExecutor``.
+    The estimator does not distinguish — it just counts how many such units
+    fit under the hardware constraints.
 
     Iterates over all feasible DataLoader worker counts and selects the
-    configuration that maximises parallel jobs (GPU saturation), breaking
+    configuration that maximises concurrent units (GPU saturation), breaking
     ties by maximising num_workers (I/O throughput).
 
     Args:
-        vram_mb: Peak GPU VRAM per job (from ModelSpec / profile)
-        ram_mb: RAM per job (executor-specific — subprocess for MPS, actor for Ray)
+        vram_mb: Peak GPU VRAM per concurrent unit (from ModelSpec / profile)
+        ram_mb: RAM per concurrent unit (executor-specific — subprocess for MPS, actor for Ray)
         gpu_index: CUDA device ordinal
         ray_overhead_mb: Fixed RAM overhead for Ray infrastructure (pass 0 for MPS)
-        max_jobs: Hard cap on parallel jobs (e.g. K, the number of actual jobs in the
+        max_jobs: Hard cap on concurrent units (e.g. K, the number of actual jobs in the
             group). When set, the search re-optimises worker count for this cap so that
             spare RAM/CPU headroom is allocated to DataLoader workers instead of being
-            wasted on phantom extra jobs.
+            wasted on phantom extra units.
 
     Returns:
-        Dict with keys ``"jobs"`` (int) and ``"workers"`` (int).
+        Dict with keys ``"jobs"`` (int — concurrent units) and ``"workers"`` (int).
+        The ``"jobs"`` key is preserved for backward compatibility with the
+        master CSV schema and existing executor call sites.
     """
     # Cache hardware readings once — they don't change within the sweep loop.
     _cached_cpus = os.cpu_count() or 1
@@ -385,7 +393,7 @@ def optimize_cluster_layout(
             best = {"jobs": effective, "workers": w}
 
     print(
-        f"  [AUTO] optimize_cluster_layout -> jobs={best['jobs']}, workers={best['workers']}"
+        f"  [AUTO] optimize_cluster_layout -> parallel={best['jobs']}, workers={best['workers']}"
     )
     return best
 

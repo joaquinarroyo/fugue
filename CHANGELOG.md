@@ -20,6 +20,36 @@ Results, formatting, and paper additions are not recorded.
 
 ---
 
+## 2026-04-25 (later)
+
+### `experiments/unifiednn.py`
+- **Three-path dispatcher inside `UnifiedNNExecutor`.** The original two-path split (`ensemble` vs round-robin per-model) made CV/HPO ~33% slower than MPS because the round-robin loop dispatched K forwards per step with no kernel-level parallelism. The new layout adds a "homogeneous" middle path: when all jobs in a CV/HPO group share `dataset`, `model`, `batch_size`, `task`, `amp` and `optimizer` (a guarantee for CV; condition-dependent for HPO), the trainer stacks one batch per sub-model, runs a single fused `MultiModel.forward_per_sub`, computes per-sub-model losses, aggregates them as a sum so one `backward` populates each sub-tree's gradients, and applies K independent `optimizer.step()` calls.  Heterogeneous HPO (e.g. search space varying `batch_size`) falls back to the round-robin path.  The chosen path is logged at run start.
+- **`MultiModel` now dispatches each sub-model on its own `torch.cuda.Stream`.** Streams are created lazily on first device access and used by `forward`, `forward_per_sub` and the new `forward_per_sub_subset`.  A device-wide synchronisation precedes the final `torch.stack` so autograd sees fully materialised outputs.  This lets the CUDA scheduler interleave kernel launches of independent sub-models that would otherwise serialise on the default stream — modest gain on large kernels (ResNet50), more visible on small ones (MobileNetV3, SimpleCNN).  Applied uniformly across the three trainer paths.
+- **`can_unify_homogeneous()` selector.** Single function that determines whether the homogeneous fast path applies; called once by `UnifiedNNExecutor.execute` to pick the trainer.  Keeps the per-model trainer as the safety net so heterogeneous HPO still runs (single process, no inter-process duplication, just no fused forward).
+
+### `docs/specs/spec_unifiednn_executor.md`
+- **Spec extended with an "Optimizaciones aplicadas" section** that narrates, in plain Spanish, the four design adjustments made on top of the initial implementation (shared estimator, fused forward for homogeneous CV/HPO, CUDA streams, compilation cache). The intent is to leave a paper-trail for the thesis and for future readers of the codebase about *why* the executor has the shape it has, not just *what* it does.
+
+---
+
+## 2026-04-25
+
+### `experiments/unifiednn.py` (new)
+- **Two-mode framework-level trainer module created.** `MultiModel` + `MultiLoss` + `UnifiedTrainerEnsemble` implement the POC-style ensemble path: N sub-models wrapped in a single `nn.Module`, one forward over the same batch, sum-of-losses backward, one shared optimizer. `UnifiedTrainerPerModel` implements the paper-style path (Taki et al., arXiv:2408.01331): each sub-model owns its DataLoader/optimizer/AMP scaler/loss, advanced batch-by-batch in round-robin so CUDA kernels overlap inside one process. The split is necessary because CV needs distinct splits per job and HPO needs distinct lr/batch_size — both incompatible with the MultiModel "same X" assumption.
+- **`evaluate_per_model()` reports per-sub-model loss/acc.** For classification, indexes into the stacked output `yp[i]` and aggregates CE-loss + argmax accuracy. For regression, returns R² to match `TrainingManager._evaluate`. Lets every sub-model produce its own row in `master_individual.csv` even though they trained jointly.
+- **Round-robin loop preserves per-job termination.** `epochs_done[i]` and `finish_times[i]` are tracked separately; sub-models exit `active` when they hit their `job.epochs`, while the others keep running. This matters for HPO where trials with different `epochs` would otherwise force the slowest pace on everyone. `total_time_s` per job records the sub-model's own finish time, not the group wall-clock — so per-job throughput reflects the unified-execution window for that specific run.
+- **VRAM/RAM/CPU-bounded sub-grouping handled by `optimize_cluster_layout`.** When `K_total > layout["jobs"]`, the executor pools the jobs into sub-groups and runs them sequentially — same pattern as `MPSExecutor` when `eff_parallel < K`. Reusing the same estimator MPS/Ray use (instead of an UnifiedNN-specific one) keeps capacity decisions comparable across executors.
+
+### `experiments/executors.py`
+- **`UnifiedNNExecutor` placeholder replaced with a type-dispatching implementation.** `execute()` reads `Registries.RUNS[exp_id]["type"]`, picks the corresponding trainer callable (`UnifiedTrainerEnsemble.run` for ensemble, `UnifiedTrainerPerModel.run` for cv/hpo), and forwards to a single `_execute_subgrouped(jobs, gpu_index, seed, trainer)` method that owns the pooling loop, the group-level `GPUMonitor`, and the `_build_group_metrics` call. Keeping pooling and metric assembly in one place — instead of duplicating per phase — means the schema written to `master_groups.csv` is identical to MPS/Ray and any future change applies uniformly.
+- **Concurrency and DataLoader workers come from `optimize_cluster_layout`, the same estimator MPS/Ray use.** Initial implementation used a custom `vram_subgroup_size` (VRAM-only) plus `num_workers=0` "to preserve single-process semantics". That mis-identified what UnifiedNN actually preserves — a single CUDA context, not zero CPU helpers — and made CV/HPO 2.7× slower than MPS because each step waited synchronously on CIFAR augmentations. Switching to `optimize_cluster_layout` unifies capacity planning across executors. The two phases call the estimator differently: ensemble passes `vram_mb = profile.vram_mb · K, max_jobs=1` (one real process holds all sub-models), while CV/HPO passes `vram_mb = profile.vram_mb, max_jobs=K` (K-job-equivalent capacity layout). In both cases `ram_mb = _mps_ram(profile)` because UnifiedNN runs in a single process and the marginal-RAM model does not apply. The estimator's `workers` output is used directly — no manual scaling — so the warning about excessive worker processes does not occur.
+- **HPO via UnifiedNN bypasses Ray Tune schedulers.** The per-model path runs all trials to completion (FIFO equivalent) — no ASHA/Hyperband/Median early-stopping. Reason: the fairness comparison against `seq` and `mp` already uses naive FIFO; introducing scheduler-driven termination here would conflate framework-level overhead savings with scheduler-driven training-time savings. Schedulers can be added later as a separate variable.
+
+### `scripts/run_unifiednn.sh`
+- **Placeholder `exit 1` replaced with the standard E01–E15 runner.** Uses the same selection grammar (`8:`, `8:12`, `1,4,5,6`) and `--compile` flag as `run_baseline.sh` and `run_parallel.sh`. No MPS daemon or compute-mode change required (single-process executor), so the script is shorter than `run_parallel.sh`.
+
+---
+
 ## 2026-04-07
 
 ### `registry/profile_resources.py`
