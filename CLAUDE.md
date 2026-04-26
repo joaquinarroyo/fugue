@@ -3,7 +3,7 @@
 ## What this project does
 
 Benchmarks GPU concurrency strategies for neural network training on a **single NVIDIA T4 GPU (15 GB VRAM)**.
-Executors (sequential, MPS multiprocessing, Ray; plus an experimental UnifiedNN — WIP) run the same workloads (ensemble, CV, HPO) across 15 experiments (E01–E15).
+Executors (sequential, MPS multiprocessing, Ray, UnifiedNN) run the same workloads (ensemble, CV, HPO) across 15 experiments (E01–E15).
 Results accumulate in `runs/master_groups.csv` and `runs/master_individual.csv`.
 
 ## Key commands
@@ -33,6 +33,9 @@ bash scripts/run_ray.sh
 # Run HPO experiments only with Ray, sweeping schedulers/compile modes
 bash scripts/run_hpo_ray.sh
 
+# Run all experiments (UnifiedNN — single-process / shared CUDA context)
+bash scripts/run_unifiednn.sh
+
 # Generate all plots + tables (4 comparisons, structured output)
 python -m figs.gen_all_plots
 
@@ -47,7 +50,7 @@ Strategy pattern throughout `experiments/`:
 ```
 ExperimentRunner (cli.py)
   ├── WorkloadStrategy    → EnsembleWorkload | CVWorkload | HPOWorkload
-  └── ExecutionStrategy   → SequentialExecutor | MPSExecutor | RayExecutor | UnifiedNNExecutor (WIP)
+  └── ExecutionStrategy   → SequentialExecutor | MPSExecutor | RayExecutor | UnifiedNNExecutor
 ```
 
 Key files:
@@ -56,8 +59,9 @@ registry/experiments.json    # E01–E15 definitions (dataset, model, type, size
 registry/ram_profiles.json   # Empirical VRAM/RAM per (model, dataset) at max batch size
 
 experiments/cli.py           # ExperimentRunner + CLI entry point (--compile, --scheduler)
-experiments/executors.py     # SequentialExecutor, MPSExecutor, RayExecutor, UnifiedNNExecutor (WIP)
+experiments/executors.py     # SequentialExecutor, MPSExecutor, RayExecutor, UnifiedNNExecutor
 experiments/workloads.py     # EnsembleWorkload, CVWorkload, HPOWorkload
+experiments/unifiednn.py     # UnifiedNN backend: MultiModel + UnifiedTrainer{Ensemble,Homogeneous,PerModel}
 
 helpers/training.py          # JobSpec (frozen dataclass) + train_one()
 helpers/hardware.py          # GPUMonitor, estimate_max_parallel(), optimize_cluster_layout()
