@@ -9,7 +9,7 @@ Four tables:
 
 Extension points (module-level constants):
   BASE_PARALLEL      — add ("unifiednn", "UnifiedNN") to include it in base tables
-  HPO_EXTRA_SERIES   — add ("unifiednn", "UnifiedNN") to include it in HPO tables
+  HPO_SERIES         — append ("executor_key", "Display") to add HPO columns
 
 Usage:
     python -m figs.gen_tables
@@ -77,29 +77,24 @@ CASE2_SIZE = {"E12": "medium", "E13": "large", "E14": "small", "E15": "small"}
 #
 # BASE_PARALLEL: parallel executors shown in ensemble+CV tables.
 #   Each entry: (executor_key_in_csv, display_name_in_LaTeX)
-#   To add UnifiedNN: append ("unifiednn", "UnifiedNN")
 #
-# HPO_BASE_SERIES: fixed HPO series (MPS naive + 4 Ray schedulers).
-#
-# HPO_EXTRA_SERIES: additional HPO series for future executors.
-#   To add UnifiedNN HPO: append ("unifiednn", "UnifiedNN")
+# HPO_SERIES: HPO table columns (one row per Ray scheduler since Ray's
+#   scheduler is the relevant comparison axis for HPO).  Each entry:
+#   (series_key_in_aggregated_HPO_df, display_name_in_LaTeX).
 
 BASE_PARALLEL: list[tuple[str, str]] = [
-    ("mp",  "MPS"),
-    ("ray", "Ray"),
-    # ("unifiednn", "UnifiedNN"),
+    ("mp",        "MPS"),
+    ("ray",       "Ray"),
+    ("unifiednn", "UnifiedNN"),
 ]
 
-HPO_BASE_SERIES: list[tuple[str, str]] = [
+HPO_SERIES: list[tuple[str, str]] = [
     ("mps",       "MPS"),
     ("fifo",      "FIFO"),
     ("asha",      "ASHA"),
     ("median",    "Median"),
     ("hyperband", "HB"),
-]
-
-HPO_EXTRA_SERIES: list[tuple[str, str]] = [
-    # ("unifiednn", "UnifiedNN"),
+    ("unifiednn", "UnifiedNN"),
 ]
 
 # Maps each HPO series key (as stored in agg_hpo["series"]) to the executor
@@ -111,7 +106,7 @@ HPO_SERIES_EXECUTOR: dict[str, str] = {
     "asha":      "ray",
     "median":    "ray",
     "hyperband": "ray",
-    # "unifiednn": "unifiednn",  ← add when UnifiedNN HPO exists
+    "unifiednn": "unifiednn",
 }
 
 # ── LaTeX preamble ────────────────────────────────────────────────────────────
@@ -221,8 +216,11 @@ def load_base(groups_path: Path | pd.DataFrame) -> pd.DataFrame:
 
 
 def load_hpo(groups_path: Path | pd.DataFrame) -> pd.DataFrame:
-    """HPO rows: seq + MPS + all Ray schedulers + HPO_EXTRA_SERIES executors."""
-    all_execs = ["seq", "mp", "ray"] + [key for key, _ in HPO_EXTRA_SERIES]
+    """HPO rows: seq + MPS + all Ray schedulers + non-Ray HPO executors."""
+    extra_execs = {
+        HPO_SERIES_EXECUTOR[k] for k, _ in HPO_SERIES
+    } - {"mp", "ray"}
+    all_execs = ["seq", "mp", "ray"] + sorted(extra_execs)
     df = groups_path if isinstance(groups_path, pd.DataFrame) else pd.read_csv(groups_path)
     sub = df[df["executor"].isin(all_execs) & (df["mode"] == "hpo")].copy()
 
@@ -461,7 +459,12 @@ def gen_base_tex(
             tipo    = TYPE_NAMES.get(cfg.get("type", ""),     cfg.get("type", ""))
             K       = get_k(cfg)
 
-            T_seq = get(exp_id, "seq", False, "T_group")  # seq always compile=False
+            # T_seq uses the same compile flag as the rest of the row so the
+            # speedup column is apples-to-apples; falls back to compile=False
+            # when seq+compile rows don't exist yet (legacy CSVs).
+            T_seq = get(exp_id, "seq", compile_, "T_group")
+            if math.isnan(T_seq):
+                T_seq = get(exp_id, "seq", False, "T_group")
             T_par = {key: get(exp_id, key, compile_, "T_group")      for key, _ in parallel}
             U_par = {key: get(exp_id, key, compile_, "gpu_util_mean") for key, _ in parallel}
             best  = _best_of(T_par)
@@ -497,7 +500,11 @@ def gen_base_tex(
 \quad\textbf{Util}: utilizaci\'{o}n media del dispositivo GPU (\%).
 }"""
     )
-    return _make_latex_document(body, "235mm", "180mm")
+    # Page width grows with number of parallel executor blocks: 235 mm fits two
+    # blocks (MPS + Ray); each extra block (e.g. UnifiedNN) adds three numeric
+    # columns + their col-sep, so we bump 30 mm per extra executor.
+    width_mm = 235 + 30 * max(0, len(parallel) - 2)
+    return _make_latex_document(body, f"{width_mm}mm", "180mm")
 
 
 # ── HPO table ─────────────────────────────────────────────────────────────────
@@ -507,19 +514,14 @@ def gen_hpo_tex(
     agg: pd.DataFrame,
     reg: dict,
     compile_: bool,
-    extra_series: list[tuple[str, str]] | None = None,
     hpo_series: list[tuple[str, str]] | None = None,
 ) -> str:
     """HPO table (E12–E15) for one compile variant.
 
-    *hpo_series*: if provided, used as-is (overrides HPO_BASE_SERIES + extra_series).
-    *extra_series*: appended to HPO_BASE_SERIES when *hpo_series* is not given;
-        defaults to HPO_EXTRA_SERIES.
+    *hpo_series*: column subset to render; defaults to ``HPO_SERIES``.
     """
     if hpo_series is None:
-        if extra_series is None:
-            extra_series = HPO_EXTRA_SERIES
-        hpo_series = HPO_BASE_SERIES + extra_series
+        hpo_series = HPO_SERIES
 
     n      = len(hpo_series)
     ncols  = 5 + 2 * n
@@ -588,7 +590,11 @@ def gen_hpo_tex(
             )
             prev_size = size
 
-        T_seq = get2(exp_id, "seq", False, "T_group")  # seq always compile=False
+        # T_seq uses the same compile flag as the rest of the row; falls back
+        # to compile=False when seq+compile rows don't exist yet.
+        T_seq = get2(exp_id, "seq", compile_, "T_group")
+        if math.isnan(T_seq):
+            T_seq = get2(exp_id, "seq", False, "T_group")
 
         parallel_T = {key: get2(exp_id, key, compile_, "T_group") for key, _ in hpo_series}
         best = _best_of(parallel_T)
@@ -639,7 +645,11 @@ def gen_hpo_tex(
         "\n"
         r"}"
     )
-    return _make_latex_document(body, "260mm", "115mm")
+    # 260 mm fits five Ray-style series (MPS + 4 schedulers); each extra
+    # series (e.g. UnifiedNN) adds two numeric columns + col-sep, so we bump
+    # 25 mm per extra series above 5 to keep cell widths consistent.
+    width_mm = 260 + 25 * max(0, len(hpo_series) - 5)
+    return _make_latex_document(body, f"{width_mm}mm", "115mm")
 
 
 # ── LaTeX compilation ─────────────────────────────────────────────────────────
