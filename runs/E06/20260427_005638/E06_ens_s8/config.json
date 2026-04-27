@@ -1,0 +1,11 @@
+{
+  "dataset": "cal_housing",
+  "model": "mlp",
+  "batch_size": 256,
+  "epochs": 20,
+  "lr": 0.001,
+  "amp": false,
+  "job_id": "E06_ens_s8",
+  "exp_id": "E06",
+  "seed": 50
+}
