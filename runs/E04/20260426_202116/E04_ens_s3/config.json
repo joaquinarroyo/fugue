@@ -1,0 +1,11 @@
+{
+  "dataset": "cifar100",
+  "model": "resnet50",
+  "batch_size": 64,
+  "epochs": 15,
+  "lr": 0.01,
+  "amp": true,
+  "job_id": "E04_ens_s3",
+  "exp_id": "E04",
+  "seed": 45
+}
