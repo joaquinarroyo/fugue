@@ -14,8 +14,9 @@ Comparisons:
   3. seq vs mps vs ray + schedulers Ray — sin compilación — HPO  (E12–E15)
   4. seq vs mps vs ray + schedulers Ray — con compilación — HPO  (E12–E15)
 
-For compiled comparisons (2 and 4) the seq baseline always comes from
-compile=False rows (sequential was never re-run with torch.compile).
+For compiled comparisons (2 and 4) the seq baseline uses seq+compile=True
+rows when available (apples-to-apples), and falls back to seq+compile=False
+when those rows don't exist yet (legacy CSVs).
 
 Usage:
     python -m figs.gen_all_plots
@@ -32,7 +33,7 @@ import pandas as pd
 
 from figs.gen_tables import (
     BASE_PARALLEL,
-    HPO_BASE_SERIES,
+    HPO_SERIES,
     HPO_SERIES_EXECUTOR,
     compile_and_clean,
     gen_base_tex,
@@ -58,7 +59,7 @@ from figs.plotter import (
 
 BASE_EXPS         = ["E01", "E02", "E03", "E04", "E05", "E06", "E07", "E08", "E09", "E10", "E11"]
 HPO_EXPS          = ["E12", "E13", "E14", "E15"]
-DEFAULT_EXECUTORS = ["seq", "mp", "ray"]
+DEFAULT_EXECUTORS = ["seq", "mp", "ray", "unifiednn"]
 
 # Each entry: (subfolder_name, experiments, compile_, group_by, table_type)
 COMPARISONS: dict[str, tuple[str, list[str], bool, list[str], str]] = {
@@ -163,7 +164,7 @@ def gen_comparison(
             compile_and_clean(tex_path)
     elif table_type == "hpo" and agg_hpo is not None:
         active_hpo = [
-            (k, n) for k, n in HPO_BASE_SERIES
+            (k, n) for k, n in HPO_SERIES
             if HPO_SERIES_EXECUTOR.get(k, k) in executors
         ]
         if active_hpo:
