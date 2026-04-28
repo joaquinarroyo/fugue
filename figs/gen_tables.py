@@ -197,14 +197,52 @@ def get_k(cfg: dict) -> int:
 # ── Data loading ──────────────────────────────────────────────────────────────
 
 
-def load_base(groups_path: Path | pd.DataFrame) -> pd.DataFrame:
+def _seq_util_from_individual(
+    individual: pd.DataFrame | None,
+) -> pd.DataFrame:
+    """Compute seq gpu_util_mean per (exp_id, compile) from per-job rows.
+
+    seq's group-level ``gpu_util_mean`` is NaN by design (the device monitor
+    runs per job in sequential mode), so we aggregate the per-job means
+    weighted by ``total_time_s`` to recover a single seq utilisation
+    figure.  Returns an empty DataFrame when individual data is missing.
+    """
+    if individual is None or individual.empty:
+        return pd.DataFrame(columns=["exp_id", "compile", "gpu_util_mean"])
+    sub = individual[individual["executor"] == "seq"].copy()
+    if sub.empty or "gpu_util_mean" not in sub.columns:
+        return pd.DataFrame(columns=["exp_id", "compile", "gpu_util_mean"])
+    sub["w"] = sub.get("total_time_s", pd.Series(1.0, index=sub.index)).fillna(1.0)
+    sub["weighted"] = sub["gpu_util_mean"] * sub["w"]
+    return (
+        sub.groupby(["exp_id", "compile"])
+        .apply(
+            lambda d: pd.Series(
+                {
+                    "gpu_util_mean": (
+                        (d["weighted"].sum() / d["w"].sum())
+                        if d["w"].sum() > 0
+                        else float("nan")
+                    )
+                }
+            ),
+            include_groups=False,
+        )
+        .reset_index()
+    )
+
+
+def load_base(
+    groups_path: Path | pd.DataFrame,
+    individual: pd.DataFrame | None = None,
+) -> pd.DataFrame:
     """Ensemble + CV rows for seq and all BASE_PARALLEL executors."""
     all_execs = ["seq"] + [key for key, _ in BASE_PARALLEL]
     df = groups_path if isinstance(groups_path, pd.DataFrame) else pd.read_csv(groups_path)
     sub = df[
         df["executor"].isin(all_execs) & df["mode"].isin(["ensemble", "cv"])
     ].copy()
-    return (
+    agg = (
         sub.groupby(["exp_id", "executor", "compile"])
         .agg(
             T_group=("T_group", "mean"),
@@ -213,9 +251,20 @@ def load_base(groups_path: Path | pd.DataFrame) -> pd.DataFrame:
         )
         .reset_index()
     )
+    # Patch seq's NaN gpu_util_mean with the time-weighted mean from per-job rows.
+    seq_util = _seq_util_from_individual(individual)
+    if not seq_util.empty:
+        agg = agg.merge(seq_util, on=["exp_id", "compile"], how="left", suffixes=("", "_ind"))
+        seq_mask = agg["executor"] == "seq"
+        agg.loc[seq_mask, "gpu_util_mean"] = agg.loc[seq_mask, "gpu_util_mean_ind"]
+        agg = agg.drop(columns=["gpu_util_mean_ind"])
+    return agg
 
 
-def load_hpo(groups_path: Path | pd.DataFrame) -> pd.DataFrame:
+def load_hpo(
+    groups_path: Path | pd.DataFrame,
+    individual: pd.DataFrame | None = None,
+) -> pd.DataFrame:
     """HPO rows: seq + MPS + all Ray schedulers + non-Ray HPO executors."""
     extra_execs = {
         HPO_SERIES_EXECUTOR[k] for k, _ in HPO_SERIES
@@ -234,14 +283,23 @@ def load_hpo(groups_path: Path | pd.DataFrame) -> pd.DataFrame:
         return row["executor"]  # e.g. "unifiednn"
 
     sub["series"] = sub.apply(_series, axis=1)
-    return (
+    agg = (
         sub.groupby(["exp_id", "series", "compile"])
         .agg(
             T_group=("T_group", "mean"),
             energy_group=("energy_group", "mean"),
+            gpu_util_mean=("gpu_util_mean", "mean"),
         )
         .reset_index()
     )
+    # Patch seq's NaN gpu_util_mean with the time-weighted mean from per-job rows.
+    seq_util = _seq_util_from_individual(individual)
+    if not seq_util.empty:
+        agg = agg.merge(seq_util, on=["exp_id", "compile"], how="left", suffixes=("", "_ind"))
+        seq_mask = agg["series"] == "seq"
+        agg.loc[seq_mask, "gpu_util_mean"] = agg.loc[seq_mask, "gpu_util_mean_ind"]
+        agg = agg.drop(columns=["gpu_util_mean_ind"])
+    return agg
 
 
 # ── Shared helper ─────────────────────────────────────────────────────────────
@@ -267,7 +325,8 @@ def _base_colspec(parallel: list[tuple[str, str]]) -> str:
         "  L{2.0cm}\n"
         "  C{0.9cm}\n"
         "  R{0.6cm}\n"
-        "  R{1.4cm}"
+        "  R{1.4cm}\n"
+        "  R{1.4cm}"  # Util_seq
         + exec_cols
         + "\n  @{}\n}"
     )
@@ -276,14 +335,20 @@ def _base_colspec(parallel: list[tuple[str, str]]) -> str:
 def _base_header(parallel: list[tuple[str, str]]) -> str:
     names = [name for _, name in parallel]
 
+    # Layout: 5 info cols + T_seq + Util_seq + 3 cols per parallel executor.
+    info_n = 5
+    seq_n  = 2  # T_seq, Util_seq
+    exec_first = info_n + seq_n + 1  # 1-based column index of first exec block
+
     exec_cmidrules = "".join(
-        f"\\cmidrule(lr){{{7+3*i}-{9+3*i}}}" for i in range(len(parallel))
+        f"\\cmidrule(lr){{{exec_first + 3*i}-{exec_first + 3*i + 2}}}"
+        for i in range(len(parallel))
     )
     multi_execs = " &\n".join(
         f"\\multicolumn{{3}}{{c}}{{\\textbf{{{name}}}}}" for name in names
     )
     row2_cells = (
-        [""] * 6  # 5 info + T_seq
+        [""] * (info_n + seq_n)
         + [cell for _ in names for cell in [r"\textbf{Time}", r"\textbf{Spd}", r"\textbf{Util\,(\%)}"]]
     )
 
@@ -295,6 +360,7 @@ def _base_header(parallel: list[tuple[str, str]]) -> str:
         "\\multirow{2}{*}{\\textbf{Tipo}} &\n"
         "\\multirow{2}{*}{\\textbf{$N$}} &\n"
         "\\multirow{2}{*}{\\textbf{$T_{\\text{seq}}$\\,(s)}} &\n"
+        "\\multirow{2}{*}{\\textbf{$U_{\\text{seq}}$\\,(\\%)}} &\n"
         f"{multi_execs} \\\\\n"
         f"{exec_cmidrules}\n"
         + " & ".join(row2_cells)
@@ -304,16 +370,22 @@ def _base_header(parallel: list[tuple[str, str]]) -> str:
 
 
 def _hpo_colspec(hpo_series: list[tuple[str, str]]) -> str:
-    pair_cols = "".join(f"\n  R{{1.1cm}}\n  R{{1.1cm}}" for _ in hpo_series)
+    # Series block: Time + Spd + Util.  Util gets the widest cell so the
+    # bold "Util\,(\%)" header doesn't bleed into the next series; Time
+    # widened so 4-digit values like "1798" + tabcolsep don't kiss "Spd".
+    triple_cols = "".join(
+        f"\n  R{{1.1cm}}\n  R{{1.0cm}}\n  R{{1.35cm}}" for _ in hpo_series
+    )
     return (
         "\\begin{tabular}{\n"
         "  @{}\n"
         "  l\n"
-        "  L{2.6cm}\n"
-        "  L{2.0cm}\n"
-        "  R{0.6cm}\n"
-        "  R{1.4cm}"
-        + pair_cols
+        "  L{2.5cm}\n"
+        "  L{1.9cm}\n"
+        "  R{0.5cm}\n"
+        "  R{1.3cm}\n"
+        "  R{1.3cm}"  # Util_seq
+        + triple_cols
         + "\n  @{}\n}"
     )
 
@@ -322,21 +394,31 @@ def _hpo_header(hpo_series: list[tuple[str, str]]) -> str:
     names = [name for _, name in hpo_series]
     n = len(hpo_series)
 
-    # MPS stays on its own; remaining series collapse under a single "Ray" group
-    # so the top-level header matches how schedulers are labelled in the thesis.
+    # Layout: 4 info cols (Exp, Modelo, Dataset, N) + T_seq + Util_seq + 3 cols
+    # per series (Time, Spd, Util).  exec_first is the 1-based column index
+    # of the first series-triple — used in cmidrule offsets.
+    info_n = 4
+    seq_n  = 2  # T_seq, Util_seq
+    per_series = 3  # Time, Spd, Util
+    exec_first = info_n + seq_n  # column-index BEFORE the first series block
+
+    # Group consecutive series whose backing executor (per HPO_SERIES_EXECUTOR)
+    # matches; the group label comes from EXECUTOR_LABELS.  This lets MPS and
+    # UnifiedNN sit on their own (single column each) while the four Ray
+    # schedulers collapse under a shared "Ray" header.
     groups: list[tuple[str, int, int]] = []
     i = 0
     while i < n:
-        key = hpo_series[i][0]
-        if key == "mps":
-            groups.append(("MPS", i, 1))
-            i += 1
-        else:
-            j = i
-            while j < n and hpo_series[j][0] != "mps":
-                j += 1
-            groups.append(("Ray", i, j - i))
-            i = j
+        exec_key = HPO_SERIES_EXECUTOR.get(hpo_series[i][0], hpo_series[i][0])
+        j = i + 1
+        while (
+            j < n
+            and HPO_SERIES_EXECUTOR.get(hpo_series[j][0], hpo_series[j][0]) == exec_key
+        ):
+            j += 1
+        label = EXECUTOR_LABELS.get(exec_key, exec_key)
+        groups.append((label, i, j - i))
+        i = j
 
     # Row 1: top-level groups.
     #   - Single-series groups (e.g. MPS) span both header rows via multirow{2}
@@ -349,30 +431,45 @@ def _hpo_header(hpo_series: list[tuple[str, str]]) -> str:
     for label, start, span in groups:
         if span == 1:
             row1_cells.append(
-                f"\\multicolumn{{2}}{{c}}{{\\multirow{{2}}{{*}}{{\\textbf{{{label}}}}}}}"
+                f"\\multicolumn{{{per_series}}}{{c}}"
+                f"{{\\multirow{{2}}{{*}}{{\\textbf{{{label}}}}}}}"
             )
-            row2_cells.append("\\multicolumn{2}{c}{}")
+            row2_cells.append(f"\\multicolumn{{{per_series}}}{{c}}{{}}")
         else:
-            row1_cells.append(f"\\multicolumn{{{2*span}}}{{c}}{{\\textbf{{{label}}}}}")
+            row1_cells.append(
+                f"\\multicolumn{{{per_series*span}}}{{c}}{{\\textbf{{{label}}}}}"
+            )
             for k in range(span):
                 row2_cells.append(
-                    f"\\multicolumn{{2}}{{c}}{{\\textbf{{{hpo_series[start+k][1]}}}}}"
+                    f"\\multicolumn{{{per_series}}}{{c}}"
+                    f"{{\\textbf{{{hpo_series[start+k][1]}}}}}"
                 )
             cmidrule_parts.append(
-                f"\\cmidrule(lr){{{6+2*start}-{6+2*(start+span)-1}}}"
+                f"\\cmidrule(lr){{{exec_first + 1 + per_series*start}"
+                f"-{exec_first + per_series*(start+span)}}}"
             )
 
     multi_groups = " &\n".join(row1_cells)
     group_cmidrules = "".join(cmidrule_parts)
-    row2 = " & " * 5 + " & ".join(row2_cells)
+    row2 = " & " * (info_n + seq_n) + " & ".join(row2_cells)
 
     pair_cmidrules = "".join(
-        f"\\cmidrule(lr){{{6+2*i}-{7+2*i}}}" for i in range(n)
+        f"\\cmidrule(lr){{{exec_first + 1 + per_series*i}"
+        f"-{exec_first + per_series*(i+1)}}}"
+        for i in range(n)
     )
 
     row3_cells = (
-        [""] * 5
-        + [cell for _ in names for cell in [r"\textbf{Time}", r"\textbf{Spd}"]]
+        [""] * (info_n + seq_n)
+        + [
+            cell
+            for _ in names
+            for cell in [
+                r"\textbf{Time}",
+                r"\textbf{Spd}",
+                r"\textbf{Util\,(\%)}",
+            ]
+        ]
     )
 
     return (
@@ -382,6 +479,7 @@ def _hpo_header(hpo_series: list[tuple[str, str]]) -> str:
         "\\multirow{3}{*}{\\textbf{Dataset}} &\n"
         "\\multirow{3}{*}{\\textbf{$N$}} &\n"
         "\\multirow{3}{*}{\\textbf{$T_{\\text{seq}}$\\,(s)}} &\n"
+        "\\multirow{3}{*}{\\textbf{$U_{\\text{seq}}$\\,(\\%)}} &\n"
         f"{multi_groups} \\\\\n"
         f"{group_cmidrules}\n"
         + row2
@@ -411,7 +509,7 @@ def gen_base_tex(
         parallel = BASE_PARALLEL
 
     n = len(parallel)
-    ncols = 6 + 3 * n
+    ncols = 7 + 3 * n  # 5 info + T_seq + Util_seq + 3 per parallel executor
 
     def get(exp_id: str, executor: str, c: bool, col: str) -> float:
         r = agg[
@@ -463,8 +561,10 @@ def gen_base_tex(
             # speedup column is apples-to-apples; falls back to compile=False
             # when seq+compile rows don't exist yet (legacy CSVs).
             T_seq = get(exp_id, "seq", compile_, "T_group")
+            U_seq = get(exp_id, "seq", compile_, "gpu_util_mean")
             if math.isnan(T_seq):
                 T_seq = get(exp_id, "seq", False, "T_group")
+                U_seq = get(exp_id, "seq", False, "gpu_util_mean")
             T_par = {key: get(exp_id, key, compile_, "T_group")      for key, _ in parallel}
             U_par = {key: get(exp_id, key, compile_, "gpu_util_mean") for key, _ in parallel}
             best  = _best_of(T_par)
@@ -482,7 +582,7 @@ def gen_base_tex(
                     fmt_util(U_par[key]),
                 ]
             ]
-            parts = [exp_id, model, dataset, tipo, str(K), fmt_T(T_seq)] + exec_cells
+            parts = [exp_id, model, dataset, tipo, str(K), fmt_T(T_seq), fmt_util(U_seq)] + exec_cells
             body.append(" & ".join(parts) + r" \\")
 
         if size != "large":
@@ -500,10 +600,11 @@ def gen_base_tex(
 \quad\textbf{Util}: utilizaci\'{o}n media del dispositivo GPU (\%).
 }"""
     )
-    # Page width grows with number of parallel executor blocks: 235 mm fits two
-    # blocks (MPS + Ray); each extra block (e.g. UnifiedNN) adds three numeric
-    # columns + their col-sep, so we bump 30 mm per extra executor.
-    width_mm = 235 + 30 * max(0, len(parallel) - 2)
+    # Page width grows with number of parallel executor blocks: 250 mm fits
+    # two blocks (MPS + Ray) plus the new Util_seq column; each extra block
+    # (e.g. UnifiedNN) adds three numeric columns + their col-sep, so we bump
+    # 30 mm per extra executor.
+    width_mm = 250 + 30 * max(0, len(parallel) - 2)
     return _make_latex_document(body, f"{width_mm}mm", "180mm")
 
 
@@ -524,7 +625,7 @@ def gen_hpo_tex(
         hpo_series = HPO_SERIES
 
     n      = len(hpo_series)
-    ncols  = 5 + 2 * n
+    ncols  = 6 + 3 * n  # 4 info + T_seq + Util_seq + 3 per series
 
     def get2(exp_id: str, series: str, c: bool, col: str) -> float:
         r = agg[
@@ -566,8 +667,8 @@ def gen_hpo_tex(
         r"}"
     )
     body.append(r"\label{tab:hpo_" + lbl_key + r"}")
-    body.append(r"\small")
-    body.append(r"\renewcommand{\arraystretch}{1.3}")
+    body.append(r"\footnotesize")  # tighter than \small to fit 6 series
+    body.append(r"\renewcommand{\arraystretch}{1.25}")
     body.append(r"\setlength{\tabcolsep}{3pt}")
     body.append(_hpo_colspec(hpo_series))
     body.append(_hpo_header(hpo_series))
@@ -593,10 +694,15 @@ def gen_hpo_tex(
         # T_seq uses the same compile flag as the rest of the row; falls back
         # to compile=False when seq+compile rows don't exist yet.
         T_seq = get2(exp_id, "seq", compile_, "T_group")
+        U_seq = get2(exp_id, "seq", compile_, "gpu_util_mean")
         if math.isnan(T_seq):
             T_seq = get2(exp_id, "seq", False, "T_group")
+            U_seq = get2(exp_id, "seq", False, "gpu_util_mean")
 
         parallel_T = {key: get2(exp_id, key, compile_, "T_group") for key, _ in hpo_series}
+        parallel_U = {
+            key: get2(exp_id, key, compile_, "gpu_util_mean") for key, _ in hpo_series
+        }
         best = _best_of(parallel_T)
         spds = {
             key: T_seq / T if (T > 0 and not math.isnan(T_seq)) else float("nan")
@@ -609,9 +715,10 @@ def gen_hpo_tex(
             exec_cells += [
                 _cell(fmt_T(parallel_T[key]), bold=is_win),
                 fmt_spd(spds[key], best=is_win),
+                fmt_util(parallel_U[key]),
             ]
 
-        parts = [exp_id, model, dataset, str(K), fmt_T(T_seq)] + exec_cells
+        parts = [exp_id, model, dataset, str(K), fmt_T(T_seq), fmt_util(U_seq)] + exec_cells
         body.append(" & ".join(parts) + r" \\")
 
         if exp_id != last_exp:
@@ -645,11 +752,12 @@ def gen_hpo_tex(
         "\n"
         r"}"
     )
-    # 260 mm fits five Ray-style series (MPS + 4 schedulers); each extra
-    # series (e.g. UnifiedNN) adds two numeric columns + col-sep, so we bump
-    # 25 mm per extra series above 5 to keep cell widths consistent.
-    width_mm = 260 + 25 * max(0, len(hpo_series) - 5)
-    return _make_latex_document(body, f"{width_mm}mm", "115mm")
+    # Each series contributes 3 numeric columns (Time, Spd, Util) at roomy
+    # widths so multi-column group labels and 4-digit times don't collide.
+    # Baseline 350 mm fits five Ray-style series; every extra series adds
+    # 38 mm.  6 series (MPS + 4 Ray + UnifiedNN) → 388 mm.
+    width_mm = 350 + 38 * max(0, len(hpo_series) - 5)
+    return _make_latex_document(body, f"{width_mm}mm", "135mm")
 
 
 # ── LaTeX compilation ─────────────────────────────────────────────────────────
