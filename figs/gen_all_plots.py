@@ -50,6 +50,7 @@ from figs.plotter import (
     plot_energy,
     plot_energy_efficiency,
     plot_gpu_util,
+    plot_scatter_util_vs_time,
     plot_speedup,
     plot_throughput,
     plot_vram,
@@ -79,19 +80,53 @@ def _slice(
     experiments: list[str],
     compile_: bool,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    # Sequential is only run with compile=False but serves as baseline for both variants,
-    # so seq rows pass through unconditionally; everything else respects the compile flag.
+    """Filter to one (experiment-set, compile) view.
+
+    All rows — including seq — are filtered by the requested compile flag so
+    the Sequential baseline lives on the same compile axis as the parallel
+    executors (and therefore renders as 1.0× in the speedup plot).  When seq
+    rows for a given (exp_id, compile_=True) don't exist yet (legacy CSVs),
+    fall back to seq+compile=False for those experiments only.
+    """
     gdf = groups_raw[groups_raw["exp_id"].isin(experiments)].copy()
     idf = (
         individual_raw[individual_raw["exp_id"].isin(experiments)].copy()
         if not individual_raw.empty
         else individual_raw
     )
-    g_mask = (gdf["executor"] == "seq") | (gdf["compile"] == compile_)
-    gdf = gdf[g_mask]
+
+    matching_mask = gdf["compile"] == compile_
+    if compile_:
+        # Per-exp_id fallback: any experiment missing a seq+compile=True row
+        # picks up its seq+compile=False row instead.
+        seq = gdf[gdf["executor"] == "seq"]
+        seq_with_compile = set(
+            seq[seq["compile"] == True]["exp_id"].unique()
+        )
+        seq_fallback_mask = (
+            (gdf["executor"] == "seq")
+            & (gdf["compile"] == False)
+            & (~gdf["exp_id"].isin(seq_with_compile))
+        )
+        gdf = gdf[matching_mask | seq_fallback_mask]
+    else:
+        gdf = gdf[matching_mask]
+
     if not idf.empty and "compile" in idf.columns:
-        i_mask = (idf["executor"] == "seq") | (idf["compile"] == compile_)
-        idf = idf[i_mask]
+        i_match = idf["compile"] == compile_
+        if compile_:
+            iseq = idf[idf["executor"] == "seq"]
+            iseq_with_compile = set(
+                iseq[iseq["compile"] == True]["exp_id"].unique()
+            )
+            i_fallback = (
+                (idf["executor"] == "seq")
+                & (idf["compile"] == False)
+                & (~idf["exp_id"].isin(iseq_with_compile))
+            )
+            idf = idf[i_match | i_fallback]
+        else:
+            idf = idf[i_match]
     return gdf, idf
 
 
@@ -155,6 +190,7 @@ def gen_comparison(
     plot_speedup(gdf, present_exps, series_keys, series_colors, out_dir)
     plot_gpu_util(gdf, idf, present_exps, series_keys, series_colors, executors, out_dir)
     plot_vram(gdf, idf, present_exps, series_keys, series_colors, executors, out_dir)
+    plot_scatter_util_vs_time(gdf, idf, present_exps, executors, out_dir)
 
     if table_type == "base" and agg_base is not None:
         parallel = [(k, n) for k, n in BASE_PARALLEL if k in executors]
@@ -212,8 +248,8 @@ def main() -> None:
     print("Loading data ...")
     groups_raw, individual_raw = load_data(runs_dir)
     reg      = load_registry()
-    agg_base = load_base(groups_raw) if {"1", "2"} & requested else None
-    agg_hpo  = load_hpo(groups_raw)  if {"3", "4"} & requested else None
+    agg_base = load_base(groups_raw, individual_raw) if {"1", "2"} & requested else None
+    agg_hpo  = load_hpo(groups_raw, individual_raw)  if {"3", "4"} & requested else None
 
     timestamp = pd.Timestamp.now().strftime("%Y-%m-%d_%H-%M-%S")
     root_dir  = Path("figs") / timestamp
