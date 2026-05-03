@@ -422,6 +422,7 @@ def _bar_plot(
     metric_std: str | None = None,
     fmt: str = ".1f",
     show_labels: bool = True,
+    log_scale: bool = False,
 ) -> None:
     """Draw a grouped-bar chart on *ax*.
 
@@ -432,6 +433,11 @@ def _bar_plot(
     n = len(present)
     x = np.arange(len(experiments))
     width = 0.75 / max(n, 1)
+
+    if log_scale:
+        ax.set_yscale("log")
+
+    all_tops: list[float] = []
 
     for i, sk in enumerate(present):
         sub = df[df[series_col] == sk].set_index("exp_id")
@@ -453,9 +459,10 @@ def _bar_plot(
             else None
         )
 
+        bar_vals = [v if (not pd.isna(v) and v > 0) else (1e-3 if log_scale else 0) for v in vals]
         bars = ax.bar(
             x + i * width,
-            [v if not pd.isna(v) else 0 for v in vals],
+            bar_vals,
             width,
             label=sk,
             color=series_colors.get(sk, "#999999"),
@@ -464,18 +471,34 @@ def _bar_plot(
             error_kw={"elinewidth": 1, "alpha": 0.7},
         )
 
+        for bar, v, e in zip(bars, vals, errs_clean if errs_clean else [0.0] * len(vals)):
+            top = bar.get_height() + (e or 0)
+            if not pd.isna(v) and v > 0:
+                all_tops.append(top)
+
         if show_labels:
             for bar, v in zip(bars, vals):
                 if not pd.isna(v) and v > 0:
+                    h = bar.get_height()
+                    y_pos = h * 1.04 if log_scale else h * 1.01
                     ax.text(
                         bar.get_x() + bar.get_width() / 2,
-                        bar.get_height() + (bar.get_height() * 0.01),
+                        y_pos,
                         f"{v:{fmt}}",
                         ha="center",
                         va="bottom",
                         fontsize=7,
                         rotation=45,
+                        clip_on=False,
                     )
+
+    # Expand ylim so error bars and labels don't clip
+    if all_tops:
+        y_max = max(all_tops)
+        if log_scale:
+            ax.set_ylim(top=y_max * 3)
+        else:
+            ax.set_ylim(top=y_max * 1.25)
 
     ax.set_xticks(x + width * (n - 1) / 2)
     ax.set_xticklabels(experiments, fontsize=9)
@@ -502,10 +525,11 @@ def plot_wallclock(
 ) -> None:
     agg = agg_groups(groups_df, "T_group")
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
-    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".1f")
-    ax.set_xlabel("Experiment")
-    ax.set_ylabel("Wall-clock time (s)")
-    ax.set_title("Total Wall-Clock Time by Executor")
+    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".1f", log_scale=True)
+    from figs.i18n import pt
+    ax.set_xlabel(pt("xlabel_experiment"))
+    ax.set_ylabel(pt("wallclock_ylabel"))
+    ax.set_title(pt("wallclock_title"))
     _save(fig, output_dir, "wallclock.png")
 
 
@@ -518,10 +542,11 @@ def plot_throughput(
 ) -> None:
     agg = agg_groups(groups_df, "throughput_group")
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
-    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".0f")
-    ax.set_xlabel("Experiment")
-    ax.set_ylabel("Throughput (samples/s)")
-    ax.set_title("Group Throughput by Executor")
+    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".0f", log_scale=True)
+    from figs.i18n import pt
+    ax.set_xlabel(pt("xlabel_experiment"))
+    ax.set_ylabel(pt("throughput_ylabel"))
+    ax.set_title(pt("throughput_title"))
     _save(fig, output_dir, "throughput.png")
 
 
@@ -534,10 +559,11 @@ def plot_energy(
 ) -> None:
     agg = agg_groups(groups_df, "energy_group")
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
-    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".0f")
-    ax.set_xlabel("Experiment")
-    ax.set_ylabel("Energy (J)")
-    ax.set_title("Energy Consumption by Executor")
+    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".0f", log_scale=True)
+    from figs.i18n import pt
+    ax.set_xlabel(pt("xlabel_experiment"))
+    ax.set_ylabel(pt("energy_ylabel"))
+    ax.set_title(pt("energy_title"))
     _save(fig, output_dir, "energy.png")
 
 
@@ -558,10 +584,11 @@ def plot_energy_efficiency(
         .rename(columns={series_col: "series_key"})
     )
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
-    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".1f")
-    ax.set_xlabel("Experiment")
-    ax.set_ylabel("Energy Efficiency (samples/J)")
-    ax.set_title("Energy Efficiency by Executor")
+    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".1f", log_scale=True)
+    from figs.i18n import pt
+    ax.set_xlabel(pt("xlabel_experiment"))
+    ax.set_ylabel(pt("energy_eff_ylabel"))
+    ax.set_title(pt("energy_eff_title"))
     _save(fig, output_dir, "energy_efficiency.png")
 
 
@@ -588,10 +615,11 @@ def plot_speedup(
     )
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
     _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".2f")
-    ax.axhline(y=1.0, color="gray", linestyle="--", alpha=0.6, label="Baseline (seq=1)")
-    ax.set_xlabel("Experiment")
-    ax.set_ylabel("Speedup (vs Sequential)")
-    ax.set_title("Speedup Relative to Sequential Baseline")
+    from figs.i18n import pt
+    ax.axhline(y=1.0, color="gray", linestyle="--", alpha=0.6, label=pt("speedup_baseline_label"))
+    ax.set_xlabel(pt("xlabel_experiment"))
+    ax.set_ylabel(pt("speedup_ylabel"))
+    ax.set_title(pt("speedup_title"))
     ax.legend(fontsize=8)
     _save(fig, output_dir, "speedup.png")
 
@@ -684,12 +712,10 @@ def plot_gpu_util(
     _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".1f")
     ax.set_ylim(0, 105)
     ax.axhline(y=100, color="red", linestyle=":", alpha=0.4, linewidth=1)
-    ax.set_xlabel("Experiment")
-    ax.set_ylabel("GPU Utilization (%)")
-    ax.set_title(
-        "Mean GPU Utilization by Executor\n"
-        "(seq: time-weighted avg of per-job monitoring; mp/ray: device-level group monitor)"
-    )
+    from figs.i18n import pt
+    ax.set_xlabel(pt("xlabel_experiment"))
+    ax.set_ylabel(pt("gpu_util_ylabel"))
+    ax.set_title(pt("gpu_util_title"))
     _save(fig, output_dir, "gpu_util.png")
 
 
@@ -716,13 +742,11 @@ def plot_vram(
     )
 
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
-    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".0f")
-    ax.set_xlabel("Experiment")
-    ax.set_ylabel("Peak VRAM (MB)")
-    ax.set_title(
-        "Peak VRAM by Executor\n"
-        "(seq: per-job max; mp/ray: device-wide peak across all parallel jobs)"
-    )
+    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".0f", log_scale=True)
+    from figs.i18n import pt
+    ax.set_xlabel(pt("xlabel_experiment"))
+    ax.set_ylabel(pt("vram_ylabel"))
+    ax.set_title(pt("vram_title"))
     _save(fig, output_dir, "vram_peak.png")
 
 
@@ -761,11 +785,15 @@ def _best_ray_scheduler(df: pd.DataFrame) -> pd.DataFrame:
 # ── Scatter: GPU util vs wall-clock time ─────────────────────────────────────
 
 SIZE_MARKERS = {"small": "o", "medium": "s", "large": "^"}
-SIZE_LABELS = {
-    "small": "Small  (<500 MB/job)",
-    "medium": "Medium (~2 GB/job)",
-    "large": "Large  (~5 GB/job)",
-}
+
+
+def _size_labels() -> dict[str, str]:
+    from figs.i18n import pt
+    return {
+        "small":  pt("size_small"),
+        "medium": pt("size_medium"),
+        "large":  pt("size_large"),
+    }
 
 
 @lru_cache(maxsize=1)
@@ -980,6 +1008,7 @@ def plot_scatter_util_vs_time(
     present_sizes = [
         s for s in ("small", "medium", "large") if s in scatter_df["size"].unique()
     ]
+    size_labels = _size_labels()
     size_handles = [
         plt.Line2D(
             [0],
@@ -989,15 +1018,16 @@ def plot_scatter_util_vs_time(
             markerfacecolor="#666666",
             markeredgecolor="white",
             markersize=9,
-            label=SIZE_LABELS[s],
+            label=size_labels[s],
         )
         for s in present_sizes
     ]
 
     # Merge both legend sections with a blank separator between them
     _blank = plt.Line2D([0], [0], linestyle="none", label=" ")
-    _exec_header = plt.Line2D([0], [0], linestyle="none", label="Executor")
-    _size_header = plt.Line2D([0], [0], linestyle="none", label="Job Size (VRAM/job)")
+    from figs.i18n import pt
+    _exec_header = plt.Line2D([0], [0], linestyle="none", label=pt("executor_legend_header"))
+    _size_header = plt.Line2D([0], [0], linestyle="none", label=pt("size_legend_header"))
     combined_handles = (
         [_exec_header] + exec_handles + [_blank, _size_header] + size_handles
     )
@@ -1022,7 +1052,7 @@ def plot_scatter_util_vs_time(
     ax.text(
         0.97,
         0.04,
-        "Ideal zone \u2193\u2192",
+        pt("scatter_ideal"),
         transform=ax.transAxes,
         ha="right",
         va="bottom",
@@ -1032,13 +1062,9 @@ def plot_scatter_util_vs_time(
         alpha=0.8,
     )
 
-    ax.set_xlabel("Mean GPU Utilization (%)", fontsize=11)
-    ax.set_ylabel("Wall-clock Time (s)", fontsize=11)
-    ax.set_title(
-        "GPU Utilization vs. Wall-clock Time\n"
-        "Ideal: bottom-right  (high GPU util + low total time)",
-        fontsize=11,
-    )
+    ax.set_xlabel(pt("scatter_xlabel"), fontsize=11)
+    ax.set_ylabel(pt("scatter_ylabel"), fontsize=11)
+    ax.set_title(pt("scatter_title"), fontsize=11)
     ax.set_xlim(left=0)
     ax.set_ylim(bottom=0)
     ax.grid(alpha=0.3)
