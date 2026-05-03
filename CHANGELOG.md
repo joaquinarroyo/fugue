@@ -7,6 +7,22 @@ Results, formatting, and paper additions are not recorded.
 
 ## [Unreleased] — branch `main`
 
+### `figs/i18n.py` (new file)
+- **Central string registry for all user-visible text in plots and tables.** All axis labels, titles, plot annotations, table captions, column headers, and size group labels are keyed in a single `_PLOT` / `_TABLE` dict. `pt(key)` returns the matplotlib string for the active language; `tt(key)` returns the LaTeX string. Centralising strings here means each plot/table function is language-agnostic — it calls `pt()`/`tt()` without knowing the current language.
+- **`set_lang(lang)` switches the module-level language globally.** Both `gen_all_plots.py` and `gen_tables.py` call `set_lang()` once at startup based on `--lang`. All subsequent `pt()`/`tt()` calls in the same process resolve to the chosen language without any argument threading.
+
+### `figs/gen_all_plots.py`
+- **`--lang {es,en}` flag added (default `es`).** Passes through to `set_lang()` before any plot or table is generated, so the full output — every PNG title, axis label, and `table.pdf` caption — is produced in the requested language in a single run.
+
+### `figs/plotter.py`
+- **`_bar_plot()` gains a `log_scale` parameter.** Wallclock, throughput, energy, energy efficiency, and VRAM plots now use logarithmic y-axis to keep small values (e.g. 15 s) visible alongside large ones (e.g. 2000 s). Setting the scale correctly requires: flooring bar values to `1e-3` instead of `0`, using multiplicative label offsets (`h * 1.04`) instead of additive, and setting `ylim` multiplicatively (`y_max * 3`) to prevent bars from being clipped (the "striped bar" rendering artefact).
+- **Ylim computed after all bar tops are known.** Previously, `ax.set_ylim()` was set before labels were positioned, so tall bars or high error bars caused matplotlib to stripe/clip the rendered bar. The fix collects every `bar.get_height() + err` value during the drawing loop, then sets `ylim` with headroom in a single call after the loop. `clip_on=False` is also set on value labels so they are never hidden by the axes bounding box.
+- **All plot labels routed through `pt()`.** Every `set_xlabel`, `set_ylabel`, `set_title`, legend label, and annotation string now calls `pt(key)` from `figs.i18n` so plots respect the active language.
+
+### `figs/gen_tables.py`
+- **Static `SIZE_LABEL_CASE1/2` dicts replaced by `_size_labels_base()` / `_size_labels_hpo()` functions.** Labels were hardcoded Spanish strings; the functions now call `tt()` so table size-group headings switch language with `set_lang()`.
+- **All table strings (column headers, captions, legends, series notes) routed through `tt()`.** Eliminates the last hardcoded Spanish strings from the LaTeX generator and makes both `gen_base_tex()` and `gen_hpo_tex()` fully language-agnostic.
+
 ### `figs/` module (replaces `plots/`)
 - **`plots/` module replaced by `figs/` with a 4-comparison output structure.** The old module produced 2 undifferentiated comparison sets with plots and tables in separate directories. The new module produces 4 named subfolders — `base_nocompile`, `base_compile`, `hpo_nocompile`, `hpo_compile` — each containing the full set of 8 plot PNGs and a `table.pdf` for that comparison. Co-location means every comparison is self-contained: opening one subfolder gives the complete picture without cross-referencing other directories.
 

@@ -31,6 +31,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from figs.i18n import set_lang
 from figs.gen_tables import (
     BASE_PARALLEL,
     HPO_SERIES,
@@ -233,7 +234,12 @@ def main() -> None:
         "--no-summary", action="store_true",
         help="Skip printing the summary table",
     )
+    parser.add_argument(
+        "--lang", choices=["es", "en"], default="es",
+        help="Output language: es (default) or en",
+    )
     args = parser.parse_args()
+    set_lang(args.lang)
 
     # Expand comparison aliases
     requested: set[str] = set()

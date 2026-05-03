@@ -38,6 +38,7 @@ bash scripts/run_unifiednn.sh
 
 # Generate all plots + tables (4 comparisons, structured output)
 python -m figs.gen_all_plots
+python -m figs.gen_all_plots --lang en   # English labels (default: es)
 
 # Generate plots only (manual, flexible)
 python -m figs.plotter
@@ -77,6 +78,7 @@ registry/sim_layouts.py        # Simulate cluster layout impact of profile chang
 figs/plotter.py              # Plot functions — reads master CSVs
 figs/gen_tables.py           # LaTeX table generators (4 tables, dynamic columns)
 figs/gen_all_plots.py        # Master script: plots + tables → figs/{timestamp}/{approach}/
+figs/i18n.py                 # String registry: pt(key) for plots, tt(key) for LaTeX; set_lang("es"|"en")
 ```
 
 ## Code conventions
