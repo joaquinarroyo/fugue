@@ -41,13 +41,59 @@ def build_profile_configs() -> list[dict[str, Any]]:
     """
     Extract unique model-dataset combinations from experiment registry.
 
+    Multi-model experiments (``type == "multi_model"``) expose a list of
+    per-job dicts under ``cfg["models"]`` instead of scalar
+    ``model`` / ``dataset`` / ``batch_size`` keys; each entry is treated as
+    its own config so the profiler iterates over (lenet/MNIST,
+    ResNet18/CIFAR-10, ...).  Existing (model, dataset) pairs reuse their
+    larger batch size, so re-profiling is unnecessary when E16 reuses
+    profiles already populated by E01–E15.
+
     Returns:
         List of configuration dictionaries with model, dataset, batch_size, lr, and amp
     """
     seen: set[tuple[str, str]] = set()
     configs: list[dict[str, Any]] = []
 
+    def _add_or_merge(
+        model: str,
+        dataset: str,
+        batch_size: int,
+        lr: float,
+        amp: bool,
+        task: str,
+    ) -> None:
+        key = (model, dataset)
+        if key in seen:
+            for c in configs:
+                if c["model"] == model and c["dataset"] == dataset:
+                    c["batch_size"] = max(c["batch_size"], batch_size)
+            return
+        seen.add(key)
+        configs.append(
+            {
+                "model": model,
+                "dataset": dataset,
+                "batch_size": batch_size,
+                "lr": lr,
+                "amp": amp,
+                "task": task,
+            }
+        )
+
     for _, exp in sorted(Registries.RUNS.items()):
+        if exp.get("type") == "multi_model":
+            for entry in exp.get("models", []):
+                _add_or_merge(
+                    model=entry["name"],
+                    dataset=entry["dataset"],
+                    batch_size=entry["batch_size"],
+                    lr=entry.get("lr", 0.001),
+                    amp=entry.get("amp", exp.get("amp", False)),
+                    task=entry.get("task", exp.get("task", "classification")),
+                )
+            continue
+
         model = exp["model"]
         dataset = exp["dataset"]
 
@@ -58,24 +104,13 @@ def build_profile_configs() -> list[dict[str, Any]]:
         else:
             max_bs = exp["batch_size"]
 
-        key = (model, dataset)
-        if key in seen:
-            # Keep the larger batch_size
-            for c in configs:
-                if c["model"] == model and c["dataset"] == dataset:
-                    c["batch_size"] = max(c["batch_size"], max_bs)
-            continue
-        seen.add(key)
-
-        configs.append(
-            {
-                "model": model,
-                "dataset": dataset,
-                "batch_size": max_bs,
-                "lr": exp.get("lr", 0.001),
-                "amp": exp.get("amp", False),
-                "task": exp.get("task", "classification"),
-            }
+        _add_or_merge(
+            model=model,
+            dataset=dataset,
+            batch_size=max_bs,
+            lr=exp.get("lr", 0.001),
+            amp=exp.get("amp", False),
+            task=exp.get("task", "classification"),
         )
 
     return configs
@@ -323,8 +358,6 @@ class _MemSampler:
         return None
 
 
-
-
 def profile_subprocess(
     cfg: dict[str, Any], gpu: int, compile_: bool = False
 ) -> dict[str, Any]:
@@ -431,9 +464,7 @@ def profile_ray_actor(
         result["ram_method"] = "rss"
 
     if mem_before_ray is not None and mem_after_init is not None:
-        result["ram_ray_init_mb"] = round(
-            max(0.0, mem_before_ray - mem_after_init), 1
-        )
+        result["ram_ray_init_mb"] = round(max(0.0, mem_before_ray - mem_after_init), 1)
 
     return result
 
@@ -480,7 +511,9 @@ def profile_subprocess_n(
 
     dropped = _drop_page_cache()
     if not dropped:
-        print("    [warn] drop_caches failed (no root?) — first cost may be underestimated")
+        print(
+            "    [warn] drop_caches failed (no root?) — first cost may be underestimated"
+        )
     baseline = _get_mem_available_mb()
     if baseline is None:
         raise RuntimeError("Cannot read /proc/meminfo")
@@ -500,11 +533,15 @@ def profile_subprocess_n(
     #   cost[1] = additional drop while proc1 trains with proc0 alive
     #   cost[2] = idem with proc0+proc1 alive
     for i in range(n):
-        proc = ctx.Process(target=_subprocess_worker, args=(cfg, gpu, compile_, queues[i]))
+        proc = ctx.Process(
+            target=_subprocess_worker, args=(cfg, gpu, compile_, queues[i])
+        )
         proc.start()
         procs.append(proc)
 
-        msg_type, _ = queues[i].get()  # ("ready", None) — proc i at hold, before cleanup
+        msg_type, _ = queues[
+            i
+        ].get()  # ("ready", None) — proc i at hold, before cleanup
         if msg_type == "error":
             sampler.stop()
             for j in range(i):
@@ -585,7 +622,9 @@ def profile_ray_actor_n(
     # ray.init overhead is captured separately via mem_before_ray / mem_after_init.
     dropped = _drop_page_cache()
     if not dropped:
-        print("    [warn] drop_caches failed (no root?) — first actor cost may be underestimated")
+        print(
+            "    [warn] drop_caches failed (no root?) — first actor cost may be underestimated"
+        )
     baseline = _get_mem_available_mb()
     if baseline is None:
         raise RuntimeError("Cannot read /proc/meminfo after ray.init")
@@ -762,7 +801,9 @@ def main():
             raise SystemExit(f"No config matched --filter {args.filter!r}")
     gpu_name = torch.cuda.get_device_name(args.gpu)
 
-    print(f"GPU: {gpu_name} | Configs: {len(configs)} | Margin: {args.margin:.0%} | N={args.n}")
+    print(
+        f"GPU: {gpu_name} | Configs: {len(configs)} | Margin: {args.margin:.0%} | N={args.n}"
+    )
     print("Phase 1: subprocess profiler (MPS) — 3-process incremental")
     print("Phase 2: Ray actor profiler — 3-actor incremental\n")
 
@@ -779,7 +820,9 @@ def main():
         ram = math.ceil(r["ram_first_mb"] * args.margin)
         ram_m = math.ceil(r["ram_marginal_mb"] * args.margin)
         vram = math.ceil(r["vram_peak_mb"] * args.margin)
-        print(f"RAM first={ram}MB  marginal={ram_m}MB  VRAM={vram}MB  costs={r['costs_mb']}")
+        print(
+            f"RAM first={ram}MB  marginal={ram_m}MB  VRAM={vram}MB  costs={r['costs_mb']}"
+        )
 
         print("    MPS compiled... ", end="", flush=True)
         rc = profile_subprocess_n(cfg, args.gpu, n=args.n, compile_=True)
@@ -807,7 +850,9 @@ def main():
         ram_ray = math.ceil(r["ram_first_mb"] * args.margin)
         ram_ray_m = math.ceil(r["ram_marginal_mb"] * args.margin)
         init_mb = r.get("ram_ray_init_mb", 0)
-        print(f"RAM first={ram_ray}MB  marginal={ram_ray_m}MB  (init={init_mb:.0f}MB)  costs={r['costs_mb']}")
+        print(
+            f"RAM first={ram_ray}MB  marginal={ram_ray_m}MB  (init={init_mb:.0f}MB)  costs={r['costs_mb']}"
+        )
 
         # Ray compiled: use concurrent measurement — n actors train simultaneously
         # so the peak captures coexisting .so files, triton daemons, and
@@ -816,7 +861,9 @@ def main():
         print("    Ray compiled... ", end="", flush=True)
         rc = profile_ray_concurrent(cfg, args.gpu, n=args.n, compile_=True)
         ram_ray_c = math.ceil(rc["ram_per_actor_mb"] * args.margin)
-        print(f"RAM per_actor={ram_ray_c}MB  (total_drop={rc['total_drop_mb']:.0f}MB, n={rc['n_actors']})")
+        print(
+            f"RAM per_actor={ram_ray_c}MB  (total_drop={rc['total_drop_mb']:.0f}MB, n={rc['n_actors']})"
+        )
 
         # Invariant: Ray actor cost >= subprocess cost.
         # Ray-base first is unreliable (head keeps libs in RSS after drop_caches),
@@ -824,9 +871,15 @@ def main():
         # Ray-compiled uses concurrent measurement — no clamping needed, it
         # measures the true concurrent peak directly.
         profiles[key]["ram_mb_ray"] = max(ram_ray, profiles[key]["ram_mb"])
-        profiles[key]["ram_mb_ray_marginal"] = max(ram_ray_m, profiles[key]["ram_mb_marginal"])
-        profiles[key]["ram_mb_ray_compiled"] = max(ram_ray_c, profiles[key]["ram_mb_compiled"])
-        profiles[key]["ram_mb_ray_marginal_compiled"] = None  # not used: executor forces uniform for compiled Ray
+        profiles[key]["ram_mb_ray_marginal"] = max(
+            ram_ray_m, profiles[key]["ram_mb_marginal"]
+        )
+        profiles[key]["ram_mb_ray_compiled"] = max(
+            ram_ray_c, profiles[key]["ram_mb_compiled"]
+        )
+        profiles[key][
+            "ram_mb_ray_marginal_compiled"
+        ] = None  # not used: executor forces uniform for compiled Ray
 
     # Summary
     print(

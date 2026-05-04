@@ -112,6 +112,56 @@ class MLP(nn.Module):
         return self.net(x)
 
 
+class LeNet(nn.Module):
+    """
+    LeNet-5 (LeCun 1998) for MNIST-style 1x28x28 grayscale inputs.
+
+    Architecture:
+        Conv2d(c->6, k=5) -> ReLU -> MaxPool 2x2
+        Conv2d(6->16, k=5) -> ReLU -> MaxPool 2x2
+        Flatten -> Linear(feat_dim->120) -> ReLU
+        Linear(120->84) -> ReLU
+        Linear(84->n_classes)
+
+    With 1x28x28 input the convolutional feature map is 16x4x4 = 256, giving
+    ~44k trainable parameters total.
+
+    Fields:
+        in_shape: Input tensor shape as (channels, height, width)
+        n_classes: Number of output classification classes
+    """
+
+    def __init__(self, in_shape: tuple[int, int, int], n_classes: int):
+        super().__init__()
+        c, h, w = in_shape
+
+        self.features = nn.Sequential(
+            nn.Conv2d(c, 6, kernel_size=5),
+            nn.ReLU(),
+            nn.MaxPool2d(2),
+            nn.Conv2d(6, 16, kernel_size=5),
+            nn.ReLU(),
+            nn.MaxPool2d(2),
+        )
+
+        with torch.no_grad():
+            dummy = torch.zeros(1, c, h, w)
+            feat_dim = self.features(dummy).view(1, -1).shape[1]
+
+        self.classifier = nn.Sequential(
+            nn.Linear(feat_dim, 120),
+            nn.ReLU(),
+            nn.Linear(120, 84),
+            nn.ReLU(),
+            nn.Linear(84, n_classes),
+        )
+
+    def forward(self, x):
+        x = self.features(x)
+        x = x.view(x.size(0), -1)
+        return self.classifier(x)
+
+
 class SimpleCNN(nn.Module):
     """
     Simple convolutional neural network for baseline experiments. Architecture: Conv2d(c→32) + ReLU + MaxPool, Conv2d(32→64) + ReLU + MaxPool, Flatten + Linear(feat_dim→n_classes).
@@ -229,6 +279,11 @@ class Registries:
                     len(in_shape) == 3
                 ), f"SimpleCNN requires 3D input shape, got {in_shape}"
                 module = SimpleCNN(in_shape, n_classes)
+            case "lenet":
+                assert (
+                    len(in_shape) == 3
+                ), f"LeNet requires 3D input shape, got {in_shape}"
+                module = LeNet(in_shape, n_classes)
             case "resnet18":
                 _r18 = torchvision.models.resnet18(weights=None)
                 _r18.fc = nn.Linear(_r18.fc.in_features, n_classes)

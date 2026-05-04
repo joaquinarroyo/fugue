@@ -909,7 +909,16 @@ class UnifiedTrainerPerModel:
         base_seed = seeds[0]
         device, device_type = _setup_device(gpu_index)
 
-        train_ds, _, n_classes, in_shape = Registries.get_dataset(ref.dataset)
+        # Per-job dataset loading: multi_model workloads have heterogeneous
+        # (model, dataset) per job, so we cannot pre-load a single ref dataset.
+        # Cache by name to avoid double-loading when several jobs share one.
+        ds_cache: dict[str, tuple[Any, int, tuple]] = {}
+
+        def _get_ds(name: str) -> tuple[Any, int, tuple]:
+            if name not in ds_cache:
+                ds, _, n_cls, ishape = Registries.get_dataset(name)
+                ds_cache[name] = (ds, n_cls, ishape)
+            return ds_cache[name]
 
         K = len(jobs)
         models: list[nn.Module] = []
@@ -929,6 +938,7 @@ class UnifiedTrainerPerModel:
 
         for i, job in enumerate(jobs):
             Utils.set_seed(seeds[i])
+            train_ds, n_classes, in_shape = _get_ds(job.dataset)
             train_subset, val_subset = Splitter.make_split(train_ds, job.split)
             if train_subset is None:
                 train_subset = train_ds

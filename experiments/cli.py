@@ -246,7 +246,12 @@ class ExperimentRunner:
             SequentialExecutor,
             UnifiedNNExecutor,
         )
-        from experiments.workloads import CVWorkload, EnsembleWorkload, HPOWorkload
+        from experiments.workloads import (
+            CVWorkload,
+            EnsembleWorkload,
+            HPOWorkload,
+            MultiModelWorkload,
+        )
 
         # Configure experiment
         self.configure_experiment(exp_id)
@@ -259,6 +264,8 @@ class ExperimentRunner:
                 self.set_workload_strategy(CVWorkload())
             case "hpo":
                 self.set_workload_strategy(HPOWorkload())
+            case "multi_model":
+                self.set_workload_strategy(MultiModelWorkload())
             case _:
                 raise ValueError(
                     f"Unknown experiment type: {self._mode} for experiment {exp_id}"
@@ -307,10 +314,17 @@ class ExperimentRunner:
         """Display available experiments from the registry."""
         print("\nAvailable experiments:")
         for k, v in Registries.RUNS.items():
-            print(f"\n{k}: {v['dataset']} + {v['model']} ({v['type']})")
-            print(
-                f"   batch_size={v['batch_size']}, epochs={v['epochs']}, lr={v['lr']}"
-            )
+            if v.get("type") == "multi_model":
+                entries = v.get("models", [])
+                summary = ", ".join(
+                    f"{e['name']}/{e['dataset']}" for e in entries
+                )
+                print(f"\n{k}: [{summary}] ({v['type']})")
+            else:
+                print(f"\n{k}: {v['dataset']} + {v['model']} ({v['type']})")
+                print(
+                    f"   batch_size={v['batch_size']}, epochs={v['epochs']}, lr={v['lr']}"
+                )
 
 
 def main():
