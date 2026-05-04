@@ -154,6 +154,81 @@ class CVWorkload(WorkloadStrategy):
         ]
 
 
+class MultiModelWorkload(WorkloadStrategy):
+    """Generate jobs for heterogeneous multi-model training.
+
+    Replicates the multi-tenant cloud scenario from the UnifiedNN paper
+    (Taki et al. 2024): a list of independent (model, dataset, hyperparameter)
+    triples that share a GPU concurrently.  Each entry of ``cfg["models"]``
+    becomes one ``JobSpec`` with a ``fixed`` split (full training set).
+    """
+
+    def generate_jobs(self, exp_id: str, **kwargs) -> list[JobSpec]:
+        """
+        Generate one JobSpec per entry of ``cfg["models"]``.
+
+        Each model dict can override the standard hyperparameters
+        (batch_size, epochs, lr, optimizer, optimizer_kwargs, task, amp).
+        ``priority`` is accepted but ignored at this layer — present in the
+        registry for downstream priority schedulers.
+        """
+        cfg = Registries.RUNS[exp_id]
+        models = cfg.get("models")
+        if not models:
+            raise ValueError(
+                f"Missing 'models' list for multi_model workload in experiment {exp_id}"
+            )
+        compile: bool = kwargs.get("compile", False)
+
+        jobs: list[JobSpec] = []
+        for idx, entry in enumerate(models):
+            model_name = entry.get("name")
+            dataset = entry.get("dataset")
+            if not model_name or not dataset:
+                raise ValueError(
+                    f"Each entry in 'models' must specify 'name' and 'dataset' "
+                    f"(experiment {exp_id}, index {idx})"
+                )
+
+            batch_size = entry.get("batch_size", cfg.get("batch_size"))
+            epochs = entry.get("epochs", cfg.get("epochs"))
+            lr = entry.get("lr", cfg.get("lr"))
+            amp = entry.get("amp", cfg.get("amp", False))
+            opt_name = entry.get("optimizer", cfg.get("optimizer", "adamw"))
+            raw_opt_kw = entry.get("optimizer_kwargs", cfg.get("optimizer_kwargs", {}))
+            task = entry.get("task", cfg.get("task", "classification"))
+
+            if not batch_size or not epochs or lr is None:
+                raise ValueError(
+                    f"Missing batch_size/epochs/lr for entry {idx} of {exp_id}"
+                )
+
+            opt_kw = (
+                tuple(raw_opt_kw.items())
+                if isinstance(raw_opt_kw, dict)
+                else tuple(raw_opt_kw)
+            )
+
+            jobs.append(
+                JobSpec(
+                    job_id=f"{exp_id}_m{idx}_{model_name}",
+                    exp_id=exp_id,
+                    dataset=dataset,
+                    model=model_name,
+                    batch_size=batch_size,
+                    epochs=epochs,
+                    lr=lr,
+                    split=SplitSpec(kind="fixed"),
+                    amp=amp,
+                    optimizer=opt_name,
+                    optimizer_kwargs=opt_kw,
+                    task=task,
+                    compile=compile,
+                )
+            )
+        return jobs
+
+
 class HPOWorkload(WorkloadStrategy):
     """Generate jobs for hyperparameter optimization."""
 

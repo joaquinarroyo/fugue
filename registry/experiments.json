@@ -194,5 +194,44 @@
     },
     "amp": true,
     "notes": "HPO lightweight MobileNet + long epochs, amortizes overhead (9 trials = 3x3x1)"
+  },
+  "E16": {
+    "type": "multi_model",
+    "size": "mixed",
+    "scheduler": "priority",
+    "models": [
+      {
+        "name": "lenet",
+        "dataset": "mnist",
+        "batch_size": 256,
+        "epochs": 5,
+        "lr": 0.01,
+        "optimizer": "sgd",
+        "optimizer_kwargs": {"momentum": 0.9},
+        "priority": 1
+      },
+      {
+        "name": "resnet18",
+        "dataset": "cifar10",
+        "batch_size": 128,
+        "epochs": 5,
+        "lr": 0.001,
+        "optimizer": "sgd",
+        "optimizer_kwargs": {"momentum": 0.9},
+        "priority": 2
+      },
+      {
+        "name": "resnet50",
+        "dataset": "cifar100",
+        "batch_size": 64,
+        "epochs": 5,
+        "lr": 0.001,
+        "optimizer": "sgd",
+        "optimizer_kwargs": {"momentum": 0.9},
+        "priority": 3
+      }
+    ],
+    "amp": true,
+    "notes": "Replica del Grupo A del paper UnifiedNN (Taki et al. 2024) adaptado a T4. Workload multi-modelo heterogeneo: LeNet/MNIST + ResNet18/CIFAR-10 + ResNet50/CIFAR-100. epochs=5 (paper usa 20/100/120) para contener wall-clock en horas."
   }
 }

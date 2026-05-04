@@ -438,7 +438,7 @@ class TrainActor:
 
     def __init__(
         self,
-        dataset_name: str,
+        dataset_name: str | None,
         gpu_index: int,
         num_workers: int,
         eff_parallel: int,
@@ -452,10 +452,14 @@ class TrainActor:
             )
         torch.backends.cudnn.benchmark = True
 
-        # ── Dataset (once) ────────────────────────────────────────────
-        self.train_ds, _, self.n_classes, self.in_shape = Registries.get_dataset(
-            dataset_name
-        )
+        # ── Datasets (lazy, keyed by name) ────────────────────────────
+        # Homogeneous workloads pre-load the only dataset they will see;
+        # heterogeneous (multi_model) workloads pass dataset_name=None and
+        # let run() populate the cache on demand.
+        self._datasets: dict[str, tuple[Any, int, tuple]] = {}
+        if dataset_name is not None:
+            train_ds, _, n_classes, in_shape = Registries.get_dataset(dataset_name)
+            self._datasets[dataset_name] = (train_ds, n_classes, in_shape)
 
         # ── Reused params ─────────────────────────────────────────────
         self.num_workers = num_workers
@@ -511,16 +515,21 @@ class TrainActor:
         job, seed, _ = TrainingManager.ray_dict_to_job(job_dict)
         Utils.set_seed(seed)
 
-        train_subset, val_subset = Splitter.make_split(self.train_ds, job.split)
+        if job.dataset not in self._datasets:
+            ds, _, n_cls, ishape = Registries.get_dataset(job.dataset)
+            self._datasets[job.dataset] = (ds, n_cls, ishape)
+        train_ds, n_classes, in_shape = self._datasets[job.dataset]
+
+        train_subset, val_subset = Splitter.make_split(train_ds, job.split)
         if train_subset is None:
-            train_subset = self.train_ds
+            train_subset = train_ds
         if val_subset is None:
             val_subset = train_subset
 
         model = Registries.get_model(
             job.model,
-            n_classes=self.n_classes,
-            in_shape=self.in_shape,
+            n_classes=n_classes,
+            in_shape=in_shape,
             dataset=job.dataset,
         ).to(self.device)
         model = TrainingManager.maybe_compile(model, job, self.device)

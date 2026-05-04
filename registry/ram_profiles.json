@@ -76,6 +76,17 @@
     "ram_mb_ray_compiled": 2169,
     "ram_mb_ray_marginal_compiled": 1601
   },
+  "lenet__mnist": {
+    "vram_mb": 30,
+    "ram_mb": 1100,
+    "ram_mb_marginal": 900,
+    "ram_mb_compiled": 1900,
+    "ram_mb_marginal_compiled": 1400,
+    "ram_mb_ray": 600,
+    "ram_mb_ray_marginal": 700,
+    "ram_mb_ray_compiled": 1600,
+    "ram_mb_ray_marginal_compiled": 1300
+  },
   "simplecnn__cifar10": {
     "vram_mb": 39,
     "ram_mb": 1221,

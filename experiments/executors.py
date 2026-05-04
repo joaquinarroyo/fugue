@@ -56,8 +56,47 @@ def _mps_ram_marginal(profile: dict, compile_mode: bool) -> float | None:
 def _ray_ram(profile: dict, compile_mode: bool) -> float:
     """Return first-actor RAM for Ray executor (cold cost). Falls back to subprocess profile."""
     if compile_mode:
-        return profile.get("ram_mb_ray_compiled", profile.get("ram_mb_compiled", profile["ram_mb"]))
+        return profile.get(
+            "ram_mb_ray_compiled", profile.get("ram_mb_compiled", profile["ram_mb"])
+        )
     return profile.get("ram_mb_ray", profile["ram_mb"])
+
+
+def _is_heterogeneous(jobs: list[JobSpec]) -> bool:
+    """True when jobs span more than one (model, dataset) — i.e. multi_model."""
+    if not jobs:
+        return False
+    head = (jobs[0].model.lower(), jobs[0].dataset)
+    return any((j.model.lower(), j.dataset) != head for j in jobs)
+
+
+def _aggregate_resource_profile(
+    jobs: list[JobSpec],
+    *,
+    ram_fn,
+    ram_marginal_fn,
+) -> tuple[float, float, float | None]:
+    """Aggregate VRAM/RAM across jobs for parallel execution.
+
+    Returns ``(vram_mb_total, ram_first_mb, ram_marginal_mb)``:
+
+    * ``vram_mb_total`` — sum of per-job VRAM (all jobs co-resident).
+    * ``ram_first_mb`` — max cold RAM across (model, dataset) profiles.
+      Conservative: when the first process happens to spawn the heaviest
+      model, that is what dominates the cold page-cache footprint.
+    * ``ram_marginal_mb`` — max marginal RAM across profiles, or ``None``
+      if any profile lacks the marginal entry.
+
+    The aggregation degrades to the homogeneous single-profile case when
+    every job shares the same key.
+    """
+    profiles = [Registries.PROFILES[f"{j.model.lower()}__{j.dataset}"] for j in jobs]
+    compile_mode = jobs[0].compile
+    vram_total = sum(p["vram_mb"] for p in profiles)
+    ram_first = max(ram_fn(p, compile_mode) for p in profiles)
+    marginals = [ram_marginal_fn(p, compile_mode) for p in profiles]
+    ram_marginal = max(marginals) if all(m is not None for m in marginals) else None
+    return vram_total, ram_first, ram_marginal
 
 
 def _ray_ram_marginal(profile: dict, compile_mode: bool) -> float | None:
@@ -194,7 +233,9 @@ class MPSExecutor(ExecutionStrategy):
         os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
         os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
         os.environ.setdefault("TORCHINDUCTOR_AUTOGRAD_CACHE", "1")
-        os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", os.path.expanduser("~/.cache/torchinductor"))
+        os.environ.setdefault(
+            "TORCHINDUCTOR_CACHE_DIR", os.path.expanduser("~/.cache/torchinductor")
+        )
 
     @staticmethod
     def _mp_worker(
@@ -262,14 +303,30 @@ class MPSExecutor(ExecutionStrategy):
 
         # Jointly optimise parallel jobs and DataLoader workers for this hardware
         K = len(jobs)
-        profile = Registries.PROFILES[f"{jobs[0].model.lower()}__{jobs[0].dataset}"]
-        ram_per_job = _mps_ram(profile, jobs[0].compile)
+        if _is_heterogeneous(jobs):
+            # Use the heaviest per-job profile as a conservative slot cost; the
+            # estimator picks max_parallel under that assumption, and lighter
+            # jobs simply leave VRAM/RAM headroom unused at runtime.
+            profiles = [
+                Registries.PROFILES[f"{j.model.lower()}__{j.dataset}"] for j in jobs
+            ]
+            vram_per_job = max(p["vram_mb"] for p in profiles)
+            ram_per_job = max(_mps_ram(p, jobs[0].compile) for p in profiles)
+            marginals = [_mps_ram_marginal(p, jobs[0].compile) for p in profiles]
+            ram_marginal = (
+                max(marginals) if all(m is not None for m in marginals) else None
+            )
+        else:
+            profile = Registries.PROFILES[f"{jobs[0].model.lower()}__{jobs[0].dataset}"]
+            vram_per_job = profile["vram_mb"]
+            ram_per_job = _mps_ram(profile, jobs[0].compile)
+            ram_marginal = _mps_ram_marginal(profile, jobs[0].compile)
         layout = optimize_cluster_layout(
-            vram_mb=profile["vram_mb"],
+            vram_mb=vram_per_job,
             ram_mb=ram_per_job,
             gpu_index=gpu_index,
             max_jobs=K,
-            ram_marginal_mb=_mps_ram_marginal(profile, jobs[0].compile),
+            ram_marginal_mb=ram_marginal,
         )
         eff_parallel = layout["jobs"]
         effective_nw = layout["workers"]
@@ -385,7 +442,9 @@ class RayExecutor(ExecutionStrategy):
         os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
         os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
         os.environ.setdefault("TORCHINDUCTOR_AUTOGRAD_CACHE", "1")
-        os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", os.path.expanduser("~/.cache/torchinductor"))
+        os.environ.setdefault(
+            "TORCHINDUCTOR_CACHE_DIR", os.path.expanduser("~/.cache/torchinductor")
+        )
         os.environ.setdefault("RAY_DEDUP_LOGS", "0")
         os.environ.setdefault("RAY_AIR_NEW_OUTPUT", "0")
         os.environ.setdefault("RAY_ACCEL_ENV_VAR_OVERRIDE_ON_ZERO", "0")
@@ -412,15 +471,30 @@ class RayExecutor(ExecutionStrategy):
         Each pass uses optimize_cluster_layout to jointly optimise parallel jobs
         and DataLoader workers. The first pass uses head overhead only; the second
         pass adds per-worker overhead derived from the preliminary concurrency level.
+
+        Heterogeneous jobs (multi_model) use the heaviest per-job VRAM/RAM as a
+        conservative slot cost; lighter jobs leave headroom unused at runtime.
         """
         K = len(jobs)
-        profile = Registries.PROFILES[f"{jobs[0].model.lower()}__{jobs[0].dataset}"]
-        ram_per_job = _ray_ram(profile, jobs[0].compile)
-        ram_marginal = _ray_ram_marginal(profile, jobs[0].compile)
+        if _is_heterogeneous(jobs):
+            profiles = [
+                Registries.PROFILES[f"{j.model.lower()}__{j.dataset}"] for j in jobs
+            ]
+            vram_per_job = max(p["vram_mb"] for p in profiles)
+            ram_per_job = max(_ray_ram(p, jobs[0].compile) for p in profiles)
+            marginals = [_ray_ram_marginal(p, jobs[0].compile) for p in profiles]
+            ram_marginal = (
+                max(marginals) if all(m is not None for m in marginals) else None
+            )
+        else:
+            profile = Registries.PROFILES[f"{jobs[0].model.lower()}__{jobs[0].dataset}"]
+            vram_per_job = profile["vram_mb"]
+            ram_per_job = _ray_ram(profile, jobs[0].compile)
+            ram_marginal = _ray_ram_marginal(profile, jobs[0].compile)
 
         # Pass 1: estimate per-worker overhead using uncapped hardware max
         preliminary_layout = optimize_cluster_layout(
-            vram_mb=profile["vram_mb"],
+            vram_mb=vram_per_job,
             ram_mb=ram_per_job,
             gpu_index=gpu_index,
             ray_overhead_mb=head_overhead_mb,
@@ -432,7 +506,7 @@ class RayExecutor(ExecutionStrategy):
         # Pass 2: re-optimise with full overhead and cap at K so spare headroom
         # goes to DataLoader workers instead of phantom extra jobs
         final_layout = optimize_cluster_layout(
-            vram_mb=profile["vram_mb"],
+            vram_mb=vram_per_job,
             ram_mb=ram_per_job,
             gpu_index=gpu_index,
             ray_overhead_mb=total_overhead_mb,
@@ -466,10 +540,12 @@ class RayExecutor(ExecutionStrategy):
             num_gpus=1.0 / eff_parallel, num_cpus=0.5
         )
         K = len(jobs)
+        # Heterogeneous workloads (multi_model) populate the actor's dataset
+        # cache lazily on the first run() call.  For homogeneous workloads we
+        # pre-load the single dataset to keep the warm-actor optimisation.
+        prewarm_ds = None if _is_heterogeneous(jobs) else jobs[0].dataset
         actors = [
-            RemoteActor.remote(
-                jobs[0].dataset, gpu_index, effective_nw, eff_parallel, K
-            )
+            RemoteActor.remote(prewarm_ds, gpu_index, effective_nw, eff_parallel, K)
             for _ in range(eff_parallel)
         ]
         pool = ActorPool(actors)
@@ -657,7 +733,9 @@ class RayExecutor(ExecutionStrategy):
 
         _ram_before_mb = get_available_ram_mb()
         if _ram_before_mb is None:
-            raise RuntimeError("Cannot read /proc/meminfo — Ray head overhead cannot be measured")
+            raise RuntimeError(
+                "Cannot read /proc/meminfo — Ray head overhead cannot be measured"
+            )
         _obj_store_mb = 78  # Ray minimum; job dicts are ~1KB each
         ray.init(
             num_cpus=os.cpu_count() or 4,
@@ -671,7 +749,9 @@ class RayExecutor(ExecutionStrategy):
         )
         _ram_after_mb = get_available_ram_mb()
         if _ram_after_mb is None:
-            raise RuntimeError("Cannot read /proc/meminfo after ray.init — head overhead cannot be measured")
+            raise RuntimeError(
+                "Cannot read /proc/meminfo after ray.init — head overhead cannot be measured"
+            )
         _measured_head_mb = max(50.0, _ram_before_mb - _ram_after_mb)
         try:
             eff_parallel, effective_nw, cpu_per_trial = self._estimate_parallelism(
@@ -767,6 +847,13 @@ class UnifiedNNExecutor(ExecutionStrategy):
         ram = _mps_ram(profile, jobs[0].compile)
         exp_type = Registries.RUNS.get(jobs[0].exp_id, {}).get("type")
 
+        # Heterogeneous (multi_model) totals — each job carries its own profile.
+        all_profiles = [
+            Registries.PROFILES[f"{j.model.lower()}__{j.dataset}"] for j in jobs
+        ]
+        het_vram_total = sum(p["vram_mb"] for p in all_profiles)
+        het_ram_max = max(_mps_ram(p, jobs[0].compile) for p in all_profiles)
+
         # Build the execution plan: list of (sub_jobs, num_workers, trainer).
         # Different paths populate it differently; _execute_subgrouped iterates it.
         plan: list[tuple[list[JobSpec], int, Any]] = []
@@ -840,7 +927,11 @@ class UnifiedNNExecutor(ExecutionStrategy):
                             max_jobs=1,
                         )
                         plan.append(
-                            (fusable_jobs, layout_f["workers"], UnifiedTrainerHomogeneous.run)
+                            (
+                                fusable_jobs,
+                                layout_f["workers"],
+                                UnifiedTrainerHomogeneous.run,
+                            )
                         )
                     else:
                         print(
@@ -866,7 +957,30 @@ class UnifiedNNExecutor(ExecutionStrategy):
                         gpu_index=gpu_index,
                         max_jobs=len(loners),
                     )
-                    plan.append((loners, layout_l["workers"], UnifiedTrainerPerModel.run))
+                    plan.append(
+                        (loners, layout_l["workers"], UnifiedTrainerPerModel.run)
+                    )
+            case "multi_model":
+                # Heterogeneous workload: every job differs in (model, dataset,
+                # batch_size) → no homogeneity bucket of size >= 2 is possible,
+                # so the per-model round-robin trainer is the only viable path.
+                # VRAM/RAM use the aggregate across ALL co-resident sub-models.
+                print(
+                    f"  [unifiednn] multi_model: {K_total} heterogeneous sub-models "
+                    f"→ per-model round-robin (Phase 2 fallback)"
+                )
+                if not _vram_fits(het_vram_total, gpu_index):
+                    raise RuntimeError(
+                        f"UnifiedNN multi_model: aggregate VRAM "
+                        f"{het_vram_total:.0f} MB exceeds free VRAM on GPU {gpu_index}"
+                    )
+                layout_m = optimize_cluster_layout(
+                    vram_mb=het_vram_total,
+                    ram_mb=het_ram_max,
+                    gpu_index=gpu_index,
+                    max_jobs=1,
+                )
+                plan.append((jobs, layout_m["workers"], UnifiedTrainerPerModel.run))
             case _:
                 raise ValueError(
                     f"UnifiedNNExecutor: unknown experiment type '{exp_type}' "
