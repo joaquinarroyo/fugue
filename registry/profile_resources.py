@@ -21,6 +21,7 @@ import multiprocessing as mp
 import os
 import resource
 import time
+from pathlib import Path
 from typing import Any
 
 import torch
@@ -807,7 +808,13 @@ def main():
     print("Phase 1: subprocess profiler (MPS) — 3-process incremental")
     print("Phase 2: Ray actor profiler — 3-actor incremental\n")
 
+    # Load existing profiles so a partial run (e.g. --filter) merges into
+    # the file instead of overwriting unrelated entries.
     profiles: dict[str, dict[str, Any]] = {}
+    output_path = Path(args.output)
+    if output_path.exists():
+        with output_path.open("r") as f:
+            profiles = json.load(f)
 
     # --- Phase 1: subprocess (MPS) ---
     MPSExecutor.setup_env()
