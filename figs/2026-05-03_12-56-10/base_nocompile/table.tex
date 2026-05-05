@@ -1,0 +1,64 @@
+\begingroup
+\small
+\renewcommand{\arraystretch}{1.3}
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{
+  @{}
+  l
+  l
+  l
+  c
+  c
+  c
+  c
+  c
+  c
+  c
+  c
+  c
+  c
+  c
+  c
+  c
+  @{}
+}
+\toprule
+\multirow{2}{*}{\textbf{Exp.}} &
+\multirow{2}{*}{\textbf{Modelo}} &
+\multirow{2}{*}{\textbf{Dataset}} &
+\multirow{2}{*}{\textbf{Tipo}} &
+\multirow{2}{*}{\textbf{$N$}} &
+\multicolumn{2}{c}{\textbf{Seq}} &
+\multicolumn{3}{c}{\textbf{MPS}} &
+\multicolumn{3}{c}{\textbf{Ray}} &
+\multicolumn{3}{c}{\textbf{UnifiedNN}} \\
+\cmidrule(lr){6-7}\cmidrule(lr){8-10}\cmidrule(lr){11-13}\cmidrule(lr){14-16}
+ &  &  &  &  & \multicolumn{1}{c}{\textbf{$T$\,(s)}} & \multicolumn{1}{c}{\textbf{$U$\,(\%)}} & \multicolumn{1}{c}{\textbf{$T$\,(s)}} & \multicolumn{1}{c}{\textbf{$U$\,(\%)}} & \multicolumn{1}{c}{\textbf{Spd}} & \multicolumn{1}{c}{\textbf{$T$\,(s)}} & \multicolumn{1}{c}{\textbf{$U$\,(\%)}} & \multicolumn{1}{c}{\textbf{Spd}} & \multicolumn{1}{c}{\textbf{$T$\,(s)}} & \multicolumn{1}{c}{\textbf{$U$\,(\%)}} & \multicolumn{1}{c}{\textbf{Spd}} \\
+\midrule
+\multicolumn{16}{@{}l}{\textit{\small Modelos peque\~{n}os  (MLP / SimpleCNN / MobileNetV3-S,  $<100$\,MB/\emph{job})}} \\[1pt]
+E05 & MLP & Cal.\ Housing & Ens. & 5 & 36.8 & 8.3 & 21.1 & 12.7 & 1.74$\times$ & 19.7 & 37.8 & 1.87$\times$ & \cellcolor{best}\textbf{14.6} & \cellcolor{best}\textbf{13.3} & \cellcolor{best}\textbf{2.52$\times$} \\
+E06 & MLP & Cal.\ Housing & Ens. & 15 & 88.9 & 8.5 & 47.9 & 21.5 & 1.86$\times$ & 43.2 & 49.2 & 2.06$\times$ & \cellcolor{best}\textbf{21.0} & \cellcolor{best}\textbf{26.8} & \cellcolor{best}\textbf{4.23$\times$} \\
+E07 & MobileNetV3-S & CIFAR-10 & CV & 3 & 147 & 18.4 & 90.2 & 38.1 & 1.63$\times$ & 89.3 & 41.1 & 1.65$\times$ & \cellcolor{best}\textbf{88.4} & \cellcolor{best}\textbf{27.7} & \cellcolor{best}\textbf{1.66$\times$} \\
+E09 & MobileNetV3-S & CIFAR-100 & CV & 5 & 816 & 34.4 & 296 & 66.9 & 2.76$\times$ & \cellcolor{best}\textbf{287} & \cellcolor{best}\textbf{89.2} & \cellcolor{best}\textbf{2.84$\times$} & 690 & 34.2 & 1.18$\times$ \\
+\addlinespace
+\multicolumn{16}{@{}l}{\textit{\small Modelos medianos  (ResNet-18,  $\approx\!230$\,MB/\emph{job})}} \\[1pt]
+E01 & ResNet-18 & CIFAR-10 & Ens. & 3 & 237 & 42.2 & \cellcolor{best}\textbf{157} & \cellcolor{best}\textbf{79.7} & \cellcolor{best}\textbf{1.51$\times$} & 163 & 75.0 & 1.45$\times$ & 163 & 64.0 & 1.46$\times$ \\
+E02 & ResNet-18 & CIFAR-10 & Ens. & 7 & 552 & 42.4 & 347 & 92.8 & 1.59$\times$ & 350 & 83.2 & 1.58$\times$ & \cellcolor{best}\textbf{324} & \cellcolor{best}\textbf{77.3} & \cellcolor{best}\textbf{1.71$\times$} \\
+E08 & ResNet-18 & CIFAR-100 & CV & 3 & 114 & 41.2 & \cellcolor{best}\textbf{77.1} & \cellcolor{best}\textbf{67.5} & \cellcolor{best}\textbf{1.47$\times$} & 80.4 & 67.9 & 1.41$\times$ & 88.7 & 34.1 & 1.28$\times$ \\
+E10 & ResNet-18 & CIFAR-10 & CV & 5 & 770 & 55.4 & \cellcolor{best}\textbf{380} & \cellcolor{best}\textbf{95.6} & \cellcolor{best}\textbf{2.02$\times$} & 509 & 96.8 & 1.51$\times$ & 682 & 50.9 & 1.13$\times$ \\
+\addlinespace
+\multicolumn{16}{@{}l}{\textit{\small Modelos grandes   (ResNet-50,  $\approx\!450$\,MB/\emph{job})}} \\[1pt]
+E03 & ResNet-50 & CIFAR-100 & Ens. & 2 & 784 & 46.7 & \cellcolor{best}\textbf{428} & \cellcolor{best}\textbf{91.7} & \cellcolor{best}\textbf{1.83$\times$} & 495 & 93.6 & 1.58$\times$ & 655 & 60.1 & 1.20$\times$ \\
+E04 & ResNet-50 & CIFAR-100 & Ens. & 5 & 1725 & 53.6 & \cellcolor{best}\textbf{899} & \cellcolor{best}\textbf{97.7} & \cellcolor{best}\textbf{1.92$\times$} & 1172 & 97.8 & 1.47$\times$ & 1542 & 63.7 & 1.12$\times$ \\
+E11 & ResNet-50 & CIFAR-100 & CV & 5 & 1973 & 56.1 & \cellcolor{best}\textbf{978} & \cellcolor{best}\textbf{98.5} & \cellcolor{best}\textbf{2.02$\times$} & 1291 & 98.4 & 1.53$\times$ & 1749 & 53.6 & 1.13$\times$ \\
+\bottomrule
+\end{tabular}
+
+\vspace{8pt}
+\noindent{\scriptsize
+\textbf{$N$}: n\'{u}mero de \emph{jobs} del grupo.
+\quad\textbf{$T$}\,(s): tiempo total del grupo.
+\quad\textbf{$U$}\,(\%): utilizaci\'{o}n media del dispositivo GPU.
+\quad\textbf{Spd}\,$=T_{\text{seq}}/T_{\text{exec}}$.
+}
+\endgroup

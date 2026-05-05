@@ -1,0 +1,72 @@
+\begingroup
+\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{
+  @{}
+  l
+  l
+  l
+  c
+  c
+  c
+  c
+  c
+  c
+  c
+  c
+  c
+  c
+  c
+  c
+  c
+  c
+  c
+  c
+  c
+  c
+  c
+  c
+  c
+  @{}
+}
+\toprule
+\multirow{3}{*}{\textbf{Exp.}} &
+\multirow{3}{*}{\textbf{Modelo}} &
+\multirow{3}{*}{\textbf{Dataset}} &
+\multirow{3}{*}{\textbf{$N$}} &
+\multicolumn{2}{c}{\multirow{2}{*}{\textbf{Seq}}} &
+\multicolumn{3}{c}{\multirow{2}{*}{\textbf{MPS}}} &
+\multicolumn{12}{c}{\textbf{Ray}} &
+\multicolumn{3}{c}{\multirow{2}{*}{\textbf{UnifiedNN}}} \\
+\cmidrule(lr){10-21}
+ &  &  &  & \multicolumn{2}{c}{} & \multicolumn{3}{c}{} & \multicolumn{3}{c}{\textbf{FIFO}} & \multicolumn{3}{c}{\textbf{ASHA}} & \multicolumn{3}{c}{\textbf{Median}} & \multicolumn{3}{c}{\textbf{HB}} & \multicolumn{3}{c}{} \\
+\cmidrule(lr){5-6}\cmidrule(lr){7-9}\cmidrule(lr){10-12}\cmidrule(lr){13-15}\cmidrule(lr){16-18}\cmidrule(lr){19-21}\cmidrule(lr){22-24}
+ &  &  &  & \multicolumn{1}{c}{\textbf{$T$\,(s)}} & \multicolumn{1}{c}{\textbf{$U$\,(\%)}} & \multicolumn{1}{c}{\textbf{$T$\,(s)}} & \multicolumn{1}{c}{\textbf{$U$\,(\%)}} & \multicolumn{1}{c}{\textbf{Spd}} & \multicolumn{1}{c}{\textbf{$T$\,(s)}} & \multicolumn{1}{c}{\textbf{$U$\,(\%)}} & \multicolumn{1}{c}{\textbf{Spd}} & \multicolumn{1}{c}{\textbf{$T$\,(s)}} & \multicolumn{1}{c}{\textbf{$U$\,(\%)}} & \multicolumn{1}{c}{\textbf{Spd}} & \multicolumn{1}{c}{\textbf{$T$\,(s)}} & \multicolumn{1}{c}{\textbf{$U$\,(\%)}} & \multicolumn{1}{c}{\textbf{Spd}} & \multicolumn{1}{c}{\textbf{$T$\,(s)}} & \multicolumn{1}{c}{\textbf{$U$\,(\%)}} & \multicolumn{1}{c}{\textbf{Spd}} & \multicolumn{1}{c}{\textbf{$T$\,(s)}} & \multicolumn{1}{c}{\textbf{$U$\,(\%)}} & \multicolumn{1}{c}{\textbf{Spd}} \\
+\midrule
+\multicolumn{24}{@{}l}{\textit{\small Modelos peque\~{n}os  (SimpleCNN / MobileNetV3-S,  $<100$\,MB/\emph{job})}} \\[1pt]
+E14 & SimpleCNN & CIFAR-10 & 8 & 382 & 35.6 & \cellcolor{best}\textbf{271} & \cellcolor{best}\textbf{65.8} & \cellcolor{best}\textbf{1.41$\times$} & 330 & 41.7 & 1.16$\times$ & 272 & 36.9 & 1.41$\times$ & 346 & 39.4 & 1.10$\times$ & 280 & 38.6 & 1.37$\times$ & 401 & 32.0 & 0.95$\times$ \\
+\addlinespace
+E15 & MobileNetV3-S & CIFAR-100 & 9 & 1798 & 35.5 & \cellcolor{best}\textbf{697} & \cellcolor{best}\textbf{86.4} & \cellcolor{best}\textbf{2.58$\times$} & 785 & 91.8 & 2.29$\times$ & 733 & 81.3 & 2.45$\times$ & 798 & 92.2 & 2.25$\times$ & 756 & 82.9 & 2.38$\times$ & 1786 & 33.9 & 1.01$\times$ \\
+\addlinespace
+\multicolumn{24}{@{}l}{\textit{\small Modelos medianos  (ResNet-18,  $\approx\!230$\,MB/\emph{job})}} \\[1pt]
+E12 & ResNet-18 & CIFAR-10 & 6 & 276 & 52.9 & 166 & 90.4 & 1.66$\times$ & 208 & 79.2 & 1.33$\times$ & 190 & 79.3 & 1.46$\times$ & 208 & 80.4 & 1.33$\times$ & \cellcolor{best}\textbf{152} & \cellcolor{best}\textbf{71.3} & \cellcolor{best}\textbf{1.82$\times$} & 256 & 49.0 & 1.08$\times$ \\
+\addlinespace
+\multicolumn{24}{@{}l}{\textit{\small Modelos grandes   (ResNet-50,  $\approx\!450$\,MB/\emph{job})}} \\[1pt]
+E13 & ResNet-50 & CIFAR-10 & 6 & 878 & 65.2 & 543 & 97.0 & 1.62$\times$ & 682 & 95.5 & 1.29$\times$ & \cellcolor{best}\textbf{459} & \cellcolor{best}\textbf{92.1} & \cellcolor{best}\textbf{1.92$\times$} & 689 & 95.1 & 1.27$\times$ & 490 & 92.3 & 1.79$\times$ & 849 & 57.8 & 1.03$\times$ \\
+\bottomrule
+\end{tabular}
+
+\vspace{8pt}
+\noindent{\scriptsize
+\textbf{$N$}: n\'{u}mero de trials HPO.
+\quad\textbf{$T$}\,(s): tiempo total del grupo.
+\quad\textbf{$U$}\,(\%): utilizaci\'{o}n media del dispositivo GPU.
+\quad\textbf{Spd}\,$=T_{\text{seq}}/T_{\text{exec}}$.
+\quad\textbf{MPS}: procesos paralelos con servicio CUDA MPS activo, scheduler na\"{i}ve.
+\quad\textbf{FIFO}: Ray \emph{First In First Out}.
+\quad\textbf{ASHA}: \emph{Asynchronous Successive Halving}.
+\quad\textbf{Median}: parada por mediana de curvas.
+\quad\textbf{HB}: Hyperband.
+}
+\endgroup

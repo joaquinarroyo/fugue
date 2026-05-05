@@ -151,6 +151,33 @@ def _make_latex_document(body: list[str], width: str, height: str) -> str:
     return "\n".join(head + body + tail)
 
 
+def _wrap_tabular_only(body: list[str]) -> str:
+    """Return a tabular-only fragment for ``\\input{}``.
+
+    Strips the leading ``\\captionof{table}{...}`` and ``\\label{...}`` lines
+    so the parent document owns the caption/label, and wraps the rest in
+    ``\\begingroup ... \\endgroup`` to scope ``\\renewcommand`` and
+    ``\\setlength`` changes.
+    """
+    cleaned: list[str] = []
+    # ``\captionof{table}{%`` spans multiple lines — skip until matching ``}``.
+    skip_until_close = False
+    for line in body:
+        stripped = line.lstrip()
+        if skip_until_close:
+            if stripped == "}":
+                skip_until_close = False
+            continue
+        if stripped.startswith(r"\captionof{table}"):
+            if not line.rstrip().endswith("}"):
+                skip_until_close = True
+            continue
+        if stripped.startswith(r"\label{"):
+            continue
+        cleaned.append(line)
+    return "\n".join([r"\begingroup", *cleaned, r"\endgroup"])
+
+
 # ── Value formatters ──────────────────────────────────────────────────────────
 
 
@@ -538,11 +565,16 @@ def gen_base_tex(
     reg: dict,
     compile_: bool,
     parallel: list[tuple[str, str]] | None = None,
+    out_format: str = "pdf",
 ) -> str:
     """Base table (E01–E11, ensemble+CV) for one compile variant.
 
     *parallel* defaults to ``BASE_PARALLEL``; pass a custom list to include
     extra executors (e.g. UnifiedNN) on a per-call basis.
+
+    *out_format*: ``"pdf"`` returns a self-contained standalone document;
+    ``"tex"`` returns a tabular-only fragment for ``\\input{}`` from a
+    parent document (no caption, no label, scoped via ``\\begingroup``).
     """
     if parallel is None:
         parallel = BASE_PARALLEL
@@ -645,6 +677,8 @@ def gen_base_tex(
     # (e.g. UnifiedNN) adds three numeric columns + their col-sep, so we bump
     # 30 mm per extra executor.
     width_mm = 250 + 30 * max(0, len(parallel) - 2)
+    if out_format == "tex":
+        return _wrap_tabular_only(body)
     return _make_latex_document(body, f"{width_mm}mm", "180mm")
 
 
@@ -656,10 +690,13 @@ def gen_hpo_tex(
     reg: dict,
     compile_: bool,
     hpo_series: list[tuple[str, str]] | None = None,
+    out_format: str = "pdf",
 ) -> str:
     """HPO table (E12–E15) for one compile variant.
 
     *hpo_series*: column subset to render; defaults to ``HPO_SERIES``.
+
+    *out_format*: see :func:`gen_base_tex`.
     """
     if hpo_series is None:
         hpo_series = HPO_SERIES
@@ -788,6 +825,8 @@ def gen_hpo_tex(
     # Baseline 350 mm fits five Ray-style series; every extra series adds
     # 38 mm.  6 series (MPS + 4 Ray + UnifiedNN) → 388 mm.
     width_mm = 350 + 38 * max(0, len(hpo_series) - 5)
+    if out_format == "tex":
+        return _wrap_tabular_only(body)
     return _make_latex_document(body, f"{width_mm}mm", "135mm")
 
 
@@ -850,6 +889,14 @@ def main() -> None:
         "--lang", choices=["es", "en"], default="es",
         help="Output language: es (default) or en",
     )
+    parser.add_argument(
+        "--out-format", choices=["pdf", "tex", "both"], default="pdf",
+        help=(
+            "pdf (default): standalone PDFs via tectonic. "
+            "tex: tabular-only .tex fragments for \\input{}. "
+            "both: emit both."
+        ),
+    )
     args = parser.parse_args()
     set_lang(args.lang)
 
@@ -869,25 +916,26 @@ def main() -> None:
     agg_base = load_base(groups_path, individual) if need_base else None
     agg_hpo  = load_hpo(groups_path,  individual) if need_hpo  else None
 
+    def _emit(stem: str, gen, **gen_kwargs) -> None:
+        # PDF: write a standalone .tex source and compile (tex file is then unlinked).
+        if args.out_format in ("pdf", "both"):
+            out = out_dir / f"{stem}.tex"
+            out.write_text(gen(**gen_kwargs, out_format="pdf"), encoding="utf-8")
+            compile_and_clean(out)
+        # TEX: write a tabular-only fragment for \input{} (kept in place).
+        if args.out_format in ("tex", "both"):
+            out = out_dir / f"{stem}.tex"
+            out.write_text(gen(**gen_kwargs, out_format="tex"), encoding="utf-8")
+            print(f"  Wrote → {out.name}")
+
     if args.table in ("base_nocompile", "base", "all"):
-        out = out_dir / "tabla_base_nocompile.tex"
-        out.write_text(gen_base_tex(agg_base, reg, compile_=False), encoding="utf-8")
-        compile_and_clean(out)
-
+        _emit("tabla_base_nocompile", gen_base_tex, agg=agg_base, reg=reg, compile_=False)
     if args.table in ("base_compile", "base", "all"):
-        out = out_dir / "tabla_base_compile.tex"
-        out.write_text(gen_base_tex(agg_base, reg, compile_=True), encoding="utf-8")
-        compile_and_clean(out)
-
+        _emit("tabla_base_compile",   gen_base_tex, agg=agg_base, reg=reg, compile_=True)
     if args.table in ("hpo_nocompile", "hpo", "all"):
-        out = out_dir / "tabla_hpo_nocompile.tex"
-        out.write_text(gen_hpo_tex(agg_hpo, reg, compile_=False), encoding="utf-8")
-        compile_and_clean(out)
-
+        _emit("tabla_hpo_nocompile",  gen_hpo_tex,  agg=agg_hpo,  reg=reg, compile_=False)
     if args.table in ("hpo_compile", "hpo", "all"):
-        out = out_dir / "tabla_hpo_compile.tex"
-        out.write_text(gen_hpo_tex(agg_hpo, reg, compile_=True), encoding="utf-8")
-        compile_and_clean(out)
+        _emit("tabla_hpo_compile",    gen_hpo_tex,  agg=agg_hpo,  reg=reg, compile_=True)
 
     print("Done.")
 
