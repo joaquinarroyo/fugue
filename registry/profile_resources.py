@@ -230,7 +230,13 @@ def profile_one(
             out = model(data)
             if task == "regression":
                 out = out.squeeze(-1)
-            loss = criterion(out, target)
+                loss = criterion(out, target)
+            elif task == "language_modeling":
+                # logits (B, S, V), target (B, S) → flatten for CE
+                b, s, v = out.shape
+                loss = criterion(out.reshape(b * s, v), target.reshape(b * s))
+            else:
+                loss = criterion(out, target)
         optimizer.zero_grad(set_to_none=True)
         scaler.scale(loss).backward()
         scaler.step(optimizer)
