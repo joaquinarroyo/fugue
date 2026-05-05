@@ -12,6 +12,10 @@ ray[tune]==2.53.0
 pyarrow==23.0.0
 tensorboardX==2.6.4
 scikit-learn>=1.5.0
+transformers>=4.46.0
+tokenizers>=0.20.0
+datasets>=3.1.0
+sentencepiece>=0.2.0
 black
 isort
 mypy

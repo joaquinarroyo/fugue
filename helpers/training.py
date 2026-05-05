@@ -81,6 +81,32 @@ class TrainingManager:
                 "loss": ss_res / total if total > 0 else 0.0,
                 "acc": r2,
             }
+        elif task == "language_modeling":
+            # Next-token-prediction: logits ``(B, S, V)``, targets ``(B, S)``.
+            # Loss is mean CE over (B*S) tokens; "acc" is top-1 token accuracy
+            # (a monotone proxy for inverse perplexity, kept on the same scale
+            # as classification accuracy so reporting code stays uniform).
+            crit = nn.CrossEntropyLoss()
+            correct = 0
+
+            with torch.no_grad():
+                for x, y in loader:
+                    x = x.to(device, non_blocking=True)
+                    y = y.to(device, non_blocking=True)
+                    logits = model(x)  # (B, S, V)
+                    b, s, v = logits.shape
+                    flat_logits = logits.reshape(b * s, v)
+                    flat_y = y.reshape(b * s)
+                    loss = crit(flat_logits, flat_y)
+                    n_tokens = b * s
+                    total_loss += loss.item() * n_tokens
+                    correct += (flat_logits.argmax(dim=1) == flat_y).sum().item()
+                    total += n_tokens
+
+            return {
+                "loss": total_loss / total if total > 0 else 0.0,
+                "acc": correct / total if total > 0 else 0.0,
+            }
         else:
             crit = nn.CrossEntropyLoss()
             correct = 0
@@ -123,6 +149,9 @@ class TrainingManager:
             if (job.amp and device.type == "cuda")
             else None
         )
+        # Both classification and language_modeling use cross-entropy; the
+        # language_modeling branch in ``_run_one_epoch`` reshapes logits/targets
+        # before applying it, so the criterion itself is the same here.
         crit: nn.Module = (
             nn.MSELoss() if job.task == "regression" else nn.CrossEntropyLoss()
         )
@@ -149,7 +178,13 @@ class TrainingManager:
                     out = model(x)
                     if job.task == "regression":
                         out = out.squeeze(-1)
-                    loss = crit(out, y)
+                        loss = crit(out, y)
+                    elif job.task == "language_modeling":
+                        # ``out`` (B, S, V), ``y`` (B, S) → flatten for CE.
+                        b, s, v = out.shape
+                        loss = crit(out.reshape(b * s, v), y.reshape(b * s))
+                    else:
+                        loss = crit(out, y)
                 scaler.scale(loss).backward()
                 scaler.step(opt)
                 scaler.update()
@@ -157,7 +192,12 @@ class TrainingManager:
                 out = model(x)
                 if job.task == "regression":
                     out = out.squeeze(-1)
-                loss = crit(out, y)
+                    loss = crit(out, y)
+                elif job.task == "language_modeling":
+                    b, s, v = out.shape
+                    loss = crit(out.reshape(b * s, v), y.reshape(b * s))
+                else:
+                    loss = crit(out, y)
                 loss.backward()
                 opt.step()
 

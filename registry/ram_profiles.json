@@ -97,5 +97,41 @@
     "ram_mb_ray_marginal": 797,
     "ram_mb_ray_compiled": 1669,
     "ram_mb_ray_marginal_compiled": 1413
+  },
+  "transformer__wikitext": {
+    "_placeholder": "Estimated values for E17 Group B; re-profile on A100 before running.",
+    "vram_mb": 1500,
+    "ram_mb": 2500,
+    "ram_mb_marginal": 2500,
+    "ram_mb_compiled": 3500,
+    "ram_mb_marginal_compiled": 3500,
+    "ram_mb_ray": 2500,
+    "ram_mb_ray_marginal": 2500,
+    "ram_mb_ray_compiled": 3500,
+    "ram_mb_ray_marginal_compiled": 3500
+  },
+  "xlm_roberta__sst2": {
+    "_placeholder": "Estimated values for E17 Group B; re-profile on A100 before running.",
+    "vram_mb": 6000,
+    "ram_mb": 4000,
+    "ram_mb_marginal": 4000,
+    "ram_mb_compiled": 6000,
+    "ram_mb_marginal_compiled": 6000,
+    "ram_mb_ray": 4000,
+    "ram_mb_ray_marginal": 4000,
+    "ram_mb_ray_compiled": 6000,
+    "ram_mb_ray_marginal_compiled": 6000
+  },
+  "vgg16_cbam__imagenette": {
+    "_placeholder": "Estimated values for E17 Group B; re-profile on A100 before running.",
+    "vram_mb": 3500,
+    "ram_mb": 3000,
+    "ram_mb_marginal": 3000,
+    "ram_mb_compiled": 4500,
+    "ram_mb_marginal_compiled": 4500,
+    "ram_mb_ray": 3000,
+    "ram_mb_ray_marginal": 3000,
+    "ram_mb_ray_compiled": 4500,
+    "ram_mb_ray_marginal_compiled": 4500
   }
 }

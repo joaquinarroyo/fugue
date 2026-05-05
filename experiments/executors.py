@@ -814,6 +814,16 @@ class UnifiedNNExecutor(ExecutionStrategy):
     same pooling pattern as ``MPSExecutor`` when ``eff_parallel < K``.
     """
 
+    def __init__(self, features=None):
+        """Args:
+        features: Ablation flags (``UnifiedNNFeatures``) controlling which
+                  UnifiedNN extensions are enabled.  Defaults to ``full()``
+                  i.e. every extension on (current production behaviour).
+        """
+        from experiments.unifiednn import UnifiedNNFeatures
+
+        self._features = features if features is not None else UnifiedNNFeatures.full()
+
     def execute(
         self,
         jobs: list[JobSpec],
@@ -1019,7 +1029,9 @@ class UnifiedNNExecutor(ExecutionStrategy):
         results: list[dict[str, Any]] = []
         for bucket, nw, trainer in plan:
             seeds = [seed + original_idx[id(j)] for j in bucket]
-            sg_results, _ = trainer(bucket, gpu_index, seeds, nw)
+            sg_results, _ = trainer(
+                bucket, gpu_index, seeds, nw, features=self._features
+            )
             results.extend(sg_results)
             gc.collect()
 
@@ -1033,7 +1045,7 @@ class UnifiedNNExecutor(ExecutionStrategy):
         K_eff = len(biggest[0])
         num_workers = biggest[1]
 
-        return results, self._build_group_metrics(
+        metrics = self._build_group_metrics(
             group_id,
             "unifiednn",
             results,
@@ -1044,3 +1056,8 @@ class UnifiedNNExecutor(ExecutionStrategy):
             num_workers,
             compile=all_jobs[0].compile,
         )
+        # Ablation provenance: tag the group row with the feature config so
+        # downstream analysis can compare full vs baseline vs single-feature
+        # runs without needing the CLI flags.
+        metrics["unn_features"] = self._features.to_csv_str()
+        return results, metrics

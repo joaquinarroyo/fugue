@@ -224,6 +224,7 @@ class ExperimentRunner:
         save_results: bool = True,
         compile: bool = False,
         scheduler: str = "fifo",
+        unn_features=None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """
         Run a complete experiment: configure, generate jobs, and execute.
@@ -280,7 +281,7 @@ class ExperimentRunner:
             case "ray":
                 self.set_executor_strategy(RayExecutor(scheduler=scheduler))
             case "unifiednn":
-                self.set_executor_strategy(UnifiedNNExecutor())
+                self.set_executor_strategy(UnifiedNNExecutor(features=unn_features))
             case _:
                 raise ValueError(f"Unknown executor: {executor_name}")
 
@@ -316,9 +317,7 @@ class ExperimentRunner:
         for k, v in Registries.RUNS.items():
             if v.get("type") == "multi_model":
                 entries = v.get("models", [])
-                summary = ", ".join(
-                    f"{e['name']}/{e['dataset']}" for e in entries
-                )
+                summary = ", ".join(f"{e['name']}/{e['dataset']}" for e in entries)
                 print(f"\n{k}: [{summary}] ({v['type']})")
             else:
                 print(f"\n{k}: {v['dataset']} + {v['model']} ({v['type']})")
@@ -361,6 +360,31 @@ def main():
         choices=["fifo", "asha", "median", "hyperband"],
         help="Ray Tune trial scheduler for HPO+ray runs (default: fifo)",
     )
+    # UnifiedNN ablation flags.  Master switch flips all enable-* defaults to
+    # False; individual --enable-*/--no-enable-* still override.  Each flag
+    # defaults to None so we can detect "user did not pass it" and resolve
+    # against the master switch below.
+    p.add_argument(
+        "--unifiednn-baseline",
+        action="store_true",
+        default=False,
+        help=(
+            "Disable every UnifiedNN extension (paper-equivalent baseline). "
+            "Individual --enable-* flags can re-activate features one by one."
+        ),
+    )
+    for name, helptext in [
+        ("streams", "per-sub-model CUDA streams + per-bucket ambient streams"),
+        ("fused-loss", "single fused CE/MSE kernel over (K*B, C)"),
+        ("fused-optimizer", "single bucket-wide optimizer with fused/foreach"),
+        ("batch-rr", "sample-normalised batch-level inter-bucket round-robin"),
+    ]:
+        p.add_argument(
+            f"--enable-{name}",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help=f"Enable UnifiedNN feature: {helptext} (default: on, off in --unifiednn-baseline)",
+        )
     args = p.parse_args()
 
     if args.list:
@@ -369,6 +393,25 @@ def main():
 
     if not args.exp:
         raise SystemExit("Missing --exp (use --list to see options)")
+
+    # Resolve UnifiedNN ablation features only when relevant.  Default-on
+    # unless --unifiednn-baseline flips defaults to False.  Individual
+    # --enable-* flags (parsed as None when unset) still override.
+    from experiments.unifiednn import UnifiedNNFeatures
+
+    default_on = not args.unifiednn_baseline
+
+    def _resolve(flag: bool | None) -> bool:
+        return default_on if flag is None else flag
+
+    unn_features = UnifiedNNFeatures(
+        streams=_resolve(args.enable_streams),
+        fused_loss=_resolve(args.enable_fused_loss),
+        fused_optimizer=_resolve(args.enable_fused_optimizer),
+        batch_rr=_resolve(args.enable_batch_rr),
+    )
+    if args.executor == "unifiednn":
+        print(f"  [unifiednn/features] {unn_features.to_csv_str()}")
 
     # Create runner and execute experiment
     runner = ExperimentRunner()
@@ -381,6 +424,7 @@ def main():
         save_results=not args.no_save_results,
         compile=args.compile,
         scheduler=args.scheduler,
+        unn_features=unn_features,
     )
 
 
