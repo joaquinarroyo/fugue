@@ -6,6 +6,8 @@ Contains:
 - Registries: Central registry for experiment configurations, models, and datasets
 """
 
+from __future__ import annotations
+
 import warnings
 
 # Suppress NumPy 2.4 deprecation warning triggered by older torchvision CIFAR pickle loader
@@ -13,13 +15,17 @@ import warnings
 warnings.filterwarnings("ignore", message=r".*dtype\(\):\s*align should be passed.*")
 
 import json
+import math
+import os
 from pathlib import Path
 from typing import Any
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 import torchvision
 import torchvision.transforms as T
+from torch.utils.data import Dataset
 
 
 class ModelSpec(nn.Module):
@@ -41,10 +47,14 @@ class ModelSpec(nn.Module):
 
     _KNOWN_FIELDS = {
         "vram_mb",
-        "ram_mb", "ram_mb_marginal",
-        "ram_mb_compiled", "ram_mb_marginal_compiled",
-        "ram_mb_ray", "ram_mb_ray_marginal",
-        "ram_mb_ray_compiled", "ram_mb_ray_marginal_compiled",
+        "ram_mb",
+        "ram_mb_marginal",
+        "ram_mb_compiled",
+        "ram_mb_marginal_compiled",
+        "ram_mb_ray",
+        "ram_mb_ray_marginal",
+        "ram_mb_ray_compiled",
+        "ram_mb_ray_marginal_compiled",
     }
 
     def __init__(
@@ -205,6 +215,281 @@ class SimpleCNN(nn.Module):
         return self.classifier(x)
 
 
+class TransformerLM(nn.Module):
+    """Encoder-only Transformer for language modeling on WikiText.
+
+    Architecture mirrors the small Transformer described in "Attention Is All
+    You Need" (Vaswani et al. 2017): token + positional embeddings, an
+    ``nn.TransformerEncoder`` stack, and a tied output projection back to
+    vocab size.  Defaults of ``d_model=384, nhead=8, num_layers=6,
+    dim_feedforward=1536, vocab_size=6500`` land at ~13M parameters, matching
+    the "12M" figure reported in the UnifiedNN paper (Taki et al. 2024).
+
+    Forward signature: ``x (B, S)`` long tensor of token ids → ``(B, S, V)``
+    logits.  Loss is computed externally as cross-entropy over flattened
+    next-token predictions (see ``language_modeling`` branch in
+    ``helpers/training.py``).
+    """
+
+    def __init__(
+        self,
+        vocab_size: int,
+        seq_len: int,
+        d_model: int = 384,
+        nhead: int = 8,
+        num_layers: int = 6,
+        dim_feedforward: int = 1536,
+        dropout: float = 0.1,
+    ):
+        super().__init__()
+        self.vocab_size = vocab_size
+        self.seq_len = seq_len
+        self.d_model = d_model
+        self.tok_emb = nn.Embedding(vocab_size, d_model)
+        self.pos_emb = nn.Embedding(seq_len, d_model)
+        encoder_layer = nn.TransformerEncoderLayer(
+            d_model=d_model,
+            nhead=nhead,
+            dim_feedforward=dim_feedforward,
+            dropout=dropout,
+            batch_first=True,
+            activation="gelu",
+        )
+        self.encoder = nn.TransformerEncoder(encoder_layer, num_layers=num_layers)
+        self.norm = nn.LayerNorm(d_model)
+        self.head = nn.Linear(d_model, vocab_size, bias=False)
+        # Tie input and output embeddings (standard practice; reduces params)
+        self.head.weight = self.tok_emb.weight
+
+        # Causal mask buffer (registered once; kept on the right device via .to())
+        mask = torch.triu(torch.full((seq_len, seq_len), float("-inf")), diagonal=1)
+        self.register_buffer("causal_mask", mask, persistent=False)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # x: (B, S) int64 token ids
+        b, s = x.shape
+        pos = torch.arange(s, device=x.device).unsqueeze(0).expand(b, s)
+        h = self.tok_emb(x) * math.sqrt(self.d_model) + self.pos_emb(pos)
+        mask = self.causal_mask[:s, :s]
+        h = self.encoder(h, mask=mask, is_causal=True)
+        h = self.norm(h)
+        return self.head(h)  # (B, S, V)
+
+
+class XLMRobertaWrapper(nn.Module):
+    """Wrap ``XLMRobertaForSequenceClassification`` to a tensor-pair interface.
+
+    The HuggingFace model expects keyword arguments (``input_ids``,
+    ``attention_mask``).  The Tesina training loop passes a single ``x`` to
+    ``model(x)``; this wrapper accepts either a tuple ``(input_ids,
+    attention_mask)`` or a stacked tensor of shape ``(B, 2, S)`` (the
+    convention emitted by ``SST2Dataset``) and unpacks it before delegating
+    to the underlying transformer.  Returns logits ``(B, num_labels)``.
+    """
+
+    def __init__(self, num_labels: int, model_name: str = "xlm-roberta-base"):
+        super().__init__()
+        # Lazy import: transformers is a heavy dep only required for E17.
+        from transformers import XLMRobertaForSequenceClassification
+
+        self.model = XLMRobertaForSequenceClassification.from_pretrained(
+            model_name, num_labels=num_labels
+        )
+
+    def forward(self, x):  # x: tuple/list (ids, mask) or tensor (B, 2, S)
+        if isinstance(x, (tuple, list)):
+            input_ids, attention_mask = x[0], x[1]
+        else:
+            # Stacked layout from SST2Dataset: (B, 2, S)
+            input_ids = x[:, 0, :].long()
+            attention_mask = x[:, 1, :].long()
+        out = self.model(input_ids=input_ids, attention_mask=attention_mask)
+        return out.logits
+
+
+class _CBAM(nn.Module):
+    """Convolutional Block Attention Module (Woo et al. 2018).
+
+    Applies channel attention (avg+max pool over spatial dims → MLP) followed
+    by spatial attention (avg+max pool over channels → 7x7 conv).  Output has
+    the same shape as input; the module re-weights features in place.
+    """
+
+    def __init__(self, channels: int, reduction: int = 16, spatial_kernel: int = 7):
+        super().__init__()
+        hidden = max(1, channels // reduction)
+        self.mlp = nn.Sequential(
+            nn.Linear(channels, hidden, bias=False),
+            nn.ReLU(inplace=True),
+            nn.Linear(hidden, channels, bias=False),
+        )
+        pad = spatial_kernel // 2
+        self.spatial_conv = nn.Conv2d(
+            2, 1, kernel_size=spatial_kernel, padding=pad, bias=False
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        b, c, h, w = x.shape
+        # Channel attention
+        avg_c = F.adaptive_avg_pool2d(x, 1).view(b, c)
+        max_c = F.adaptive_max_pool2d(x, 1).view(b, c)
+        ch_attn = torch.sigmoid(self.mlp(avg_c) + self.mlp(max_c)).view(b, c, 1, 1)
+        x = x * ch_attn
+        # Spatial attention
+        avg_s = x.mean(dim=1, keepdim=True)
+        max_s = x.max(dim=1, keepdim=True).values
+        sp_attn = torch.sigmoid(self.spatial_conv(torch.cat([avg_s, max_s], dim=1)))
+        return x * sp_attn
+
+
+class VGG16CBAM(nn.Module):
+    """VGG16 (torchvision) augmented with CBAM blocks after each pooling stage.
+
+    Five CBAM blocks are inserted after VGG's five MaxPool2d layers.  The
+    classifier is replaced to map to ``n_classes`` (Imagenette: 10).
+    Parameter count: ~138M (VGG16) + ~0.3M (CBAM modules).
+
+    Pretrained ImageNet weights are loaded when available; on environments
+    without internet (sandbox), construction silently falls back to random
+    initialization — the paper's wall-clock benchmarks do not depend on
+    convergence quality, only on per-step compute cost.
+    """
+
+    def __init__(self, n_classes: int):
+        super().__init__()
+        try:
+            weights = torchvision.models.VGG16_Weights.IMAGENET1K_V1
+            base = torchvision.models.vgg16(weights=weights)
+        except Exception:
+            base = torchvision.models.vgg16(weights=None)
+
+        # VGG16 features: split at each MaxPool2d so we can interleave CBAM blocks
+        feats = list(base.features)
+        new_feats: list[nn.Module] = []
+        cbam_channels = [64, 128, 256, 512, 512]  # channel count after each pool
+        cbam_idx = 0
+        for layer in feats:
+            new_feats.append(layer)
+            if isinstance(layer, nn.MaxPool2d) and cbam_idx < len(cbam_channels):
+                new_feats.append(_CBAM(cbam_channels[cbam_idx]))
+                cbam_idx += 1
+        self.features = nn.Sequential(*new_feats)
+        self.avgpool = base.avgpool
+        # Classifier: standard VGG16 head with last layer mapped to n_classes
+        self.classifier = nn.Sequential(
+            nn.Linear(512 * 7 * 7, 4096),
+            nn.ReLU(inplace=True),
+            nn.Dropout(0.5),
+            nn.Linear(4096, 4096),
+            nn.ReLU(inplace=True),
+            nn.Dropout(0.5),
+            nn.Linear(4096, n_classes),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = self.features(x)
+        x = self.avgpool(x)
+        x = torch.flatten(x, 1)
+        return self.classifier(x)
+
+
+# ── NLP dataset helpers ──────────────────────────────────────────────────────
+
+
+class _WordTokenizer:
+    """Minimal word-level tokenizer with a fixed-size vocabulary.
+
+    Self-contained (no HF Hub download): build vocabulary from the WikiText
+    train split, cap to ``vocab_size`` most-frequent tokens, reserve ``<pad>``
+    and ``<unk>``.  Designed so the Transformer LM hits ~12M parameters with a
+    moderate vocabulary (e.g. 6500), matching the paper's reported size.
+    """
+
+    PAD = 0
+    UNK = 1
+
+    def __init__(self, vocab_size: int):
+        self.vocab_size = vocab_size
+        self.itos: list[str] = ["<pad>", "<unk>"]
+        self.stoi: dict[str, int] = {"<pad>": 0, "<unk>": 1}
+
+    def fit(self, lines: list[str]) -> None:
+        from collections import Counter
+
+        counter: Counter = Counter()
+        for line in lines:
+            counter.update(line.split())
+        most_common = counter.most_common(self.vocab_size - len(self.itos))
+        for tok, _ in most_common:
+            self.stoi[tok] = len(self.itos)
+            self.itos.append(tok)
+
+    def encode(self, line: str) -> list[int]:
+        return [self.stoi.get(t, self.UNK) for t in line.split()]
+
+
+class WikiTextLM(Dataset):
+    """Sliding-window next-token-prediction dataset over WikiText-2.
+
+    Each item is a pair ``(x, y)`` with ``x = ids[i:i+seq_len]`` and
+    ``y = ids[i+1:i+seq_len+1]`` (both shape ``(seq_len,)``, dtype int64).
+    The full corpus is concatenated and split into non-overlapping windows
+    so one epoch covers the corpus exactly once.
+    """
+
+    def __init__(self, ids: torch.Tensor, seq_len: int):
+        # Trim to a multiple of seq_len + 1 so every window is complete
+        n_windows = (len(ids) - 1) // seq_len
+        self.seq_len = seq_len
+        self.n_windows = n_windows
+        self.ids = ids[: n_windows * seq_len + 1]
+
+    def __len__(self) -> int:
+        return self.n_windows
+
+    def __getitem__(self, idx: int):
+        start = idx * self.seq_len
+        x = self.ids[start : start + self.seq_len].long()
+        y = self.ids[start + 1 : start + 1 + self.seq_len].long()
+        return x, y
+
+
+class SST2Dataset(Dataset):
+    """SST-2 wrapped as ``((input_ids, attention_mask) stacked, label)`` items.
+
+    Tokenization is done eagerly at construction time using the XLM-RoBERTa
+    tokenizer (``xlm-roberta-base``).  Each sample is stored as a stacked
+    tensor of shape ``(2, max_length)`` so the standard ``(x, y)`` collate
+    path keeps working — ``XLMRobertaWrapper`` knows how to split the stack
+    back into ids/mask.
+    """
+
+    def __init__(self, examples, max_length: int = 128):
+        from transformers import AutoTokenizer
+
+        tokenizer = AutoTokenizer.from_pretrained("xlm-roberta-base")
+        # ``examples`` is a HF datasets.Dataset; convert to lists eagerly so
+        # DataLoader workers don't each re-tokenize from scratch.
+        sentences = [ex["sentence"] for ex in examples]
+        labels = [int(ex["label"]) for ex in examples]
+        enc = tokenizer(
+            sentences,
+            padding="max_length",
+            truncation=True,
+            max_length=max_length,
+            return_tensors="pt",
+        )
+        # Stack ids + mask along a new dim so DataLoader collate works as usual.
+        self.x = torch.stack([enc["input_ids"], enc["attention_mask"]], dim=1)
+        self.y = torch.tensor(labels, dtype=torch.long)
+
+    def __len__(self) -> int:
+        return self.y.shape[0]
+
+    def __getitem__(self, idx: int):
+        return self.x[idx], self.y[idx]
+
+
 class Registries:
     """
     Central registry for experiment configurations, models, and datasets.
@@ -298,6 +583,24 @@ class Registries:
                     _mv3.classifier[-1].in_features, n_classes
                 )
                 module = _mv3
+            case "transformer":
+                # Language modeling: ``n_classes`` is repurposed as vocab_size
+                # by the WikiText loader, ``in_shape`` is ``(seq_len,)``.
+                assert (
+                    len(in_shape) == 1
+                ), f"transformer requires 1D input shape (seq_len,), got {in_shape}"
+                module = TransformerLM(
+                    vocab_size=n_classes,
+                    seq_len=in_shape[0],
+                )
+            case "xlm_roberta":
+                # SST-2: 2-class sequence classification on tokenized inputs.
+                module = XLMRobertaWrapper(num_labels=n_classes)
+            case "vgg16_cbam":
+                assert (
+                    len(in_shape) == 3
+                ), f"vgg16_cbam requires 3D input shape, got {in_shape}"
+                module = VGG16CBAM(n_classes)
             case _:
                 # Should never reach here if PROFILES is in sync
                 raise ValueError(f"Model not supported: {name}")
@@ -393,7 +696,107 @@ class Registries:
                 X = (X - X.mean(dim=0)) / (X.std(dim=0) + 1e-7)
                 ds = torch.utils.data.TensorDataset(X, y)
                 return ds, ds, 1, (8,)
+            case "wikitext":
+                # WikiText-2 raw via HF datasets, word-level tokenizer to keep
+                # vocabulary small (~6.5k after capping by frequency) so the
+                # 6-layer/512-dim Transformer lands near the 12M-param target.
+                from datasets import load_dataset
+
+                seq_len = 128
+                vocab_size = 6500
+                cache_root = os.path.join(root, "hf_cache")
+                os.makedirs(cache_root, exist_ok=True)
+                ds_train = load_dataset(
+                    "wikitext",
+                    "wikitext-2-raw-v1",
+                    split="train",
+                    cache_dir=cache_root,
+                )
+                ds_test = load_dataset(
+                    "wikitext",
+                    "wikitext-2-raw-v1",
+                    split="test",
+                    cache_dir=cache_root,
+                )
+                tok = _WordTokenizer(vocab_size)
+                tok.fit([ex["text"] for ex in ds_train if ex["text"].strip()])
+
+                def _to_ids(split) -> torch.Tensor:
+                    out: list[int] = []
+                    for ex in split:
+                        line = ex["text"]
+                        if not line.strip():
+                            continue
+                        out.extend(tok.encode(line))
+                    return torch.tensor(out, dtype=torch.long)
+
+                train = WikiTextLM(_to_ids(ds_train), seq_len)
+                test = WikiTextLM(_to_ids(ds_test), seq_len)
+                # Returned ``n_classes`` is repurposed as vocab size for LM.
+                return train, test, vocab_size, (seq_len,)
+            case "sst2":
+                from datasets import load_dataset
+
+                cache_root = os.path.join(root, "hf_cache")
+                os.makedirs(cache_root, exist_ok=True)
+                raw = load_dataset("glue", "sst2", cache_dir=cache_root)
+                # GLUE SST-2's "test" split is unlabeled (label=-1); use the
+                # validation split for evaluation as is standard practice.
+                train = SST2Dataset(raw["train"])
+                test = SST2Dataset(raw["validation"])
+                # in_shape carries the tokenized layout: (2 channels = ids+mask, seq_len)
+                return train, test, 2, (2, 128)
+            case "imagenette":
+                # Imagenette: 10-class subset of ImageNet, available via HF Hub.
+                from datasets import load_dataset
+
+                cache_root = os.path.join(root, "hf_cache")
+                os.makedirs(cache_root, exist_ok=True)
+                raw = load_dataset(
+                    "frgfm/imagenette",
+                    "320px",
+                    cache_dir=cache_root,
+                )
+                imagenet_mean = (0.485, 0.456, 0.406)
+                imagenet_std = (0.229, 0.224, 0.225)
+                tfm_train = T.Compose(
+                    [
+                        T.Resize(256),
+                        T.RandomResizedCrop(224),
+                        T.RandomHorizontalFlip(),
+                        T.ToTensor(),
+                        T.Normalize(imagenet_mean, imagenet_std),
+                    ]
+                )
+                tfm_test = T.Compose(
+                    [
+                        T.Resize(256),
+                        T.CenterCrop(224),
+                        T.ToTensor(),
+                        T.Normalize(imagenet_mean, imagenet_std),
+                    ]
+                )
+
+                class _HFImageDS(Dataset):
+                    """Adapt a HF image-classification split to torch ``(x, y)``."""
+
+                    def __init__(self, split, transform):
+                        self.split = split
+                        self.transform = transform
+
+                    def __len__(self) -> int:
+                        return len(self.split)
+
+                    def __getitem__(self, idx: int):
+                        ex = self.split[idx]
+                        img = ex["image"].convert("RGB")
+                        return self.transform(img), int(ex["label"])
+
+                train = _HFImageDS(raw["train"], tfm_train)
+                test = _HFImageDS(raw["validation"], tfm_test)
+                return train, test, 10, (3, 224, 224)
         raise ValueError(
             f"Dataset not supported: {name}. "
-            f"Available: ['mnist', 'cifar10', 'cifar100', 'flowers102', 'cal_housing']"
+            f"Available: ['mnist', 'cifar10', 'cifar100', 'flowers102', 'cal_housing', "
+            f"'wikitext', 'sst2', 'imagenette']"
         )

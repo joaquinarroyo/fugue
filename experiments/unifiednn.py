@@ -28,6 +28,7 @@ is preserved.
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass
 from typing import Any
 
 import torch
@@ -40,6 +41,59 @@ from helpers.registries import Registries
 from helpers.splitting import Splitter
 from helpers.training import JobSpec, TrainingManager
 from helpers.utils import Utils
+
+
+@dataclass(frozen=True)
+class UnifiedNNFeatures:
+    """Ablation flags for the UnifiedNN executor.
+
+    Each flag toggles one extension over the paper-equivalent baseline
+    (Taki et al. 2024).  ``full()`` enables every extension (current
+    default behaviour); ``baseline()`` disables all of them.
+
+    * ``streams`` — per-sub-model CUDA streams in :class:`MultiModel`
+      and per-bucket "ambient" streams in :class:`_BucketState`.
+    * ``fused_loss`` — one fused CE/MSE kernel over ``(K*B, C)`` instead
+      of K separate ``nn.CrossEntropyLoss`` / ``nn.MSELoss`` calls.
+    * ``fused_optimizer`` — single bucket-wide optimizer with
+      ``fused=True``/``foreach=True`` instead of K standalone optimizers.
+    * ``batch_rr`` — sample-normalised batch-level round-robin between
+      buckets in the homogeneous trainer.  Off → per-epoch round-robin
+      (bucket 1 runs 1 epoch, bucket 2 runs 1 epoch, …, then loop).
+
+    Dataset sharing across sub-models is core to the single-process
+    UnifiedNN approach (and to the paper-equivalent baseline), so it is
+    not toggleable here — both the full and baseline configurations
+    reuse a single dataset instance for sub-models that read the same
+    name.
+    """
+
+    streams: bool = True
+    fused_loss: bool = True
+    fused_optimizer: bool = True
+    batch_rr: bool = True
+
+    @classmethod
+    def full(cls) -> "UnifiedNNFeatures":
+        return cls()
+
+    @classmethod
+    def baseline(cls) -> "UnifiedNNFeatures":
+        return cls(
+            streams=False,
+            fused_loss=False,
+            fused_optimizer=False,
+            batch_rr=False,
+        )
+
+    def to_csv_str(self) -> str:
+        """Compact representation for the master_groups CSV column."""
+        return (
+            f"s:{int(self.streams)},"
+            f"fl:{int(self.fused_loss)},"
+            f"fo:{int(self.fused_optimizer)},"
+            f"br:{int(self.batch_rr)}"
+        )
 
 
 class MultiModel(nn.Module):
@@ -303,7 +357,8 @@ def _build_bucket_optimizer(
     device: torch.device,
     *,
     collapse: bool = True,
-) -> torch.optim.Optimizer:
+    fused: bool = True,
+) -> torch.optim.Optimizer | list[torch.optim.Optimizer]:
     """Build a bucket-wide optimizer with fused/foreach kernels on CUDA.
 
     UnifiedNN-only helper: avoids touching the shared
@@ -311,21 +366,45 @@ def _build_bucket_optimizer(
     comparability against existing master CSVs is preserved (commits
     50357aa / 54fe9f0 attempted a global change and had to be reverted).
 
-    Two layouts:
+    Two layouts when ``fused=True`` (default):
 
-    * ``collapse=True`` (default) — when all jobs share ``lr`` and
+    * ``collapse=True`` — when all jobs share ``lr`` and
       ``optimizer_kwargs``, all parameters merge into a single
       ``param_group`` so the fused kernel runs once per ``step()``.  Used
       by the ensemble trainer where all K sub-models share hyperparameters.
-    * ``collapse=False`` — one ``param_group`` per sub-model.  Used by the
-      homogeneous bucket trainer where ``lr`` varies across CV folds /
-      HPO trials, and per-sub-model freeze-on-finish (``lr=0``) is
-      required when an ``epoch_mask`` is in play.
+    * ``collapse=False`` — one ``param_group`` per sub-model in a single
+      optimizer.  Used by the homogeneous bucket trainer where ``lr``
+      varies across CV folds / HPO trials, and per-sub-model freeze-on-
+      finish (``lr=0``) is required when an ``epoch_mask`` is in play.
+
+    When ``fused=False`` (ablation baseline), return ``list[Optimizer]``
+    with one standalone optimizer per sub-model and no ``fused``/
+    ``foreach`` kernel hint.  Call sites are responsible for iterating
+    the list (``for opt in opts: opt.zero_grad(); opt.step()``).
     """
-    use_fused = device.type == "cuda"
     name = jobs[0].optimizer.lower()
     first_lr = jobs[0].lr
     first_kwargs = dict(jobs[0].optimizer_kwargs)
+
+    if not fused:
+        # Paper-equivalent baseline: one optimizer per sub-model, no
+        # fused/foreach kernel hint, K independent zero_grad/step calls.
+        opts: list[torch.optim.Optimizer] = []
+        for j, m in zip(jobs, models):
+            params = list(m.parameters())
+            kw = dict(j.optimizer_kwargs)
+            match name:
+                case "sgd":
+                    opts.append(torch.optim.SGD(params, lr=j.lr, **kw))
+                case "adam":
+                    opts.append(torch.optim.Adam(params, lr=j.lr, **kw))
+                case "adamw":
+                    opts.append(torch.optim.AdamW(params, lr=j.lr, **kw))
+                case _:
+                    raise ValueError(f"Unsupported optimizer: {name}")
+        return opts
+
+    use_fused = device.type == "cuda"
     all_same = all(
         j.lr == first_lr and dict(j.optimizer_kwargs) == first_kwargs for j in jobs
     )
@@ -352,6 +431,46 @@ def _build_bucket_optimizer(
             raise ValueError(f"Unsupported optimizer: {name}")
 
 
+def _unfused_loss(
+    yp: torch.Tensor,
+    Y: torch.Tensor,
+    epoch_mask: torch.Tensor | None,
+    task: str,
+) -> torch.Tensor:
+    """Paper-equivalent unfused loss: K independent CE/MSE calls summed.
+
+    Used when ``UnifiedNNFeatures.fused_loss=False``.  ``Y`` shape:
+    ``(K, B)`` for the homogeneous trainer (per-sub-model targets),
+    ``(B,)`` for the ensemble trainer (shared target).  ``epoch_mask``
+    is honoured only when provided and non-trivial (homogeneous path).
+    """
+    K = yp.shape[0]
+    total = yp.new_zeros(())
+    if Y.dim() == 1:
+        # Ensemble path: shared target across all sub-models.
+        if task == "regression":
+            for i in range(K):
+                total = total + F.mse_loss(yp[i], Y)
+        else:
+            for i in range(K):
+                total = total + F.cross_entropy(yp[i], Y)
+        return total
+    # Homogeneous path: per-sub-model target, optional mask.
+    if task == "regression":
+        for i in range(K):
+            li = F.mse_loss(yp[i], Y[i])
+            if epoch_mask is not None:
+                li = li * epoch_mask[i]
+            total = total + li
+    else:
+        for i in range(K):
+            li = F.cross_entropy(yp[i], Y[i])
+            if epoch_mask is not None:
+                li = li * epoch_mask[i]
+            total = total + li
+    return total
+
+
 class UnifiedTrainerEnsemble:
     """Train an ensemble group as one wrapped ``MultiModel`` (Phase 1)."""
 
@@ -361,6 +480,7 @@ class UnifiedTrainerEnsemble:
         gpu_index: int,
         seeds: list[int],
         num_workers: int,
+        features: UnifiedNNFeatures = UnifiedNNFeatures.full(),
     ) -> tuple[list[dict[str, Any]], float]:
         if not jobs:
             raise ValueError("No jobs to execute")
@@ -369,6 +489,9 @@ class UnifiedTrainerEnsemble:
         base_seed = seeds[0]
         device, device_type = _setup_device(gpu_index)
 
+        # Dataset sharing is core to the single-process UnifiedNN approach
+        # (and to the paper-equivalent baseline): the K sub-models share a
+        # single ``train_ds`` (and the derived split subsets).
         train_ds, _, n_classes, in_shape = Registries.get_dataset(ref.dataset)
         train_subset, val_subset = Splitter.make_split(train_ds, ref.split)
         if train_subset is None:
@@ -395,20 +518,23 @@ class UnifiedTrainerEnsemble:
         # region (PyTorch issues #114320, #155679, #170241).  When compile is on
         # we drop streams in favor of CUDA Graph replay; when off we keep streams
         # for the eager kernel-overlap path that drove the E01–E06 wins.
-        multi = MultiModel(sub_models, task=ref.task, use_streams=not ref.compile).to(
+        use_streams = features.streams and not ref.compile
+        multi = MultiModel(sub_models, task=ref.task, use_streams=use_streams).to(
             device
         )
 
         # Build optimizer BEFORE compile so it holds refs to the original
         # parameters; torch.compile's OptimizedModule proxies attribute access
         # but binding the optimizer to the live params keeps grad ownership clear.
-        optimizer = _build_bucket_optimizer(jobs, list(multi.models), device)
+        optimizer = _build_bucket_optimizer(
+            jobs, list(multi.models), device, fused=features.fused_optimizer
+        )
         scaler = (
             torch.amp.GradScaler("cuda")
             if (ref.amp and device.type == "cuda")
             else None
         )
-        crit = MultiLoss(task=ref.task)
+        crit = MultiLoss(task=ref.task) if features.fused_loss else None
 
         multi = TrainingManager.maybe_compile(
             multi, ref, device, mode="reduce-overhead"
@@ -424,23 +550,42 @@ class UnifiedTrainerEnsemble:
             drop_last_train=True,
         )
 
+        # Optimizer dispatch: single fused optimizer vs list of K standalones.
+        opt_list: list[torch.optim.Optimizer] = (
+            optimizer if isinstance(optimizer, list) else [optimizer]
+        )
+
+        def _zero() -> None:
+            for o in opt_list:
+                o.zero_grad(set_to_none=True)
+
+        def _step() -> None:
+            for o in opt_list:
+                o.step()
+
+        def _compute_loss(yp: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+            if crit is not None:
+                return crit(yp, y)
+            return _unfused_loss(yp, y, None, ref.task)
+
         t0 = time.time()
         for epoch in range(ref.epochs):
             multi.train()
             for x, y in train_loader:
                 x = x.to(device, non_blocking=True)
                 y = y.to(device, non_blocking=True)
-                optimizer.zero_grad(set_to_none=True)
+                _zero()
                 if scaler is not None:
                     with torch.amp.autocast(device_type):
-                        loss = crit(multi(x), y)
+                        loss = _compute_loss(multi(x), y)
                     scaler.scale(loss).backward()
-                    scaler.step(optimizer)
+                    for o in opt_list:
+                        scaler.step(o)
                     scaler.update()
                 else:
-                    loss = crit(multi(x), y)
+                    loss = _compute_loss(multi(x), y)
                     loss.backward()
-                    optimizer.step()
+                    _step()
             print(
                 f"[{ref.exp_id}/unifiednn] epoch {epoch + 1}/{ref.epochs}",
                 flush=True,
@@ -532,12 +677,17 @@ class _BucketState:
         n_classes: int,
         in_shape,
         workers_per_loader: int,
+        features: UnifiedNNFeatures = UnifiedNNFeatures.full(),
     ):
         ref = jobs[0]
+        self.features = features
         sub_models: list[nn.Module] = []
         loaders: list[DataLoader] = []
         val_loaders: list[DataLoader] = []
         sizes: list[int] = []
+        # Dataset sharing is core to the single-process UnifiedNN approach:
+        # every sub-model splits off the shared ``train_ds`` passed in by
+        # the trainer.
         for i, job in enumerate(jobs):
             Utils.set_seed(seeds[i])
             tr, va = Splitter.make_split(train_ds, job.split)
@@ -570,7 +720,9 @@ class _BucketState:
             sizes.append(len(tr))
 
         # Streams are dropped when compile is on; see MultiModel docstring.
-        multi = MultiModel(sub_models, task=ref.task, use_streams=not ref.compile).to(
+        # Also dropped when the streams ablation flag is off (paper baseline).
+        use_streams = features.streams and not ref.compile
+        multi = MultiModel(sub_models, task=ref.task, use_streams=use_streams).to(
             device
         )
         multi.train()
@@ -584,15 +736,21 @@ class _BucketState:
         K = len(jobs)
         print(
             f"  [unifiednn/bucket] {ref.exp_id} K={K} compile={ref.compile} "
-            f"device={device.type} use_streams={multi.use_streams}",
+            f"device={device.type} use_streams={multi.use_streams} "
+            f"features={features.to_csv_str()}",
             flush=True,
         )
         # Bucket-wide single optimizer with one param_group per sub-model.
         # collapse=False is required so each sub-model's lr can be set to 0.0
         # individually when it finishes its epoch budget (freeze-on-finish),
         # which lets us keep a fixed K active set for graph-capture stability.
+        # When fused_optimizer=False (ablation baseline) returns list[Optimizer].
         opt_fused = _build_bucket_optimizer(
-            jobs, list(multi.models), device, collapse=False
+            jobs,
+            list(multi.models),
+            device,
+            collapse=False,
+            fused=features.fused_optimizer,
         )
 
         # Compile AFTER optimizer is wired: parameters stay valid because
@@ -633,9 +791,11 @@ class _BucketState:
         # ``CUDA_LAUNCH_BLOCKING=1``).  When compile is on we serialise on
         # the default stream and rely on graph-replay throughput rather than
         # cross-bucket stream interleaving.
+        # Also gated by the streams ablation flag: without per-sub-model
+        # streams there is no overlap to preserve across buckets either.
         self.ambient_stream: torch.cuda.Stream | None = (
             torch.cuda.Stream(device=device)
-            if (device.type == "cuda" and not ref.compile)
+            if (device.type == "cuda" and not ref.compile and features.streams)
             else None
         )
         self.jobs = jobs
@@ -696,6 +856,7 @@ class UnifiedTrainerHomogeneous:
         gpu_index: int,
         seeds: list[int],
         num_workers: int,
+        features: UnifiedNNFeatures = UnifiedNNFeatures.full(),
     ) -> tuple[list[dict[str, Any]], float]:
         if not jobs:
             raise ValueError("No jobs to execute")
@@ -728,28 +889,45 @@ class UnifiedTrainerHomogeneous:
                 n_classes,
                 in_shape,
                 workers_per_loader,
+                features=features,
             )
             for b in buckets
         ]
         Utils.set_seed(base_seed)
 
         t0 = time.time()
-        # Sample-normalised round-robin: in each global step every active
-        # bucket consumes the same number of training samples, regardless of
-        # its batch_size.  Without this, a bucket with large bs finishes its
-        # epochs much earlier than a bucket with small bs (E12 had bucket1
-        # @bs=128 done at epoch 5 while bucket0 @bs=64 was at epoch 2), and
-        # the last ~50% of the run had only one bucket active — no overlap
-        # benefit.  Normalising keeps the overlap engaged over the full run.
-        while any(not s.fully_done() for s in states):
-            active = [s for s in states if not s.fully_done()]
-            target_bs = max(s.jobs[0].batch_size for s in active)
-            for s in active:
-                steps = max(1, target_bs // s.jobs[0].batch_size)
-                for _ in range(steps):
+        if features.batch_rr:
+            # Sample-normalised batch-level round-robin: in each global step
+            # every active bucket consumes the same number of training
+            # samples, regardless of its batch_size.  Without this, a bucket
+            # with large bs finishes its epochs much earlier than a bucket
+            # with small bs (E12 had bucket1 @bs=128 done at epoch 5 while
+            # bucket0 @bs=64 was at epoch 2), and the last ~50% of the run
+            # had only one bucket active — no overlap benefit.  Normalising
+            # keeps the overlap engaged over the full run.
+            while any(not s.fully_done() for s in states):
+                active = [s for s in states if not s.fully_done()]
+                target_bs = max(s.jobs[0].batch_size for s in active)
+                for s in active:
+                    steps = max(1, target_bs // s.jobs[0].batch_size)
+                    for _ in range(steps):
+                        if s.fully_done():
+                            break
+                        _step_bucket(s, device, t0)
+        else:
+            # Paper-equivalent per-epoch round-robin between buckets:
+            # bucket 1 runs 1 epoch, bucket 2 runs 1 epoch, …, then loop
+            # until every bucket has consumed its epoch budget.  Within a
+            # bucket all K sub-models still advance together (the unit of
+            # homogeneity-fusion is the bucket; the ablation toggles only
+            # the inter-bucket scheduling, not the intra-bucket forward).
+            while any(not s.fully_done() for s in states):
+                for s in states:
                     if s.fully_done():
-                        break
-                    _step_bucket(s, device, t0)
+                        continue
+                    epoch_target = min(s.epochs_done) + 1
+                    while min(s.epochs_done) < epoch_target and not s.fully_done():
+                        _step_bucket(s, device, t0)
         # All bucket ambient streams may still hold pending kernels;
         # synchronise once before eval reads weights.
         if device.type == "cuda":
@@ -787,6 +965,11 @@ class UnifiedTrainerHomogeneous:
         return results, T_group
 
 
+def _bucket_opt_list(s: _BucketState) -> list[torch.optim.Optimizer]:
+    """Normalise the bucket optimizer to a list (single fused vs K standalones)."""
+    return s.opt_fused if isinstance(s.opt_fused, list) else [s.opt_fused]
+
+
 def _step_bucket(s: _BucketState, device: torch.device, t0: float) -> None:
     """Advance ``s`` by one batch over all K sub-models (fixed shape).
 
@@ -804,6 +987,8 @@ def _step_bucket(s: _BucketState, device: torch.device, t0: float) -> None:
     """
     K = len(s.jobs)
     ref = s.jobs[0]
+    opt_list = _bucket_opt_list(s)
+    fused_opt = not isinstance(s.opt_fused, list)
     xs: list[torch.Tensor] = []
     ys: list[torch.Tensor] = []
     for i in range(K):
@@ -823,7 +1008,11 @@ def _step_bucket(s: _BucketState, device: torch.device, t0: float) -> None:
                     # cleanly while the sub-model's parameters stay put.
                     s.finish_times[i] = time.time() - t0
                     s.epoch_mask[i] = 0.0
-                    s.opt_fused.param_groups[i]["lr"] = 0.0
+                    if fused_opt:
+                        s.opt_fused.param_groups[i]["lr"] = 0.0
+                    else:
+                        for g in opt_list[i].param_groups:
+                            g["lr"] = 0.0
                     s.active_count -= 1
             s.iters[i] = iter(s.loaders[i])
             x, y = next(s.iters[i])
@@ -833,21 +1022,29 @@ def _step_bucket(s: _BucketState, device: torch.device, t0: float) -> None:
     X = torch.stack(xs, dim=0)
     Y = torch.stack(ys, dim=0)
 
+    def _loss_fn(yp: torch.Tensor) -> torch.Tensor:
+        if s.features.fused_loss:
+            return _vectorized_loss(yp, Y, s.epoch_mask, ref.task)
+        return _unfused_loss(yp, Y, s.epoch_mask, ref.task)
+
     def _do_step():
-        s.opt_fused.zero_grad(set_to_none=True)
+        for o in opt_list:
+            o.zero_grad(set_to_none=True)
 
         if s.scaler is not None:
             with torch.amp.autocast(s.device_type):
                 yp = s.multi.forward_per_sub(X)
-                total = _vectorized_loss(yp, Y, s.epoch_mask, ref.task)
+                total = _loss_fn(yp)
             s.scaler.scale(total).backward()
-            s.scaler.step(s.opt_fused)
+            for o in opt_list:
+                s.scaler.step(o)
             s.scaler.update()
         else:
             yp = s.multi.forward_per_sub(X)
-            total = _vectorized_loss(yp, Y, s.epoch_mask, ref.task)
+            total = _loss_fn(yp)
             total.backward()
-            s.opt_fused.step()
+            for o in opt_list:
+                o.step()
 
     if s.ambient_stream is not None:
         with torch.cuda.stream(s.ambient_stream):
@@ -901,6 +1098,7 @@ class UnifiedTrainerPerModel:
         gpu_index: int,
         seeds: list[int],
         num_workers: int,
+        features: UnifiedNNFeatures = UnifiedNNFeatures.full(),
     ) -> tuple[list[dict[str, Any]], float]:
         if not jobs:
             raise ValueError("No jobs to execute")
@@ -911,7 +1109,8 @@ class UnifiedTrainerPerModel:
 
         # Per-job dataset loading: multi_model workloads have heterogeneous
         # (model, dataset) per job, so we cannot pre-load a single ref dataset.
-        # Cache by name to avoid double-loading when several jobs share one.
+        # Cache by name to avoid double-loading when several jobs share one
+        # (dataset sharing is core to the single-process UnifiedNN approach).
         ds_cache: dict[str, tuple[Any, int, tuple]] = {}
 
         def _get_ds(name: str) -> tuple[Any, int, tuple]:
@@ -966,7 +1165,14 @@ class UnifiedTrainerPerModel:
             train_sizes.append(len(train_subset))
 
             # Build optimizer BEFORE compile (fused/foreach kernels per-job).
-            opt = _build_bucket_optimizer([job], [m], device)
+            # In the per-model trainer there is only one sub-model per
+            # optimizer so the fused/list distinction is moot for K kernels,
+            # but we still honour the flag so the optimizer construction is
+            # the paper-equivalent plain torch.optim when fused_optimizer=False.
+            opt_built = _build_bucket_optimizer(
+                [job], [m], device, fused=features.fused_optimizer
+            )
+            opt = opt_built[0] if isinstance(opt_built, list) else opt_built
             opts.append(opt)
             scalers.append(
                 torch.amp.GradScaler("cuda")
