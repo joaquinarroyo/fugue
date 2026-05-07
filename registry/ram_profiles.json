@@ -121,15 +121,14 @@
     "ram_mb_ray_marginal_compiled": null
   },
   "vgg16_cbam__imagenette": {
-    "_placeholder": "Estimated values for E17 Group B; re-profile on A100 before running.",
-    "vram_mb": 3500,
-    "ram_mb": 3000,
-    "ram_mb_marginal": 3000,
-    "ram_mb_compiled": 4500,
-    "ram_mb_marginal_compiled": 4500,
-    "ram_mb_ray": 3000,
-    "ram_mb_ray_marginal": 3000,
-    "ram_mb_ray_compiled": 4500,
-    "ram_mb_ray_marginal_compiled": 4500
+    "vram_mb": 5335,
+    "ram_mb": 1728,
+    "ram_mb_marginal": 1341,
+    "ram_mb_compiled": 2408,
+    "ram_mb_marginal_compiled": 1811,
+    "ram_mb_ray": 1728,
+    "ram_mb_ray_marginal": 1380,
+    "ram_mb_ray_compiled": 2408,
+    "ram_mb_ray_marginal_compiled": null
   }
 }
