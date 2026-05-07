@@ -747,16 +747,25 @@ class Registries:
                 # in_shape carries the tokenized layout: (2 channels = ids+mask, seq_len)
                 return train, test, 2, (2, 128)
             case "imagenette":
-                # Imagenette: 10-class subset of ImageNet, available via HF Hub.
-                from datasets import load_dataset
+                # Imagenette: 10-class subset of ImageNet from fastai.
+                # HF Hub `frgfm/imagenette` dataset uses Python loading scripts
+                # that recent versions of `datasets` rejected as deprecated;
+                # we download the fastai tarball directly and use torchvision's
+                # ImageFolder, which is the native layout of the extracted data.
+                import tarfile
+                import urllib.request
 
-                cache_root = os.path.join(root, "hf_cache")
-                os.makedirs(cache_root, exist_ok=True)
-                raw = load_dataset(
-                    "frgfm/imagenette",
-                    "320px",
-                    cache_dir=cache_root,
-                )
+                URL = "https://s3.amazonaws.com/fast-ai-imageclas/imagenette2-320.tgz"
+                target_dir = os.path.join(root, "imagenette2-320")
+                tar_path = os.path.join(root, "imagenette2-320.tgz")
+
+                if not os.path.isdir(target_dir):
+                    os.makedirs(root, exist_ok=True)
+                    if not os.path.isfile(tar_path):
+                        urllib.request.urlretrieve(URL, tar_path)
+                    with tarfile.open(tar_path, "r:gz") as tar:
+                        tar.extractall(path=root)
+
                 imagenet_mean = (0.485, 0.456, 0.406)
                 imagenet_std = (0.229, 0.224, 0.225)
                 tfm_train = T.Compose(
@@ -777,23 +786,12 @@ class Registries:
                     ]
                 )
 
-                class _HFImageDS(Dataset):
-                    """Adapt a HF image-classification split to torch ``(x, y)``."""
-
-                    def __init__(self, split, transform):
-                        self.split = split
-                        self.transform = transform
-
-                    def __len__(self) -> int:
-                        return len(self.split)
-
-                    def __getitem__(self, idx: int):
-                        ex = self.split[idx]
-                        img = ex["image"].convert("RGB")
-                        return self.transform(img), int(ex["label"])
-
-                train = _HFImageDS(raw["train"], tfm_train)
-                test = _HFImageDS(raw["validation"], tfm_test)
+                train = torchvision.datasets.ImageFolder(
+                    os.path.join(target_dir, "train"), transform=tfm_train
+                )
+                test = torchvision.datasets.ImageFolder(
+                    os.path.join(target_dir, "val"), transform=tfm_test
+                )
                 return train, test, 10, (3, 224, 224)
         raise ValueError(
             f"Dataset not supported: {name}. "
