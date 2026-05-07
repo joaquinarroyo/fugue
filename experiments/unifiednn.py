@@ -28,6 +28,7 @@ is preserved.
 from __future__ import annotations
 
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
@@ -1087,9 +1088,15 @@ class UnifiedTrainerPerModel:
     criterion (necessary when even the structural fields — batch_size,
     architecture — differ across jobs, e.g. an HPO search space that
     sweeps batch_size).  Every iteration of the outer loop advances one
-    batch of each still-active sub-model.  No CUDA-stream parallelism: the
-    Python-driven round-robin issues kernels one sub-model at a time and
-    waits, so streams would not have anything to overlap.
+    batch of each still-active sub-model.
+
+    When ``features.streams`` is enabled and no job has ``compile=True``,
+    each sub-model is dispatched on its own CUDA stream so the GPU
+    scheduler can overlap kernels of independent sub-models.  This matters
+    most when models are small enough that Python-dispatch latency
+    dominates per-batch wall-clock (e.g. SimpleCNN, MobileNetV3-S in HPO).
+    Streams are turned off when any job uses ``torch.compile`` because the
+    ``cudagraphs`` backend does not support user-created streams.
     """
 
     @staticmethod
@@ -1188,6 +1195,20 @@ class UnifiedTrainerPerModel:
 
         Utils.set_seed(base_seed)
 
+        # Per-sub-model CUDA streams enable kernel overlap across the K
+        # independent sub-models.  Disabled under torch.compile because
+        # cudagraphs does not support user-created streams.
+        use_streams = (
+            features.streams
+            and device.type == "cuda"
+            and not any(j.compile for j in jobs)
+        )
+        streams: list[torch.cuda.Stream] | None = (
+            [torch.cuda.Stream(device=device) for _ in range(K)]
+            if use_streams
+            else None
+        )
+
         epochs_done = [0] * K
         max_epochs = [job.epochs for job in jobs]
         iters: list[Any] = [iter(tl) for tl in train_loaders]
@@ -1226,25 +1247,38 @@ class UnifiedTrainerPerModel:
                 crit = crits[i]
                 job = jobs[i]
 
-                x = x.to(device, non_blocking=True)
-                y = y.to(device, non_blocking=True)
-                opt.zero_grad(set_to_none=True)
-                if scaler is not None:
-                    with torch.amp.autocast(device_type):
+                stream_ctx = (
+                    torch.cuda.stream(streams[i])
+                    if streams is not None
+                    else nullcontext()
+                )
+                with stream_ctx:
+                    x = x.to(device, non_blocking=True)
+                    y = y.to(device, non_blocking=True)
+                    opt.zero_grad(set_to_none=True)
+                    if scaler is not None:
+                        with torch.amp.autocast(device_type):
+                            out = m(x)
+                            if job.task == "regression":
+                                out = out.squeeze(-1)
+                            loss = crit(out, y)
+                        scaler.scale(loss).backward()
+                        scaler.step(opt)
+                        scaler.update()
+                    else:
                         out = m(x)
                         if job.task == "regression":
                             out = out.squeeze(-1)
                         loss = crit(out, y)
-                    scaler.scale(loss).backward()
-                    scaler.step(opt)
-                    scaler.update()
-                else:
-                    out = m(x)
-                    if job.task == "regression":
-                        out = out.squeeze(-1)
-                    loss = crit(out, y)
-                    loss.backward()
-                    opt.step()
+                        loss.backward()
+                        opt.step()
+
+        # Drain all per-sub-model streams before evaluation reads weights.
+        if streams is not None:
+            cur = torch.cuda.current_stream(device)
+            for s in streams:
+                cur.wait_stream(s)
+            torch.cuda.synchronize(device)
         T_group = time.time() - t0
 
         env_info = HardwareInfo.get_env_info(gpu_index=gpu_index)
