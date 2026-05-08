@@ -1,0 +1,201 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish]{babel}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage[table]{xcolor}
+\usepackage{geometry}
+\usepackage{hyperref}
+\usepackage{parskip}
+\usepackage{enumitem}
+
+\geometry{margin=2.5cm}
+
+\hypersetup{colorlinks=true,linkcolor=blue!60!black}
+
+\title{\textbf{Extensiones a UnifiedNN}}
+\author{}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+% ─────────────────────────────────────────────────────────────────
+\section*{Contexto}
+% ─────────────────────────────────────────────────────────────────
+
+UnifiedNN (Taki et al.\ 2024) propone entrenar $K$ redes neurales como un único modelo
+híbrido en un solo proceso, compartiendo la memoria CUDA y cargando datasets comunes una
+sola vez.  El scheduler \emph{Round Robin} del paper entrena los sub-modelos en turnos
+a nivel de \textbf{época}: cada sub-modelo procesa todos sus batches de una época antes
+de ceder el turno.  El paper lo reconoce como \emph{non-preemptive} y advierte que sufre
+cuando los sub-modelos tienen épocas de distinta duración.
+
+Nuestra implementación toma el concepto central del paper --- un único contexto CUDA,
+sin IPC --- y añade cinco mecanismos para reducir el overhead de dispatch Python y
+aumentar la utilización de los SMs del GPU.
+
+% ─────────────────────────────────────────────────────────────────
+\section*{Extensiones implementadas}
+% ─────────────────────────────────────────────────────────────────
+
+\paragraph{1. Buckets: agrupamiento, forward vectorizado y paralelismo CUDA.}
+En el paper, cada sub-modelo ejecuta su propio forward independientemente.  En nuestra
+implementación, los $K$ jobs se agrupan en \emph{buckets} por homogeneidad estructural:
+\begin{equation}
+  h(j) = (\textit{dataset},\; \textit{modelo},\; \mathit{BS},\; \textit{task},\;
+  \textit{amp},\; \textit{optimizer})
+\end{equation}
+Todos los jobs de un mismo bucket comparten la forma exacta del tensor de entrada/salida.
+Sobre esta estructura se construyen dos niveles de paralelismo:
+
+\begin{itemize}[leftmargin=1.5em,itemsep=2pt]
+  \item \textbf{Intra-bucket: forward vectorizado con streams por sub-modelo.}
+    El forward del bucket se despacha en \textbf{una sola llamada} sobre el tensor apilado
+    \begin{equation}
+      X = [x_1, \ldots, x_K] \in \mathbb{R}^{K \times \mathit{BS} \times \cdots}, \qquad
+      \hat{Y}_i = f_i(X[i]),\quad i=1,\ldots,K
+    \end{equation}
+    reduciendo de $K$ dispatches Python a uno por paso.  Cada sub-modelo $i$ se despacha
+    en su propio CUDA stream, permitiendo que el scheduler de la GPU superponga sus
+    kernels simultáneamente.  Para $K=1$ el forward vectorizado no aplica y los streams
+    intra-bucket son inactivos.
+
+  \item \textbf{Inter-bucket: ambient stream por bucket.}
+    Cada bucket lanza su ciclo completo (forward, backward, paso del optimizer) en un
+    \emph{ambient stream} propio, de modo que mientras el bucket~A espera su backward,
+    el bucket~B ya está lanzando kernels en su stream.  Este solapamiento opera sobre
+    todos los buckets, incluyendo los de tamaño $K=1$.
+\end{itemize}
+
+En ambos niveles los streams se desactivan cuando algún job activa \texttt{torch.compile},
+por incompatibilidad con la captura de grafos CUDA.
+
+Los datasets se cargan \textbf{una sola vez por nombre único} y se comparten entre todos
+los buckets que los referencian; si dos buckets distintos usan el mismo dataset (p.ej.\
+dos grupos de HPO sobre CIFAR-10), comparten el mismo objeto en memoria.
+
+Las extensiones 2 y 3 (loss y optimizer fusionados) operan dentro de un bucket.
+
+\paragraph{2. Loss fusionado con máscara de época.}
+En vez de $K$ llamadas separadas a la función de pérdida, se usa un único kernel sobre
+$(K \cdot \mathit{BS}, C)$ con una máscara $m_i \in \{0, 1\}$ que excluye sub-modelos que ya
+completaron su presupuesto de épocas (\emph{freeze-on-finish}):
+\begin{equation}
+  \mathcal{L} = \sum_{i=1}^{K} m_i \cdot \mathcal{L}_i(\hat{Y}_i,\, y_i)
+\end{equation}
+La forma del tensor permanece $K \times \mathit{BS} \times \cdots$ aunque algunos sub-modelos
+terminen, lo que es un requisito para la captura de CUDA Graphs.
+
+\paragraph{3. Optimizer fusionado.}
+En lugar de $K$ optimizers independientes, se construye un único optimizer bucket-wide
+con actualización fusionada de parámetros (Adam/AdamW, SGD), reduciendo las
+actualizaciones a un solo kernel CUDA por paso.
+
+\paragraph{4. Round-robin a nivel de batch.}
+En lugar del round-robin a nivel de época del paper, nuestra implementación intercala
+batches de distintos buckets en cada iteración global.  El número de pasos por bucket
+en cada ronda se normaliza por tamaño de batch:
+\begin{equation}
+  s_k = \max\!\left(1,\; \left\lfloor\frac{\mathit{BS}_{\max}}{\mathit{BS}_k}\right\rfloor\right)
+\end{equation}
+para mantener el overlap activo durante todo el entrenamiento independientemente de si
+los buckets tienen $\mathit{BS}$ distinto.
+
+\paragraph{5. CUDA Graphs (\texttt{torch.compile}).}
+Cuando se activa la compilación, el forward de cada bucket se compila en modo de bajo
+overhead, capturando la secuencia de kernels en un CUDA Graph y reemplazando el
+dispatch Python por \emph{graph replay}.  Los streams de usuario se desactivan
+automáticamente en este modo (incompatibles con la captura de grafos CUDA).
+
+% ─────────────────────────────────────────────────────────────────
+\section*{Ejemplos de bucketing en experimentos reales}
+% ─────────────────────────────────────────────────────────────────
+
+\paragraph{E12 ---HPO con ResNet18/CIFAR-10.}
+El espacio de búsqueda es $\mathit{lr} \in \{10^{-4}, 3{\cdot}10^{-4}, 10^{-3}\}$
+$\times$ $\mathit{BS} \in \{64, 128\}$, generando 6 trials.  La clave de homogeneidad
+difiere solo en $\mathit{BS}$, por lo que los trials se reparten en dos buckets:
+
+\begin{center}
+\small
+\begin{tabular}{@{}ccc@{}}
+  \toprule
+  \textbf{Bucket} & $\mathit{BS}$ & \textbf{Trials (lr)} \\
+  \midrule
+  0 & 64  & $10^{-4},\; 3{\cdot}10^{-4},\; 10^{-3}$ \\
+  1 & 128 & $10^{-4},\; 3{\cdot}10^{-4},\; 10^{-3}$ \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+Ambos buckets comparten el mismo objeto \texttt{train\_ds} (CIFAR-10 cargado una vez).
+Cada bucket tiene $K=3$: forward vectorizado, loss fusionado y streams intra-bucket
+activos.  Los dos buckets se ejecutan intercalados en sus respectivos ambient streams,
+con solapamiento inter-bucket en la GPU.
+
+\paragraph{E16 ---Multi-modelo heterogéneo.}
+Tres jobs con arquitecturas y datasets distintos:
+LeNet/MNIST, ResNet18/CIFAR-10, ResNet50/CIFAR-100.  Ninguno comparte clave de
+homogeneidad, por lo que se generan tres buckets de $K=1$:
+
+\begin{center}
+\small
+\begin{tabular}{@{}clll@{}}
+  \toprule
+  \textbf{Bucket} & \textbf{Modelo} & \textbf{Dataset} & $K$ \\
+  \midrule
+  0 & LeNet          & MNIST     & 1 \\
+  1 & ResNet18       & CIFAR-10  & 1 \\
+  2 & ResNet50       & CIFAR-100 & 1 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+Cada bucket carga su propio dataset; no hay sharing posible.  Para $K=1$ el forward
+vectorizado, el loss fusionado y los streams intra-bucket son inactivos.  Los tres
+buckets sí se benefician del contexto CUDA unificado (sin IPC), del solapamiento
+inter-bucket vía ambient streams y del round-robin a nivel de batch, que mantiene
+el overlap activo durante todo el entrenamiento.
+
+% ─────────────────────────────────────────────────────────────────
+\section*{Comparación con el diseño del paper}
+% ─────────────────────────────────────────────────────────────────
+
+\begin{table}[h]
+  \centering
+  \small
+  \rowcolors{2}{gray!12}{white}
+  \begin{tabular}{@{}
+      >{\raggedright\arraybackslash}p{4.0cm}
+      >{\raggedright\arraybackslash}p{4.9cm}
+      >{\raggedright\arraybackslash}p{4.9cm}@{}}
+    \toprule
+    \textbf{Aspecto} & \textbf{UnifiedNN (Taki et al.\ 2024)} & \textbf{Esta implementación} \\
+    \midrule
+    Scheduler & Round-robin a nivel de \textbf{época}; non-preemptive; sufre con sub-modelos con épocas de distinta duración
+      & Round-robin a nivel de \textbf{batch}; normalizado por $\mathit{BS}$ \\
+    Forward multi-modelo & $K$ llamadas a forward independientes (una por sub-modelo)
+      & Un dispatch por bucket; $K$ sub-modelos en paralelo ($K=1$ para jobs estructuralmente únicos) \\
+    Función de pérdida & $K$ llamadas independientes (una por sub-modelo)
+      & Un kernel sobre $(K\!\cdot\!\mathit{BS}, C)$ con máscara $m_i$ \\
+    Optimizer & Un optimizer por sub-modelo (estándar)
+      & Un optimizer bucket-wide con actualización fusionada \\
+    Sub-modelos terminados & Se separan del híbrido (Model Separator); extracción a CPU al terminar
+      & Freeze-on-finish: $m_i=0$, $\alpha_i=0$; forma estática (graph-capture safe) \\
+    Paralelismo CUDA & Ninguno explícito (default stream)
+      & Streams intra-bucket (por sub-modelo dentro del forward) + ambient stream por bucket (inter-bucket); ambos desactivados con \texttt{torch.compile} \\
+    Datasets & Un dataset por proceso & Un objeto por dataset único; compartido entre buckets que lo referencian \\
+    Workloads heterogéneos & No contemplado
+      & Buckets $K=1$ con ambient streams; mismo path que workloads homogéneos \\
+    \texttt{torch.compile} & No implementado
+      & Modo de bajo overhead con captura de grafos CUDA \\
+    \bottomrule
+  \end{tabular}
+  \caption{UnifiedNN original (paper) vs.\ nuestra implementación.}
+\end{table}
+
+\end{document}
