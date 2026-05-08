@@ -846,9 +846,8 @@ class UnifiedNNExecutor(ExecutionStrategy):
             raise ValueError("No jobs to execute")
 
         from experiments.unifiednn import (
+            UnifiedTrainer,
             UnifiedTrainerEnsemble,
-            UnifiedTrainerHomogeneous,
-            UnifiedTrainerPerModel,
             group_by_homogeneity,
         )
 
@@ -878,119 +877,49 @@ class UnifiedNNExecutor(ExecutionStrategy):
                     max_jobs=1,
                 )
                 plan.append((jobs, layout["workers"], UnifiedTrainerEnsemble.run))
-            case "cv" | "hpo":
-                # Partition jobs by structural compatibility, then pool:
-                #   * fusable (buckets of size >= 2): handed to the
-                #     Homogeneous trainer in one call.  When >1 fusable
-                #     bucket exists, the trainer interleaves their batches
-                #     in a single outer loop so kernels of different
-                #     buckets overlap on CUDA streams instead of running
-                #     sequentially.
-                #   * loners (buckets of size 1): pooled into one Per-model
-                #     round-robin pass.  Wrapping a single sub-model in a
-                #     MultiModel adds streams + dispatch overhead with no
-                #     kernel-overlap benefit.
+            case "cv" | "hpo" | "multi_model":
+                # All non-ensemble workloads go through UnifiedTrainer.
+                # Jobs are bucketed by (dataset, model, batch_size, task, amp,
+                # optimizer); K=1 buckets (structurally unique jobs) still
+                # participate in inter-bucket stream overlap via ambient streams.
+                # Datasets are loaded once per unique name inside the trainer.
                 buckets = group_by_homogeneity(jobs)
-                fusable_buckets = [b for b in buckets if len(b) >= 2]
-                fusable_jobs = [j for b in fusable_buckets for j in b]
-                loners = [b[0] for b in buckets if len(b) == 1]
+                sizes = [len(b) for b in buckets]
+                print(
+                    f"  [unifiednn] {K_total} jobs → "
+                    f"{len(buckets)} bucket(s) {sizes}"
+                )
 
-                sizes = [len(b) for b in fusable_buckets]
-                if fusable_jobs and loners:
-                    print(
-                        f"  [unifiednn] mixed plan: {K_total} jobs → "
-                        f"homogeneous buckets {sizes} (interleaved) + "
-                        f"{len(loners)} loner(s) in a per-model round-robin"
+                # Per-bucket VRAM: each bucket may reference a different profile.
+                bucket_profiles = [
+                    Registries.PROFILES[f"{b[0].model.lower()}__{b[0].dataset}"]
+                    for b in buckets
+                ]
+                total_vram = sum(p["vram_mb"] * len(b) for p, b in zip(bucket_profiles, buckets))
+                total_ram = max(_mps_ram(p, b[0].compile) for p, b in zip(bucket_profiles, buckets))
+
+                fits_all = _vram_fits(total_vram, gpu_index)
+                if fits_all:
+                    layout = optimize_cluster_layout(
+                        vram_mb=total_vram,
+                        ram_mb=total_ram,
+                        gpu_index=gpu_index,
+                        max_jobs=1,
                     )
-                elif fusable_jobs:
-                    if len(fusable_buckets) == 1:
-                        print(
-                            f"  [unifiednn] homogeneous: {K_total} jobs → "
-                            f"1 bucket {sizes} (fused forward)"
-                        )
-                    else:
-                        print(
-                            f"  [unifiednn] homogeneous: {K_total} jobs → "
-                            f"{len(fusable_buckets)} buckets {sizes} (interleaved fused forwards)"
-                        )
+                    plan.append((jobs, layout["workers"], UnifiedTrainer.run))
                 else:
                     print(
-                        f"  [unifiednn] per-model fallback "
-                        f"({K_total} sub-models, all structurally distinct → round-robin)"
+                        f"  [unifiednn] all buckets need {total_vram:.0f} MB "
+                        f"— falling back to sequential buckets"
                     )
-
-                if fusable_jobs:
-                    # All fusable sub-models share one outer loop and live
-                    # in VRAM together → charge K_fusable × vram_mb to the
-                    # estimator.  Before committing to that, verify they
-                    # actually fit: if not, fall back to running each bucket
-                    # sequentially (each bucket is by construction the
-                    # minimum unit of homogeneity, so it fits on its own).
-                    fits_all = _vram_fits(
-                        profile["vram_mb"] * len(fusable_jobs), gpu_index
-                    )
-                    if fits_all:
-                        layout_f = optimize_cluster_layout(
-                            vram_mb=profile["vram_mb"] * len(fusable_jobs),
-                            ram_mb=ram,
+                    for b, bp in zip(buckets, bucket_profiles):
+                        layout_b = optimize_cluster_layout(
+                            vram_mb=bp["vram_mb"] * len(b),
+                            ram_mb=_mps_ram(bp, b[0].compile),
                             gpu_index=gpu_index,
                             max_jobs=1,
                         )
-                        plan.append(
-                            (
-                                fusable_jobs,
-                                layout_f["workers"],
-                                UnifiedTrainerHomogeneous.run,
-                            )
-                        )
-                    else:
-                        print(
-                            f"  [unifiednn] interleaved fusables would need "
-                            f"{profile['vram_mb'] * len(fusable_jobs):.0f} MB of VRAM — "
-                            f"falling back to sequential buckets"
-                        )
-                        for b in fusable_buckets:
-                            layout_b = optimize_cluster_layout(
-                                vram_mb=profile["vram_mb"] * len(b),
-                                ram_mb=ram,
-                                gpu_index=gpu_index,
-                                max_jobs=1,
-                            )
-                            plan.append(
-                                (b, layout_b["workers"], UnifiedTrainerHomogeneous.run)
-                            )
-
-                if loners:
-                    layout_l = optimize_cluster_layout(
-                        vram_mb=profile["vram_mb"],
-                        ram_mb=ram,
-                        gpu_index=gpu_index,
-                        max_jobs=len(loners),
-                    )
-                    plan.append(
-                        (loners, layout_l["workers"], UnifiedTrainerPerModel.run)
-                    )
-            case "multi_model":
-                # Heterogeneous workload: every job differs in (model, dataset,
-                # batch_size) → no homogeneity bucket of size >= 2 is possible,
-                # so the per-model round-robin trainer is the only viable path.
-                # VRAM/RAM use the aggregate across ALL co-resident sub-models.
-                print(
-                    f"  [unifiednn] multi_model: {K_total} heterogeneous sub-models "
-                    f"→ per-model round-robin (Phase 2 fallback)"
-                )
-                if not _vram_fits(het_vram_total, gpu_index):
-                    raise RuntimeError(
-                        f"UnifiedNN multi_model: aggregate VRAM "
-                        f"{het_vram_total:.0f} MB exceeds free VRAM on GPU {gpu_index}"
-                    )
-                layout_m = optimize_cluster_layout(
-                    vram_mb=het_vram_total,
-                    ram_mb=het_ram_max,
-                    gpu_index=gpu_index,
-                    max_jobs=1,
-                )
-                plan.append((jobs, layout_m["workers"], UnifiedTrainerPerModel.run))
+                        plan.append((b, layout_b["workers"], UnifiedTrainer.run))
             case _:
                 raise ValueError(
                     f"UnifiedNNExecutor: unknown experiment type '{exp_type}' "
