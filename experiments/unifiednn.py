@@ -1,23 +1,20 @@
 """Framework-level training utilities: run multiple models in a single process / CUDA context.
 
-Backend for ``UnifiedNNExecutor``.  Three execution modes:
+Backend for ``UnifiedNNExecutor``.  Two execution modes:
 
 * :class:`MultiModel` + :class:`UnifiedTrainerEnsemble` — ensemble path used
   when all jobs share dataset, model and hyperparameters.  N sub-models are
   wrapped in a single ``nn.Module`` and trained with one optimizer step
   that backpropagates ``sum(per_model_losses)``.
 
-* :class:`UnifiedTrainerHomogeneous` — CV / HPO path used when sub-models
-  share architecture and ``batch_size`` but vary in ``split`` / ``lr`` /
-  ``optimizer_kwargs`` / ``epochs``.  Sub-models are bucketed by
-  homogeneity, each bucket holds its own ``MultiModel`` and a single
-  bucket-wide fused optimizer with one ``param_group`` per sub-model;
-  finished sub-models are masked out via ``epoch_mask`` and frozen with
-  ``lr=0`` so the dispatched K stays static (CUDA-Graph-capture friendly).
-
-* :class:`UnifiedTrainerPerModel` — heterogeneous fallback for jobs that
-  cannot share a forward (different architecture or ``batch_size``).
-  Round-robin across K independent ``(model, optimizer, loader)`` triples.
+* :class:`UnifiedTrainer` — universal path for CV, HPO, and multi-model
+  workloads.  Jobs are grouped into buckets by homogeneity key
+  ``(dataset, model, batch_size, task, amp, optimizer)``; each bucket owns
+  its own ``MultiModel`` and a fused optimizer.  Buckets with K=1 cover
+  structurally unique jobs (e.g. different architectures in multi-model
+  experiments) — they still benefit from inter-bucket stream overlap via
+  their ambient CUDA stream.  Datasets are loaded once per unique name and
+  shared across all buckets that reference the same dataset.
 
 Performance levers (``mode="reduce-overhead"`` on ``torch.compile``,
 fused/foreach optimizers, vectorised loss) are gated to UnifiedNN call
@@ -823,17 +820,19 @@ class _BucketState:
         return self.active_count == 0
 
 
-class UnifiedTrainerHomogeneous:
-    """Train one or more homogeneous buckets in one process.
+class UnifiedTrainer:
+    """Universal bucket trainer: CV, HPO, and multi-model workloads.
 
-    Each bucket holds its own ``MultiModel`` (batch_size or other
-    structural fields differ across buckets, so a single forward across
-    buckets is impossible).  When more than one bucket is present the
-    outer loop interleaves their batches so the GPU can overlap their
-    kernels: while bucket 1 awaits its backward, bucket 2's forward
-    starts launching kernels on a different ambient stream.  Sequential
-    bucket execution (the previous design) was effectively `seq`-equivalent
-    for HPO and made E12 take ~2× the wall-clock of MPS/Ray.
+    Jobs are grouped into buckets by homogeneity; each bucket owns its own
+    ``MultiModel`` (K=1 for structurally unique jobs).  When more than one
+    bucket is present the outer loop interleaves their batches so the GPU
+    can overlap kernels: while bucket 1 awaits its backward, bucket 2's
+    forward starts launching kernels on its ambient stream.  K=1 buckets
+    (e.g. different architectures in multi-model experiments) participate
+    in this inter-bucket overlap via their own ambient CUDA stream.
+
+    Datasets are loaded once per unique name and shared across all buckets
+    that reference the same dataset.
 
     Why fast within each bucket:
     * One Python dispatch per step instead of K (sub-models share one
@@ -865,9 +864,6 @@ class UnifiedTrainerHomogeneous:
         base_seed = seeds[0]
         device, device_type = _setup_device(gpu_index)
 
-        ref = jobs[0]
-        train_ds, _, n_classes, in_shape = Registries.get_dataset(ref.dataset)
-
         # Re-bucket inside the trainer so the dispatcher can stay simple.
         buckets = group_by_homogeneity(jobs)
         seed_for: dict[int, int] = {id(j): seeds[i] for i, j in enumerate(jobs)}
@@ -880,15 +876,22 @@ class UnifiedTrainerHomogeneous:
         # E14/E15 with K large vs CPUs).
         workers_per_loader = max(min(2, num_workers), num_workers // K_total)
 
+        # Load each unique dataset once; share the object across all buckets
+        # that reference it (core UnifiedNN memory advantage over MPS/Ray).
+        ds_cache: dict[str, tuple] = {}
+        for b in buckets:
+            name = b[0].dataset
+            if name not in ds_cache:
+                ds, _, n_cls, ishape = Registries.get_dataset(name)
+                ds_cache[name] = (ds, n_cls, ishape)
+
         states: list[_BucketState] = [
             _BucketState(
                 b,
                 [seed_for[id(j)] for j in b],
                 device,
                 device_type,
-                train_ds,
-                n_classes,
-                in_shape,
+                *ds_cache[b[0].dataset],
                 workers_per_loader,
                 features=features,
             )
@@ -1080,231 +1083,3 @@ def _vectorized_loss(
     loss_per_sub = per_sample.reshape(n, b).mean(dim=-1) * epoch_mask
     return loss_per_sub.sum()
 
-
-class UnifiedTrainerPerModel:
-    """Train K heterogeneous jobs in one process, round-robin batch-by-batch (Phase 2 fallback).
-
-    Each sub-model owns its DataLoader, optimizer, AMP scaler and loss
-    criterion (necessary when even the structural fields — batch_size,
-    architecture — differ across jobs, e.g. an HPO search space that
-    sweeps batch_size).  Every iteration of the outer loop advances one
-    batch of each still-active sub-model.
-
-    When ``features.streams`` is enabled and no job has ``compile=True``,
-    each sub-model is dispatched on its own CUDA stream so the GPU
-    scheduler can overlap kernels of independent sub-models.  This matters
-    most when models are small enough that Python-dispatch latency
-    dominates per-batch wall-clock (e.g. SimpleCNN, MobileNetV3-S in HPO).
-    Streams are turned off when any job uses ``torch.compile`` because the
-    ``cudagraphs`` backend does not support user-created streams.
-    """
-
-    @staticmethod
-    def run(
-        jobs: list[JobSpec],
-        gpu_index: int,
-        seeds: list[int],
-        num_workers: int,
-        features: UnifiedNNFeatures = UnifiedNNFeatures.full(),
-    ) -> tuple[list[dict[str, Any]], float]:
-        if not jobs:
-            raise ValueError("No jobs to execute")
-
-        ref = jobs[0]
-        base_seed = seeds[0]
-        device, device_type = _setup_device(gpu_index)
-
-        # Per-job dataset loading: multi_model workloads have heterogeneous
-        # (model, dataset) per job, so we cannot pre-load a single ref dataset.
-        # Cache by name to avoid double-loading when several jobs share one
-        # (dataset sharing is core to the single-process UnifiedNN approach).
-        ds_cache: dict[str, tuple[Any, int, tuple]] = {}
-
-        def _get_ds(name: str) -> tuple[Any, int, tuple]:
-            if name not in ds_cache:
-                ds, _, n_cls, ishape = Registries.get_dataset(name)
-                ds_cache[name] = (ds, n_cls, ishape)
-            return ds_cache[name]
-
-        K = len(jobs)
-        models: list[nn.Module] = []
-        train_loaders: list[DataLoader] = []
-        val_loaders: list[DataLoader] = []
-        train_sizes: list[int] = []
-        opts: list[torch.optim.Optimizer] = []
-        scalers: list[torch.amp.GradScaler | None] = []
-        crits: list[nn.Module] = []
-
-        # K loaders share one process: split the estimator's "workers per
-        # job" budget proportionally, but never collapse a loader to 0
-        # workers when at least 2 are available globally — a 0-worker
-        # DataLoader runs in the main process and blocks the GPU enqueue
-        # loop on every batch.
-        workers_per_loader = max(min(2, num_workers), num_workers // K)
-
-        for i, job in enumerate(jobs):
-            Utils.set_seed(seeds[i])
-            train_ds, n_classes, in_shape = _get_ds(job.dataset)
-            train_subset, val_subset = Splitter.make_split(train_ds, job.split)
-            if train_subset is None:
-                train_subset = train_ds
-            if val_subset is None:
-                val_subset = train_subset
-            m = Registries.get_model(
-                job.model,
-                n_classes=n_classes,
-                in_shape=in_shape,
-                dataset=job.dataset,
-            ).to(device)
-            m.train()  # set once; never switched off until evaluate()
-
-            tl, vl = TrainingManager.make_dataloaders(
-                train_subset,
-                val_subset,
-                job.batch_size,
-                workers_per_loader,
-                device,
-                seeds[i],
-                drop_last_train=True,
-            )
-            train_loaders.append(tl)
-            val_loaders.append(vl)
-            train_sizes.append(len(train_subset))
-
-            # Build optimizer BEFORE compile (fused/foreach kernels per-job).
-            # In the per-model trainer there is only one sub-model per
-            # optimizer so the fused/list distinction is moot for K kernels,
-            # but we still honour the flag so the optimizer construction is
-            # the paper-equivalent plain torch.optim when fused_optimizer=False.
-            opt_built = _build_bucket_optimizer(
-                [job], [m], device, fused=features.fused_optimizer
-            )
-            opt = opt_built[0] if isinstance(opt_built, list) else opt_built
-            opts.append(opt)
-            scalers.append(
-                torch.amp.GradScaler("cuda")
-                if (job.amp and device.type == "cuda")
-                else None
-            )
-            crits.append(
-                nn.MSELoss() if job.task == "regression" else nn.CrossEntropyLoss()
-            )
-
-            m = TrainingManager.maybe_compile(m, job, device, mode="reduce-overhead")
-            models.append(m)
-
-        Utils.set_seed(base_seed)
-
-        # Per-sub-model CUDA streams enable kernel overlap across the K
-        # independent sub-models.  Disabled under torch.compile because
-        # cudagraphs does not support user-created streams.
-        use_streams = (
-            features.streams
-            and device.type == "cuda"
-            and not any(j.compile for j in jobs)
-        )
-        streams: list[torch.cuda.Stream] | None = (
-            [torch.cuda.Stream(device=device) for _ in range(K)]
-            if use_streams
-            else None
-        )
-
-        epochs_done = [0] * K
-        max_epochs = [job.epochs for job in jobs]
-        iters: list[Any] = [iter(tl) for tl in train_loaders]
-        finish_times: list[float | None] = [None] * K
-        remaining = K
-
-        t0 = time.time()
-        while remaining > 0:
-            for i in range(K):
-                if epochs_done[i] >= max_epochs[i]:
-                    continue
-                try:
-                    x, y = next(iters[i])
-                except StopIteration:
-                    epochs_done[i] += 1
-                    print(
-                        f"[{jobs[i].job_id}/unifiednn] epoch {epochs_done[i]}/{max_epochs[i]}",
-                        flush=True,
-                    )
-                    if epochs_done[i] >= max_epochs[i]:
-                        finish_times[i] = time.time() - t0
-                        remaining -= 1
-                        continue
-                    iters[i] = iter(train_loaders[i])
-                    try:
-                        x, y = next(iters[i])
-                    except StopIteration:
-                        epochs_done[i] = max_epochs[i]
-                        finish_times[i] = time.time() - t0
-                        remaining -= 1
-                        continue
-
-                m = models[i]
-                opt = opts[i]
-                scaler = scalers[i]
-                crit = crits[i]
-                job = jobs[i]
-
-                stream_ctx = (
-                    torch.cuda.stream(streams[i])
-                    if streams is not None
-                    else nullcontext()
-                )
-                with stream_ctx:
-                    x = x.to(device, non_blocking=True)
-                    y = y.to(device, non_blocking=True)
-                    opt.zero_grad(set_to_none=True)
-                    if scaler is not None:
-                        with torch.amp.autocast(device_type):
-                            out = m(x)
-                            if job.task == "regression":
-                                out = out.squeeze(-1)
-                            loss = crit(out, y)
-                        scaler.scale(loss).backward()
-                        scaler.step(opt)
-                        scaler.update()
-                    else:
-                        out = m(x)
-                        if job.task == "regression":
-                            out = out.squeeze(-1)
-                        loss = crit(out, y)
-                        loss.backward()
-                        opt.step()
-
-        # Drain all per-sub-model streams before evaluation reads weights.
-        if streams is not None:
-            cur = torch.cuda.current_stream(device)
-            for s in streams:
-                cur.wait_stream(s)
-            torch.cuda.synchronize(device)
-        T_group = time.time() - t0
-
-        env_info = HardwareInfo.get_env_info(gpu_index=gpu_index)
-        results: list[dict[str, Any]] = []
-        for i, job in enumerate(jobs):
-            t_done = finish_times[i] if finish_times[i] is not None else T_group
-            train_m = TrainingManager._evaluate(
-                models[i], train_loaders[i], device, task=job.task
-            )
-            val_m = TrainingManager._evaluate(
-                models[i], val_loaders[i], device, task=job.task
-            )
-            results.append(
-                _build_job_result(
-                    job,
-                    train_metrics=train_m,
-                    val_metrics=val_m,
-                    total_time_s=t_done,
-                    total_samples=train_sizes[i] * job.epochs,
-                    env_info=env_info,
-                    seed=seeds[i],
-                )
-            )
-
-        del models, train_loaders, val_loaders, opts, scalers, crits
-        if device.type == "cuda":
-            torch.cuda.empty_cache()
-
-        return results, T_group
