@@ -216,4 +216,5 @@ data/
 
 # Claude
 .claude/settings.local.json
-.claude/worktrees/docs/msgs/2026-05-05/00_mensaje.txt
+**/.DS_Store
+.DS_Store
