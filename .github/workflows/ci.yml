@@ -94,11 +94,12 @@ jobs:
 
       - name: Install test dependencies
         # Use CPU torch wheels in CI (no GPU); skip the cu126 index from setup.sh.
-        # Install minimal subset needed by tests rather than the full pyproject.
+        # Install minimal subset needed by tests rather than the full pyproject:
+        # matplotlib + adjustText come via figs.plotter import in test_plotter_filters.
         run: |
           pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
-          pip install numpy scipy pandas pytest
+          pip install numpy scipy pandas matplotlib adjustText pytest
 
       - name: Run pytest
         run: pytest tests/ -v

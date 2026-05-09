@@ -12,7 +12,6 @@ from experiments.workloads import (
 )
 from helpers.registries import Registries
 
-
 # ── EnsembleWorkload ─────────────────────────────────────────────────────────
 
 
