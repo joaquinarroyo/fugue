@@ -134,7 +134,7 @@ class ArtifactManager:
         group_dir = Path(group_dir)
         Utils.safe_mkdir(group_dir)
 
-        summary = {
+        summary: dict[str, Any] = {
             "group_id": group_id,
             "exp_id": group_metrics.get("exp_id"),
             "executor": group_metrics.get("executor"),
