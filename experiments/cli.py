@@ -326,8 +326,12 @@ class ExperimentRunner:
                 )
 
 
-def main():
-    """Main CLI entry point for running benchmark experiments."""
+def build_parser() -> argparse.ArgumentParser:
+    """Construct the CLI argument parser.
+
+    Extracted so tests can introspect the parser contract without spawning a
+    subprocess or running an actual experiment.
+    """
     p = argparse.ArgumentParser(description="GPU Concurrency Benchmark CLI")
     p.add_argument("--list", action="store_true", help="List available experiments")
     p.add_argument("--exp", type=str, help="Experiment ID to run (e.g., E01)")
@@ -385,6 +389,12 @@ def main():
             default=None,
             help=f"Enable UnifiedNN feature: {helptext} (default: on, off in --unifiednn-baseline)",
         )
+    return p
+
+
+def main() -> None:
+    """Main CLI entry point for running benchmark experiments."""
+    p = build_parser()
     args = p.parse_args()
 
     if args.list:

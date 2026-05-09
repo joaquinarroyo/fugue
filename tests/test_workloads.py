@@ -1,0 +1,195 @@
+"""Tests for experiments.workloads — pure job-generation logic, no GPU."""
+
+from __future__ import annotations
+
+import pytest
+
+from experiments.workloads import (
+    CVWorkload,
+    EnsembleWorkload,
+    HPOWorkload,
+    MultiModelWorkload,
+)
+from helpers.registries import Registries
+
+
+# ── EnsembleWorkload ─────────────────────────────────────────────────────────
+
+
+def test_ensemble_generates_one_job_per_committee_member() -> None:
+    spec = Registries.RUNS["E01"]
+    n = spec["committee_size"]
+    jobs = EnsembleWorkload().generate_jobs("E01")
+    assert len(jobs) == n
+    assert {j.job_id for j in jobs} == {f"E01_ens_s{s}" for s in range(n)}
+
+
+def test_ensemble_uses_fixed_split_for_all_members() -> None:
+    jobs = EnsembleWorkload().generate_jobs("E01")
+    for j in jobs:
+        assert j.split.kind == "fixed"
+
+
+def test_ensemble_propagates_compile_flag() -> None:
+    jobs = EnsembleWorkload().generate_jobs("E01", compile=True)
+    assert all(j.compile is True for j in jobs)
+
+
+def test_ensemble_pulls_dataset_model_from_registry() -> None:
+    spec = Registries.RUNS["E01"]
+    jobs = EnsembleWorkload().generate_jobs("E01")
+    assert all(j.dataset == spec["dataset"] for j in jobs)
+    assert all(j.model == spec["model"] for j in jobs)
+    assert all(j.batch_size == spec["batch_size"] for j in jobs)
+    assert all(j.epochs == spec["epochs"] for j in jobs)
+
+
+def test_ensemble_missing_committee_size_raises(monkeypatch) -> None:
+    monkeypatch.setitem(Registries.RUNS, "E_FAKE", {"dataset": "mnist", "model": "mlp"})
+    with pytest.raises(ValueError, match="committee_size"):
+        EnsembleWorkload().generate_jobs("E_FAKE")
+
+
+# ── CVWorkload ───────────────────────────────────────────────────────────────
+
+
+def test_cv_generates_k_folds() -> None:
+    spec = Registries.RUNS["E07"]
+    k = spec["folds"]
+    jobs = CVWorkload().generate_jobs("E07")
+    assert len(jobs) == k
+    for fold, j in enumerate(jobs):
+        assert j.split.kind == "kfold"
+        assert j.split.split_id == fold
+        assert j.split.k == k
+
+
+def test_cv_split_seed_is_propagated() -> None:
+    jobs = CVWorkload().generate_jobs("E07", split_seed=99)
+    assert all(j.split.seed == 99 for j in jobs)
+
+
+def test_cv_missing_folds_raises(monkeypatch) -> None:
+    monkeypatch.setitem(
+        Registries.RUNS, "E_FAKE_CV", {"dataset": "mnist", "model": "mlp"}
+    )
+    with pytest.raises(ValueError, match="folds"):
+        CVWorkload().generate_jobs("E_FAKE_CV")
+
+
+# ── HPOWorkload ──────────────────────────────────────────────────────────────
+
+
+def test_hpo_search_space_cartesian_product() -> None:
+    space: dict[str, list] = {"lr": [0.01, 0.001], "batch_size": [32, 64, 128]}
+    trials = HPOWorkload._search_space(space)
+    assert len(trials) == 6  # 2 * 3
+    # Every combination present exactly once
+    seen = {(t["lr"], t["batch_size"]) for t in trials}
+    assert seen == {
+        (0.01, 32), (0.01, 64), (0.01, 128),
+        (0.001, 32), (0.001, 64), (0.001, 128),
+    }
+
+
+def test_hpo_generates_one_job_per_trial() -> None:
+    spec = Registries.RUNS["E12"]
+    n_trials = 1
+    for vals in spec["search_space"].values():
+        n_trials *= len(vals)
+    jobs = HPOWorkload().generate_jobs("E12")
+    assert len(jobs) == n_trials
+
+
+def test_hpo_uses_holdout_split() -> None:
+    jobs = HPOWorkload().generate_jobs("E12")
+    for j in jobs:
+        assert j.split.kind == "holdout"
+        assert j.split.holdout == 0.2
+
+
+def test_hpo_each_trial_has_unique_split_id() -> None:
+    jobs = HPOWorkload().generate_jobs("E12")
+    ids = [j.split.split_id for j in jobs]
+    assert len(set(ids)) == len(ids)
+
+
+def test_hpo_overrides_apply_per_trial() -> None:
+    jobs = HPOWorkload().generate_jobs("E12")
+    space = Registries.RUNS["E12"]["search_space"]
+    if "batch_size" in space:
+        seen_bs = {j.batch_size for j in jobs}
+        assert seen_bs.issubset(set(space["batch_size"]))
+    if "lr" in space:
+        seen_lr = {j.lr for j in jobs}
+        assert seen_lr.issubset(set(space["lr"]))
+
+
+def test_hpo_missing_search_space_raises(monkeypatch) -> None:
+    monkeypatch.setitem(
+        Registries.RUNS,
+        "E_FAKE_HPO",
+        {"dataset": "mnist", "model": "mlp", "batch_size": 32, "epochs": 1, "lr": 0.01},
+    )
+    with pytest.raises(ValueError, match="search space"):
+        HPOWorkload().generate_jobs("E_FAKE_HPO")
+
+
+# ── MultiModelWorkload ───────────────────────────────────────────────────────
+
+
+def test_multi_model_one_job_per_models_entry() -> None:
+    spec = Registries.RUNS["E16"]
+    jobs = MultiModelWorkload().generate_jobs("E16")
+    assert len(jobs) == len(spec["models"])
+    for idx, (entry, job) in enumerate(zip(spec["models"], jobs)):
+        assert job.model == entry["name"]
+        assert job.dataset == entry["dataset"]
+        assert job.batch_size == entry["batch_size"]
+        assert job.epochs == entry["epochs"]
+        assert job.lr == entry["lr"]
+        assert job.job_id == f"E16_m{idx}_{entry['name']}"
+
+
+def test_multi_model_uses_fixed_split() -> None:
+    jobs = MultiModelWorkload().generate_jobs("E16")
+    assert all(j.split.kind == "fixed" for j in jobs)
+
+
+def test_multi_model_falls_back_to_top_level_amp_task() -> None:
+    spec = Registries.RUNS["E16"]
+    expected_amp = spec.get("amp", False)
+    jobs = MultiModelWorkload().generate_jobs("E16")
+    # E16's models don't override amp, so they inherit from the top-level field
+    assert all(j.amp == expected_amp for j in jobs)
+
+
+def test_multi_model_optimizer_kwargs_become_tuple() -> None:
+    jobs = MultiModelWorkload().generate_jobs("E16")
+    # Frozen dataclass requires hashable optimizer_kwargs → tuple of pairs
+    assert all(isinstance(j.optimizer_kwargs, tuple) for j in jobs)
+
+
+def test_multi_model_missing_models_raises(monkeypatch) -> None:
+    monkeypatch.setitem(
+        Registries.RUNS,
+        "E_FAKE_MM",
+        {"type": "multi_model", "dataset": "mnist", "model": "mlp"},
+    )
+    with pytest.raises(ValueError, match="models"):
+        MultiModelWorkload().generate_jobs("E_FAKE_MM")
+
+
+def test_multi_model_entry_missing_name_or_dataset_raises(monkeypatch) -> None:
+    monkeypatch.setitem(
+        Registries.RUNS,
+        "E_FAKE_MM2",
+        {"type": "multi_model", "models": [{"name": "mlp"}]},
+    )
+    with pytest.raises(ValueError, match="must specify 'name' and 'dataset'"):
+        MultiModelWorkload().generate_jobs("E_FAKE_MM2")
+
+
+def test_multi_model_propagates_compile_flag() -> None:
+    jobs = MultiModelWorkload().generate_jobs("E16", compile=True)
+    assert all(j.compile is True for j in jobs)
