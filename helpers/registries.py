@@ -526,8 +526,37 @@ class Registries:
         with p.open("r", encoding="utf-8") as fh:
             return json.load(fh)
 
+    @staticmethod
+    def _resolve_active_gpu_key(
+        all_profiles: dict[str, dict[str, dict[str, float]]],
+    ) -> str:
+        """
+        Pick the GPU key whose profiles should be used at runtime.
+
+        Uses ``HardwareInfo.get_gpu_key()`` when CUDA is available; otherwise
+        falls back to the first GPU bucket in the JSON so non-GPU contexts
+        (CI, static analysis, docs builds) still get a valid flat dict.
+        """
+        from helpers.hardware import HardwareInfo
+
+        try:
+            gpu_key = HardwareInfo.get_gpu_key()
+        except Exception:
+            return next(iter(all_profiles))
+        if gpu_key not in all_profiles:
+            available = list(all_profiles)
+            raise KeyError(
+                f"No profiles for GPU {gpu_key!r}. Available: {available}. "
+                f"Run `python -m registry.profile_resources` on this GPU."
+            )
+        return gpu_key
+
     RUNS: dict[str, dict[str, Any]] = _load_json("experiments.json")
-    PROFILES: dict[str, dict[str, float]] = _load_json("ram_profiles.json")
+    ALL_PROFILES: dict[str, dict[str, dict[str, float]]] = _load_json(
+        "ram_profiles.json"
+    )
+    GPU_KEY: str = _resolve_active_gpu_key(ALL_PROFILES)
+    PROFILES: dict[str, dict[str, float]] = ALL_PROFILES[GPU_KEY]
 
     @staticmethod
     def get_model(

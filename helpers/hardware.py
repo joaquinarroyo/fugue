@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import resource
 import threading
 import time
@@ -85,6 +86,33 @@ class HardwareInfo:
             info["gpu_vram_total_mb"] = None
 
         return info
+
+    @staticmethod
+    def get_gpu_key(gpu_index: int = 0) -> str:
+        """
+        Return a stable slug identifying the GPU, used to namespace
+        ``ram_profiles.json`` entries.
+
+        Examples:
+            "Tesla T4"                 -> "nvidia-t4"
+            "NVIDIA L4"                -> "nvidia-l4"
+            "NVIDIA A100-SXM4-40GB"    -> "nvidia-a100-sxm4-40gb"
+            "NVIDIA GeForce RTX 4090"  -> "nvidia-rtx-4090"
+
+        Drops vendor sub-brands ("tesla", "geforce") and ensures the
+        slug starts with "nvidia-".  Raises ``RuntimeError`` if no CUDA
+        device is available.
+        """
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA not available — cannot derive GPU key")
+        name = torch.cuda.get_device_name(gpu_index)
+        slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+        tokens = [t for t in slug.split("-") if t and t not in {"tesla", "geforce"}]
+        if not tokens:
+            return "nvidia-unknown"
+        if tokens[0] != "nvidia":
+            tokens.insert(0, "nvidia")
+        return "-".join(tokens)
 
     @staticmethod
     def _get_cpu_model() -> str | None:
