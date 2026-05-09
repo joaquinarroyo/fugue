@@ -65,8 +65,9 @@ jobs:
 
       - name: Install mypy
         # Heavy ML deps (torch, ray, ...) are ignored via [tool.mypy.overrides]
-        # in pyproject.toml, so they don't need to be installed here.
-        run: pip install mypy types-PyYAML
+        # in pyproject.toml. pytest is installed because tests/ are checked
+        # and would otherwise raise import-not-found.
+        run: pip install mypy types-PyYAML pytest
 
       - name: Cache mypy
         uses: actions/cache@v4
