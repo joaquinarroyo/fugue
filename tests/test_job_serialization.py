@@ -75,11 +75,11 @@ def test_default_optional_fields_survive_round_trip() -> None:
     d = TrainingManager.job_to_ray_dict(job, seed=1, gpu_index=0)
     restored, _, _ = TrainingManager.ray_dict_to_job(d)
     assert restored == job
-    assert restored.amp is True            # default
-    assert restored.optimizer == "adamw"   # default
+    assert restored.amp is True  # default
+    assert restored.optimizer == "adamw"  # default
     assert restored.optimizer_kwargs == ()  # default
     assert restored.task == "classification"  # default
-    assert restored.compile is False        # default
+    assert restored.compile is False  # default
 
 
 def test_dict_is_json_serializable() -> None:

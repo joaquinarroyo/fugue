@@ -37,9 +37,7 @@ def mocked_train_one(monkeypatch):
     calls: list[dict] = []
 
     def fake_train_one(job, gpu_index, seed, num_workers, **kwargs):
-        calls.append(
-            {"job_id": job.job_id, "seed": seed, "gpu_index": gpu_index}
-        )
+        calls.append({"job_id": job.job_id, "seed": seed, "gpu_index": gpu_index})
         return {
             "job_id": job.job_id,
             "exp_id": job.exp_id,
@@ -131,6 +129,7 @@ def test_handles_empty_job_list_gracefully(mocked_train_one) -> None:
 
 def test_energy_handles_none_values(monkeypatch) -> None:
     """`energy_j` may be None when GPU monitoring is disabled — must not crash."""
+
     def fake_train_one(job, gpu_index, seed, num_workers, **kwargs):
         return {
             "job_id": job.job_id,
