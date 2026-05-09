@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import pandas as pd
-import pytest
 
 from figs.plotter import _parse_filters, apply_col_filters, apply_exclude_filters
-
 
 # ── _parse_filters ───────────────────────────────────────────────────────────
 
