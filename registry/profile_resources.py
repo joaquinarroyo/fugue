@@ -171,7 +171,7 @@ def profile_one(
     cfg: dict[str, Any],
     gpu: int,
     compile_: bool = False,
-    hold_queue: "mp.Queue | None" = None,
+    hold_queue: mp.Queue | None = None,
 ) -> dict[str, Any]:
     """
     Profile RAM and VRAM usage for one model-dataset configuration.
@@ -336,16 +336,15 @@ class _MemSampler:
         self._baseline: float | None = _get_mem_available_mb()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
-    def start(self) -> "_MemSampler":
+    def start(self) -> _MemSampler:
         self._thread.start()
         return self
 
     def _run(self) -> None:
         while not self._stop.is_set():
             val = _get_mem_available_mb()
-            if val is not None:
-                if self._min is None or val < self._min:
-                    self._min = val
+            if val is not None and (self._min is None or val < self._min):
+                self._min = val
             self._stop.wait(self._interval)
 
     def stop(self) -> None:
@@ -452,7 +451,7 @@ def profile_ray_actor(
         def run(self, cfg: dict, gpu: int, compile_: bool) -> dict:
             return profile_one(cfg, gpu, compile_=compile_)
 
-    actor = _ProfileActor.remote()
+    actor = _ProfileActor.remote()  # type: ignore[attr-defined]
     result = ray.get(actor.run.remote(cfg, gpu, compile_))
 
     sampler.stop()
@@ -512,7 +511,7 @@ def profile_subprocess_n(
     """
     ctx = mp.get_context("spawn")
     queues: list[mp.Queue] = [ctx.Queue() for _ in range(n)]
-    procs: list[mp.Process] = []
+    procs: list[Any] = []  # ctx.Process returns SpawnProcess (Process subclass)
     mem_samples: list[float] = []
     first_result: dict[str, Any] | None = None
 
@@ -648,7 +647,7 @@ def profile_ray_actor_n(
     first_result: dict[str, Any] | None = None
 
     for _ in range(n):
-        actor = _ProfileActorN.remote()
+        actor = _ProfileActorN.remote()  # type: ignore[attr-defined]
         actors.append(actor)
         result = ray.get(actor.run.remote(cfg, gpu, compile_))
         if first_result is None:
@@ -729,7 +728,7 @@ def profile_ray_concurrent(
         def run(self, cfg: dict, gpu: int, compile_: bool) -> dict:
             return profile_one(cfg, gpu, compile_=compile_)
 
-    actors = [_ConcurrentActor.remote() for _ in range(n)]
+    actors = [_ConcurrentActor.remote() for _ in range(n)]  # type: ignore[attr-defined]
 
     # Launch all actors simultaneously; sampler runs during concurrent training.
     sampler = _MemSampler(interval_s=0.1).start()
@@ -826,7 +825,7 @@ def main():
     MPSExecutor.setup_env()
     for i, cfg in enumerate(configs):
         key = f"{cfg['model']}__{cfg['dataset']}"
-        print(f"  [{i+1}/{len(configs)}] {key} (bs={cfg['batch_size']})")
+        print(f"  [{i + 1}/{len(configs)}] {key} (bs={cfg['batch_size']})")
 
         print("    MPS base    ... ", end="", flush=True)
         r = profile_subprocess_n(cfg, args.gpu, n=args.n, compile_=False)
@@ -856,7 +855,7 @@ def main():
     print("\n--- Ray actor profiling ---\n")
     for i, cfg in enumerate(configs):
         key = f"{cfg['model']}__{cfg['dataset']}"
-        print(f"  [{i+1}/{len(configs)}] {key}")
+        print(f"  [{i + 1}/{len(configs)}] {key}")
 
         print("    Ray base    ... ", end="", flush=True)
         r = profile_ray_actor_n(cfg, args.gpu, n=args.n, compile_=False)
@@ -890,9 +889,9 @@ def main():
         profiles[key]["ram_mb_ray_compiled"] = max(
             ram_ray_c, profiles[key]["ram_mb_compiled"]
         )
-        profiles[key][
-            "ram_mb_ray_marginal_compiled"
-        ] = None  # not used: executor forces uniform for compiled Ray
+        profiles[key]["ram_mb_ray_marginal_compiled"] = (
+            None  # not used: executor forces uniform for compiled Ray
+        )
 
     # Summary
     print(

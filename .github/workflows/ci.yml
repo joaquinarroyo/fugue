@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - "**"
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - "**/*.pdf"
+      - "**/*.png"
+      - "**/*.tex"
+      - "figs/2026-*/**"
+      - "runs/**"
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - "**/*.pdf"
+      - "**/*.png"
+      - "**/*.tex"
+      - "figs/2026-*/**"
+      - "runs/**"
+
+# Cancel in-progress runs when a new commit lands on the same ref.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ruff:
+    name: ruff (lint + format)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install ruff
+        run: pip install ruff
+
+      - name: ruff check
+        run: ruff check .
+
+      - name: ruff format (check only)
+        run: ruff format --check .
+
+  typecheck:
+    name: mypy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install mypy
+        # Heavy ML deps (torch, ray, ...) are ignored via [tool.mypy.overrides]
+        # in pyproject.toml, so they don't need to be installed here.
+        run: pip install mypy types-PyYAML
+
+      - name: Cache mypy
+        uses: actions/cache@v4
+        with:
+          path: .mypy_cache
+          key: mypy-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'helpers/**/*.py', 'experiments/**/*.py', 'figs/**/*.py', 'registry/**/*.py', 'tests/**/*.py') }}
+          restore-keys: |
+            mypy-${{ runner.os }}-
+
+      - name: mypy
+        run: mypy
+
+  tests:
+    name: pytest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install test dependencies
+        # Use CPU torch wheels in CI (no GPU); skip the cu126 index from setup.sh.
+        # Install minimal subset needed by tests rather than the full pyproject.
+        run: |
+          pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+          pip install numpy scipy pandas pytest
+
+      - name: Run pytest
+        run: pytest tests/ -v

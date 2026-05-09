@@ -70,35 +70,6 @@ def _is_heterogeneous(jobs: list[JobSpec]) -> bool:
     return any((j.model.lower(), j.dataset) != head for j in jobs)
 
 
-def _aggregate_resource_profile(
-    jobs: list[JobSpec],
-    *,
-    ram_fn,
-    ram_marginal_fn,
-) -> tuple[float, float, float | None]:
-    """Aggregate VRAM/RAM across jobs for parallel execution.
-
-    Returns ``(vram_mb_total, ram_first_mb, ram_marginal_mb)``:
-
-    * ``vram_mb_total`` — sum of per-job VRAM (all jobs co-resident).
-    * ``ram_first_mb`` — max cold RAM across (model, dataset) profiles.
-      Conservative: when the first process happens to spawn the heaviest
-      model, that is what dominates the cold page-cache footprint.
-    * ``ram_marginal_mb`` — max marginal RAM across profiles, or ``None``
-      if any profile lacks the marginal entry.
-
-    The aggregation degrades to the homogeneous single-profile case when
-    every job shares the same key.
-    """
-    profiles = [Registries.PROFILES[f"{j.model.lower()}__{j.dataset}"] for j in jobs]
-    compile_mode = jobs[0].compile
-    vram_total = sum(p["vram_mb"] for p in profiles)
-    ram_first = max(ram_fn(p, compile_mode) for p in profiles)
-    marginals = [ram_marginal_fn(p, compile_mode) for p in profiles]
-    ram_marginal = max(marginals) if all(m is not None for m in marginals) else None
-    return vram_total, ram_first, ram_marginal
-
-
 def _ray_ram_marginal(profile: dict, compile_mode: bool) -> float | None:
     """Return marginal RAM per additional Ray actor (warm cost). None if not profiled.
 
@@ -314,7 +285,9 @@ class MPSExecutor(ExecutionStrategy):
             ram_per_job = max(_mps_ram(p, jobs[0].compile) for p in profiles)
             marginals = [_mps_ram_marginal(p, jobs[0].compile) for p in profiles]
             ram_marginal = (
-                max(marginals) if all(m is not None for m in marginals) else None
+                max(m for m in marginals if m is not None)
+                if all(m is not None for m in marginals)
+                else None
             )
         else:
             profile = Registries.PROFILES[f"{jobs[0].model.lower()}__{jobs[0].dataset}"]
@@ -484,7 +457,9 @@ class RayExecutor(ExecutionStrategy):
             ram_per_job = max(_ray_ram(p, jobs[0].compile) for p in profiles)
             marginals = [_ray_ram_marginal(p, jobs[0].compile) for p in profiles]
             ram_marginal = (
-                max(marginals) if all(m is not None for m in marginals) else None
+                max(m for m in marginals if m is not None)
+                if all(m is not None for m in marginals)
+                else None
             )
         else:
             profile = Registries.PROFILES[f"{jobs[0].model.lower()}__{jobs[0].dataset}"]
@@ -802,16 +777,15 @@ class RayExecutor(ExecutionStrategy):
 class UnifiedNNExecutor(ExecutionStrategy):
     """Framework-level executor: train multiple models in a single process / CUDA context.
 
-    Two paths, dispatched on the experiment ``type`` registered in ``Registries.RUNS``:
+    All workload types (ensemble, CV, HPO, multi-model) go through
+    ``UnifiedTrainer``.  Jobs are bucketed by homogeneity key; within each
+    bucket ``_BucketState`` automatically uses a single shared DataLoader when
+    all jobs share the same split (ensemble, same-split HPO), and K separate
+    DataLoaders otherwise (CV folds).
 
-    * ``ensemble`` → POC-style ``MultiModel`` wrapper: a single forward over N
-      sub-models on the same batch, sum-of-losses backward, one optimizer.
-    * ``cv`` / ``hpo`` → paper UnifiedNN style: each sub-model owns its loaders
-      and optimizer, round-robin batches inside the same process (Phase 2).
-
-    When the combined VRAM of all jobs would exceed the free VRAM, jobs are
-    chunked into sub-groups that fit and the sub-groups are run sequentially —
-    same pooling pattern as ``MPSExecutor`` when ``eff_parallel < K``.
+    When the combined VRAM of all buckets would exceed the free VRAM, buckets
+    are run sequentially — same pooling pattern as ``MPSExecutor`` when
+    ``eff_parallel < K``.
     """
 
     def __init__(self, features=None):
@@ -847,84 +821,54 @@ class UnifiedNNExecutor(ExecutionStrategy):
 
         from experiments.unifiednn import (
             UnifiedTrainer,
-            UnifiedTrainerEnsemble,
             group_by_homogeneity,
         )
 
         K_total = len(jobs)
-        profile = Registries.PROFILES[f"{jobs[0].model.lower()}__{jobs[0].dataset}"]
-        ram = _mps_ram(profile, jobs[0].compile)
-        exp_type = Registries.RUNS.get(jobs[0].exp_id, {}).get("type")
-
-        # Heterogeneous (multi_model) totals — each job carries its own profile.
-        all_profiles = [
-            Registries.PROFILES[f"{j.model.lower()}__{j.dataset}"] for j in jobs
-        ]
-        het_vram_total = sum(p["vram_mb"] for p in all_profiles)
-        het_ram_max = max(_mps_ram(p, jobs[0].compile) for p in all_profiles)
 
         # Build the execution plan: list of (sub_jobs, num_workers, trainer).
-        # Different paths populate it differently; _execute_subgrouped iterates it.
+        # _BucketState detects shared-split buckets (ensemble, same-split HPO)
+        # and uses a single DataLoader automatically.
         plan: list[tuple[list[JobSpec], int, Any]] = []
 
-        match exp_type:
-            case "ensemble":
-                # All K sub-models in one process / one MultiModel.
-                layout = optimize_cluster_layout(
-                    vram_mb=profile["vram_mb"] * K_total,
-                    ram_mb=ram,
+        buckets = group_by_homogeneity(jobs)
+        sizes = [len(b) for b in buckets]
+        print(f"  [unifiednn] {K_total} jobs → {len(buckets)} bucket(s) {sizes}")
+
+        # Per-bucket VRAM: each bucket may reference a different profile.
+        bucket_profiles = [
+            Registries.PROFILES[f"{b[0].model.lower()}__{b[0].dataset}"]
+            for b in buckets
+        ]
+        total_vram = sum(
+            p["vram_mb"] * len(b) for p, b in zip(bucket_profiles, buckets)
+        )
+        total_ram = max(
+            _mps_ram(p, b[0].compile) for p, b in zip(bucket_profiles, buckets)
+        )
+
+        fits_all = _vram_fits(total_vram, gpu_index)
+        if fits_all:
+            layout = optimize_cluster_layout(
+                vram_mb=total_vram,
+                ram_mb=total_ram,
+                gpu_index=gpu_index,
+                max_jobs=1,
+            )
+            plan.append((jobs, layout["workers"], UnifiedTrainer.run))
+        else:
+            print(
+                f"  [unifiednn] all buckets need {total_vram:.0f} MB "
+                f"— falling back to sequential buckets"
+            )
+            for b, bp in zip(buckets, bucket_profiles):
+                layout_b = optimize_cluster_layout(
+                    vram_mb=bp["vram_mb"] * len(b),
+                    ram_mb=_mps_ram(bp, b[0].compile),
                     gpu_index=gpu_index,
                     max_jobs=1,
                 )
-                plan.append((jobs, layout["workers"], UnifiedTrainerEnsemble.run))
-            case "cv" | "hpo" | "multi_model":
-                # All non-ensemble workloads go through UnifiedTrainer.
-                # Jobs are bucketed by (dataset, model, batch_size, task, amp,
-                # optimizer); K=1 buckets (structurally unique jobs) still
-                # participate in inter-bucket stream overlap via ambient streams.
-                # Datasets are loaded once per unique name inside the trainer.
-                buckets = group_by_homogeneity(jobs)
-                sizes = [len(b) for b in buckets]
-                print(
-                    f"  [unifiednn] {K_total} jobs → "
-                    f"{len(buckets)} bucket(s) {sizes}"
-                )
-
-                # Per-bucket VRAM: each bucket may reference a different profile.
-                bucket_profiles = [
-                    Registries.PROFILES[f"{b[0].model.lower()}__{b[0].dataset}"]
-                    for b in buckets
-                ]
-                total_vram = sum(p["vram_mb"] * len(b) for p, b in zip(bucket_profiles, buckets))
-                total_ram = max(_mps_ram(p, b[0].compile) for p, b in zip(bucket_profiles, buckets))
-
-                fits_all = _vram_fits(total_vram, gpu_index)
-                if fits_all:
-                    layout = optimize_cluster_layout(
-                        vram_mb=total_vram,
-                        ram_mb=total_ram,
-                        gpu_index=gpu_index,
-                        max_jobs=1,
-                    )
-                    plan.append((jobs, layout["workers"], UnifiedTrainer.run))
-                else:
-                    print(
-                        f"  [unifiednn] all buckets need {total_vram:.0f} MB "
-                        f"— falling back to sequential buckets"
-                    )
-                    for b, bp in zip(buckets, bucket_profiles):
-                        layout_b = optimize_cluster_layout(
-                            vram_mb=bp["vram_mb"] * len(b),
-                            ram_mb=_mps_ram(bp, b[0].compile),
-                            gpu_index=gpu_index,
-                            max_jobs=1,
-                        )
-                        plan.append((b, layout_b["workers"], UnifiedTrainer.run))
-            case _:
-                raise ValueError(
-                    f"UnifiedNNExecutor: unknown experiment type '{exp_type}' "
-                    f"for {jobs[0].exp_id}"
-                )
+                plan.append((b, layout_b["workers"], UnifiedTrainer.run))
 
         return self._execute_subgrouped(jobs, gpu_index, seed, plan)
 

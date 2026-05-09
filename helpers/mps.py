@@ -1,5 +1,6 @@
 """CUDA MPS (Multi-Process Service) management."""
 
+import contextlib
 import os
 import shutil
 import subprocess
@@ -85,8 +86,7 @@ class MPSManager:
             subprocess.run(
                 ["nvidia-cuda-mps-control", "-d"],
                 check=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                capture_output=True,
             )
 
             # Wait until the control socket appears (daemon is ready to accept)
@@ -142,8 +142,7 @@ class MPSManager:
             subprocess.run(
                 ["nvidia-cuda-mps-control"],
                 input=b"quit\n",
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                capture_output=True,
                 env=env,
                 timeout=15,
             )
@@ -161,14 +160,12 @@ class MPSManager:
 
         # Force kill as last resort
         print("MPS did not stop gracefully, force-killing")
-        try:
+        with contextlib.suppress(Exception):
             subprocess.run(
                 ["pkill", "-f", "nvidia-cuda-mps"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-        except Exception:
-            pass
 
         time.sleep(1)
         return not MPSManager.is_running()

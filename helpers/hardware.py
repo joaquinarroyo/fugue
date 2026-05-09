@@ -223,7 +223,8 @@ def estimate_max_parallel(
     _cached_cpus: int | None = None,
     ram_marginal_mb: float | None = None,
 ) -> int:
-    """
+    (
+        """
     Estimate the maximum number of parallel training processes the machine can handle without triggering OOM.
     Considers CPU cores, RAM, and VRAM bottlenecks.
 
@@ -248,7 +249,9 @@ def estimate_max_parallel(
         _cached_cpus: Pre-read CPU count (skips os.cpu_count())
     Returns:
         Maximum number of parallel jobs (minimum value is 1)
-    """""
+    """
+        ""
+    )
     limits: list[int] = []
     reasons: list[str] = []
 
@@ -287,7 +290,9 @@ def estimate_max_parallel(
             if usable_ram < first_cost:
                 ram_limit = 1
             else:
-                ram_limit = max(1, 1 + math.floor((usable_ram - first_cost) / marginal_cost))
+                ram_limit = max(
+                    1, 1 + math.floor((usable_ram - first_cost) / marginal_cost)
+                )
             reasons.append(
                 f"RAM: {avail_ram:.0f} MB free{overhead_note} × {ram_safety:.0%} | "
                 f"first={first_cost:.0f}MB + (N-1)×{marginal_cost:.0f}MB = {ram_limit}"

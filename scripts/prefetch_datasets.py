@@ -20,7 +20,6 @@ import time
 
 from helpers.registries import Registries
 
-
 DATASETS_E01_E16 = ["mnist", "cifar10", "cifar100", "cal_housing"]
 DATASETS_OPTIONAL = ["flowers102"]
 

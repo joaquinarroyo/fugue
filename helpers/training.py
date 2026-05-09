@@ -65,8 +65,9 @@ class TrainingManager:
 
             with torch.no_grad():
                 for x, y in loader:
-                    x, y = x.to(device, non_blocking=True), y.to(
-                        device, non_blocking=True
+                    x, y = (
+                        x.to(device, non_blocking=True),
+                        y.to(device, non_blocking=True),
                     )
                     pred = model(x).squeeze(-1)
                     ss_res += ((pred - y) ** 2).sum().item()
@@ -113,8 +114,9 @@ class TrainingManager:
 
             with torch.no_grad():
                 for x, y in loader:
-                    x, y = x.to(device, non_blocking=True), y.to(
-                        device, non_blocking=True
+                    x, y = (
+                        x.to(device, non_blocking=True),
+                        y.to(device, non_blocking=True),
                     )
                     logits = model(x)
                     loss = crit(logits, y)

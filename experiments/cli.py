@@ -199,7 +199,7 @@ class ExperimentRunner:
                 print(f"  Saved: {job_id}")
 
         # Print summary
-        print(f"\n{'='*50}")
+        print(f"\n{'=' * 50}")
         print(f"T_group: {group_metrics['T_group']:.2f}s")
         print(f"Throughput: {group_metrics['throughput_group']:.1f} samples/s")
         print(f"Energy: {group_metrics['energy_group']:.1f} J")
@@ -210,7 +210,7 @@ class ExperimentRunner:
             ArtifactManager.append_group(group_metrics)
             print(f"Group: {group_id}")
             print(f"Output: {group_dir}")
-            print(f"Master CSVs: runs/master_individual.csv, runs/master_groups.csv")
+            print("Master CSVs: runs/master_individual.csv, runs/master_groups.csv")
 
         return group_id, group_dir
 

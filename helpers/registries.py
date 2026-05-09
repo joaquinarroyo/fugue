@@ -560,14 +560,14 @@ class Registries:
                 module = MLP(in_features, n_classes)
             case "simplecnn":
                 # in_shape is guaranteed to be (C, H, W) for image datasets
-                assert (
-                    len(in_shape) == 3
-                ), f"SimpleCNN requires 3D input shape, got {in_shape}"
+                assert len(in_shape) == 3, (
+                    f"SimpleCNN requires 3D input shape, got {in_shape}"
+                )
                 module = SimpleCNN(in_shape, n_classes)
             case "lenet":
-                assert (
-                    len(in_shape) == 3
-                ), f"LeNet requires 3D input shape, got {in_shape}"
+                assert len(in_shape) == 3, (
+                    f"LeNet requires 3D input shape, got {in_shape}"
+                )
                 module = LeNet(in_shape, n_classes)
             case "resnet18":
                 _r18 = torchvision.models.resnet18(weights=None)
@@ -586,9 +586,9 @@ class Registries:
             case "transformer":
                 # Language modeling: ``n_classes`` is repurposed as vocab_size
                 # by the WikiText loader, ``in_shape`` is ``(seq_len,)``.
-                assert (
-                    len(in_shape) == 1
-                ), f"transformer requires 1D input shape (seq_len,), got {in_shape}"
+                assert len(in_shape) == 1, (
+                    f"transformer requires 1D input shape (seq_len,), got {in_shape}"
+                )
                 module = TransformerLM(
                     vocab_size=n_classes,
                     seq_len=in_shape[0],
@@ -597,9 +597,9 @@ class Registries:
                 # SST-2: 2-class sequence classification on tokenized inputs.
                 module = XLMRobertaWrapper(num_labels=n_classes)
             case "vgg16_cbam":
-                assert (
-                    len(in_shape) == 3
-                ), f"vgg16_cbam requires 3D input shape, got {in_shape}"
+                assert len(in_shape) == 3, (
+                    f"vgg16_cbam requires 3D input shape, got {in_shape}"
+                )
                 module = VGG16CBAM(n_classes)
             case _:
                 # Should never reach here if PROFILES is in sync
