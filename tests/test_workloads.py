@@ -86,8 +86,12 @@ def test_hpo_search_space_cartesian_product() -> None:
     # Every combination present exactly once
     seen = {(t["lr"], t["batch_size"]) for t in trials}
     assert seen == {
-        (0.01, 32), (0.01, 64), (0.01, 128),
-        (0.001, 32), (0.001, 64), (0.001, 128),
+        (0.01, 32),
+        (0.01, 64),
+        (0.01, 128),
+        (0.001, 32),
+        (0.001, 64),
+        (0.001, 128),
     }
 
 

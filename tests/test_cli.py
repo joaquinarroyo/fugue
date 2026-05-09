@@ -14,9 +14,9 @@ from experiments.cli import build_parser
 def test_minimal_invocation_parses() -> None:
     args = build_parser().parse_args(["--exp", "E01"])
     assert args.exp == "E01"
-    assert args.executor == "seq"          # default
-    assert args.compile is False           # default
-    assert args.scheduler == "fifo"        # default
+    assert args.executor == "seq"  # default
+    assert args.compile is False  # default
+    assert args.scheduler == "fifo"  # default
     assert args.seed == 42
     assert args.gpu == 0
 
@@ -67,7 +67,8 @@ def test_enable_flags_default_to_none_so_master_switch_can_resolve() -> None:
 def test_enable_flag_explicit_overrides() -> None:
     args = build_parser().parse_args(
         [
-            "--exp", "E12",
+            "--exp",
+            "E12",
             "--unifiednn-baseline",
             "--enable-streams",
             "--no-enable-fused-loss",
