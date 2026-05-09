@@ -31,6 +31,7 @@ from torch.utils.data import DataLoader
 logging.getLogger("torch._inductor").setLevel(logging.ERROR)
 
 from experiments.executors import MPSExecutor, RayExecutor
+from helpers.hardware import HardwareInfo
 from helpers.registries import Registries
 
 # ============================================================
@@ -806,20 +807,24 @@ def main():
         if not configs:
             raise SystemExit(f"No config matched --filter {args.filter!r}")
     gpu_name = torch.cuda.get_device_name(args.gpu)
+    gpu_key = HardwareInfo.get_gpu_key(args.gpu)
 
     print(
-        f"GPU: {gpu_name} | Configs: {len(configs)} | Margin: {args.margin:.0%} | N={args.n}"
+        f"GPU: {gpu_name} (key={gpu_key}) | Configs: {len(configs)} "
+        f"| Margin: {args.margin:.0%} | N={args.n}"
     )
     print("Phase 1: subprocess profiler (MPS) — 3-process incremental")
     print("Phase 2: Ray actor profiler — 3-actor incremental\n")
 
     # Load existing profiles so a partial run (e.g. --filter) merges into
-    # the file instead of overwriting unrelated entries.
-    profiles: dict[str, dict[str, Any]] = {}
+    # the file instead of overwriting unrelated entries.  The file is nested
+    # by GPU key: { "nvidia-t4": { "model__dataset": {...} }, ... }.
+    all_profiles: dict[str, dict[str, dict[str, Any]]] = {}
     output_path = Path(args.output)
     if output_path.exists():
         with output_path.open("r") as f:
-            profiles = json.load(f)
+            all_profiles = json.load(f)
+    profiles: dict[str, dict[str, Any]] = all_profiles.setdefault(gpu_key, {})
 
     # --- Phase 1: subprocess (MPS) ---
     MPSExecutor.setup_env()
@@ -894,6 +899,7 @@ def main():
         )
 
     # Summary
+    print(f"\n=== {gpu_key} ===")
     print(
         f"\n{'Key':<35} {'VRAM':>5} {'MPS-1st':>8} {'MPS-mrg':>8} {'MPS(c)-1st':>11} {'MPS(c)-mrg':>11}"
         f" {'Ray-1st':>8} {'Ray-mrg':>8} {'Ray(c)-1st':>11} {'Ray(c)-mrg':>11}"
@@ -908,10 +914,11 @@ def main():
             f" {p.get('ram_mb_ray_compiled', 0):>10}M {p.get('ram_mb_ray_marginal_compiled') or '-':>10}"
         )
 
+    all_profiles[gpu_key] = profiles
     with open(args.output, "w") as f:
-        json.dump(profiles, f, indent=2)
+        json.dump(all_profiles, f, indent=2)
 
-    print(f"\nSaved: {args.output}")
+    print(f"\nSaved: {args.output} (under key {gpu_key!r})")
 
 
 if __name__ == "__main__":

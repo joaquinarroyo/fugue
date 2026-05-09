@@ -29,6 +29,60 @@ def test_profiles_loaded() -> None:
         assert "ram_mb" in prof, key
 
 
+def test_profiles_are_nested_by_gpu_key() -> None:
+    """``ALL_PROFILES`` must be a 2-level dict keyed by GPU slug, then by
+    ``model__dataset``.  Each GPU bucket must be non-empty so the active-key
+    lookup never lands on an empty slice.
+    """
+    assert isinstance(Registries.ALL_PROFILES, dict)
+    assert "nvidia-t4" in Registries.ALL_PROFILES
+    assert "nvidia-l4" in Registries.ALL_PROFILES
+    for gpu_key, bucket in Registries.ALL_PROFILES.items():
+        assert isinstance(bucket, dict), gpu_key
+        assert len(bucket) > 0, gpu_key
+        for prof in bucket.values():
+            assert "vram_mb" in prof
+            assert "ram_mb" in prof
+
+
+def test_active_profiles_match_gpu_key() -> None:
+    """``Registries.PROFILES`` must equal ``ALL_PROFILES[GPU_KEY]`` — i.e. it's
+    the active GPU's slice, not the full nested dict.
+    """
+    assert Registries.PROFILES is Registries.ALL_PROFILES[Registries.GPU_KEY]
+
+
+def test_resolve_active_gpu_key_falls_back_when_no_cuda(monkeypatch) -> None:
+    """On non-GPU hosts (CI, macOS dev), the resolver must fall back to the
+    first GPU bucket so static checks and unit tests can still load profiles.
+    """
+    from helpers import hardware
+
+    def _no_cuda(i: int = 0) -> str:
+        raise RuntimeError("CUDA not available")
+
+    monkeypatch.setattr(hardware.HardwareInfo, "get_gpu_key", _no_cuda)
+    fake_profiles: dict[str, dict[str, dict[str, float]]] = {
+        "nvidia-t4": {"resnet18__cifar10": {"vram_mb": 1.0, "ram_mb": 1.0}},
+        "nvidia-l4": {"vgg16_cbam__imagenette": {"vram_mb": 1.0, "ram_mb": 1.0}},
+    }
+    assert Registries._resolve_active_gpu_key(fake_profiles) == "nvidia-t4"
+
+
+def test_resolve_active_gpu_key_raises_on_unknown_gpu(monkeypatch) -> None:
+    """If the active GPU has no profile bucket, fail loudly — silently using
+    another GPU's profiles would produce wrong concurrency estimates.
+    """
+    from helpers import hardware
+
+    monkeypatch.setattr(hardware.HardwareInfo, "get_gpu_key", lambda i=0: "nvidia-h100")
+    fake_profiles: dict[str, dict[str, dict[str, float]]] = {
+        "nvidia-t4": {"x__y": {"vram_mb": 1.0, "ram_mb": 1.0}}
+    }
+    with pytest.raises(KeyError, match="nvidia-h100"):
+        Registries._resolve_active_gpu_key(fake_profiles)
+
+
 def test_modelspec_wraps_module_and_carries_profile() -> None:
     inner = MLP(in_features=8, out_features=4)
     spec = ModelSpec(inner, vram_mb=100.0, ram_mb=200.0, ram_mb_marginal=150.0)

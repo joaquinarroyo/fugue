@@ -6,8 +6,14 @@ run on any host (no GPU required).
 
 from __future__ import annotations
 
+import pytest
+
 from helpers import hardware
-from helpers.hardware import estimate_max_parallel, optimize_cluster_layout
+from helpers.hardware import (
+    HardwareInfo,
+    estimate_max_parallel,
+    optimize_cluster_layout,
+)
 
 
 def _est(**kw: object) -> int:
@@ -90,3 +96,48 @@ def test_optimize_cluster_layout_respects_max_jobs(monkeypatch) -> None:
 
     out = optimize_cluster_layout(vram_mb=500, ram_mb=500, gpu_index=0, max_jobs=3)
     assert out["jobs"] == 3
+
+
+# ── get_gpu_key slugification ────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "device_name, expected",
+    [
+        # Real torch.cuda.get_device_name() outputs we expect to encounter.
+        ("Tesla T4", "nvidia-t4"),  # GCP T4 (E01–E15)
+        ("NVIDIA L4", "nvidia-l4"),  # GCP L4 (E16–E17)
+        ("NVIDIA A100-SXM4-40GB", "nvidia-a100-sxm4-40gb"),
+        ("NVIDIA GeForce RTX 4090", "nvidia-rtx-4090"),
+        ("NVIDIA H100 80GB HBM3", "nvidia-h100-80gb-hbm3"),
+        ("Tesla V100-SXM2-16GB", "nvidia-v100-sxm2-16gb"),
+    ],
+)
+def test_get_gpu_key_slugifies_device_name(monkeypatch, device_name, expected) -> None:
+    """``get_gpu_key`` must produce a stable, lowercase, ``nvidia-``-prefixed slug
+    that drops the ``Tesla``/``GeForce`` sub-brand tokens.
+    """
+    import torch
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda i=0: device_name)
+    assert HardwareInfo.get_gpu_key(0) == expected
+
+
+def test_get_gpu_key_raises_when_cuda_unavailable(monkeypatch) -> None:
+    import torch
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    with pytest.raises(RuntimeError, match="CUDA not available"):
+        HardwareInfo.get_gpu_key(0)
+
+
+def test_get_gpu_key_handles_unknown_vendor(monkeypatch) -> None:
+    """Non-NVIDIA names still get prefixed with ``nvidia-`` so the lookup never
+    silently lands in the wrong GPU bucket — that would mask a real config bug.
+    """
+    import torch
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda i=0: "Some Random GPU")
+    assert HardwareInfo.get_gpu_key(0) == "nvidia-some-random-gpu"
