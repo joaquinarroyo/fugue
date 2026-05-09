@@ -89,153 +89,6 @@ GPU: Tesla T4 (o tu GPU)
 
 Si todo muestra correctamente, la instalación está completa y lista para ejecutar experimentos.
 
-## Troubleshooting
-
-### nvidia-smi falla tras actualización del kernel
-
-**Síntoma:**
-```
-NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.
-Make sure that the latest NVIDIA driver is installed and running.
-```
-
-**Causa:** El kernel se actualizó automáticamente pero DKMS no recompiló los módulos NVIDIA para la nueva versión. Esto ocurre porque los módulos del kernel son específicos de cada versión.
-
-**Diagnóstico:**
-```bash
-# Verificar kernel actual
-uname -r
-# Ejemplo: 6.12.73+deb13-cloud-amd64
-
-# Verificar para qué kernels están compilados los módulos NVIDIA
-/usr/sbin/dkms status
-# Ejemplo de salida con el problema:
-#   nvidia-current/550.163.01, 6.12.63+deb13-cloud-amd64: installed
-#   nvidia-current/550.163.01, 6.12.69+deb13-cloud-amd64: installed
-# → Si el kernel actual (6.12.73) no aparece, hay que recompilar.
-
-# Verificar que los módulos no están cargados
-lsmod | grep nvidia   # → Sin output = problema confirmado
-ls /dev/nvidia*       # → "No such file or directory" = problema confirmado
-```
-
-**Solución:**
-```bash
-# 1. Instalar los headers del kernel actual (necesarios para compilar módulos)
-sudo apt-get install -y linux-headers-$(uname -r)
-
-# 2. Recompilar el módulo NVIDIA para el kernel actual
-sudo /usr/sbin/dkms install nvidia-current/550.163.01 -k $(uname -r)
-# Salida esperada: Building module(s)... done. / Installing ... done.
-
-# 3. Cargar el módulo en el kernel (sin reiniciar)
-sudo modprobe nvidia
-
-# 4. Verificar
-nvidia-smi
-```
-
-**Nota:** Este paso se repite cada vez que el kernel sea actualizado en el sistema. Para evitarlo en el futuro, se puede configurar DKMS para recompilar automáticamente, o anclar la versión del kernel (`apt-mark hold linux-image-$(uname -r)`).
-
-### Ray OOM (workers killed)
-
-**Síntoma:** Ray mata workers con mensaje tipo `Worker killed due to memory pressure`.
-
-**Causas frecuentes:**
-1. Perfiles RAM desactualizados — la última vez que corriste el profiler la GPU/máquina era distinta.
-2. `ram_mb_ray_marginal` no medido (cae al modelo uniforme, sobreestima capacidad).
-3. `RAY_memory_usage_threshold` muy alto.
-
-**Diagnóstico:**
-```bash
-python -m registry.sim_layouts        # compara current vs future profiles
-```
-
-**Solución:** re-perfilar (`python -m registry.profile_resources`) y commitear el `ram_profiles.json` actualizado.
-
-### MPS no inicia o queda zombie
-
-```bash
-# Limpiar daemon huérfano antes de un nuevo run
-sudo pkill -f nvidia-cuda-mps
-sudo rm -rf /tmp/mps_pipe /tmp/mps_log
-
-# Verificar que el daemon levante OK manualmente
-nvidia-cuda-mps-control -d
-echo quit | nvidia-cuda-mps-control
-```
-
-Si el paquete no está instalado: `sudo apt-get install -y nvidia-cuda-mps`.
-
-### `torch.compile` falla
-
-- **Error de `nvcc`/`cpp_extension`** → instalar el CUDA Toolkit (ver sección abajo).
-- **Error de Triton (`ptxas` no encontrado)** → reinstalar torch con su wheel oficial: `pip install --force-reinstall --extra-index-url https://download.pytorch.org/whl/cu126 torch==2.10.0`. El wheel trae su propio `ptxas`.
-- **Spike de RAM durante `compile`** → `ram_mb_compiled` debería estar populado en `ram_profiles.json`. Si no, re-perfilar con `--compile` activo.
-
-### CUDA Toolkit (instalar solo si lo necesitás)
-
-Por defecto **no hace falta**: las wheels de PyTorch (`cu126`) bundlean su runtime CUDA y Triton bundlea su propio `ptxas`. Solo instalar el toolkit completo si:
-
-- `torch.compile` falla con error de `nvcc`/`cpp_extension` no encontrado
-- Vas a compilar extensiones C++/CUDA from-source (apex, flash-attention, kernels propios)
-- Necesitás herramientas de profiling/debug (`cuda-gdb`, `nsys`, `nvprof`)
-
-```bash
-cd ~/Tesina
-
-# Descargar CUDA 12.6.3
-wget https://developer.download.nvidia.com/compute/cuda/12.6.3/local_installers/cuda_12.6.3_560.35.05_linux.run
-
-# Instalar SOLO toolkit (--toolkit mantiene los drivers existentes)
-sudo sh cuda_12.6.3_560.35.05_linux.run --silent --toolkit --override
-
-# Agregar CUDA al PATH del sistema
-echo 'export PATH=/usr/local/cuda-12.6/bin:$PATH' >> ~/.bashrc
-echo 'export LD_LIBRARY_PATH=/usr/local/cuda-12.6/lib64:$LD_LIBRARY_PATH' >> ~/.bashrc
-source ~/.bashrc
-
-# Verificar
-nvcc --version
-
-# Opcional: liberar ~4GB
-rm cuda_12.6.3_560.35.05_linux.run
-```
-
-**Nota:** `--override` permite instalar CUDA en sistemas con gcc 14+ (CUDA 12.6 soporta oficialmente hasta gcc 12).
-
-## Desarrollo
-
-### Quality gates (lint, types, tests)
-
-El proyecto usa `ruff` (lint + format), `mypy` (type check) y `pytest` (tests). Configuración en `pyproject.toml`.
-
-```bash
-# Setup local — instalar el hook de pre-commit (una sola vez)
-pre-commit install
-
-# Correr todos los checks manualmente
-pre-commit run --all-files       # ruff + mypy + checks varios
-ruff check .                     # solo lint
-ruff format .                    # auto-format
-mypy                             # type check (lee paths desde pyproject.toml)
-pytest tests/                    # tests unitarios
-```
-
-### CI
-
-`.github/workflows/ci.yml` corre tres jobs en paralelo en cada PR y en push a `main`:
-
-| Job         | Comando                                    | Notas                                  |
-|-------------|--------------------------------------------|----------------------------------------|
-| `ruff`      | `ruff check .` + `ruff format --check .`   | Lint + format                          |
-| `typecheck` | `mypy`                                     | Caché entre runs                       |
-| `tests`     | `pytest tests/`                            | Torch CPU (no GPU disponible en CI)    |
-
-CI saltea cambios solo de docs (`docs/`, `*.md`, `*.pdf`, `*.png`, `*.tex`, `figs/2026-*`, `runs/`) y cancela runs en curso cuando llega un commit nuevo al mismo ref.
-
-> Si `pre-commit install` falla con `Cowardly refusing to install hooks with core.hooksPath set`, correr `git config --unset-all core.hooksPath` y reintentar.
-
 ## Arquitectura
 
 ### Módulos Principales
@@ -258,8 +111,8 @@ experiments/
 
 registry/
 ├── experiments.json       # Definiciones E01–E17 (dataset, model, type, size, ...)
-├── ram_profiles.json      # VRAM/RAM empíricos por (model, dataset)
-├── profile_resources.py   # Profiler — escribe ram_profiles.json
+├── ram_profiles.json      # VRAM/RAM empíricos, anidados por GPU → (model, dataset)
+├── profile_resources.py   # Profiler — escribe bajo la key de GPU activa
 └── sim_layouts.py         # Simula impacto de cambios de perfil en cluster layout
 
 figs/
@@ -321,20 +174,31 @@ sudo rm -rf /tmp/mps_pipe /tmp/mps_log
 
 ### Profiling de recursos
 
-Los valores de `ram_profiles.json` son mediciones empíricas. Re-perfilar es necesario al **cambiar de hardware** (T4 ↔ L4 ↔ A100), agregar un modelo nuevo, o cambiar batch sizes máximos en `experiments.json`.
+Los valores de `ram_profiles.json` son mediciones empíricas y dependen del hardware: el archivo se indexa por **slug de GPU** (`HardwareInfo.get_gpu_key()` deriva `nvidia-t4`, `nvidia-l4`, `nvidia-a100-...`, etc. desde `torch.cuda.get_device_name()`) y dentro de cada bucket por `model__dataset`. Cambiar de GPU **no** invalida los perfiles existentes — simplemente se escriben en un bucket nuevo.
+
+```json
+{
+  "nvidia-t4": { "resnet18__cifar10": { "vram_mb": 229, "ram_mb": 1333, ... } },
+  "nvidia-l4": { "vgg16_cbam__imagenette": { "vram_mb": 5335, ... } }
+}
+```
+
+`Registries.PROFILES` resuelve dinámicamente al bucket de la GPU activa; `Registries.ALL_PROFILES` expone el dict completo. En entornos sin CUDA (CI, dev local) cae al primer bucket para que tests/static-analysis sigan cargando.
+
+Re-perfilar es necesario al **estrenar una GPU nueva** (escribe un bucket nuevo), agregar un modelo, o cambiar batch sizes máximos en `experiments.json`.
 
 ```bash
-# Re-perfilar todo (tarda ~30-60 min según GPU)
+# Re-perfilar todo en la GPU activa (tarda ~30-60 min)
 python -m registry.profile_resources --gpu 0
 
 # Solo un margen de seguridad distinto
 python -m registry.profile_resources --margin 1.15
 
-# Output personalizado (no sobrescribe registry/ram_profiles.json)
+# Output personalizado (no toca registry/ram_profiles.json)
 python -m registry.profile_resources --output /tmp/profiles_l4.json
 ```
 
-El profiler corre cada `(modelo, dataset)` en subprocess fresco (subprocess para MPS, Ray actor para Ray) y registra `ram_mb` + `ram_mb_marginal` + sus variantes compiladas. Drop de page cache antes del baseline para que la medición de "cold" sea real.
+El profiler corre cada `(modelo, dataset)` en subprocess fresco (subprocess para MPS, Ray actor para Ray) y registra `ram_mb` + `ram_mb_marginal` + variantes compiladas, mergeando bajo la key de GPU detectada (no sobrescribe los buckets de otras GPUs). Drop de page cache antes del baseline para que la medición "cold" sea real.
 
 **Validar cambios sin re-correr experimentos:**
 ```bash
@@ -640,3 +504,150 @@ figs/                              # Plots y tablas generados (per-render)
 
 - **Speedup** = T_group_seq / T_group_X — calculado en `plots/compare.py` usando `seq` como baseline
 - **Eficiencia de paralelismo** = Speedup / K — fracción del speedup ideal logrado
+
+## Desarrollo
+
+### Quality gates (lint, types, tests)
+
+El proyecto usa `ruff` (lint + format), `mypy` (type check) y `pytest` (tests). Configuración en `pyproject.toml`.
+
+```bash
+# Setup local — instalar el hook de pre-commit (una sola vez)
+pre-commit install
+
+# Correr todos los checks manualmente
+pre-commit run --all-files       # ruff + mypy + checks varios
+ruff check .                     # solo lint
+ruff format .                    # auto-format
+mypy                             # type check (lee paths desde pyproject.toml)
+pytest tests/                    # tests unitarios
+```
+
+### CI
+
+`.github/workflows/ci.yml` corre tres jobs en paralelo en cada PR y en push a `main`:
+
+| Job         | Comando                                    | Notas                                  |
+|-------------|--------------------------------------------|----------------------------------------|
+| `ruff`      | `ruff check .` + `ruff format --check .`   | Lint + format                          |
+| `typecheck` | `mypy`                                     | Caché entre runs                       |
+| `tests`     | `pytest tests/`                            | Torch CPU (no GPU disponible en CI)    |
+
+CI saltea cambios solo de docs (`docs/`, `*.md`, `*.pdf`, `*.png`, `*.tex`, `figs/2026-*`, `runs/`) y cancela runs en curso cuando llega un commit nuevo al mismo ref.
+
+> Si `pre-commit install` falla con `Cowardly refusing to install hooks with core.hooksPath set`, correr `git config --unset-all core.hooksPath` y reintentar.
+
+## Troubleshooting
+
+### nvidia-smi falla tras actualización del kernel
+
+**Síntoma:**
+```
+NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.
+Make sure that the latest NVIDIA driver is installed and running.
+```
+
+**Causa:** El kernel se actualizó automáticamente pero DKMS no recompiló los módulos NVIDIA para la nueva versión. Esto ocurre porque los módulos del kernel son específicos de cada versión.
+
+**Diagnóstico:**
+```bash
+# Verificar kernel actual
+uname -r
+# Ejemplo: 6.12.73+deb13-cloud-amd64
+
+# Verificar para qué kernels están compilados los módulos NVIDIA
+/usr/sbin/dkms status
+# Ejemplo de salida con el problema:
+#   nvidia-current/550.163.01, 6.12.63+deb13-cloud-amd64: installed
+#   nvidia-current/550.163.01, 6.12.69+deb13-cloud-amd64: installed
+# → Si el kernel actual (6.12.73) no aparece, hay que recompilar.
+
+# Verificar que los módulos no están cargados
+lsmod | grep nvidia   # → Sin output = problema confirmado
+ls /dev/nvidia*       # → "No such file or directory" = problema confirmado
+```
+
+**Solución:**
+```bash
+# 1. Instalar los headers del kernel actual (necesarios para compilar módulos)
+sudo apt-get install -y linux-headers-$(uname -r)
+
+# 2. Recompilar el módulo NVIDIA para el kernel actual
+sudo /usr/sbin/dkms install nvidia-current/550.163.01 -k $(uname -r)
+# Salida esperada: Building module(s)... done. / Installing ... done.
+
+# 3. Cargar el módulo en el kernel (sin reiniciar)
+sudo modprobe nvidia
+
+# 4. Verificar
+nvidia-smi
+```
+
+**Nota:** Este paso se repite cada vez que el kernel sea actualizado en el sistema. Para evitarlo en el futuro, se puede configurar DKMS para recompilar automáticamente, o anclar la versión del kernel (`apt-mark hold linux-image-$(uname -r)`).
+
+### Ray OOM (workers killed)
+
+**Síntoma:** Ray mata workers con mensaje tipo `Worker killed due to memory pressure`.
+
+**Causas frecuentes:**
+1. Perfiles RAM desactualizados o el bucket de GPU activa no fue perfilado (ver `Registries.GPU_KEY` vs keys en `ram_profiles.json`).
+2. `ram_mb_ray_marginal` no medido (cae al modelo uniforme, sobreestima capacidad).
+3. `RAY_memory_usage_threshold` muy alto.
+
+**Diagnóstico:**
+```bash
+python -m registry.sim_layouts        # compara current vs future profiles
+```
+
+**Solución:** re-perfilar (`python -m registry.profile_resources`) y commitear el `ram_profiles.json` actualizado.
+
+### MPS no inicia o queda zombie
+
+```bash
+# Limpiar daemon huérfano antes de un nuevo run
+sudo pkill -f nvidia-cuda-mps
+sudo rm -rf /tmp/mps_pipe /tmp/mps_log
+
+# Verificar que el daemon levante OK manualmente
+nvidia-cuda-mps-control -d
+echo quit | nvidia-cuda-mps-control
+```
+
+Si el paquete no está instalado: `sudo apt-get install -y nvidia-cuda-mps`.
+
+### `torch.compile` falla
+
+- **Error de `nvcc`/`cpp_extension`** → instalar el CUDA Toolkit (ver sección abajo).
+- **Error de Triton (`ptxas` no encontrado)** → reinstalar torch con su wheel oficial: `pip install --force-reinstall --extra-index-url https://download.pytorch.org/whl/cu126 torch==2.10.0`. El wheel trae su propio `ptxas`.
+- **Spike de RAM durante `compile`** → `ram_mb_compiled` debería estar populado en `ram_profiles.json`. Si no, re-perfilar con `--compile` activo.
+
+### CUDA Toolkit (instalar solo si lo necesitás)
+
+Por defecto **no hace falta**: las wheels de PyTorch (`cu126`) bundlean su runtime CUDA y Triton bundlea su propio `ptxas`. Solo instalar el toolkit completo si:
+
+- `torch.compile` falla con error de `nvcc`/`cpp_extension` no encontrado
+- Vas a compilar extensiones C++/CUDA from-source (apex, flash-attention, kernels propios)
+- Necesitás herramientas de profiling/debug (`cuda-gdb`, `nsys`, `nvprof`)
+
+```bash
+cd ~/Tesina
+
+# Descargar CUDA 12.6.3
+wget https://developer.download.nvidia.com/compute/cuda/12.6.3/local_installers/cuda_12.6.3_560.35.05_linux.run
+
+# Instalar SOLO toolkit (--toolkit mantiene los drivers existentes)
+sudo sh cuda_12.6.3_560.35.05_linux.run --silent --toolkit --override
+
+# Agregar CUDA al PATH del sistema
+echo 'export PATH=/usr/local/cuda-12.6/bin:$PATH' >> ~/.bashrc
+echo 'export LD_LIBRARY_PATH=/usr/local/cuda-12.6/lib64:$LD_LIBRARY_PATH' >> ~/.bashrc
+source ~/.bashrc
+
+# Verificar
+nvcc --version
+
+# Opcional: liberar ~4GB
+rm cuda_12.6.3_560.35.05_linux.run
+```
+
+**Nota:** `--override` permite instalar CUDA en sistemas con gcc 14+ (CUDA 12.6 soporta oficialmente hasta gcc 12).
