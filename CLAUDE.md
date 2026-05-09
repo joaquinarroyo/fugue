@@ -2,15 +2,35 @@
 
 ## What this project does
 
-Benchmarks GPU concurrency strategies for neural network training on a **single NVIDIA T4 GPU (15 GB VRAM)**.
-Executors (sequential, MPS multiprocessing, Ray, UnifiedNN) run the same workloads (ensemble, CV, HPO) across 15 experiments (E01–E15).
+Benchmarks GPU concurrency strategies for neural network training on a single NVIDIA GPU.
+Executors (sequential, MPS multiprocessing, Ray, UnifiedNN) run the same workloads (ensemble, CV, HPO, multi_model) across 17 experiments (E01–E17).
 Results accumulate in `runs/master_groups.csv` and `runs/master_individual.csv`.
+
+## Execution environment
+
+**All experiments and pytest runs happen on a remote GCP VM with a real GPU** — typically a **T4 (16 GB)** for E01–E16, or an **L4 (24 GB)** when reproducing the UnifiedNN paper workloads (E16–E17). The L4 shares the Ada Lovelace architecture and 24 GB VRAM with the RTX 4090 used in Taki et al. 2024, making it the closest reproduction target available on GCP.
+
+**If you are running on a machine without an NVIDIA GPU (e.g. local macOS dev box):**
+- ❌ **Do NOT run experiments** (`python -m experiments.cli ...`, `scripts/run_*.sh`) — they require CUDA and will fail or fall back to CPU producing meaningless wall-clock data.
+- ❌ **Do NOT run `pytest tests/`** — most tests import `torch` and depend on real GPU profiling paths. CI runs them on Linux + CPU torch wheels; that's the supported test environment.
+- ❌ **Do NOT run `python -m registry.profile_resources`** — the profiler reads from NVML and runs real training loops.
+- ✅ **Do** run `ruff check .`, `ruff format .`, `mypy` — these are pure static analysis and work anywhere.
+- ✅ **Do** edit code, write docs, and reason about behavior — but defer actual execution to the user (who has a GCP VM ready) or to CI.
+
+If unsure whether a command needs GPU, ask the user before running it.
 
 ## Key commands
 
 ```bash
 # Activate environment
 source venv/bin/activate
+
+# Quality gates — run before committing (also enforced in CI)
+pre-commit run --all-files       # ruff lint+format + mypy
+ruff check .                     # lint only
+ruff format .                    # auto-format
+mypy                             # type check (paths from pyproject.toml)
+pytest tests/                    # unit tests
 
 # Compile LaTeX tables (tectonic is installed at /opt/homebrew/bin/tectonic)
 cd docs/tex && tectonic tabla_seq_vs_mps_vs_ray.tex
@@ -84,11 +104,28 @@ figs/i18n.py                 # String registry: pt(key) for plots, tt(key) for L
 ## Code conventions
 
 - **Language**: English only — code, comments, identifiers, string values, log messages
-- **Formatter**: Black + isort (run before committing)
+- **Formatter / linter**: `ruff` (lint + format, replaces black + isort). Config in `pyproject.toml`.
+- **Type checker**: `mypy` over `helpers/`, `experiments/`, `figs/`, `registry/`, `scripts/`, `tests/`. Heavy ML deps ignored via overrides.
 - **Type hints**: required on all new functions; use `from __future__ import annotations`
 - **Dataclasses**: `@dataclass(frozen=True)` for value objects (`JobSpec`, `SplitSpec`, `ModelSpec`)
 - **New executors/workloads**: implement the ABC, register in `cli.py`
 - **No over-engineering**: avoid helpers or abstractions used in only one place
+
+## Dependencies
+
+All Python deps live in `pyproject.toml` under `[project].dependencies` (single list — no dev/runtime split).
+Install with `setup.sh` (handles APT packages + the cu126 torch index URL that PEP 621 cannot express).
+The `requirements/` directory was removed.
+
+## CI
+
+`.github/workflows/ci.yml` runs three parallel jobs on push to `main` and on every PR:
+- **ruff** — `ruff check` + `ruff format --check`
+- **typecheck** — `mypy` (cached)
+- **tests** — `pytest tests/` (CPU torch wheels)
+
+Path filters skip CI on docs-only changes (`docs/`, `*.md`, `*.pdf`, `*.png`, `*.tex`, `figs/2026-*`, `runs/`).
+Concurrency cancels in-flight runs when a new commit lands on the same ref.
 
 ## Concurrency estimation
 

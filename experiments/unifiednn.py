@@ -1,20 +1,17 @@
 """Framework-level training utilities: run multiple models in a single process / CUDA context.
 
-Backend for ``UnifiedNNExecutor``.  Two execution modes:
+Backend for ``UnifiedNNExecutor``.  Single execution class:
 
-* :class:`MultiModel` + :class:`UnifiedTrainerEnsemble` — ensemble path used
-  when all jobs share dataset, model and hyperparameters.  N sub-models are
-  wrapped in a single ``nn.Module`` and trained with one optimizer step
-  that backpropagates ``sum(per_model_losses)``.
-
-* :class:`UnifiedTrainer` — universal path for CV, HPO, and multi-model
-  workloads.  Jobs are grouped into buckets by homogeneity key
+* :class:`UnifiedTrainer` — universal path for all workload types (ensemble,
+  CV, HPO, multi-model).  Jobs are grouped into buckets by homogeneity key
   ``(dataset, model, batch_size, task, amp, optimizer)``; each bucket owns
-  its own ``MultiModel`` and a fused optimizer.  Buckets with K=1 cover
-  structurally unique jobs (e.g. different architectures in multi-model
-  experiments) — they still benefit from inter-bucket stream overlap via
-  their ambient CUDA stream.  Datasets are loaded once per unique name and
-  shared across all buckets that reference the same dataset.
+  its own ``MultiModel`` and a fused optimizer.  Within a bucket, when all
+  jobs share the same data split (ensemble, same-split HPO), one DataLoader
+  is shared across all sub-models so each step feeds one ``(B, …)`` tensor
+  instead of a stacked ``(K, B, …)`` one.  Buckets with K=1 (structurally
+  unique jobs) participate in inter-bucket stream overlap via ambient CUDA
+  streams.  Datasets are loaded once per unique name and shared across all
+  buckets that reference the same dataset.
 
 Performance levers (``mode="reduce-overhead"`` on ``torch.compile``,
 fused/foreach optimizers, vectorised loss) are gated to UnifiedNN call
@@ -25,7 +22,6 @@ is preserved.
 from __future__ import annotations
 
 import time
-from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
@@ -51,6 +47,9 @@ class UnifiedNNFeatures:
 
     * ``streams`` — per-sub-model CUDA streams in :class:`MultiModel`
       and per-bucket "ambient" streams in :class:`_BucketState`.
+      Automatically disabled when ``compile=True`` (CUDA Graph capture
+      is incompatible with user-created streams); the flag has no effect
+      in that combination.
     * ``fused_loss`` — one fused CE/MSE kernel over ``(K*B, C)`` instead
       of K separate ``nn.CrossEntropyLoss`` / ``nn.MSELoss`` calls.
     * ``fused_optimizer`` — single bucket-wide optimizer with
@@ -72,11 +71,11 @@ class UnifiedNNFeatures:
     batch_rr: bool = True
 
     @classmethod
-    def full(cls) -> "UnifiedNNFeatures":
+    def full(cls) -> UnifiedNNFeatures:
         return cls()
 
     @classmethod
-    def baseline(cls) -> "UnifiedNNFeatures":
+    def baseline(cls) -> UnifiedNNFeatures:
         return cls(
             streams=False,
             fused_loss=False,
@@ -182,116 +181,6 @@ class MultiModel(nn.Module):
                 outs[i] = m(xs[i])
         self._wait_streams(self._streams, device)
         return self._post(outs)
-
-    def forward_per_sub_subset(
-        self, xs: torch.Tensor, indices: list[int]
-    ) -> torch.Tensor:
-        """Forward only the sub-models in ``indices``. ``xs`` shape:
-        ``(len(indices), B, ...)`` — same order as ``indices``.
-
-        Used by the homogeneous CV/HPO trainer when some sub-models have
-        already hit their epoch budget and dropped out of the active set.
-        Note: when ``use_streams=False`` (CUDA Graphs path) the homogeneous
-        trainer keeps the active set fixed at K via ``epoch_mask`` and
-        prefers :meth:`forward_per_sub` to avoid graph-breaking dynamism.
-        """
-        device = xs.device
-        self._ensure_streams(device)
-        if self._streams is None:
-            return self._post([self.models[i](xs[k]) for k, i in enumerate(indices)])
-        outs: list[torch.Tensor] = [None] * len(indices)  # type: ignore[list-item]
-        for k, i in enumerate(indices):
-            with torch.cuda.stream(self._streams[i]):
-                outs[k] = self.models[i](xs[k])
-        self._wait_streams([self._streams[i] for i in indices], device)
-        return self._post(outs)
-
-
-class MultiLoss(nn.Module):
-    """Sum-of-mean-losses across ``N`` sub-models, computed in one fused op."""
-
-    def __init__(self, task: str):
-        super().__init__()
-        self.task = task
-
-    def forward(self, yp: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
-        if self.task == "regression":
-            # yp: (N, B), y: (B,) — one MSE.mean() per sub-model summed
-            return ((yp - y.unsqueeze(0)) ** 2).mean(dim=-1).sum()
-        # Classification: yp (N, B, C), y (B,)
-        n, b, c = yp.shape
-        per_sample = F.cross_entropy(
-            yp.reshape(n * b, c), y.repeat(n), reduction="none"
-        )
-        return per_sample.reshape(n, b).mean(dim=-1).sum()
-
-
-def evaluate_per_model(
-    multi: MultiModel,
-    loader: DataLoader,
-    device: torch.device,
-    task: str,
-) -> list[dict[str, float]]:
-    """Evaluate every sub-model on the loader and return one ``{loss, acc}`` dict each.
-
-    For regression ``acc`` is R² (matching ``TrainingManager._evaluate``).  All
-    per-batch reductions stay on the device; only the final aggregation is
-    moved to CPU, avoiding ``N`` sync points per batch.
-    """
-    multi.eval()
-    n = len(multi.models)
-
-    if task == "regression":
-        ss_res = torch.zeros(n, device=device)
-        y_sum = torch.zeros((), device=device)
-        y_sq_sum = torch.zeros((), device=device)
-        total = 0
-        with torch.no_grad():
-            for x, y in loader:
-                x = x.to(device, non_blocking=True)
-                y = y.to(device, non_blocking=True)
-                yp = multi(x)
-                ss_res += ((yp - y.unsqueeze(0)) ** 2).sum(dim=-1)
-                y_sum += y.sum()
-                y_sq_sum += (y**2).sum()
-                total += x.size(0)
-        ss_res_cpu = ss_res.cpu()
-        mean_y = (y_sum / total).item() if total > 0 else 0.0
-        ss_tot = y_sq_sum.item() - total * (mean_y**2)
-        return [
-            {
-                "loss": (ss_res_cpu[i].item() / total) if total > 0 else 0.0,
-                "acc": (1.0 - ss_res_cpu[i].item() / ss_tot) if ss_tot > 0 else 0.0,
-            }
-            for i in range(n)
-        ]
-
-    # Classification: vectorized CE + argmax across all sub-models
-    loss_sum = torch.zeros(n, device=device)
-    correct = torch.zeros(n, dtype=torch.long, device=device)
-    total = 0
-    with torch.no_grad():
-        for x, y in loader:
-            x = x.to(device, non_blocking=True)
-            y = y.to(device, non_blocking=True)
-            yp = multi(x)
-            n_, b, c = yp.shape
-            loss_sum += (
-                F.cross_entropy(yp.reshape(n_ * b, c), y.repeat(n_), reduction="none")
-                .reshape(n_, b)
-                .sum(dim=-1)
-            )
-            correct += (yp.argmax(dim=-1) == y.unsqueeze(0)).sum(dim=-1)
-            total += b
-    loss_cpu = loss_sum.cpu()
-    correct_cpu = correct.cpu()
-    return [
-        {
-            "loss": (loss_cpu[i].item() / total) if total > 0 else 0.0,
-            "acc": (correct_cpu[i].item() / total) if total > 0 else 0.0,
-        }
-        for i in range(n)
-    ]
 
 
 def _build_job_result(
@@ -469,154 +358,6 @@ def _unfused_loss(
     return total
 
 
-class UnifiedTrainerEnsemble:
-    """Train an ensemble group as one wrapped ``MultiModel`` (Phase 1)."""
-
-    @staticmethod
-    def run(
-        jobs: list[JobSpec],
-        gpu_index: int,
-        seeds: list[int],
-        num_workers: int,
-        features: UnifiedNNFeatures = UnifiedNNFeatures.full(),
-    ) -> tuple[list[dict[str, Any]], float]:
-        if not jobs:
-            raise ValueError("No jobs to execute")
-
-        ref = jobs[0]
-        base_seed = seeds[0]
-        device, device_type = _setup_device(gpu_index)
-
-        # Dataset sharing is core to the single-process UnifiedNN approach
-        # (and to the paper-equivalent baseline): the K sub-models share a
-        # single ``train_ds`` (and the derived split subsets).
-        train_ds, _, n_classes, in_shape = Registries.get_dataset(ref.dataset)
-        train_subset, val_subset = Splitter.make_split(train_ds, ref.split)
-        if train_subset is None:
-            train_subset = train_ds
-        if val_subset is None:
-            val_subset = train_subset
-
-        # Diverse seeds → diverse weight init (ensemble diversity)
-        sub_models: list[nn.Module] = []
-        for i, job in enumerate(jobs):
-            Utils.set_seed(seeds[i])
-            sub_models.append(
-                Registries.get_model(
-                    job.model,
-                    n_classes=n_classes,
-                    in_shape=in_shape,
-                    dataset=job.dataset,
-                )
-            )
-        Utils.set_seed(base_seed)  # restore for shared dataloader shuffling
-
-        # Streams are mutually exclusive with torch.compile(mode="reduce-overhead"):
-        # the cudagraphs backend rejects user-created streams inside the captured
-        # region (PyTorch issues #114320, #155679, #170241).  When compile is on
-        # we drop streams in favor of CUDA Graph replay; when off we keep streams
-        # for the eager kernel-overlap path that drove the E01–E06 wins.
-        use_streams = features.streams and not ref.compile
-        multi = MultiModel(sub_models, task=ref.task, use_streams=use_streams).to(
-            device
-        )
-
-        # Build optimizer BEFORE compile so it holds refs to the original
-        # parameters; torch.compile's OptimizedModule proxies attribute access
-        # but binding the optimizer to the live params keeps grad ownership clear.
-        optimizer = _build_bucket_optimizer(
-            jobs, list(multi.models), device, fused=features.fused_optimizer
-        )
-        scaler = (
-            torch.amp.GradScaler("cuda")
-            if (ref.amp and device.type == "cuda")
-            else None
-        )
-        crit = MultiLoss(task=ref.task) if features.fused_loss else None
-
-        multi = TrainingManager.maybe_compile(
-            multi, ref, device, mode="reduce-overhead"
-        )
-
-        train_loader, val_loader = TrainingManager.make_dataloaders(
-            train_subset,
-            val_subset,
-            ref.batch_size,
-            num_workers,
-            device,
-            base_seed,
-            drop_last_train=True,
-        )
-
-        # Optimizer dispatch: single fused optimizer vs list of K standalones.
-        opt_list: list[torch.optim.Optimizer] = (
-            optimizer if isinstance(optimizer, list) else [optimizer]
-        )
-
-        def _zero() -> None:
-            for o in opt_list:
-                o.zero_grad(set_to_none=True)
-
-        def _step() -> None:
-            for o in opt_list:
-                o.step()
-
-        def _compute_loss(yp: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
-            if crit is not None:
-                return crit(yp, y)
-            return _unfused_loss(yp, y, None, ref.task)
-
-        t0 = time.time()
-        for epoch in range(ref.epochs):
-            multi.train()
-            for x, y in train_loader:
-                x = x.to(device, non_blocking=True)
-                y = y.to(device, non_blocking=True)
-                _zero()
-                if scaler is not None:
-                    with torch.amp.autocast(device_type):
-                        loss = _compute_loss(multi(x), y)
-                    scaler.scale(loss).backward()
-                    for o in opt_list:
-                        scaler.step(o)
-                    scaler.update()
-                else:
-                    loss = _compute_loss(multi(x), y)
-                    loss.backward()
-                    _step()
-            print(
-                f"[{ref.exp_id}/unifiednn] epoch {epoch + 1}/{ref.epochs}",
-                flush=True,
-            )
-        T_group = time.time() - t0
-
-        train_metrics_list = evaluate_per_model(
-            multi, train_loader, device, task=ref.task
-        )
-        val_metrics_list = evaluate_per_model(multi, val_loader, device, task=ref.task)
-
-        env_info = HardwareInfo.get_env_info(gpu_index=gpu_index)
-        train_size = len(train_subset)
-        results = [
-            _build_job_result(
-                job,
-                train_metrics=train_metrics_list[i],
-                val_metrics=val_metrics_list[i],
-                total_time_s=T_group,
-                total_samples=train_size * job.epochs,
-                env_info=env_info,
-                seed=seeds[i],
-            )
-            for i, job in enumerate(jobs)
-        ]
-
-        del train_loader, val_loader, multi
-        if device.type == "cuda":
-            torch.cuda.empty_cache()
-
-        return results, T_group
-
-
 def _homogeneity_key(job: JobSpec) -> tuple:
     """Structural signature: jobs that match here can share a fused forward."""
     return (
@@ -643,17 +384,13 @@ def group_by_homogeneity(jobs: list[JobSpec]) -> list[list[JobSpec]]:
     for reproducibility and avoids reshuffling job indices that downstream
     seed bookkeeping relies on.
     """
-    buckets: list[list[JobSpec]] = []
-    keys: list[tuple] = []
+    buckets: dict[tuple, list[JobSpec]] = {}
     for job in jobs:
         k = _homogeneity_key(job)
-        try:
-            idx = keys.index(k)
-            buckets[idx].append(job)
-        except ValueError:
-            keys.append(k)
-            buckets.append([job])
-    return buckets
+        if k not in buckets:
+            buckets[k] = []
+        buckets[k].append(job)
+    return list(buckets.values())
 
 
 class _BucketState:
@@ -683,39 +420,73 @@ class _BucketState:
         loaders: list[DataLoader] = []
         val_loaders: list[DataLoader] = []
         sizes: list[int] = []
-        # Dataset sharing is core to the single-process UnifiedNN approach:
-        # every sub-model splits off the shared ``train_ds`` passed in by
-        # the trainer.
-        for i, job in enumerate(jobs):
-            Utils.set_seed(seeds[i])
-            tr, va = Splitter.make_split(train_ds, job.split)
+        # Shared-loader: when all jobs split the same dataset slice, one
+        # DataLoader suffices — saves K× input GPU memory and K prefetch
+        # queues.  Applies to ensemble (identical fold) and HPO trials that
+        # vary only hyperparameters, not data splits.
+        self.shared_loader: bool = all(j.split == ref.split for j in jobs)
+        if self.shared_loader:
+            Utils.set_seed(seeds[0])
+            tr, va = Splitter.make_split(train_ds, ref.split)
             if tr is None:
                 tr = train_ds
             if va is None:
                 va = tr
-            sub_models.append(
-                Registries.get_model(
-                    job.model,
-                    n_classes=n_classes,
-                    in_shape=in_shape,
-                    dataset=job.dataset,
-                )
-            )
             # drop_last_train=True keeps train batches at static shape so the
             # vectorised loss + (optional) CUDA Graph capture see uniform K*B*…
             # tensors; val keeps drop_last=False so accuracy uses the full holdout.
             tl, vl = TrainingManager.make_dataloaders(
                 tr,
                 va,
-                job.batch_size,
+                ref.batch_size,
                 workers_per_loader,
                 device,
-                seeds[i],
+                seeds[0],
                 drop_last_train=True,
             )
-            loaders.append(tl)
-            val_loaders.append(vl)
-            sizes.append(len(tr))
+            for i, job in enumerate(jobs):
+                Utils.set_seed(seeds[i])
+                sub_models.append(
+                    Registries.get_model(
+                        job.model,
+                        n_classes=n_classes,
+                        in_shape=in_shape,
+                        dataset=job.dataset,
+                    )
+                )
+            n_jobs = len(jobs)
+            loaders = [tl] * n_jobs
+            val_loaders = [vl] * n_jobs
+            sizes = [len(tr)] * n_jobs
+        else:
+            # K separate DataLoaders — splits differ (CV folds, varied data splits).
+            for i, job in enumerate(jobs):
+                Utils.set_seed(seeds[i])
+                tr, va = Splitter.make_split(train_ds, job.split)
+                if tr is None:
+                    tr = train_ds
+                if va is None:
+                    va = tr
+                sub_models.append(
+                    Registries.get_model(
+                        job.model,
+                        n_classes=n_classes,
+                        in_shape=in_shape,
+                        dataset=job.dataset,
+                    )
+                )
+                tl, vl = TrainingManager.make_dataloaders(
+                    tr,
+                    va,
+                    job.batch_size,
+                    workers_per_loader,
+                    device,
+                    seeds[i],
+                    drop_last_train=True,
+                )
+                loaders.append(tl)
+                val_loaders.append(vl)
+                sizes.append(len(tr))
 
         # Streams are dropped when compile is on; see MultiModel docstring.
         # Also dropped when the streams ablation flag is off (paper baseline).
@@ -805,7 +576,9 @@ class _BucketState:
         self.opt_fused = opt_fused
         self.scaler = scaler
         self.device_type = device_type
-        self.iters: list[Any] = [iter(tl) for tl in loaders]
+        self.iters: list[Any] = (
+            [iter(loaders[0])] if self.shared_loader else [iter(tl) for tl in loaders]
+        )
         self.epochs_done = [0] * K
         self.max_epochs = [j.epochs for j in jobs]
         self.finish_times: list[float | None] = [None] * K
@@ -858,8 +631,16 @@ class UnifiedTrainer:
         num_workers: int,
         features: UnifiedNNFeatures = UnifiedNNFeatures.full(),
     ) -> tuple[list[dict[str, Any]], float]:
+        """Run all ``jobs`` through bucketed multi-model training.
+
+        Returns ``(results, T_group)``: per-job result dicts (schema mirrors
+        ``TrainingManager.train_one``) and total wall-clock seconds of the
+        bucket dispatch (used as the group-level timing in the master CSV).
+        """
         if not jobs:
             raise ValueError("No jobs to execute")
+        if len(seeds) != len(jobs):
+            raise ValueError(f"seeds ({len(seeds)}) != jobs ({len(jobs)})")
 
         base_seed = seeds[0]
         device, device_type = _setup_device(gpu_index)
@@ -885,18 +666,22 @@ class UnifiedTrainer:
                 ds, _, n_cls, ishape = Registries.get_dataset(name)
                 ds_cache[name] = (ds, n_cls, ishape)
 
-        states: list[_BucketState] = [
-            _BucketState(
-                b,
-                [seed_for[id(j)] for j in b],
-                device,
-                device_type,
-                *ds_cache[b[0].dataset],
-                workers_per_loader,
-                features=features,
+        states: list[_BucketState] = []
+        for b in buckets:
+            ds, n_cls, ishape = ds_cache[b[0].dataset]
+            states.append(
+                _BucketState(
+                    jobs=b,
+                    seeds=[seed_for[id(j)] for j in b],
+                    device=device,
+                    device_type=device_type,
+                    train_ds=ds,
+                    n_classes=n_cls,
+                    in_shape=ishape,
+                    workers_per_loader=workers_per_loader,
+                    features=features,
+                )
             )
-            for b in buckets
-        ]
         Utils.set_seed(base_seed)
 
         t0 = time.time()
@@ -942,7 +727,8 @@ class UnifiedTrainer:
         results: list[dict[str, Any]] = []
         for s in states:
             for i, job in enumerate(s.jobs):
-                t_done = s.finish_times[i] if s.finish_times[i] is not None else T_group
+                _ft = s.finish_times[i]
+                t_done: float = _ft if _ft is not None else T_group
                 train_m = TrainingManager._evaluate(
                     s.multi.models[i], s.loaders[i], device, task=job.task
                 )
@@ -993,62 +779,110 @@ def _step_bucket(s: _BucketState, device: torch.device, t0: float) -> None:
     ref = s.jobs[0]
     opt_list = _bucket_opt_list(s)
     fused_opt = not isinstance(s.opt_fused, list)
-    xs: list[torch.Tensor] = []
-    ys: list[torch.Tensor] = []
-    for i in range(K):
+
+    def _finish_sub(i: int) -> None:
+        s.finish_times[i] = time.time() - t0
+        s.epoch_mask[i] = 0.0
+        if fused_opt:
+            assert not isinstance(s.opt_fused, list)
+            s.opt_fused.param_groups[i]["lr"] = 0.0
+        else:
+            for g in opt_list[i].param_groups:
+                g["lr"] = 0.0
+        s.active_count -= 1
+
+    if s.shared_loader:
+        # One DataLoader: same batch fed to all sub-models via forward(x).
+        # Saves K× input GPU memory versus the stacked (K, B, …) path.
         try:
-            x, y = next(s.iters[i])
+            x, y = next(s.iters[0])
         except StopIteration:
-            if s.epochs_done[i] < s.max_epochs[i]:
-                s.epochs_done[i] += 1
-                print(
-                    f"[{s.jobs[i].job_id}/unifiednn] "
-                    f"epoch {s.epochs_done[i]}/{s.max_epochs[i]}",
-                    flush=True,
-                )
-                if s.epochs_done[i] >= s.max_epochs[i]:
-                    # Transition to finished: freeze weights and mask out loss
-                    # contribution so the static-K forward keeps capturing
-                    # cleanly while the sub-model's parameters stay put.
-                    s.finish_times[i] = time.time() - t0
-                    s.epoch_mask[i] = 0.0
-                    if fused_opt:
-                        s.opt_fused.param_groups[i]["lr"] = 0.0
-                    else:
-                        for g in opt_list[i].param_groups:
-                            g["lr"] = 0.0
-                    s.active_count -= 1
-            s.iters[i] = iter(s.loaders[i])
-            x, y = next(s.iters[i])
-        xs.append(x.to(device, non_blocking=True))
-        ys.append(y.to(device, non_blocking=True))
+            for i in range(K):
+                if s.epoch_mask[i] > 0:
+                    s.epochs_done[i] += 1
+                    print(
+                        f"[{s.jobs[i].job_id}/unifiednn] "
+                        f"epoch {s.epochs_done[i]}/{s.max_epochs[i]}",
+                        flush=True,
+                    )
+                    if s.epochs_done[i] >= s.max_epochs[i]:
+                        _finish_sub(i)
+            s.iters[0] = iter(s.loaders[0])
+            x, y = next(s.iters[0])
+        x = x.to(device, non_blocking=True)
+        y = y.to(device, non_blocking=True)
 
-    X = torch.stack(xs, dim=0)
-    Y = torch.stack(ys, dim=0)
+        def _loss_fn(yp: torch.Tensor) -> torch.Tensor:
+            # Expand shared y to (K, B) so epoch_mask is honoured uniformly.
+            Y2 = y.unsqueeze(0).expand(yp.shape[0], -1).contiguous()
+            if s.features.fused_loss:
+                return _vectorized_loss(yp, Y2, s.epoch_mask, ref.task)
+            return _unfused_loss(yp, Y2, s.epoch_mask, ref.task)
 
-    def _loss_fn(yp: torch.Tensor) -> torch.Tensor:
-        if s.features.fused_loss:
-            return _vectorized_loss(yp, Y, s.epoch_mask, ref.task)
-        return _unfused_loss(yp, Y, s.epoch_mask, ref.task)
+        def _do_step() -> None:
+            for o in opt_list:
+                o.zero_grad(set_to_none=True)
+            if s.scaler is not None:
+                with torch.amp.autocast(s.device_type):
+                    yp = s.multi.forward(x)
+                    total = _loss_fn(yp)
+                s.scaler.scale(total).backward()
+                for o in opt_list:
+                    s.scaler.step(o)
+                s.scaler.update()
+            else:
+                yp = s.multi.forward(x)
+                total = _loss_fn(yp)
+                total.backward()
+                for o in opt_list:
+                    o.step()
+    else:
+        # K separate DataLoaders: distinct batch per sub-model via forward_per_sub(X).
+        xs: list[torch.Tensor] = []
+        ys: list[torch.Tensor] = []
+        for i in range(K):
+            try:
+                xi, yi = next(s.iters[i])
+            except StopIteration:
+                if s.epochs_done[i] < s.max_epochs[i]:
+                    s.epochs_done[i] += 1
+                    print(
+                        f"[{s.jobs[i].job_id}/unifiednn] "
+                        f"epoch {s.epochs_done[i]}/{s.max_epochs[i]}",
+                        flush=True,
+                    )
+                    if s.epochs_done[i] >= s.max_epochs[i]:
+                        _finish_sub(i)
+                s.iters[i] = iter(s.loaders[i])
+                xi, yi = next(s.iters[i])
+            xs.append(xi.to(device, non_blocking=True))
+            ys.append(yi.to(device, non_blocking=True))
 
-    def _do_step():
-        for o in opt_list:
-            o.zero_grad(set_to_none=True)
+        X = torch.stack(xs, dim=0)
+        Y = torch.stack(ys, dim=0)
 
-        if s.scaler is not None:
-            with torch.amp.autocast(s.device_type):
+        def _loss_fn(yp: torch.Tensor) -> torch.Tensor:
+            if s.features.fused_loss:
+                return _vectorized_loss(yp, Y, s.epoch_mask, ref.task)
+            return _unfused_loss(yp, Y, s.epoch_mask, ref.task)
+
+        def _do_step() -> None:
+            for o in opt_list:
+                o.zero_grad(set_to_none=True)
+            if s.scaler is not None:
+                with torch.amp.autocast(s.device_type):
+                    yp = s.multi.forward_per_sub(X)
+                    total = _loss_fn(yp)
+                s.scaler.scale(total).backward()
+                for o in opt_list:
+                    s.scaler.step(o)
+                s.scaler.update()
+            else:
                 yp = s.multi.forward_per_sub(X)
                 total = _loss_fn(yp)
-            s.scaler.scale(total).backward()
-            for o in opt_list:
-                s.scaler.step(o)
-            s.scaler.update()
-        else:
-            yp = s.multi.forward_per_sub(X)
-            total = _loss_fn(yp)
-            total.backward()
-            for o in opt_list:
-                o.step()
+                total.backward()
+                for o in opt_list:
+                    o.step()
 
     if s.ambient_stream is not None:
         with torch.cuda.stream(s.ambient_stream):
@@ -1065,10 +899,10 @@ def _vectorized_loss(
 ) -> torch.Tensor:
     """Sum-of-mean per-sub-model loss in one fused kernel call.
 
-    Mirrors the :class:`MultiLoss` pattern (one ``cross_entropy`` over
-    ``(K*B, C)`` for classification; one elementwise MSE over ``(K, B)``
-    for regression) but takes a per-sub-model ``y`` (``Y`` shape
-    ``(K, B)``) since CV / HPO sub-models train on distinct folds.
+    One ``cross_entropy`` over ``(K*B, C)`` for classification; one
+    elementwise MSE over ``(K, B)`` for regression.  Takes a per-sub-model
+    ``y`` (``Y`` shape ``(K, B)``); for the shared-loader path the caller
+    expands the shared ``(B,)`` target to ``(K, B)`` before calling here.
     ``epoch_mask`` zero-masks finished sub-models' contributions.
     """
     if task == "regression":
@@ -1082,4 +916,3 @@ def _vectorized_loss(
     )
     loss_per_sub = per_sample.reshape(n, b).mean(dim=-1) * epoch_mask
     return loss_per_sub.sum()
-

@@ -1,23 +1,20 @@
 """
 Generate LaTeX comparison tables from master_groups.csv.
 
-Four tables:
-  tabla_base_nocompile.pdf  — Seq + parallel, ensemble+CV (E01–E11), sin compilación
-  tabla_base_compile.pdf    — Seq + parallel, ensemble+CV (E01–E11), con compilación
-  tabla_hpo_nocompile.pdf   — Seq + MPS + schedulers Ray [+extra], HPO (E12–E15), sin compilación
-  tabla_hpo_compile.pdf     — Seq + MPS + schedulers Ray [+extra], HPO (E12–E15), con compilación
+Two merged tables (one row per executor, sin/con torch.compile side by side):
+  tabla_base.{tex,pdf}  — Seq + parallel, ensemble+CV (E01–E11)
+  tabla_hpo.{tex,pdf}   — Seq + MPS + Ray schedulers + UnifiedNN, HPO (E12–E15)
 
 Extension points (module-level constants):
   BASE_PARALLEL      — add ("unifiednn", "UnifiedNN") to include it in base tables
-  HPO_SERIES         — append ("executor_key", "Display") to add HPO columns
+  HPO_SERIES         — append ("executor_key", "Display") to add HPO rows
 
 Usage:
     python -m figs.gen_tables
     python -m figs.gen_tables --table base
     python -m figs.gen_tables --table hpo
-    python -m figs.gen_tables --table base_nocompile
-    python -m figs.gen_tables --table hpo_compile
 """
+
 from __future__ import annotations
 
 import argparse
@@ -36,85 +33,89 @@ from figs.plotter import EXECUTOR_LABELS
 # ── Experiment ordering ───────────────────────────────────────────────────────
 
 CASE1_GROUPS: dict[str, list[str]] = {
-    "small":  ["E05", "E06", "E07", "E09"],
+    "small": ["E05", "E06", "E07", "E09"],
     "medium": ["E01", "E02", "E08", "E10"],
-    "large":  ["E03", "E04", "E11"],
+    "large": ["E03", "E04", "E11"],
 }
 CASE2_ORDER = ["E14", "E15", "E12", "E13"]
 
 # ── Display name maps ─────────────────────────────────────────────────────────
 
 MODEL_NAMES = {
-    "mlp":                "MLP",
-    "simplecnn":          "SimpleCNN",
+    "mlp": "MLP",
+    "simplecnn": "SimpleCNN",
     "mobilenet_v3_small": "MobileNetV3-S",
-    "resnet18":           "ResNet-18",
-    "resnet50":           "ResNet-50",
+    "resnet18": "ResNet-18",
+    "resnet50": "ResNet-50",
 }
 DATASET_NAMES = {
     "cal_housing": r"Cal.\ Housing",
-    "cifar10":     "CIFAR-10",
-    "cifar100":    "CIFAR-100",
+    "cifar10": "CIFAR-10",
+    "cifar100": "CIFAR-100",
 }
 TYPE_NAMES = {
     "ensemble": "Ens.",
-    "cv":       "CV",
-    "hpo":      "HPO",
+    "cv": "CV",
+    "hpo": "HPO",
 }
+
 
 def _size_labels_base() -> dict[str, str]:
     return {
-        "small":  tt("size_small_base"),
+        "small": tt("size_small_base"),
         "medium": tt("size_medium_base"),
-        "large":  tt("size_large_base"),
+        "large": tt("size_large_base"),
     }
 
 
 def _size_labels_hpo() -> dict[str, str]:
     return {
-        "small":  tt("size_small_hpo"),
+        "small": tt("size_small_hpo"),
         "medium": tt("size_medium_hpo"),
-        "large":  tt("size_large_hpo"),
+        "large": tt("size_large_hpo"),
     }
+
+
 CASE2_SIZE = {"E12": "medium", "E13": "large", "E14": "small", "E15": "small"}
 
 # ── Executor extension points ─────────────────────────────────────────────────
-#
-# BASE_PARALLEL: parallel executors shown in ensemble+CV tables.
-#   Each entry: (executor_key_in_csv, display_name_in_LaTeX)
-#
-# HPO_SERIES: HPO table columns (one row per Ray scheduler since Ray's
-#   scheduler is the relevant comparison axis for HPO).  Each entry:
-#   (series_key_in_aggregated_HPO_df, display_name_in_LaTeX).
 
 BASE_PARALLEL: list[tuple[str, str]] = [
-    ("mp",        "MPS"),
-    ("ray",       "Ray"),
+    ("mp", "MPS"),
+    ("ray", "Ray"),
     ("unifiednn", "UnifiedNN"),
 ]
 
 HPO_SERIES: list[tuple[str, str]] = [
-    ("mps",       "MPS"),
-    ("fifo",      "FIFO"),
-    ("asha",      "ASHA"),
-    ("median",    "Median"),
+    ("mps", "MPS"),
+    ("fifo", "FIFO"),
+    ("asha", "ASHA"),
+    ("median", "Median"),
     ("hyperband", "HB"),
     ("unifiednn", "UnifiedNN"),
 ]
 
 # Maps each HPO series key (as stored in agg_hpo["series"]) to the executor
-# name it comes from.  Used by gen_all_plots to filter table columns when
+# name it comes from.  Used by gen_all_plots to filter table rows when
 # --executors restricts which executors are active.
 HPO_SERIES_EXECUTOR: dict[str, str] = {
-    "mps":       "mp",
-    "fifo":      "ray",
-    "asha":      "ray",
-    "median":    "ray",
+    "mps": "mp",
+    "fifo": "ray",
+    "asha": "ray",
+    "median": "ray",
     "hyperband": "ray",
     "unifiednn": "unifiednn",
 }
 
-# ── LaTeX preamble ────────────────────────────────────────────────────────────
+
+def _hpo_row_label(key: str, display: str) -> str:
+    """Display name for one HPO series row (e.g. ``Ray (FIFO)``, ``MPS``)."""
+    if HPO_SERIES_EXECUTOR.get(key, key) == "ray":
+        return f"Ray ({display})"
+    return display
+
+
+# ── LaTeX preamble (standalone PDF mode) ──────────────────────────────────────
 
 _PREAMBLE = r"""\documentclass[11pt]{article}
 \usepackage[paperwidth={width}, paperheight={height}, top=0.3cm, bottom=0.3cm, left=1.5cm, right=1.5cm]{geometry}
@@ -131,75 +132,39 @@ _PREAMBLE = r"""\documentclass[11pt]{article}
 \usepackage{makecell}
 \usepackage[table]{xcolor}
 \definecolor{best}{rgb}{0.82, 0.93, 0.82}
-
-\newcolumntype{C}[1]{>{\centering\arraybackslash}p{#1}}
-\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
-\newcolumntype{R}[1]{>{\raggedleft\arraybackslash}p{#1}}
+\definecolor{rowalt}{gray}{0.94}
 
 \pagestyle{empty}
 """
 
 
-def _make_latex_document(body: list[str], width: str, height: str) -> str:
-    head = [
-        _PREAMBLE.replace("{width}", width).replace("{height}", height).replace("{babel_lang}", tt("babel_lang")),
-        r"\begin{document}",
-        r"\begin{preview}",
-        r"\centering",
-    ]
-    tail = [r"\end{preview}", r"\end{document}"]
-    return "\n".join(head + body + tail)
-
-
-def _wrap_tabular_only(body: list[str]) -> str:
-    """Return a tabular-only fragment for ``\\input{}``.
-
-    Strips the leading ``\\captionof{table}{...}`` and ``\\label{...}`` lines
-    so the parent document owns the caption/label, and wraps the rest in
-    ``\\begingroup ... \\endgroup`` to scope ``\\renewcommand`` and
-    ``\\setlength`` changes.
-    """
-    cleaned: list[str] = []
-    # ``\captionof{table}{%`` spans multiple lines — skip until matching ``}``.
-    skip_until_close = False
-    for line in body:
-        stripped = line.lstrip()
-        if skip_until_close:
-            if stripped == "}":
-                skip_until_close = False
-            continue
-        if stripped.startswith(r"\captionof{table}"):
-            if not line.rstrip().endswith("}"):
-                skip_until_close = True
-            continue
-        if stripped.startswith(r"\label{"):
-            continue
-        cleaned.append(line)
-    return "\n".join([r"\begingroup", *cleaned, r"\endgroup"])
+def _make_standalone(
+    fragment: str, caption: str, label: str, width: str, height: str
+) -> str:
+    """Wrap a tabular-only fragment into a self-contained standalone document."""
+    head = (
+        _PREAMBLE.replace("{width}", width)
+        .replace("{height}", height)
+        .replace("{babel_lang}", tt("babel_lang"))
+    )
+    return "\n".join(
+        [
+            head,
+            r"\begin{document}",
+            r"\begin{preview}",
+            r"\begin{minipage}{\textwidth}",
+            r"\centering",
+            r"\captionof{table}{" + caption + r"}",
+            r"\label{" + label + r"}",
+            fragment,
+            r"\end{minipage}",
+            r"\end{preview}",
+            r"\end{document}",
+        ]
+    )
 
 
 # ── Value formatters ──────────────────────────────────────────────────────────
-
-
-_ABBREV: dict[str, str] = {
-    "seq":       "seq",
-    "mp":        "mps",
-    "ray":       "ray",
-    "unifiednn": "uni",
-    "mps":       "mps",
-    "fifo":      "fifo",
-    "asha":      "asha",
-    "median":    "med",
-    "hyperband": "hb",
-}
-
-
-def _T_cell(abbrev: str) -> str:
-    return r"\textbf{$T_{\text{" + abbrev + r"}}$\,(s)}"
-
-
-def _U_cell(abbrev: str) -> str:
-    return r"\textbf{$U_{\text{" + abbrev + r"}}$\,(\%)}"
 
 
 def _cell(val: str, bold: bool = False) -> str:
@@ -293,7 +258,11 @@ def load_base(
 ) -> pd.DataFrame:
     """Ensemble + CV rows for seq and all BASE_PARALLEL executors."""
     all_execs = ["seq"] + [key for key, _ in BASE_PARALLEL]
-    df = groups_path if isinstance(groups_path, pd.DataFrame) else pd.read_csv(groups_path)
+    df = (
+        groups_path
+        if isinstance(groups_path, pd.DataFrame)
+        else pd.read_csv(groups_path)
+    )
     sub = df[
         df["executor"].isin(all_execs) & df["mode"].isin(["ensemble", "cv"])
     ].copy()
@@ -306,10 +275,11 @@ def load_base(
         )
         .reset_index()
     )
-    # Patch seq's NaN gpu_util_mean with the time-weighted mean from per-job rows.
     seq_util = _seq_util_from_individual(individual)
     if not seq_util.empty:
-        agg = agg.merge(seq_util, on=["exp_id", "compile"], how="left", suffixes=("", "_ind"))
+        agg = agg.merge(
+            seq_util, on=["exp_id", "compile"], how="left", suffixes=("", "_ind")
+        )
         seq_mask = agg["executor"] == "seq"
         agg.loc[seq_mask, "gpu_util_mean"] = agg.loc[seq_mask, "gpu_util_mean_ind"]
         agg = agg.drop(columns=["gpu_util_mean_ind"])
@@ -321,11 +291,13 @@ def load_hpo(
     individual: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """HPO rows: seq + MPS + all Ray schedulers + non-Ray HPO executors."""
-    extra_execs = {
-        HPO_SERIES_EXECUTOR[k] for k, _ in HPO_SERIES
-    } - {"mp", "ray"}
+    extra_execs = {HPO_SERIES_EXECUTOR[k] for k, _ in HPO_SERIES} - {"mp", "ray"}
     all_execs = ["seq", "mp", "ray"] + sorted(extra_execs)
-    df = groups_path if isinstance(groups_path, pd.DataFrame) else pd.read_csv(groups_path)
+    df = (
+        groups_path
+        if isinstance(groups_path, pd.DataFrame)
+        else pd.read_csv(groups_path)
+    )
     sub = df[df["executor"].isin(all_execs) & (df["mode"] == "hpo")].copy()
 
     def _series(row: pd.Series) -> str:
@@ -347,17 +319,18 @@ def load_hpo(
         )
         .reset_index()
     )
-    # Patch seq's NaN gpu_util_mean with the time-weighted mean from per-job rows.
     seq_util = _seq_util_from_individual(individual)
     if not seq_util.empty:
-        agg = agg.merge(seq_util, on=["exp_id", "compile"], how="left", suffixes=("", "_ind"))
+        agg = agg.merge(
+            seq_util, on=["exp_id", "compile"], how="left", suffixes=("", "_ind")
+        )
         seq_mask = agg["series"] == "seq"
         agg.loc[seq_mask, "gpu_util_mean"] = agg.loc[seq_mask, "gpu_util_mean_ind"]
         agg = agg.drop(columns=["gpu_util_mean_ind"])
     return agg
 
 
-# ── Shared helper ─────────────────────────────────────────────────────────────
+# ── Shared helpers ────────────────────────────────────────────────────────────
 
 
 def _best_of(times: dict[str, float]) -> str | None:
@@ -365,469 +338,346 @@ def _best_of(times: dict[str, float]) -> str | None:
     return min(valid, key=lambda k: valid[k]) if valid else None
 
 
-# ── Dynamic LaTeX generators ──────────────────────────────────────────────────
+def _exec_names_phrase(names: list[str]) -> str:
+    if len(names) == 1:
+        return names[0]
+    if len(names) == 2:
+        return f"{names[0]} y {names[1]}"
+    return ", ".join(names[:-1]) + f" y {names[-1]}"
 
 
-def _base_colspec(parallel: list[tuple[str, str]]) -> str:
-    exec_cols = "".join("\n  c\n  c\n  c" for _ in parallel)
-    return (
-        "\\begin{tabular}{\n"
-        "  @{}\n"
-        "  l\n"  # Exp
-        "  l\n"  # Modelo
-        "  l\n"  # Dataset
-        "  c\n"  # Tipo
-        "  c\n"  # N
-        "  c\n"  # T_seq
-        "  c"    # U_seq
-        + exec_cols
-        + "\n  @{}\n}"
-    )
+def _legend_block(extra_lines: list[str] | None = None) -> str:
+    lines = [
+        tt("legend_n"),
+        tt("legend_t"),
+        tt("legend_u"),
+        tt("legend_spd"),
+    ]
+    if extra_lines:
+        lines.extend(extra_lines)
+    return "\n".join(lines)
 
 
-def _base_header(parallel: list[tuple[str, str]]) -> str:
-    names = [name for _, name in parallel]
-
-    # Layout: 5 info cols + 2 Seq cols + 3 cols per parallel executor.
-    info_n = 5
-    seq_n  = 2
-    exec_first = info_n + seq_n + 1  # 1-based column index of first exec block
-
-    seq_cmidrule = f"\\cmidrule(lr){{{info_n + 1}-{info_n + seq_n}}}"
-    exec_cmidrules = "".join(
-        f"\\cmidrule(lr){{{exec_first + 3*i}-{exec_first + 3*i + 2}}}"
-        for i in range(len(parallel))
-    )
-    multi_execs = " &\n".join(
-        f"\\multicolumn{{3}}{{c}}{{\\textbf{{{name}}}}}" for name in names
-    )
-    row2_cells = (
-        [""] * info_n
-        + [
-            r"\multicolumn{1}{c}{\textbf{$T$\,(s)}}",
-            r"\multicolumn{1}{c}{\textbf{$U$\,(\%)}}",
-        ]
-        + [
-            cell
-            for _ in parallel
-            for cell in [
-                r"\multicolumn{1}{c}{\textbf{$T$\,(s)}}",
-                r"\multicolumn{1}{c}{\textbf{$U$\,(\%)}}",
-                r"\multicolumn{1}{c}{\textbf{Spd}}",
-            ]
-        ]
-    )
-
-    return (
-        "\\toprule\n"
-        f"\\multirow{{2}}{{*}}{{\\textbf{{{tt('col_exp')}}}}} &\n"
-        f"\\multirow{{2}}{{*}}{{\\textbf{{{tt('col_model')}}}}} &\n"
-        f"\\multirow{{2}}{{*}}{{\\textbf{{{tt('col_dataset')}}}}} &\n"
-        f"\\multirow{{2}}{{*}}{{\\textbf{{{tt('col_type')}}}}} &\n"
-        f"\\multirow{{2}}{{*}}{{\\textbf{{{tt('col_n')}}}}} &\n"
-        "\\multicolumn{2}{c}{\\textbf{Seq}} &\n"
-        f"{multi_execs} \\\\\n"
-        f"{seq_cmidrule}{exec_cmidrules}\n"
-        + " & ".join(row2_cells)
-        + " \\\\\n"
-        "\\midrule"
-    )
+# ── Merged base table (ensemble+CV) ───────────────────────────────────────────
 
 
-def _hpo_colspec(hpo_series: list[tuple[str, str]]) -> str:
-    triple_cols = "".join("\n  c\n  c\n  c" for _ in hpo_series)
-    return (
-        "\\begin{tabular}{\n"
-        "  @{}\n"
-        "  l\n"  # Exp
-        "  l\n"  # Modelo
-        "  l\n"  # Dataset
-        "  c\n"  # N
-        "  c\n"  # T_seq
-        "  c"    # U_seq
-        + triple_cols
-        + "\n  @{}\n}"
-    )
-
-
-def _hpo_header(hpo_series: list[tuple[str, str]]) -> str:
-    names = [name for _, name in hpo_series]
-    n = len(hpo_series)
-
-    # Layout: 4 info cols (Exp, Modelo, Dataset, N) + T_seq + Util_seq + 3 cols
-    # per series (Time, Spd, Util).  exec_first is the 1-based column index
-    # of the first series-triple — used in cmidrule offsets.
-    info_n = 4
-    seq_n  = 2  # T_seq, Util_seq
-    per_series = 3  # Time, Spd, Util
-    exec_first = info_n + seq_n  # column-index BEFORE the first series block
-
-    # Group consecutive series whose backing executor (per HPO_SERIES_EXECUTOR)
-    # matches; the group label comes from EXECUTOR_LABELS.  This lets MPS and
-    # UnifiedNN sit on their own (single column each) while the four Ray
-    # schedulers collapse under a shared "Ray" header.
-    groups: list[tuple[str, int, int]] = []
-    i = 0
-    while i < n:
-        exec_key = HPO_SERIES_EXECUTOR.get(hpo_series[i][0], hpo_series[i][0])
-        j = i + 1
-        while (
-            j < n
-            and HPO_SERIES_EXECUTOR.get(hpo_series[j][0], hpo_series[j][0]) == exec_key
-        ):
-            j += 1
-        label = EXECUTOR_LABELS.get(exec_key, exec_key)
-        groups.append((label, i, j - i))
-        i = j
-
-    # Row 1: top-level groups.
-    #   - Single-series groups (e.g. MPS) span both header rows via multirow{2}
-    #     and leave row 2 empty for that column.
-    #   - Multi-series groups (e.g. Ray) use multicolumn at row 1 and per-series
-    #     labels at row 2.
-    row1_cells: list[str] = []
-    row2_cells: list[str] = []
-    cmidrule_parts: list[str] = []
-    for label, start, span in groups:
-        if span == 1:
-            row1_cells.append(
-                f"\\multicolumn{{{per_series}}}{{c}}"
-                f"{{\\multirow{{2}}{{*}}{{\\textbf{{{label}}}}}}}"
-            )
-            row2_cells.append(f"\\multicolumn{{{per_series}}}{{c}}{{}}")
-        else:
-            row1_cells.append(
-                f"\\multicolumn{{{per_series*span}}}{{c}}{{\\textbf{{{label}}}}}"
-            )
-            for k in range(span):
-                row2_cells.append(
-                    f"\\multicolumn{{{per_series}}}{{c}}"
-                    f"{{\\textbf{{{hpo_series[start+k][1]}}}}}"
-                )
-            cmidrule_parts.append(
-                f"\\cmidrule(lr){{{exec_first + 1 + per_series*start}"
-                f"-{exec_first + per_series*(start+span)}}}"
-            )
-
-    multi_groups = " &\n".join(row1_cells)
-    group_cmidrules = "".join(cmidrule_parts)
-    row2 = " & ".join(
-        [""] * info_n + [r"\multicolumn{2}{c}{}"] + row2_cells
-    )
-
-    seq_cmidrule = f"\\cmidrule(lr){{{info_n + 1}-{info_n + seq_n}}}"
-    pair_cmidrules = seq_cmidrule + "".join(
-        f"\\cmidrule(lr){{{exec_first + 1 + per_series*i}"
-        f"-{exec_first + per_series*(i+1)}}}"
-        for i in range(n)
-    )
-
-    row3_cells = (
-        [""] * info_n
-        + [
-            r"\multicolumn{1}{c}{\textbf{$T$\,(s)}}",
-            r"\multicolumn{1}{c}{\textbf{$U$\,(\%)}}",
-        ]
-        + [
-            cell
-            for _ in hpo_series
-            for cell in [
-                r"\multicolumn{1}{c}{\textbf{$T$\,(s)}}",
-                r"\multicolumn{1}{c}{\textbf{$U$\,(\%)}}",
-                r"\multicolumn{1}{c}{\textbf{Spd}}",
-            ]
-        ]
-    )
-
-    return (
-        "\\toprule\n"
-        f"\\multirow{{3}}{{*}}{{\\textbf{{{tt('col_exp')}}}}} &\n"
-        f"\\multirow{{3}}{{*}}{{\\textbf{{{tt('col_model')}}}}} &\n"
-        f"\\multirow{{3}}{{*}}{{\\textbf{{{tt('col_dataset')}}}}} &\n"
-        f"\\multirow{{3}}{{*}}{{\\textbf{{{tt('col_n')}}}}} &\n"
-        "\\multicolumn{2}{c}{\\multirow{2}{*}{\\textbf{Seq}}} &\n"
-        f"{multi_groups} \\\\\n"
-        f"{group_cmidrules}\n"
-        + row2
-        + " \\\\\n"
-        f"{pair_cmidrules}\n"
-        + " & ".join(row3_cells)
-        + " \\\\\n"
-        "\\midrule"
-    )
-
-
-# ── Base table (ensemble+cv) ──────────────────────────────────────────────────
-
-
-def gen_base_tex(
+def gen_base_merged_tex(
     agg: pd.DataFrame,
     reg: dict,
-    compile_: bool,
     parallel: list[tuple[str, str]] | None = None,
-    out_format: str = "pdf",
+    out_format: str = "tex",
 ) -> str:
-    """Base table (E01–E11, ensemble+CV) for one compile variant.
+    """Merged base table: one row per executor, sin/con torch.compile blocks.
 
-    *parallel* defaults to ``BASE_PARALLEL``; pass a custom list to include
-    extra executors (e.g. UnifiedNN) on a per-call basis.
-
-    *out_format*: ``"pdf"`` returns a self-contained standalone document;
-    ``"tex"`` returns a tabular-only fragment for ``\\input{}`` from a
-    parent document (no caption, no label, scoped via ``\\begingroup``).
+    *parallel*: parallel executors to include below seq; defaults to ``BASE_PARALLEL``.
+    *out_format*: ``"tex"`` returns a tabular-only fragment for ``\\input{}``;
+    ``"pdf"`` wraps the fragment in a standalone preview document.
     """
     if parallel is None:
         parallel = BASE_PARALLEL
 
-    n = len(parallel)
-    ncols = 7 + 3 * n  # 5 info + T_seq + Util_seq + 3 per parallel executor
+    all_execs: list[tuple[str, str]] = [("seq", "Baseline")] + list(parallel)
+    n_info = 5  # Exp, Modelo, Dataset, Tipo, N
+    n_label = 1  # Executor
+    n_data = 6  # T,U,Spd × 2 compile variants
+    ncols = n_info + n_label + n_data  # 12
 
-    def get(exp_id: str, executor: str, c: bool, col: str) -> float:
+    def get(exp_id: str, executor: str, compile_: bool, col: str) -> float:
         r = agg[
             (agg["exp_id"] == exp_id)
             & (agg["executor"] == executor)
-            & (agg["compile"] == c)
+            & (agg["compile"] == compile_)
         ]
         return float(r[col].iloc[0]) if not r.empty else float("nan")
 
-    cmp_lbl = tt("compile_yes") if compile_ else tt("compile_no")
-    lbl_key = "compile" if compile_ else "nocompile"
-    exec_names = "/".join(name for _, name in parallel)
-
-    body: list[str] = []
-    body.append(
-        r"\captionof{table}{%"
-        "\n  "
-        + tt("caption_base").format(exec_names=exec_names, cmp_lbl=cmp_lbl)
-        + "\n}"
-    )
-    body.append(r"\label{tab:base_" + lbl_key + r"}")
-    body.append(r"\small")
-    body.append(r"\renewcommand{\arraystretch}{1.3}")
-    body.append(r"\setlength{\tabcolsep}{6pt}")
-    body.append(_base_colspec(parallel))
-    body.append(_base_header(parallel))
+    body: list[str] = [
+        r"\begingroup",
+        r"\scriptsize",
+        r"\renewcommand{\arraystretch}{1.15}",
+        r"\setlength{\tabcolsep}{4pt}",
+        r"\begin{tabular}{@{} l l l c c l r r r r r r @{}}",
+        r"\toprule",
+        (
+            r" & & & & & & "
+            r"\multicolumn{3}{c}{\textbf{" + tt("header_no_compile") + r"}} & "
+            r"\multicolumn{3}{c}{\textbf{" + tt("header_with_compile") + r"}} \\"
+        ),
+        r"\cmidrule(lr){7-9}\cmidrule(lr){10-12}",
+        (
+            f"\\textbf{{{tt('col_exp')}}} & \\textbf{{{tt('col_model')}}} & "
+            f"\\textbf{{{tt('col_dataset')}}} & \\textbf{{{tt('col_type')}}} & "
+            f"\\textbf{{{tt('col_n')}}} & \\textbf{{{tt('col_executor')}}} & "
+            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{Spd}} & "
+            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{Spd}} \\\\"
+        ),
+        r"\midrule",
+    ]
 
     size_labels = _size_labels_base()
-    for size, exps in CASE1_GROUPS.items():
+    size_keys = list(CASE1_GROUPS.keys())
+
+    for size_idx, size in enumerate(size_keys):
+        exps = CASE1_GROUPS[size]
         body.append(
             f"\\multicolumn{{{ncols}}}{{@{{}}l}}"
-            r"{\textit{\small " + size_labels[size] + r"}}"
-            r" \\[1pt]"
+            r"{\textit{\small " + size_labels[size] + r"}} \\"
         )
-        for exp_id in exps:
-            cfg     = reg.get(exp_id, {})
-            model   = MODEL_NAMES.get(cfg.get("model", ""),   cfg.get("model", ""))
+        body.append(r"\addlinespace[2pt]")
+
+        alt = False
+        for i, exp_id in enumerate(exps):
+            cfg = reg.get(exp_id, {})
+            model = MODEL_NAMES.get(cfg.get("model", ""), cfg.get("model", ""))
             dataset = DATASET_NAMES.get(cfg.get("dataset", ""), cfg.get("dataset", ""))
-            tipo    = TYPE_NAMES.get(cfg.get("type", ""),     cfg.get("type", ""))
-            K       = get_k(cfg)
+            tipo = TYPE_NAMES.get(cfg.get("type", ""), cfg.get("type", ""))
+            K = get_k(cfg)
 
-            # T_seq uses the same compile flag as the rest of the row so the
-            # speedup column is apples-to-apples; falls back to compile=False
-            # when seq+compile rows don't exist yet (legacy CSVs).
-            T_seq = get(exp_id, "seq", compile_, "T_group")
-            U_seq = get(exp_id, "seq", compile_, "gpu_util_mean")
-            if math.isnan(T_seq):
-                T_seq = get(exp_id, "seq", False, "T_group")
-                U_seq = get(exp_id, "seq", False, "gpu_util_mean")
-            T_par = {key: get(exp_id, key, compile_, "T_group")      for key, _ in parallel}
-            U_par = {key: get(exp_id, key, compile_, "gpu_util_mean") for key, _ in parallel}
-            best  = _best_of(T_par)
-            spds  = {
-                key: T_seq / T if (T > 0 and not math.isnan(T_seq)) else float("nan")
-                for key, T in T_par.items()
+            # Pull T/U for every (executor, compile) cell.
+            T_data: dict[str, dict[bool, float]] = {}
+            U_data: dict[str, dict[bool, float]] = {}
+            for key, _ in all_execs:
+                T_data[key] = {c: get(exp_id, key, c, "T_group") for c in (False, True)}
+                U_data[key] = {
+                    c: get(exp_id, key, c, "gpu_util_mean") for c in (False, True)
+                }
+
+            # Seq baseline for each compile axis (fall back nocompile→compile).
+            T_seq = {c: T_data["seq"][c] for c in (False, True)}
+            if math.isnan(T_seq[True]):
+                T_seq[True] = T_seq[False]
+
+            # Best parallel executor per compile axis (drives green highlight).
+            best_per_compile: dict[bool, str | None] = {
+                c: _best_of({k: T_data[k][c] for k, _ in parallel})
+                for c in (False, True)
             }
+            best_keys = {best_per_compile[False], best_per_compile[True]} - {None}
 
-            exec_cells = [
-                cell
-                for key, _ in parallel
-                for cell in (
-                    [
-                        r"\cellcolor{best}" + _cell(fmt_T(T_par[key]), bold=True),
-                        r"\cellcolor{best}" + _cell(fmt_util(U_par[key]), bold=True),
-                        r"\cellcolor{best}" + _cell(fmt_spd(spds[key]), bold=True),
-                    ] if best == key else [
-                        fmt_T(T_par[key]),
-                        fmt_util(U_par[key]),
-                        fmt_spd(spds[key]),
-                    ]
+            row_prefix = ""
+            for j, (key, name) in enumerate(all_execs):
+                info = (
+                    [exp_id, model, dataset, tipo, str(K)]
+                    if j == 0
+                    else ["", "", "", "", ""]
                 )
-            ]
-            parts = [exp_id, model, dataset, tipo, str(K), fmt_T(T_seq), fmt_util(U_seq)] + exec_cells
-            body.append(" & ".join(parts) + r" \\")
+                exec_label = (
+                    r"\textbf{" + name + r"}"
+                    if (key in best_keys and key != "seq")
+                    else name
+                )
 
-        if size != "large":
-            body.append(r"\addlinespace")
+                cells: list[str] = []
+                for c in (False, True):
+                    T = T_data[key][c]
+                    U = U_data[key][c]
+                    if key == "seq":
+                        cells += [fmt_T(T), fmt_util(U), "---"]
+                        continue
+                    Ts = T_seq[c]
+                    spd = Ts / T if (T > 0 and not math.isnan(Ts)) else float("nan")
+                    if best_per_compile[c] == key:
+                        cells += [
+                            r"\cellcolor{best}" + _cell(fmt_T(T), bold=True),
+                            r"\cellcolor{best}" + _cell(fmt_util(U), bold=True),
+                            r"\cellcolor{best}" + _cell(fmt_spd(spd), bold=True),
+                        ]
+                    else:
+                        cells += [fmt_T(T), fmt_util(U), fmt_spd(spd)]
 
-    body.append(r"\bottomrule")
-    body.append(r"\end{tabular}")
-    body.append(r"")
-    body.append(r"\vspace{8pt}")
-    body.append(
-        r"\noindent{\scriptsize"
-        "\n"
-        + tt("legend_n") + "\n"
-        + tt("legend_t") + "\n"
-        + tt("legend_u") + "\n"
-        + tt("legend_spd") + "\n"
-        r"}"
-    )
-    # Page width grows with number of parallel executor blocks: 250 mm fits
-    # two blocks (MPS + Ray) plus the new Util_seq column; each extra block
-    # (e.g. UnifiedNN) adds three numeric columns + their col-sep, so we bump
-    # 30 mm per extra executor.
-    width_mm = 250 + 30 * max(0, len(parallel) - 2)
+                line = " & ".join(info + [exec_label] + cells) + r" \\"
+                body.append((row_prefix + line) if row_prefix else line)
+
+            if i < len(exps) - 1:
+                body.append(r"\addlinespace[2pt]")
+            alt = not alt
+
+        if size_idx < len(size_keys) - 1:
+            body.append(r"\midrule")
+
+    body += [
+        r"\bottomrule",
+        r"\end{tabular}",
+        r"",
+        r"\vspace{6pt}",
+        (r"\noindent{\scriptsize" "\n" + _legend_block() + "\n" r"}"),
+        r"\endgroup",
+    ]
+    fragment = "\n".join(body)
+
     if out_format == "tex":
-        return _wrap_tabular_only(body)
-    return _make_latex_document(body, f"{width_mm}mm", "180mm")
+        return fragment
+
+    exec_names = _exec_names_phrase([name for _, name in parallel])
+    caption = tt("caption_base_merged").format(exec_names=exec_names)
+    # Width grows with the number of parallel executors (extra rows, same columns).
+    return _make_standalone(fragment, caption, "tab:base", "260mm", "180mm")
 
 
-# ── HPO table ─────────────────────────────────────────────────────────────────
+# ── Merged HPO table ──────────────────────────────────────────────────────────
 
 
-def gen_hpo_tex(
+def gen_hpo_merged_tex(
     agg: pd.DataFrame,
     reg: dict,
-    compile_: bool,
     hpo_series: list[tuple[str, str]] | None = None,
-    out_format: str = "pdf",
+    out_format: str = "tex",
 ) -> str:
-    """HPO table (E12–E15) for one compile variant.
-
-    *hpo_series*: column subset to render; defaults to ``HPO_SERIES``.
-
-    *out_format*: see :func:`gen_base_tex`.
-    """
+    """Merged HPO table: one row per series, sin/con torch.compile blocks."""
     if hpo_series is None:
         hpo_series = HPO_SERIES
 
-    n      = len(hpo_series)
-    ncols  = 6 + 3 * n  # 4 info + T_seq + Util_seq + 3 per series
+    all_rows: list[tuple[str, str]] = [("seq", "Baseline")] + [
+        (key, _hpo_row_label(key, name)) for key, name in hpo_series
+    ]
+    n_info = 4  # Exp, Modelo, Dataset, N
+    n_label = 1  # Executor
+    n_data = 6
+    ncols = n_info + n_label + n_data  # 11
 
-    def get2(exp_id: str, series: str, c: bool, col: str) -> float:
+    def get(exp_id: str, series: str, compile_: bool, col: str) -> float:
         r = agg[
             (agg["exp_id"] == exp_id)
             & (agg["series"] == series)
-            & (agg["compile"] == c)
+            & (agg["compile"] == compile_)
         ]
         return float(r[col].iloc[0]) if not r.empty else float("nan")
 
-    cmp_lbl = tt("compile_yes") if compile_ else tt("compile_no")
-    lbl_key = "compile" if compile_ else "nocompile"
+    body: list[str] = [
+        r"\begingroup",
+        r"\scriptsize",
+        r"\renewcommand{\arraystretch}{1.15}",
+        r"\setlength{\tabcolsep}{4pt}",
+        r"\begin{tabular}{@{} l l l c l r r r r r r @{}}",
+        r"\toprule",
+        (
+            r" & & & & & "
+            r"\multicolumn{3}{c}{\textbf{" + tt("header_no_compile") + r"}} & "
+            r"\multicolumn{3}{c}{\textbf{" + tt("header_with_compile") + r"}} \\"
+        ),
+        r"\cmidrule(lr){6-8}\cmidrule(lr){9-11}",
+        (
+            f"\\textbf{{{tt('col_exp')}}} & \\textbf{{{tt('col_model')}}} & "
+            f"\\textbf{{{tt('col_dataset')}}} & \\textbf{{{tt('col_n')}}} & "
+            f"\\textbf{{{tt('col_executor')}}} & "
+            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{Spd}} & "
+            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{Spd}} \\\\"
+        ),
+        r"\midrule",
+    ]
 
+    size_labels = _size_labels_hpo()
+
+    # Group experiments by size (in CASE2_ORDER order, preserving first-seen size).
+    size_to_exps: dict[str, list[str]] = {}
+    for exp_id in CASE2_ORDER:
+        size_to_exps.setdefault(CASE2_SIZE[exp_id], []).append(exp_id)
+
+    size_keys = list(size_to_exps.keys())
+    for size_idx, size in enumerate(size_keys):
+        exps = size_to_exps[size]
+        body.append(
+            f"\\multicolumn{{{ncols}}}{{@{{}}l}}"
+            r"{\textit{\small " + size_labels[size] + r"}} \\"
+        )
+        body.append(r"\addlinespace[2pt]")
+
+        alt = False
+        for i, exp_id in enumerate(exps):
+            cfg = reg.get(exp_id, {})
+            model = MODEL_NAMES.get(cfg.get("model", ""), cfg.get("model", ""))
+            dataset = DATASET_NAMES.get(cfg.get("dataset", ""), cfg.get("dataset", ""))
+            K = get_k(cfg)
+
+            T_data: dict[str, dict[bool, float]] = {}
+            U_data: dict[str, dict[bool, float]] = {}
+            for key, _ in all_rows:
+                T_data[key] = {c: get(exp_id, key, c, "T_group") for c in (False, True)}
+                U_data[key] = {
+                    c: get(exp_id, key, c, "gpu_util_mean") for c in (False, True)
+                }
+
+            T_seq = {c: T_data["seq"][c] for c in (False, True)}
+            if math.isnan(T_seq[True]):
+                T_seq[True] = T_seq[False]
+
+            best_per_compile: dict[bool, str | None] = {
+                c: _best_of({k: T_data[k][c] for k, _ in hpo_series})
+                for c in (False, True)
+            }
+            best_keys = {best_per_compile[False], best_per_compile[True]} - {None}
+
+            row_prefix = ""
+            for j, (key, name) in enumerate(all_rows):
+                info = [exp_id, model, dataset, str(K)] if j == 0 else ["", "", "", ""]
+                exec_label = (
+                    r"\textbf{" + name + r"}"
+                    if (key in best_keys and key != "seq")
+                    else name
+                )
+
+                cells: list[str] = []
+                for c in (False, True):
+                    T = T_data[key][c]
+                    U = U_data[key][c]
+                    if key == "seq":
+                        cells += [fmt_T(T), fmt_util(U), "---"]
+                        continue
+                    Ts = T_seq[c]
+                    spd = Ts / T if (T > 0 and not math.isnan(Ts)) else float("nan")
+                    if best_per_compile[c] == key:
+                        cells += [
+                            r"\cellcolor{best}" + _cell(fmt_T(T), bold=True),
+                            r"\cellcolor{best}" + _cell(fmt_util(U), bold=True),
+                            r"\cellcolor{best}" + _cell(fmt_spd(spd), bold=True),
+                        ]
+                    else:
+                        cells += [fmt_T(T), fmt_util(U), fmt_spd(spd)]
+
+                line = " & ".join(info + [exec_label] + cells) + r" \\"
+                body.append((row_prefix + line) if row_prefix else line)
+
+            if i < len(exps) - 1:
+                body.append(r"\addlinespace[2pt]")
+            alt = not alt
+
+        if size_idx < len(size_keys) - 1:
+            body.append(r"\midrule")
+
+    # Legend: replace generic legend_n with HPO trial-count variant + series notes.
+    _SERIES_NOTE_KEYS = {"mps", "fifo", "asha", "median", "hyperband"}
+    series_notes = [tt(f"series_{k}") for k, _ in hpo_series if k in _SERIES_NOTE_KEYS]
+    legend_lines = [
+        tt("legend_n_hpo"),
+        tt("legend_t"),
+        tt("legend_u"),
+        tt("legend_spd"),
+        *series_notes,
+    ]
+    body += [
+        r"\bottomrule",
+        r"\end{tabular}",
+        r"",
+        r"\vspace{6pt}",
+        (r"\noindent{\scriptsize" "\n" + "\n".join(legend_lines) + "\n" r"}"),
+        r"\endgroup",
+    ]
+    fragment = "\n".join(body)
+
+    if out_format == "tex":
+        return fragment
+
+    # Caption: exec_names is the union of executors backing the rows.
     top_groups: list[str] = []
     for key, _ in hpo_series:
         exec_key = HPO_SERIES_EXECUTOR.get(key, key)
         label = EXECUTOR_LABELS.get(exec_key, exec_key)
         if label not in top_groups:
             top_groups.append(label)
-    if len(top_groups) == 1:
-        exec_names = top_groups[0]
-    elif len(top_groups) == 2:
-        exec_names = f"{top_groups[0]} y {top_groups[1]}"
-    else:
-        exec_names = ", ".join(top_groups[:-1]) + f" y {top_groups[-1]}"
-
+    exec_names = _exec_names_phrase(top_groups)
     has_ray = "Ray" in top_groups
     ray_note = tt("caption_ray_note") if has_ray else ""
-
-    body: list[str] = []
-    body.append(
-        r"\captionof{table}{%"
-        "\n  "
-        + tt("caption_hpo").format(exec_names=exec_names, cmp_lbl=cmp_lbl, ray_note=ray_note)
-        + "\n}"
-    )
-    body.append(r"\label{tab:hpo_" + lbl_key + r"}")
-    body.append(r"\footnotesize")  # tighter than \small to fit 6 series
-    body.append(r"\renewcommand{\arraystretch}{1.25}")
-    body.append(r"\setlength{\tabcolsep}{6pt}")
-    body.append(_hpo_colspec(hpo_series))
-    body.append(_hpo_header(hpo_series))
-
-    prev_size: str | None = None
-    last_exp = CASE2_ORDER[-1]
-
-    for exp_id in CASE2_ORDER:
-        cfg     = reg.get(exp_id, {})
-        model   = MODEL_NAMES.get(cfg.get("model", ""),    cfg.get("model", ""))
-        dataset = DATASET_NAMES.get(cfg.get("dataset", ""), cfg.get("dataset", ""))
-        K       = get_k(cfg)
-        size    = CASE2_SIZE[exp_id]
-
-        if size != prev_size:
-            body.append(
-                f"\\multicolumn{{{ncols}}}{{@{{}}l}}"
-                r"{\textit{\small " + _size_labels_hpo()[size] + r"}}"
-                r" \\[1pt]"
-            )
-            prev_size = size
-
-        # T_seq uses the same compile flag as the rest of the row; falls back
-        # to compile=False when seq+compile rows don't exist yet.
-        T_seq = get2(exp_id, "seq", compile_, "T_group")
-        U_seq = get2(exp_id, "seq", compile_, "gpu_util_mean")
-        if math.isnan(T_seq):
-            T_seq = get2(exp_id, "seq", False, "T_group")
-            U_seq = get2(exp_id, "seq", False, "gpu_util_mean")
-
-        parallel_T = {key: get2(exp_id, key, compile_, "T_group") for key, _ in hpo_series}
-        parallel_U = {
-            key: get2(exp_id, key, compile_, "gpu_util_mean") for key, _ in hpo_series
-        }
-        best = _best_of(parallel_T)
-        spds = {
-            key: T_seq / T if (T > 0 and not math.isnan(T_seq)) else float("nan")
-            for key, T in parallel_T.items()
-        }
-
-        exec_cells: list[str] = []
-        for key, _ in hpo_series:
-            if key == best:
-                exec_cells += [
-                    r"\cellcolor{best}" + _cell(fmt_T(parallel_T[key]), bold=True),
-                    r"\cellcolor{best}" + _cell(fmt_util(parallel_U[key]), bold=True),
-                    r"\cellcolor{best}" + _cell(fmt_spd(spds[key]), bold=True),
-                ]
-            else:
-                exec_cells += [
-                    fmt_T(parallel_T[key]),
-                    fmt_util(parallel_U[key]),
-                    fmt_spd(spds[key]),
-                ]
-
-        parts = [exp_id, model, dataset, str(K), fmt_T(T_seq), fmt_util(U_seq)] + exec_cells
-        body.append(" & ".join(parts) + r" \\")
-
-        if exp_id != last_exp:
-            body.append(r"\addlinespace")
-
-    body.append(r"\bottomrule")
-    body.append(r"\end{tabular}")
-    body.append(r"")
-    body.append(r"\vspace{8pt}")
-    _SERIES_NOTE_KEYS = {"mps", "fifo", "asha", "median", "hyperband"}
-    series_notes = "\n".join(
-        tt(f"series_{k}") for k, _ in hpo_series if k in _SERIES_NOTE_KEYS
-    )
-    body.append(
-        r"\noindent{\scriptsize"
-        "\n"
-        + tt("legend_n_hpo") + "\n"
-        + tt("legend_t") + "\n"
-        + tt("legend_u") + "\n"
-        + tt("legend_spd") + "\n"
-        + series_notes
-        + "\n}"
-    )
-    # Each series contributes 3 numeric columns (Time, Spd, Util) at roomy
-    # widths so multi-column group labels and 4-digit times don't collide.
-    # Baseline 350 mm fits five Ray-style series; every extra series adds
-    # 38 mm.  6 series (MPS + 4 Ray + UnifiedNN) → 388 mm.
-    width_mm = 350 + 38 * max(0, len(hpo_series) - 5)
-    if out_format == "tex":
-        return _wrap_tabular_only(body)
-    return _make_latex_document(body, f"{width_mm}mm", "135mm")
+    caption = tt("caption_hpo_merged").format(exec_names=exec_names, ray_note=ray_note)
+    return _make_standalone(fragment, caption, "tab:hpo", "260mm", "200mm")
 
 
 # ── LaTeX compilation ─────────────────────────────────────────────────────────
@@ -845,6 +695,7 @@ def _find_tectonic() -> str:
 
 
 def compile_and_clean(tex_path: Path) -> None:
+    """Compile *tex_path* with tectonic; on success delete the .tex source."""
     tectonic = _find_tectonic()
     result = subprocess.run(
         [tectonic, tex_path.name],
@@ -862,6 +713,27 @@ def compile_and_clean(tex_path: Path) -> None:
         tex_path.unlink()
 
 
+def emit_table(
+    out_dir: Path,
+    stem: str,
+    fragment_tex: str,
+    standalone_tex: str,
+) -> None:
+    """Write the ``\\input{}`` fragment and compile a standalone preview PDF."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    fragment_path = out_dir / f"{stem}.tex"
+    fragment_path.write_text(fragment_tex, encoding="utf-8")
+    print(f"  Wrote → {fragment_path.name}")
+
+    standalone_path = out_dir / f"{stem}_standalone.tex"
+    standalone_path.write_text(standalone_tex, encoding="utf-8")
+    compile_and_clean(standalone_path)
+    final_pdf = out_dir / f"{stem}_standalone.pdf"
+    if final_pdf.exists():
+        final_pdf.rename(out_dir / f"{stem}.pdf")
+
+
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 
@@ -872,13 +744,9 @@ def main() -> None:
     )
     parser.add_argument(
         "--table",
-        choices=[
-            "base_nocompile", "base_compile",
-            "hpo_nocompile",  "hpo_compile",
-            "base", "hpo", "all",
-        ],
+        choices=["base", "hpo", "all"],
         default="all",
-        help="Which table(s) to generate (default: all)",
+        help="Which merged table(s) to generate (default: all)",
     )
     parser.add_argument(
         "--runs-dir",
@@ -886,21 +754,15 @@ def main() -> None:
         help="Directory containing master_groups.csv (default: runs)",
     )
     parser.add_argument(
-        "--lang", choices=["es", "en"], default="es",
+        "--lang",
+        choices=["es", "en"],
+        default="es",
         help="Output language: es (default) or en",
-    )
-    parser.add_argument(
-        "--out-format", choices=["pdf", "tex", "both"], default="pdf",
-        help=(
-            "pdf (default): standalone PDFs via tectonic. "
-            "tex: tabular-only .tex fragments for \\input{}. "
-            "both: emit both."
-        ),
     )
     args = parser.parse_args()
     set_lang(args.lang)
 
-    groups_path     = Path(args.runs_dir) / "master_groups.csv"
+    groups_path = Path(args.runs_dir) / "master_groups.csv"
     individual_path = Path(args.runs_dir) / "master_individual.csv"
     now = pd.Timestamp.now().strftime("%Y-%m-%d_%H-%M-%S")
     out_dir = Path(f"figs/tables/{now}")
@@ -910,32 +772,22 @@ def main() -> None:
     reg = load_registry()
     individual = pd.read_csv(individual_path) if individual_path.exists() else None
 
-    need_base = args.table in ("base_nocompile", "base_compile", "base", "all")
-    need_hpo  = args.table in ("hpo_nocompile",  "hpo_compile",  "hpo",  "all")
-
-    agg_base = load_base(groups_path, individual) if need_base else None
-    agg_hpo  = load_hpo(groups_path,  individual) if need_hpo  else None
-
-    def _emit(stem: str, gen, **gen_kwargs) -> None:
-        # PDF: write a standalone .tex source and compile (tex file is then unlinked).
-        if args.out_format in ("pdf", "both"):
-            out = out_dir / f"{stem}.tex"
-            out.write_text(gen(**gen_kwargs, out_format="pdf"), encoding="utf-8")
-            compile_and_clean(out)
-        # TEX: write a tabular-only fragment for \input{} (kept in place).
-        if args.out_format in ("tex", "both"):
-            out = out_dir / f"{stem}.tex"
-            out.write_text(gen(**gen_kwargs, out_format="tex"), encoding="utf-8")
-            print(f"  Wrote → {out.name}")
-
-    if args.table in ("base_nocompile", "base", "all"):
-        _emit("tabla_base_nocompile", gen_base_tex, agg=agg_base, reg=reg, compile_=False)
-    if args.table in ("base_compile", "base", "all"):
-        _emit("tabla_base_compile",   gen_base_tex, agg=agg_base, reg=reg, compile_=True)
-    if args.table in ("hpo_nocompile", "hpo", "all"):
-        _emit("tabla_hpo_nocompile",  gen_hpo_tex,  agg=agg_hpo,  reg=reg, compile_=False)
-    if args.table in ("hpo_compile", "hpo", "all"):
-        _emit("tabla_hpo_compile",    gen_hpo_tex,  agg=agg_hpo,  reg=reg, compile_=True)
+    if args.table in ("base", "all"):
+        agg = load_base(groups_path, individual)
+        emit_table(
+            out_dir,
+            "tabla_base",
+            gen_base_merged_tex(agg, reg, out_format="tex"),
+            gen_base_merged_tex(agg, reg, out_format="pdf"),
+        )
+    if args.table in ("hpo", "all"):
+        agg = load_hpo(groups_path, individual)
+        emit_table(
+            out_dir,
+            "tabla_hpo",
+            gen_hpo_merged_tex(agg, reg, out_format="tex"),
+            gen_hpo_merged_tex(agg, reg, out_format="pdf"),
+        )
 
     print("Done.")
 

@@ -1,5 +1,9 @@
 # Desarrollo de Estrategias para el Entrenamiento Paralelo de Modelos Neuronales en GPUs Individuales
 
+[![CI](https://github.com/joaquinarroyo/Tesina/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/joaquinarroyo/Tesina/actions/workflows/ci.yml)
+[![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/)
+[![Code style: ruff](https://img.shields.io/badge/code%20style-ruff-261230.svg)](https://github.com/astral-sh/ruff)
+
 ## Requisitos del Sistema
 
 ### Hardware recomendado
@@ -9,9 +13,10 @@
 
 ### Software Base
 - Ubuntu 20.04+ (o distribución basada en Debian)
-- Python 3.10+
+- Python 3.12 (requerido por `pyproject.toml`)
 - NVIDIA Drivers ≥ 550.0
-- CUDA Toolkit 12.6
+
+> **CUDA Toolkit no es necesario.** Las wheels de PyTorch (`torch==2.10.0+cu126`) bundlean su propio runtime CUDA (`libcudart`, `cuBLAS`, `cuDNN`, `cuFFT`, `NCCL`). Solo hace falta el driver NVIDIA. El toolkit completo solo se requiere si compilás kernels CUDA propios o extensiones C++/CUDA from-source (no es el caso de este proyecto).
 
 ## Instalación
 
@@ -32,9 +37,11 @@ chmod +x setup.sh
 ```
 
 El script instalará automáticamente:
-- Dependencias del sistema (git, openssh-client, nvtop)
-- Dependencias de Python (PyTorch 2.10.0, torchvision, nvidia-ml-py, pandas)
+- Dependencias del sistema (git, openssh-client, nvtop) listadas inline en `setup.sh`
+- Dependencias de Python desde `pyproject.toml` (modo editable, `pip install -e .`) — incluye PyTorch 2.10.0 con wheels CUDA 12.6, torchvision, nvidia-ml-py, pandas, ruff, mypy, pytest, etc.
 - Verificación de NVIDIA drivers y CUDA toolkit (deben estar preinstalados)
+
+> El `--extra-index-url https://download.pytorch.org/whl/cu126` no se puede expresar en `pyproject.toml` (limitación de PEP 621), por eso lo agrega `setup.sh` al invocar pip.
 
 ### 2. Instalar NVIDIA Drivers (si no están instalados)
 
@@ -63,60 +70,20 @@ Después del reinicio, `nvidia-smi` debe mostrar información de tu GPU:
 ...
 ```
 
-### 3. Instalar CUDA Toolkit (si no está instalado)
-
-**CUDA Toolkit** contiene:
-- **nvcc**: Compilador CUDA (compila código GPU)
-- **cuDNN**: Bibliotecas optimizadas para deep learning
-- **cuBLAS, cuFFT**: Bibliotecas matemáticas para GPU
-- Headers y herramientas de desarrollo
-
-```bash
-cd ~/Tesina
-
-# Descargar CUDA 12.6.3
-wget https://developer.download.nvidia.com/compute/cuda/12.6.3/local_installers/cuda_12.6.3_560.35.05_linux.run
-
-# Instalar SOLO toolkit (--toolkit mantiene los drivers existentes)
-sudo sh cuda_12.6.3_560.35.05_linux.run --silent --toolkit --override
-
-# Agregar CUDA al PATH del sistema
-echo 'export PATH=/usr/local/cuda-12.6/bin:$PATH' >> ~/.bashrc
-echo 'export LD_LIBRARY_PATH=/usr/local/cuda-12.6/lib64:$LD_LIBRARY_PATH' >> ~/.bashrc
-source ~/.bashrc
-
-# Verificar instalación
-nvcc --version
-
-# Opcional: Eliminar instalador (libera ~4GB de espacio)
-rm cuda_12.6.3_560.35.05_linux.run
-```
-
-**Salida esperada:**
-```
-Cuda compilation tools, release 12.6, V12.6.85
-```
-
-**Nota:** `--override` permite instalar CUDA en sistemas con gcc 14+ (CUDA 12.6 soporta oficialmente hasta gcc 12).
-
-### 4. Verificar Instalación Completa
+### 3. Verificar Instalación Completa
 
 ```bash
 # 1. Verificar drivers NVIDIA
 nvidia-smi
 
-# 2. Verificar CUDA toolkit
-nvcc --version
-
-# 3. Verificar PyTorch con CUDA (debe estar en venv activado)
-python3 -c "import torch; print(f'PyTorch: {torch.__version__}'); print(f'CUDA disponible: {torch.cuda.is_available()}'); print(f'CUDA version: {torch.version.cuda}'); print(f'GPU: {torch.cuda.get_device_name(0) if torch.cuda.is_available() else \"N/A\"}')"
+# 2. Verificar PyTorch con CUDA (debe estar en venv activado)
+python3 -c "import torch; print(f'PyTorch: {torch.__version__}'); print(f'CUDA disponible: {torch.cuda.is_available()}'); print(f'GPU: {torch.cuda.get_device_name(0) if torch.cuda.is_available() else \"N/A\"}')"
 ```
 
-**Salida esperada del test de PyTorch:**
+**Salida esperada:**
 ```
 PyTorch: 2.10.0+cu126
 CUDA disponible: True
-CUDA version: 12.6
 GPU: Tesla T4 (o tu GPU)
 ```
 
@@ -170,14 +137,112 @@ nvidia-smi
 
 **Nota:** Este paso se repite cada vez que el kernel sea actualizado en el sistema. Para evitarlo en el futuro, se puede configurar DKMS para recompilar automáticamente, o anclar la versión del kernel (`apt-mark hold linux-image-$(uname -r)`).
 
+### Ray OOM (workers killed)
+
+**Síntoma:** Ray mata workers con mensaje tipo `Worker killed due to memory pressure`.
+
+**Causas frecuentes:**
+1. Perfiles RAM desactualizados — la última vez que corriste el profiler la GPU/máquina era distinta.
+2. `ram_mb_ray_marginal` no medido (cae al modelo uniforme, sobreestima capacidad).
+3. `RAY_memory_usage_threshold` muy alto.
+
+**Diagnóstico:**
+```bash
+python -m registry.sim_layouts        # compara current vs future profiles
+```
+
+**Solución:** re-perfilar (`python -m registry.profile_resources`) y commitear el `ram_profiles.json` actualizado.
+
+### MPS no inicia o queda zombie
+
+```bash
+# Limpiar daemon huérfano antes de un nuevo run
+sudo pkill -f nvidia-cuda-mps
+sudo rm -rf /tmp/mps_pipe /tmp/mps_log
+
+# Verificar que el daemon levante OK manualmente
+nvidia-cuda-mps-control -d
+echo quit | nvidia-cuda-mps-control
+```
+
+Si el paquete no está instalado: `sudo apt-get install -y nvidia-cuda-mps`.
+
+### `torch.compile` falla
+
+- **Error de `nvcc`/`cpp_extension`** → instalar el CUDA Toolkit (ver sección abajo).
+- **Error de Triton (`ptxas` no encontrado)** → reinstalar torch con su wheel oficial: `pip install --force-reinstall --extra-index-url https://download.pytorch.org/whl/cu126 torch==2.10.0`. El wheel trae su propio `ptxas`.
+- **Spike de RAM durante `compile`** → `ram_mb_compiled` debería estar populado en `ram_profiles.json`. Si no, re-perfilar con `--compile` activo.
+
+### CUDA Toolkit (instalar solo si lo necesitás)
+
+Por defecto **no hace falta**: las wheels de PyTorch (`cu126`) bundlean su runtime CUDA y Triton bundlea su propio `ptxas`. Solo instalar el toolkit completo si:
+
+- `torch.compile` falla con error de `nvcc`/`cpp_extension` no encontrado
+- Vas a compilar extensiones C++/CUDA from-source (apex, flash-attention, kernels propios)
+- Necesitás herramientas de profiling/debug (`cuda-gdb`, `nsys`, `nvprof`)
+
+```bash
+cd ~/Tesina
+
+# Descargar CUDA 12.6.3
+wget https://developer.download.nvidia.com/compute/cuda/12.6.3/local_installers/cuda_12.6.3_560.35.05_linux.run
+
+# Instalar SOLO toolkit (--toolkit mantiene los drivers existentes)
+sudo sh cuda_12.6.3_560.35.05_linux.run --silent --toolkit --override
+
+# Agregar CUDA al PATH del sistema
+echo 'export PATH=/usr/local/cuda-12.6/bin:$PATH' >> ~/.bashrc
+echo 'export LD_LIBRARY_PATH=/usr/local/cuda-12.6/lib64:$LD_LIBRARY_PATH' >> ~/.bashrc
+source ~/.bashrc
+
+# Verificar
+nvcc --version
+
+# Opcional: liberar ~4GB
+rm cuda_12.6.3_560.35.05_linux.run
+```
+
+**Nota:** `--override` permite instalar CUDA en sistemas con gcc 14+ (CUDA 12.6 soporta oficialmente hasta gcc 12).
+
+## Desarrollo
+
+### Quality gates (lint, types, tests)
+
+El proyecto usa `ruff` (lint + format), `mypy` (type check) y `pytest` (tests). Configuración en `pyproject.toml`.
+
+```bash
+# Setup local — instalar el hook de pre-commit (una sola vez)
+pre-commit install
+
+# Correr todos los checks manualmente
+pre-commit run --all-files       # ruff + mypy + checks varios
+ruff check .                     # solo lint
+ruff format .                    # auto-format
+mypy                             # type check (lee paths desde pyproject.toml)
+pytest tests/                    # tests unitarios
+```
+
+### CI
+
+`.github/workflows/ci.yml` corre tres jobs en paralelo en cada PR y en push a `main`:
+
+| Job         | Comando                                    | Notas                                  |
+|-------------|--------------------------------------------|----------------------------------------|
+| `ruff`      | `ruff check .` + `ruff format --check .`   | Lint + format                          |
+| `typecheck` | `mypy`                                     | Caché entre runs                       |
+| `tests`     | `pytest tests/`                            | Torch CPU (no GPU disponible en CI)    |
+
+CI saltea cambios solo de docs (`docs/`, `*.md`, `*.pdf`, `*.png`, `*.tex`, `figs/2026-*`, `runs/`) y cancela runs en curso cuando llega un commit nuevo al mismo ref.
+
+> Si `pre-commit install` falla con `Cowardly refusing to install hooks with core.hooksPath set`, correr `git config --unset-all core.hooksPath` y reintentar.
+
 ## Arquitectura
 
 ### Módulos Principales
 
 ```
 helpers/
-├── registries.py    # Registro de experimentos, modelos 
-y datasets
+├── registries.py    # Registro de experimentos, modelos y datasets (ModelSpec)
 ├── hardware.py      # Monitoreo GPU (GPUMonitor) y estimador de concurrencia
 ├── training.py      # Lógica de entrenamiento (JobSpec, train_one)
 ├── artifacts.py     # Persistencia de resultados (JSON, CSV)
@@ -186,48 +251,98 @@ y datasets
 └── utils.py         # Utilidades (seeds, device, mkdir)
 
 experiments/
-├── cli.py           # Interfaz de línea de comandos
-├── executors.py     # Estrategias de ejecución (seq, mp, ray)
-└── workloads.py     # Generadores de jobs (ensemble, cv, hpo)
+├── cli.py           # Interfaz de línea de comandos (--compile, --scheduler, --features)
+├── executors.py     # SequentialExecutor, MPSExecutor, RayExecutor, UnifiedNNExecutor
+├── workloads.py     # EnsembleWorkload, CVWorkload, HPOWorkload, MultiModelWorkload
+└── unifiednn.py     # Backend de UnifiedNN: MultiModel + UnifiedTrainer
 
-plots/
-└── compare.py       # Generación de gráficos comparativos entre executors
+registry/
+├── experiments.json       # Definiciones E01–E17 (dataset, model, type, size, ...)
+├── ram_profiles.json      # VRAM/RAM empíricos por (model, dataset)
+├── profile_resources.py   # Profiler — escribe ram_profiles.json
+└── sim_layouts.py         # Simula impacto de cambios de perfil en cluster layout
+
+figs/
+├── plotter.py        # Funciones de plotting (lee master CSVs)
+├── gen_tables.py     # Generadores de tablas LaTeX
+├── gen_all_plots.py  # Master script: 4 comparaciones → figs/{timestamp}/{approach}/
+└── i18n.py           # Strings ES/EN (set_lang)
 ```
 
 ### ModelSpec
 
-`ModelSpec` es un wrapper de `nn.Module` que además lleva el perfil de recursos
-del modelo (VRAM y RAM estimados). Esto permite que el estimador de concurrencia
-tome decisiones informadas sin depender de valores hardcodeados externos:
+`ModelSpec` envuelve a `nn.Module` y lleva el **perfil de recursos** que cada executor consulta para estimar concurrencia. Los valores se cargan desde `ram_profiles.json` y son específicos por executor (porque cada uno paga distinto overhead de RAM):
 
 ```python
 from helpers.registries import Registries
 
-model = Registries.get_model("resnet18", n_classes=10, in_shape=(3, 32, 32))
-model.vram_mb  # → 700   (VRAM estimada por job)
-model.ram_mb   # → 550   (RAM base estimada por job)
-model(x)       # funciona como nn.Module normal
+model = Registries.get_model("resnet18", n_classes=10, in_shape=(3, 32, 32), dataset="cifar10")
+model(x)                           # funciona como nn.Module normal
+model.vram_mb                      # VRAM peak medida en GPU
+model.ram_mb                       # RAM "cold" (1ra instancia, page-cache vacía)
+model.ram_mb_marginal              # RAM "warm" (instancias subsiguientes)
 ```
+
+| Campo                          | Quién lo usa     | Significado                                                            |
+|--------------------------------|------------------|------------------------------------------------------------------------|
+| `vram_mb`                      | todos            | VRAM peak medida con NVML durante un epoch                             |
+| `ram_mb`                       | MPS              | RAM del 1er subproceso (cold page-cache, libs no cargadas)             |
+| `ram_mb_marginal`              | MPS              | RAM marginal del N-ésimo subproceso (warm page-cache)                  |
+| `ram_mb_compiled`              | MPS + compile    | Como `ram_mb` pero con `torch.compile` (incluye spike de inductor)     |
+| `ram_mb_marginal_compiled`     | MPS + compile    | Marginal compilado                                                     |
+| `ram_mb_ray`                   | Ray              | RAM del 1er actor (incluye object store + gRPC + CUDA context)         |
+| `ram_mb_ray_marginal`          | Ray              | RAM marginal del N-ésimo actor                                         |
+| `ram_mb_ray_compiled`          | Ray + compile    | Per-actor RAM compilada (Ray fuerza modelo uniforme cuando compila)    |
+| `ram_mb_ray_marginal_compiled` | (no usado)       | Reservado; siempre `None` en práctica                                  |
 
 ### Estimador de Concurrencia
 
-`estimate_max_parallel()` en `hardware.py` evalúa dinámicamente cuántos
-procesos de entrenamiento pueden correr en paralelo sin OOM, considerando
-tres bottlenecks:
+`optimize_cluster_layout()` en `hardware.py` decide jointly **cuántos jobs paralelos y cuántos `num_workers` por DataLoader** usar. Itera sobre todos los `num_workers` factibles, llama a `estimate_max_parallel()` en cada paso, y elige la configuración que maximiza primero `jobs` y como tiebreaker `num_workers`.
 
-1. **CPU cores** — con pesos por tipo de thread (main=0.5, DataLoader worker=0.25) y 2× oversubscription
-2. **RAM disponible** — proceso base + overhead de DataLoader workers
-3. **VRAM libre** — según perfil del modelo (de `ModelSpec`)
+`estimate_max_parallel()` toma el mínimo de tres límites:
 
-Retorna el mínimo de los tres límites. Los jobs se ejecutan en batches de
-ese tamaño cuando K > max_parallel.
+1. **CPU cores** — `floor((cpus × 2) / (0.5 + 2·workers·0.25))`. Pesa main thread (GPU-bound, 0.5) y DataLoader workers (I/O-bound, 0.25), con 2× oversubscription.
+2. **RAM disponible** — modelo de RAM:
+   - **Uniforme:** `usable / (ram_mb + worker_overhead)` cuando solo hay `ram_mb`
+   - **Two-value:** `1 + floor((usable − first) / marginal)` cuando existe `ram_marginal_mb < ram_mb`. La 1ra instancia paga cold page-cache; las siguientes solo el costo privado.
+3. **VRAM libre** — `usable / (vram_mb + ctx_overhead)`. `ctx_overhead` solo aplica a Ray (cada actor crea su propio CUDA context, ~250 MB; MPS comparte uno).
+
+`MPSExecutor` hace **un único pass** porque todos los subprocesos comparten contexto. `RayExecutor` hace **dos passes**: primero estima head overhead (~400 MB para `ray.init()` + dashboard), después con ese descuento estima per-worker. El número final se persiste en `master_groups.csv` como `max_parallel` y los jobs se ejecutan en batches de ese tamaño cuando `K > max_parallel`.
 
 ### CUDA MPS
 
-La ejecución paralela siempre activa **CUDA Multi-Process Service (MPS)**,
-que permite a múltiples procesos compartir la GPU mediante time-slicing eficiente
-sin el overhead de contextos CUDA separados. MPS se gestiona automáticamente
-al inicio y fin de cada grupo de ejecución paralela.
+La ejecución paralela con `mp` activa automáticamente **CUDA Multi-Process Service (MPS)** vía `helpers/mps.py`, que permite a múltiples procesos compartir la GPU mediante time-slicing eficiente sin el overhead de contextos CUDA separados. El daemon se levanta al inicio del grupo y se detiene al final (también en caso de error o `Ctrl+C`).
+
+Si un run anterior dejó MPS huérfano:
+```bash
+sudo pkill -f nvidia-cuda-mps   # mata daemon + server
+sudo rm -rf /tmp/mps_pipe /tmp/mps_log
+```
+
+### Profiling de recursos
+
+Los valores de `ram_profiles.json` son mediciones empíricas. Re-perfilar es necesario al **cambiar de hardware** (T4 ↔ L4 ↔ A100), agregar un modelo nuevo, o cambiar batch sizes máximos en `experiments.json`.
+
+```bash
+# Re-perfilar todo (tarda ~30-60 min según GPU)
+python -m registry.profile_resources --gpu 0
+
+# Solo un margen de seguridad distinto
+python -m registry.profile_resources --margin 1.15
+
+# Output personalizado (no sobrescribe registry/ram_profiles.json)
+python -m registry.profile_resources --output /tmp/profiles_l4.json
+```
+
+El profiler corre cada `(modelo, dataset)` en subprocess fresco (subprocess para MPS, Ray actor para Ray) y registra `ram_mb` + `ram_mb_marginal` + sus variantes compiladas. Drop de page cache antes del baseline para que la medición de "cold" sea real.
+
+**Validar cambios sin re-correr experimentos:**
+```bash
+# Simula cuántos jobs paralelos saldrían con perfiles nuevos vs actuales
+python -m registry.sim_layouts
+```
+
+`sim_layouts.py` aplica `optimize_cluster_layout` a perfiles current vs future y muestra diff de `(jobs, workers)` por (executor, modelo, compile). Útil para detectar regresiones de capacidad antes de commitear nuevos perfiles.
 
 ## Experimentos
 
@@ -238,6 +353,7 @@ al inicio y fin de cada grupo de ejecución paralela.
 | `ensemble` | N miembros del comité entrenados independientemente con distintos seeds | `committee_size` | small–large | E01-E06 |
 | `cv` | K folds independientes de validación cruzada | `folds` | small–large | E07-E11 |
 | `hpo` | Trials independientes de búsqueda de hiperparámetros | $\prod_i \|H_i\|$ | small–large | E12-E15 |
+| `multi_model` | Workload heterogéneo (modelos/datasets/epochs distintos) — replica grupos del paper UnifiedNN | `len(models)` | mixed | E16-E17 |
 
 ### Catálogo (E01-E15)
 
@@ -271,23 +387,34 @@ al inicio y fin de cada grupo de ejecución paralela.
 | E14 | CIFAR-10   | SimpleCNN        | small  | 8      | HPO mínimo, SimpleCNN, trials baratos|
 | E15 | CIFAR-100  | MobileNetV3-Small| small  | 9      | HPO liviano, epochs largos           |
 
+#### Multi-Modelo (E16-E17) — replica del paper UnifiedNN (Taki et al. 2024)
+
+| ID  | Modelos                                                | Datasets                          | Notas                                                       |
+|-----|--------------------------------------------------------|-----------------------------------|-------------------------------------------------------------|
+| E16 | LeNet + ResNet18 + ResNet50                            | MNIST + CIFAR-10 + CIFAR-100      | Grupo A del paper. Requiere ≥16 GB VRAM                     |
+| E17 | Transformer + XLM-RoBERTa + VGG16+CBAM                 | WikiText + SST-2 + Imagenette     | Grupo B (NLP+CV). Requiere ≥24 GB VRAM. **No factible en T4** |
+
+> Los perfiles VRAM/RAM de E17 fueron tomados en una **NVIDIA L4** (Ada Lovelace, 24 GB), que comparte arquitectura y VRAM con la **RTX 4090** usada en el paper UnifiedNN (Taki et al. 2024) — más representativa que la T4 (Turing, 16 GB) para reproducir esos workloads.
+
 #### Tipo
 
 - __ensemble__: N miembros de un comité (ensemble / QBC) entrenados independientemente con distintos seeds.
 - __cv__: K folds de validación cruzada (ej. 5-fold CV).
 - __hpo__: K configuraciones distintas para optimización de hiperparámetros (ej. combinaciones de batch_size, epochs, lr).
+- __multi_model__: K modelos heterogéneos (arquitecturas, datasets y epochs distintos) ejecutados como un grupo. Usado en E16/E17 para replicar los grupos del paper UnifiedNN.
 
 #### Size
 
-Clasifica el experimento según la VRAM que consume un único job:
+Clasifica el experimento según la VRAM que consume un único job, medida empíricamente en `ram_profiles.json` con el batch size máximo del experimento:
 
-| Valor    | Modelos                                | VRAM/job aprox. |
-|----------|----------------------------------------|-----------------|
-| `small`  | MLP, SimpleCNN, MobileNetV3-Small      | < 500 MB        |
-| `medium` | ResNet18                               | ~2 GB           |
-| `large`  | ResNet50                               | ~5 GB           |
+| Valor    | Modelos                                          | VRAM/job (medido)        |
+|----------|--------------------------------------------------|--------------------------|
+| `small`  | MLP, SimpleCNN, MobileNetV3-Small                | 20–100 MB                |
+| `medium` | ResNet18                                         | ~230 MB                  |
+| `large`  | ResNet50                                         | ~445 MB                  |
+| `mixed`  | Workloads heterogéneos del paper UnifiedNN (E16/E17) — incluyen VGG16+CBAM (~5.3 GB) y XLM-RoBERTa (~4.6 GB) | hasta ~5 GB por sub-modelo |
 
-Cada categoría expone un comportamiento distinto frente a la concurrencia: los jobs `small` están dominados por el overhead de scheduling, los `medium` se benefician directamente del paralelismo, y los `large` revelan los límites de saturación de VRAM.
+Cada categoría expone un comportamiento distinto frente a la concurrencia: los jobs `small` están dominados por el overhead de scheduling, los `medium` se benefician directamente del paralelismo, y los `large` revelan los límites de saturación de VRAM. Los `mixed` (E16/E17) son los únicos que efectivamente saturan la T4 — y de hecho E17 no entra (requiere ≥24 GB).
 
 #### K (committee_size / folds / trials)
 
@@ -318,23 +445,79 @@ La concurrencia se estima automáticamente según los recursos disponibles.
 ./scripts/run_parallel.sh 8         # E08 en adelante
 ```
 
-#### Ray _(WIP)_
+#### Ray
 
 Ejecución paralela usando Ray como scheduler de tareas distribuidas.
+Soporta `--scheduler asha` para HPO con early stopping.
 
 ```bash
 ./scripts/run_ray.sh                # E01-E15 completo
 ./scripts/run_ray.sh 8 10           # Solo E08-E10
 ./scripts/run_ray.sh 8              # E08 en adelante
+
+# HPO con sweep de schedulers + compile flags
+./scripts/run_hpo_ray.sh
 ```
 
-#### UnifiedNN _(WIP — no implementado)_
+#### UnifiedNN
 
-Enfoque de modelo unificado que entrena todos los jobs dentro de un único proceso PyTorch.
+Modelo unificado que entrena todos los jobs dentro de un único proceso PyTorch (comparte CUDA context y datasets entre sub-modelos). Implementa 4 extensiones sobre el diseño paper-equivalente de Taki et al. 2024 (toggleables para ablation studies):
+
+| Flag                | Activado por                  | Qué hace                                                                          |
+|---------------------|-------------------------------|-----------------------------------------------------------------------------------|
+| `streams`           | `--enable-streams` (default ON) | Despacha cada sub-modelo en su propio `torch.cuda.Stream` para overlap de kernels. Auto-deshabilitado si `--compile` (CUDA Graphs no soporta streams custom). |
+| `fused_loss`        | `--enable-fused-loss` (ON)    | Una llamada CE/MSE vectorizada sobre `(K·B, C)` en lugar de K calls separadas.     |
+| `fused_optimizer`   | `--enable-fused-optimizer` (ON) | Un único optimizer bucket-wide con `fused=True`/`foreach=True` en lugar de K standalone. |
+| `batch_rr`          | `--enable-batch-rr` (ON)      | Round-robin batch-level normalizado por samples entre buckets. OFF → epoch-level RR (paper-style). |
 
 ```bash
 ./scripts/run_unifiednn.sh
+
+# Default: full (todas ON) + compile
+python -m experiments.cli --exp E12 --exec unifiednn --compile
+
+# Baseline paper-equivalente (todas OFF)
+python -m experiments.cli --exp E12 --exec unifiednn --unifiednn-baseline
+
+# Toggle individual sobre baseline
+python -m experiments.cli --exp E16 --exec unifiednn --unifiednn-baseline --enable-streams
 ```
+
+Los flags activos se persisten en `master_groups.csv` columna `unn_features` (ej. `s:1,fl:0,fo:0,br:0`).
+
+#### Ablation study (UnifiedNN, E16/E17)
+
+`scripts/run_ablation.sh` ejecuta 7 configuraciones por experimento que aíslan la contribución de cada extensión: `full`, `baseline`, y 5 variantes `baseline + 1 extensión`.
+
+```bash
+./scripts/run_ablation.sh        # E16 + E17 (14 runs)
+./scripts/run_ablation.sh A      # solo E16 (Group A, 7 runs)
+./scripts/run_ablation.sh B      # solo E17 (Group B, 7 runs — requiere ≥24 GB VRAM)
+```
+
+Para analizar resultados: filtrar `master_groups.csv` por `exp_id IN ('E16','E17') AND executor='unifiednn'` y leer `unn_features` para identificar cada run.
+
+#### Compile
+
+Cualquier ejecutor admite `--compile` para envolver el modelo en `torch.compile`
+antes del entrenamiento.
+
+```bash
+python -m experiments.cli --exp E01 --exec mp --compile
+```
+
+### Pre-descargar datasets
+
+Para evitar descargas lazy durante runs largos (especialmente útil en VMs con red lenta o cuotas):
+
+```bash
+python -m scripts.prefetch_datasets         # mnist + cifar10 + cifar100 + cal_housing (~350 MB)
+python -m scripts.prefetch_datasets --all   # incluye flowers102 (no usado por E01–E17 pero registrado)
+```
+
+Los datasets quedan cacheados en `./data/` y se reusan vía `Registries.get_dataset()`.
+
+> WikiText, SST-2 e Imagenette (E17) se descargan via HuggingFace `datasets` la primera vez que se construye el dataset; el script no los precarga.
 
 ### Monitorear GPU Durante Experimentos
 
@@ -349,41 +532,40 @@ nvidia-smi dmon -s pucvmet -c 100
 nvtop
 ```
 
-### Generar Gráficos de Comparación
+### Generar Gráficos y Tablas
 
 Después de ejecutar los experimentos, generar análisis comparativo:
 
 ```bash
-# Comparar todos los experimentos entre seq y mp
-python -m plots.compare -e seq mp
+# Master script: 4 comparaciones (base/HPO × compile/no-compile) + tablas LaTeX
+python -m figs.gen_all_plots
+python -m figs.gen_all_plots --lang en        # Strings en inglés (default: es)
+python -m figs.gen_all_plots --comparisons base   # Solo base (omitir HPO)
 
-# Incluir ray y/o unifiednn cuando estén disponibles
-python -m plots.compare -e seq mp ray -x E01 E03 E05 E07
-python -m plots.compare -e seq mp ray unifiednn
-
-# Output personalizado
-python -m plots.compare -e seq mp --output runs/plots/custom
+# Plotter manual y flexible
+python -m figs.plotter -e seq mp ray
+python -m figs.plotter -e seq mp ray unifiednn -x E01 E03 E05 E07
+python -m figs.plotter --group-by executor compile
+python -m figs.plotter --filter scheduler=asha --group-by executor scheduler
 ```
 
-Genera en `runs/plots/`:
+Output en `figs/{YYYY-MM-DD_HH-MM-SS}/{approach}/`:
 - `speedup.png` — Speedup relativo al baseline secuencial
 - `wallclock.png` — Tiempo wall-clock total por experimento
-- `energy.png` — Consumo energético por experimento (J)
+- `energy.png` — Consumo energético (J)
 - `energy_efficiency.png` — Eficiencia energética (samples/J)
-- `gpu_util.png` — Utilización GPU promedio por experimento
-- `vram_peak.png` — Pico de VRAM por experimento
-- `accuracy_strip.png` — Accuracy final por job (verifica reproducibilidad entre executors)
-- `scatter_util_vs_time.png` — GPU util vs tiempo total; punto ideal abajo-derecha; color=executor, forma=tamaño del job
+- `gpu_util.png`, `vram_peak.png` — Utilización y pico de memoria
+- `scatter_util_vs_time.png` — GPU util vs tiempo (punto ideal: abajo-derecha)
+- `tabla_*.tex` — Tablas LaTeX con booktabs (compilables con `tectonic`)
 
 ## Estructura de Resultados
 
 ### Directorios
 
 ```
-runs/
+runs/                              # Resultados de experimentos (per-run)
 ├── master_individual.csv          # Métricas de cada job individual
 ├── master_groups.csv              # Métricas agregadas por grupo
-├── plots/                         # Gráficos generados
 ├── E01/
 │   └── 20260207_203110/           # Timestamp de ejecución
 │       ├── group_summary.json     # Resumen del grupo
@@ -395,6 +577,13 @@ runs/
 │       └── E01_al_s2/
 ├── E02/
 │   └── ...
+
+figs/                              # Plots y tablas generados (per-render)
+└── 2026-05-09_15-40-21/
+    ├── base_compile/              # Comparación: ejecutores con compile
+    ├── base_nocompile/            # Comparación: ejecutores sin compile
+    ├── hpo_compile/               # HPO con compile + sweep de schedulers
+    └── hpo_nocompile/             # HPO sin compile
 ```
 
 ### Campos en master_individual.csv
@@ -429,7 +618,7 @@ runs/
 | exp_id           | Experimento (E01-E15)                                                        |
 | executor         | `seq`, `mp`, `ray`, `unifiednn`                                              |
 | compile          | Si se usó `torch.compile` (`True`/`False`)                                   |
-| mode             | `ensemble`, `cv`, `hpo`                                                      |
+| mode             | `ensemble`, `cv`, `hpo`, `multi_model`                                       |
 | size             | Categoría de tamaño del job: `small`, `medium`, `large`                      |
 | K                | Número de jobs en el grupo                                                   |
 | max_parallel     | Concurrencia efectiva usada — vacío en `seq`                                 |
@@ -443,6 +632,7 @@ runs/
 | gpu_util_max     | Utilización GPU máxima del grupo (%) — vacío en `seq` ²                      |
 | vram_peak_mb     | Pico de VRAM del dispositivo durante el grupo (MB) — vacío en `seq` ²        |
 | timestamp        | Fecha/hora de ejecución                                                      |
+| unn_features     | Feature flags activos en UnifiedNN (`s:1,fl:1,fo:1,br:1`); vacío para otros executors |
 
 > ² En `seq` el monitoreo GPU se realiza por job individual (ver `master_individual.csv`). No hay monitor de grupo porque los jobs corren uno a la vez.
 

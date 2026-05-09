@@ -1,0 +1,46 @@
+# Pre-commit hooks: ruff (lint+format) + mypy.
+# Install with: pip install pre-commit && pre-commit install
+# Run on all files: pre-commit run --all-files
+
+repos:
+# Skip user-authored content and experiment/render outputs (not project code).
+# Use a single multi-line regex so all paths are excluded by every hook.
+exclude: |
+  (?x)^(
+    \.claude/.*|
+    runs/.*|
+    figs/2026-.*|
+    docs/.*\.pdf|
+    docs/papers/.*
+  )$
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-toml
+      - id: check-added-large-files
+        args: [--maxkb=2000]
+      - id: check-merge-conflict
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.15.12
+    hooks:
+      - id: ruff
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy (full project)
+        # Reads file list from [tool.mypy] in pyproject.toml.
+        entry: mypy
+        language: system
+        types: [python]
+        pass_filenames: false
+        require_serial: true
+        exclude: ^\.claude/

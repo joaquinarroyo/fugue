@@ -49,7 +49,7 @@ EXECUTOR_COLORS = {
 }
 
 EXECUTOR_LABELS = {
-    "seq": "Sequential",
+    "seq": "Baseline",
     "mp": "MPS",
     "ray": "Ray",
     "unifiednn": "UnifiedNN",
@@ -166,35 +166,43 @@ def _add_series_key(df: pd.DataFrame, group_by: list[str]) -> pd.DataFrame:
 
     if not extras:
         # Default mode: series_key == executor label
-        df["series_key"] = df["executor"].map(
-            lambda e: EXECUTOR_LABELS.get(e, e)
-        )
+        df["series_key"] = df["executor"].map(lambda e: EXECUTOR_LABELS.get(e, e))
     elif has_executor:
+
         def _label(row: pd.Series) -> str:
             base = EXECUTOR_LABELS.get(row["executor"], row["executor"])
             parts = [
                 str(row[c])
                 for c in extras
-                if not (pd.isna(row[c]) if not isinstance(row[c], str) else row[c] in ("", "nan", "None"))
+                if not (
+                    pd.isna(row[c])
+                    if not isinstance(row[c], str)
+                    else row[c] in ("", "nan", "None")
+                )
             ]
             return f"{base} ({', '.join(parts)})" if parts else base
+
         df["series_key"] = df.apply(_label, axis=1)
     else:
+
         def _label_no_exec(row: pd.Series) -> str:
             parts = [
                 str(row[c])
                 for c in group_by
-                if not (pd.isna(row[c]) if not isinstance(row[c], str) else row[c] in ("", "nan", "None"))
+                if not (
+                    pd.isna(row[c])
+                    if not isinstance(row[c], str)
+                    else row[c] in ("", "nan", "None")
+                )
             ]
             return ", ".join(parts) if parts else "(all)"
+
         df["series_key"] = df.apply(_label_no_exec, axis=1)
 
     return df
 
 
-def _make_series_palette(
-    series_keys: list[str], group_by: list[str]
-) -> dict[str, str]:
+def _make_series_palette(series_keys: list[str], group_by: list[str]) -> dict[str, str]:
     """
     Return a colour mapping for each series key.
 
@@ -209,7 +217,9 @@ def _make_series_palette(
         return {sk: label_to_color.get(sk, "#999999") for sk in series_keys}
 
     cmap = matplotlib.colormaps["tab10"]
-    return {sk: matplotlib.colors.to_hex(cmap(i % 10)) for i, sk in enumerate(series_keys)}
+    return {
+        sk: matplotlib.colors.to_hex(cmap(i % 10)) for i, sk in enumerate(series_keys)
+    }
 
 
 def _series_order(
@@ -459,7 +469,10 @@ def _bar_plot(
             else None
         )
 
-        bar_vals = [v if (not pd.isna(v) and v > 0) else (1e-3 if log_scale else 0) for v in vals]
+        bar_vals = [
+            v if (not pd.isna(v) and v > 0) else (1e-3 if log_scale else 0)
+            for v in vals
+        ]
         bars = ax.bar(
             x + i * width,
             bar_vals,
@@ -471,7 +484,9 @@ def _bar_plot(
             error_kw={"elinewidth": 1, "alpha": 0.7},
         )
 
-        for bar, v, e in zip(bars, vals, errs_clean if errs_clean else [0.0] * len(vals)):
+        for bar, v, e in zip(
+            bars, vals, errs_clean if errs_clean else [0.0] * len(vals)
+        ):
             top = bar.get_height() + (e or 0)
             if not pd.isna(v) and v > 0:
                 all_tops.append(top)
@@ -525,8 +540,19 @@ def plot_wallclock(
 ) -> None:
     agg = agg_groups(groups_df, "T_group")
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
-    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".1f", log_scale=True)
+    _bar_plot(
+        ax,
+        agg,
+        experiments,
+        series_keys,
+        series_colors,
+        "mean",
+        "std",
+        fmt=".1f",
+        log_scale=True,
+    )
     from figs.i18n import pt
+
     ax.set_xlabel(pt("xlabel_experiment"))
     ax.set_ylabel(pt("wallclock_ylabel"))
     ax.set_title(pt("wallclock_title"))
@@ -542,8 +568,19 @@ def plot_throughput(
 ) -> None:
     agg = agg_groups(groups_df, "throughput_group")
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
-    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".0f", log_scale=True)
+    _bar_plot(
+        ax,
+        agg,
+        experiments,
+        series_keys,
+        series_colors,
+        "mean",
+        "std",
+        fmt=".0f",
+        log_scale=True,
+    )
     from figs.i18n import pt
+
     ax.set_xlabel(pt("xlabel_experiment"))
     ax.set_ylabel(pt("throughput_ylabel"))
     ax.set_title(pt("throughput_title"))
@@ -559,8 +596,19 @@ def plot_energy(
 ) -> None:
     agg = agg_groups(groups_df, "energy_group")
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
-    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".0f", log_scale=True)
+    _bar_plot(
+        ax,
+        agg,
+        experiments,
+        series_keys,
+        series_colors,
+        "mean",
+        "std",
+        fmt=".0f",
+        log_scale=True,
+    )
     from figs.i18n import pt
+
     ax.set_xlabel(pt("xlabel_experiment"))
     ax.set_ylabel(pt("energy_ylabel"))
     ax.set_title(pt("energy_title"))
@@ -584,8 +632,19 @@ def plot_energy_efficiency(
         .rename(columns={series_col: "series_key"})
     )
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
-    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".1f", log_scale=True)
+    _bar_plot(
+        ax,
+        agg,
+        experiments,
+        series_keys,
+        series_colors,
+        "mean",
+        "std",
+        fmt=".1f",
+        log_scale=True,
+    )
     from figs.i18n import pt
+
     ax.set_xlabel(pt("xlabel_experiment"))
     ax.set_ylabel(pt("energy_eff_ylabel"))
     ax.set_title(pt("energy_eff_title"))
@@ -614,9 +673,12 @@ def plot_speedup(
         .rename(columns={series_col: "series_key"})
     )
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
-    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".2f")
+    _bar_plot(
+        ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".2f"
+    )
     from figs.i18n import pt
-    ax.axhline(y=1.0, color="gray", linestyle="--", alpha=0.6, label=pt("speedup_baseline_label"))
+
+    ax.axhline(y=1.0, color="gray", linestyle="--", alpha=0.6)
     ax.set_xlabel(pt("xlabel_experiment"))
     ax.set_ylabel(pt("speedup_ylabel"))
     ax.set_title(pt("speedup_title"))
@@ -653,7 +715,9 @@ def plot_ratio(
         .rename(columns={"T_group": "T_base"})
     )
     if base_df.empty:
-        print(f"  Skipping ratio plot: no data for base executor '{ratio_base_executor}'")
+        print(
+            f"  Skipping ratio plot: no data for base executor '{ratio_base_executor}'"
+        )
         return
 
     other_df = df[df["executor"] != ratio_base_executor].copy()
@@ -673,7 +737,9 @@ def plot_ratio(
         return
 
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
-    _bar_plot(ax, agg, experiments, other_series, series_colors, "mean", "std", fmt=".2f")
+    _bar_plot(
+        ax, agg, experiments, other_series, series_colors, "mean", "std", fmt=".2f"
+    )
     ax.axhline(y=1.0, color="gray", linestyle="--", alpha=0.6, linewidth=1.0)
     base_label = EXECUTOR_LABELS.get(ratio_base_executor, ratio_base_executor)
     ax.set_xlabel("Experiment")
@@ -709,10 +775,13 @@ def plot_gpu_util(
     )
 
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
-    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".1f")
+    _bar_plot(
+        ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".1f"
+    )
     ax.set_ylim(0, 105)
     ax.axhline(y=100, color="red", linestyle=":", alpha=0.4, linewidth=1)
     from figs.i18n import pt
+
     ax.set_xlabel(pt("xlabel_experiment"))
     ax.set_ylabel(pt("gpu_util_ylabel"))
     ax.set_title(pt("gpu_util_title"))
@@ -742,8 +811,19 @@ def plot_vram(
     )
 
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
-    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".0f", log_scale=True)
+    _bar_plot(
+        ax,
+        agg,
+        experiments,
+        series_keys,
+        series_colors,
+        "mean",
+        "std",
+        fmt=".0f",
+        log_scale=True,
+    )
     from figs.i18n import pt
+
     ax.set_xlabel(pt("xlabel_experiment"))
     ax.set_ylabel(pt("vram_ylabel"))
     ax.set_title(pt("vram_title"))
@@ -778,7 +858,9 @@ def _best_ray_scheduler(df: pd.DataFrame) -> pd.DataFrame:
         .drop_duplicates("exp_id")
         .set_index("exp_id")["scheduler"]
     )
-    keep = ray_hpo.apply(lambda r: best_sched.get(r["exp_id"]) == r["scheduler"], axis=1)
+    keep = ray_hpo.apply(
+        lambda r: best_sched.get(r["exp_id"]) == r["scheduler"], axis=1
+    )
     return pd.concat([non_hpo, ray_hpo[keep]], ignore_index=True)
 
 
@@ -789,10 +871,11 @@ SIZE_MARKERS = {"small": "o", "medium": "s", "large": "^"}
 
 def _size_labels() -> dict[str, str]:
     from figs.i18n import pt
+
     return {
-        "small":  pt("size_small"),
+        "small": pt("size_small"),
         "medium": pt("size_medium"),
-        "large":  pt("size_large"),
+        "large": pt("size_large"),
     }
 
 
@@ -841,7 +924,9 @@ def plot_scatter_util_vs_time(
         return
 
     gpu_df = gpu_df.rename(columns={"series_key": "executor"})
-    time_agg = _grp_scatter.groupby(["exp_id", "executor"])["T_group"].mean().reset_index()
+    time_agg = (
+        _grp_scatter.groupby(["exp_id", "executor"])["T_group"].mean().reset_index()
+    )
 
     scatter_df = (
         gpu_df.merge(time_agg, on=["exp_id", "executor"], how="inner")
@@ -899,7 +984,7 @@ def plot_scatter_util_vs_time(
     fig, ax = plt.subplots(figsize=(11, 6), layout="constrained")
 
     # ── Path: worst → intermediate → best, one arrow per segment ────────────
-    for exp_id, grp in scatter_df.groupby("exp_id"):
+    for _exp_id, grp in scatter_df.groupby("exp_id"):
         if len(grp) < 2:
             continue
         # Sort descending by T_group so path goes worst → best
@@ -960,11 +1045,7 @@ def plot_scatter_util_vs_time(
         sched = row.get("scheduler", "")
         is_ray_hpo = exc == "ray" and isinstance(sched, str) and sched.strip()
         if exc == "seq" or is_best or is_ray_hpo:
-            ann_label = (
-                f"{row['exp_id']} ({sched})"
-                if is_ray_hpo
-                else row["exp_id"]
-            )
+            ann_label = f"{row['exp_id']} ({sched})" if is_ray_hpo else row["exp_id"]
             t = ax.text(
                 row["gpu_util_mean"],
                 row["T_group"],
@@ -1026,8 +1107,13 @@ def plot_scatter_util_vs_time(
     # Merge both legend sections with a blank separator between them
     _blank = plt.Line2D([0], [0], linestyle="none", label=" ")
     from figs.i18n import pt
-    _exec_header = plt.Line2D([0], [0], linestyle="none", label=pt("executor_legend_header"))
-    _size_header = plt.Line2D([0], [0], linestyle="none", label=pt("size_legend_header"))
+
+    _exec_header = plt.Line2D(
+        [0], [0], linestyle="none", label=pt("executor_legend_header")
+    )
+    _size_header = plt.Line2D(
+        [0], [0], linestyle="none", label=pt("size_legend_header")
+    )
     combined_handles = (
         [_exec_header] + exec_handles + [_blank, _size_header] + size_handles
     )
@@ -1091,8 +1177,8 @@ def print_summary(
 
     # Detect whether scheduler / compile metadata columns are present
     has_meta = "scheduler" in df.columns or "compile" in df.columns
-    SCH_W = 6   # width for scheduler abbreviation column
-    CMP_W = 4   # width for compile flag column
+    SCH_W = 6  # width for scheduler abbreviation column
+    CMP_W = 4  # width for compile flag column
 
     _SCHED_ABBR: dict[str, str] = {
         "asha": "asha",
@@ -1107,8 +1193,12 @@ def print_summary(
             sch = "—"
             cmp = "—"
         else:
-            raw_sch = sub["scheduler"].iloc[0] if "scheduler" in sub.columns else float("nan")
-            raw_cmp = sub["compile"].iloc[0] if "compile" in sub.columns else float("nan")
+            raw_sch = (
+                sub["scheduler"].iloc[0] if "scheduler" in sub.columns else float("nan")
+            )
+            raw_cmp = (
+                sub["compile"].iloc[0] if "compile" in sub.columns else float("nan")
+            )
             sch = (
                 _SCHED_ABBR.get(str(raw_sch), str(raw_sch))
                 if not (isinstance(raw_sch, float) and pd.isna(raw_sch))
@@ -1133,11 +1223,13 @@ def print_summary(
 
     sep = "─" * len(sub_hdr)
     print(f"\n{sep}")
-    print("BENCHMARK SUMMARY  (T=wall-clock, Thr=samples/s, E=joules, Sch=scheduler, Cmp=compile)")
+    print(
+        "BENCHMARK SUMMARY  (T=wall-clock, Thr=samples/s, E=joules, Sch=scheduler, Cmp=compile)"
+    )
     print(sep)
     # Header row: series key names above their columns
     hdr = f"{'Exp':<6}" + "".join(
-        f"{sk:>{col_w*3 + meta_w}}"
+        f"{sk:>{col_w * 3 + meta_w}}"
         for sk in series_keys
         if sk in df[series_col].unique()
     )
@@ -1315,7 +1407,9 @@ def main() -> None:
         if not individual_f.empty:
             # individual CSV may not have all columns (e.g. 'scheduler') — filter
             # only on columns that exist; silently ignore missing ones here.
-            ind_filters = {k: v for k, v in filters.items() if k in individual_f.columns}
+            ind_filters = {
+                k: v for k, v in filters.items() if k in individual_f.columns
+            }
             individual_f = apply_col_filters(individual_f, ind_filters)
 
     # Apply exclude filters (--exclude KEY=VALUE ...)
@@ -1324,7 +1418,9 @@ def main() -> None:
         print(f"Applying excludes: {excludes}")
         groups_f = apply_exclude_filters(groups_f, excludes)
         if not individual_f.empty:
-            ind_excludes = {k: v for k, v in excludes.items() if k in individual_f.columns}
+            ind_excludes = {
+                k: v for k, v in excludes.items() if k in individual_f.columns
+            }
             individual_f = apply_exclude_filters(individual_f, ind_excludes)
 
     # Build series keys from --group-by
@@ -1352,12 +1448,13 @@ def main() -> None:
     # scheduler shows only HPO experiments where scheduler is set, not all ray runs).
     non_exec_cols = [c for c in args.group_by if c != "executor"]
     if non_exec_cols:
+
         def _has_groupby_data(exp_id: str) -> bool:
             sub = groups_f[groups_f["exp_id"] == exp_id]
             return any(
-                col in sub.columns and sub[col].notna().any()
-                for col in non_exec_cols
+                col in sub.columns and sub[col].notna().any() for col in non_exec_cols
             )
+
         experiments = [e for e in experiments if _has_groupby_data(e)]
 
     # Recompute series_keys from only the experiments that will be shown,
@@ -1386,15 +1483,40 @@ def main() -> None:
     plot_wallclock(groups_f, experiments, series_keys, series_colors, output_dir)
     plot_throughput(groups_f, experiments, series_keys, series_colors, output_dir)
     plot_energy(groups_f, experiments, series_keys, series_colors, output_dir)
-    plot_energy_efficiency(groups_f, experiments, series_keys, series_colors, output_dir)
+    plot_energy_efficiency(
+        groups_f, experiments, series_keys, series_colors, output_dir
+    )
     plot_speedup(groups_f, experiments, series_keys, series_colors, output_dir)
-    plot_gpu_util(groups_f, individual_f, experiments, series_keys, series_colors, executors, output_dir)
-    plot_vram(groups_f, individual_f, experiments, series_keys, series_colors, executors, output_dir)
+    plot_gpu_util(
+        groups_f,
+        individual_f,
+        experiments,
+        series_keys,
+        series_colors,
+        executors,
+        output_dir,
+    )
+    plot_vram(
+        groups_f,
+        individual_f,
+        experiments,
+        series_keys,
+        series_colors,
+        executors,
+        output_dir,
+    )
     plot_scatter_util_vs_time(
         groups_f, individual_f, experiments, executors, output_dir
     )
     if args.ratio_base:
-        plot_ratio(groups_f, experiments, series_keys, series_colors, args.ratio_base, output_dir)
+        plot_ratio(
+            groups_f,
+            experiments,
+            series_keys,
+            series_colors,
+            args.ratio_base,
+            output_dir,
+        )
 
     print("\nDone!")
 

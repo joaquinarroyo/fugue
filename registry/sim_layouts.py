@@ -18,6 +18,7 @@ Runtime-measured constants (not hardcoded in production — update from experime
   CUDA_CTX_MB  : from "[HW] cuda_context_mb=X MB" printed by get_cuda_context_mb()
   RAY_HEAD     : from "[INFO]" delta printed by RayExecutor before/after ray.init()
 """
+
 import math
 
 from experiments.executors import RayExecutor
@@ -45,14 +46,62 @@ RAY_HEAD = 400
 #   add(registry): updated RAM profiles with Ray-actor measurements
 # ---------------------------------------------------------------------------
 current_profiles = {
-    "resnet18__cifar10":            {"vram_mb": 229, "ram_mb": 1286, "ram_mb_compiled": 1697, "ram_mb_ray": 1403, "ram_mb_ray_compiled": 1869},
-    "resnet50__cifar100":           {"vram_mb": 446, "ram_mb": 1337, "ram_mb_compiled": 1810, "ram_mb_ray": 1433, "ram_mb_ray_compiled": 1904},
-    "mlp__cal_housing":             {"vram_mb": 20,  "ram_mb": 764,  "ram_mb_compiled": 1115, "ram_mb_ray": 877,  "ram_mb_ray_compiled": 1233},
-    "mobilenet_v3_small__cifar10":  {"vram_mb": 97,  "ram_mb": 1353, "ram_mb_compiled": 2229, "ram_mb_ray": 1353, "ram_mb_ray_compiled": 2339},
-    "resnet18__cifar100":           {"vram_mb": 229, "ram_mb": 1127, "ram_mb_compiled": 1718, "ram_mb_ray": 1354, "ram_mb_ray_compiled": 1801},
-    "mobilenet_v3_small__cifar100": {"vram_mb": 71,  "ram_mb": 1234, "ram_mb_compiled": 2183, "ram_mb_ray": 1476, "ram_mb_ray_compiled": 2183},
-    "resnet50__cifar10":            {"vram_mb": 443, "ram_mb": 1277, "ram_mb_compiled": 1838, "ram_mb_ray": 1420, "ram_mb_ray_compiled": 1992},
-    "simplecnn__cifar10":           {"vram_mb": 39,  "ram_mb": 1124, "ram_mb_compiled": 1551, "ram_mb_ray": 1284, "ram_mb_ray_compiled": 1551},
+    "resnet18__cifar10": {
+        "vram_mb": 229,
+        "ram_mb": 1286,
+        "ram_mb_compiled": 1697,
+        "ram_mb_ray": 1403,
+        "ram_mb_ray_compiled": 1869,
+    },
+    "resnet50__cifar100": {
+        "vram_mb": 446,
+        "ram_mb": 1337,
+        "ram_mb_compiled": 1810,
+        "ram_mb_ray": 1433,
+        "ram_mb_ray_compiled": 1904,
+    },
+    "mlp__cal_housing": {
+        "vram_mb": 20,
+        "ram_mb": 764,
+        "ram_mb_compiled": 1115,
+        "ram_mb_ray": 877,
+        "ram_mb_ray_compiled": 1233,
+    },
+    "mobilenet_v3_small__cifar10": {
+        "vram_mb": 97,
+        "ram_mb": 1353,
+        "ram_mb_compiled": 2229,
+        "ram_mb_ray": 1353,
+        "ram_mb_ray_compiled": 2339,
+    },
+    "resnet18__cifar100": {
+        "vram_mb": 229,
+        "ram_mb": 1127,
+        "ram_mb_compiled": 1718,
+        "ram_mb_ray": 1354,
+        "ram_mb_ray_compiled": 1801,
+    },
+    "mobilenet_v3_small__cifar100": {
+        "vram_mb": 71,
+        "ram_mb": 1234,
+        "ram_mb_compiled": 2183,
+        "ram_mb_ray": 1476,
+        "ram_mb_ray_compiled": 2183,
+    },
+    "resnet50__cifar10": {
+        "vram_mb": 443,
+        "ram_mb": 1277,
+        "ram_mb_compiled": 1838,
+        "ram_mb_ray": 1420,
+        "ram_mb_ray_compiled": 1992,
+    },
+    "simplecnn__cifar10": {
+        "vram_mb": 39,
+        "ram_mb": 1124,
+        "ram_mb_compiled": 1551,
+        "ram_mb_ray": 1284,
+        "ram_mb_ray_compiled": 1551,
+    },
 }
 
 # ---------------------------------------------------------------------------
@@ -70,14 +119,94 @@ future_profiles = {
     # Ray base: sequential, clamped to max(ray, mps) invariant.
     # Ray compiled: concurrent N-actor measurement, clamped to max(concurrent, mps_compiled).
     # ram_mb_ray_marginal_compiled: None — executor forces uniform for compiled Ray.
-    "resnet18__cifar10":            {"vram_mb": 223, "ram_mb": 1318, "ram_mb_marginal": 1286, "ram_mb_compiled": 1781, "ram_mb_marginal_compiled": 1733, "ram_mb_ray": 1318, "ram_mb_ray_marginal": 1286, "ram_mb_ray_compiled": 1781, "ram_mb_ray_marginal_compiled": None},
-    "resnet50__cifar100":           {"vram_mb": 431, "ram_mb": 1362, "ram_mb_marginal": 1275, "ram_mb_compiled": 1955, "ram_mb_marginal_compiled": 1883, "ram_mb_ray": 1362, "ram_mb_ray_marginal": 1275, "ram_mb_ray_compiled": 1955, "ram_mb_ray_marginal_compiled": None},
-    "mlp__cal_housing":             {"vram_mb": 20,  "ram_mb": 810,  "ram_mb_marginal": 838,  "ram_mb_compiled": 1220, "ram_mb_marginal_compiled": 1172, "ram_mb_ray": 873,  "ram_mb_ray_marginal": 838,  "ram_mb_ray_compiled": 1230, "ram_mb_ray_marginal_compiled": None},
-    "mobilenet_v3_small__cifar10":  {"vram_mb": 96,  "ram_mb": 1237, "ram_mb_marginal": 1298, "ram_mb_compiled": 2257, "ram_mb_marginal_compiled": 2141, "ram_mb_ray": 1237, "ram_mb_ray_marginal": 1298, "ram_mb_ray_compiled": 2257, "ram_mb_ray_marginal_compiled": None},
-    "resnet18__cifar100":           {"vram_mb": 224, "ram_mb": 1257, "ram_mb_marginal": 1220, "ram_mb_compiled": 1705, "ram_mb_marginal_compiled": 1688, "ram_mb_ray": 1257, "ram_mb_ray_marginal": 1220, "ram_mb_ray_compiled": 1705, "ram_mb_ray_marginal_compiled": None},
-    "mobilenet_v3_small__cifar100": {"vram_mb": 70,  "ram_mb": 1270, "ram_mb_marginal": 1381, "ram_mb_compiled": 2322, "ram_mb_marginal_compiled": 2059, "ram_mb_ray": 1270, "ram_mb_ray_marginal": 1381, "ram_mb_ray_compiled": 2322, "ram_mb_ray_marginal_compiled": None},
-    "resnet50__cifar10":            {"vram_mb": 428, "ram_mb": 1344, "ram_mb_marginal": 1339, "ram_mb_compiled": 1913, "ram_mb_marginal_compiled": 1866, "ram_mb_ray": 1344, "ram_mb_ray_marginal": 1339, "ram_mb_ray_compiled": 1913, "ram_mb_ray_marginal_compiled": None},
-    "simplecnn__cifar10":           {"vram_mb": 39,  "ram_mb": 1206, "ram_mb_marginal": 1171, "ram_mb_compiled": 1567, "ram_mb_marginal_compiled": 1545, "ram_mb_ray": 1206, "ram_mb_ray_marginal": 1171, "ram_mb_ray_compiled": 1599, "ram_mb_ray_marginal_compiled": None},
+    "resnet18__cifar10": {
+        "vram_mb": 223,
+        "ram_mb": 1318,
+        "ram_mb_marginal": 1286,
+        "ram_mb_compiled": 1781,
+        "ram_mb_marginal_compiled": 1733,
+        "ram_mb_ray": 1318,
+        "ram_mb_ray_marginal": 1286,
+        "ram_mb_ray_compiled": 1781,
+        "ram_mb_ray_marginal_compiled": None,
+    },
+    "resnet50__cifar100": {
+        "vram_mb": 431,
+        "ram_mb": 1362,
+        "ram_mb_marginal": 1275,
+        "ram_mb_compiled": 1955,
+        "ram_mb_marginal_compiled": 1883,
+        "ram_mb_ray": 1362,
+        "ram_mb_ray_marginal": 1275,
+        "ram_mb_ray_compiled": 1955,
+        "ram_mb_ray_marginal_compiled": None,
+    },
+    "mlp__cal_housing": {
+        "vram_mb": 20,
+        "ram_mb": 810,
+        "ram_mb_marginal": 838,
+        "ram_mb_compiled": 1220,
+        "ram_mb_marginal_compiled": 1172,
+        "ram_mb_ray": 873,
+        "ram_mb_ray_marginal": 838,
+        "ram_mb_ray_compiled": 1230,
+        "ram_mb_ray_marginal_compiled": None,
+    },
+    "mobilenet_v3_small__cifar10": {
+        "vram_mb": 96,
+        "ram_mb": 1237,
+        "ram_mb_marginal": 1298,
+        "ram_mb_compiled": 2257,
+        "ram_mb_marginal_compiled": 2141,
+        "ram_mb_ray": 1237,
+        "ram_mb_ray_marginal": 1298,
+        "ram_mb_ray_compiled": 2257,
+        "ram_mb_ray_marginal_compiled": None,
+    },
+    "resnet18__cifar100": {
+        "vram_mb": 224,
+        "ram_mb": 1257,
+        "ram_mb_marginal": 1220,
+        "ram_mb_compiled": 1705,
+        "ram_mb_marginal_compiled": 1688,
+        "ram_mb_ray": 1257,
+        "ram_mb_ray_marginal": 1220,
+        "ram_mb_ray_compiled": 1705,
+        "ram_mb_ray_marginal_compiled": None,
+    },
+    "mobilenet_v3_small__cifar100": {
+        "vram_mb": 70,
+        "ram_mb": 1270,
+        "ram_mb_marginal": 1381,
+        "ram_mb_compiled": 2322,
+        "ram_mb_marginal_compiled": 2059,
+        "ram_mb_ray": 1270,
+        "ram_mb_ray_marginal": 1381,
+        "ram_mb_ray_compiled": 2322,
+        "ram_mb_ray_marginal_compiled": None,
+    },
+    "resnet50__cifar10": {
+        "vram_mb": 428,
+        "ram_mb": 1344,
+        "ram_mb_marginal": 1339,
+        "ram_mb_compiled": 1913,
+        "ram_mb_marginal_compiled": 1866,
+        "ram_mb_ray": 1344,
+        "ram_mb_ray_marginal": 1339,
+        "ram_mb_ray_compiled": 1913,
+        "ram_mb_ray_marginal_compiled": None,
+    },
+    "simplecnn__cifar10": {
+        "vram_mb": 39,
+        "ram_mb": 1206,
+        "ram_mb_marginal": 1171,
+        "ram_mb_compiled": 1567,
+        "ram_mb_marginal_compiled": 1545,
+        "ram_mb_ray": 1206,
+        "ram_mb_ray_marginal": 1171,
+        "ram_mb_ray_compiled": 1599,
+        "ram_mb_ray_marginal_compiled": None,
+    },
 }
 
 experiments = [
@@ -146,7 +275,9 @@ def _optimize_uniform(vram_mb, ram_mb, ray_overhead_mb, max_jobs=None):
     return best
 
 
-def _optimize_two_value(vram_mb, ram_first, ram_marginal, ray_overhead_mb, max_jobs=None):
+def _optimize_two_value(
+    vram_mb, ram_first, ram_marginal, ray_overhead_mb, max_jobs=None
+):
     best = {"jobs": 1, "workers": 0}
     for w in range(CPUS + 1):
         hw = _estimate_two_value(vram_mb, ram_first, ram_marginal, w, ray_overhead_mb)
@@ -160,7 +291,9 @@ def _get_ram_current(profile, executor, compiled):
     """Pick the right RAM field from a current (uniform) profile."""
     if executor == "ray":
         if compiled:
-            return profile.get("ram_mb_ray_compiled", profile.get("ram_mb_compiled", profile["ram_mb"]))
+            return profile.get(
+                "ram_mb_ray_compiled", profile.get("ram_mb_compiled", profile["ram_mb"])
+            )
         return profile.get("ram_mb_ray", profile["ram_mb"])
     if compiled:
         return profile.get("ram_mb_compiled", profile["ram_mb"])
@@ -236,8 +369,12 @@ any_future = any(
 )
 
 if not any_future:
-    print("NOTE: future_profiles not yet measured — run `python -m registry.profile_resources --n 3`")
-    print("      Fill in the _marginal fields and re-run to see projected layout changes.\n")
+    print(
+        "NOTE: future_profiles not yet measured — run `python -m registry.profile_resources --n 3`"
+    )
+    print(
+        "      Fill in the _marginal fields and re-run to see projected layout changes.\n"
+    )
 
 header = "{:<5} {:<4} {:<6} {:>3}  {:>6} {:>6}  {:>6} {:>6}  {:>4}".format(
     "Exp", "Exec", "Comp", "K", "Cur_J", "Cur_W", "Fut_J", "Fut_W", "dJ"
@@ -266,16 +403,25 @@ for exp_id, profile_key, K in experiments:
                 fut_j = fut["jobs"]
                 fut_w = fut["workers"]
                 flag = " <--" if dj != 0 else ""
-                wflag = " (w{:+d})".format(dw) if dw != 0 and dj == 0 else ""
+                wflag = f" (w{dw:+d})" if dw != 0 and dj == 0 else ""
                 if dj != 0:
-                    changed.append((exp_id, executor, compiled, cur["jobs"], fut["jobs"], dj))
+                    changed.append(
+                        (exp_id, executor, compiled, cur["jobs"], fut["jobs"], dj)
+                    )
 
             print(
                 "{:<5} {:<4} {:<6} {:>3}  {:>6} {:>6}  {:>6} {:>6}  {:>4}{}{}".format(
-                    exp_id, executor, str(compiled), K,
-                    cur["jobs"], cur["workers"],
-                    fut_j, fut_w,
-                    dj, flag, wflag,
+                    exp_id,
+                    executor,
+                    str(compiled),
+                    K,
+                    cur["jobs"],
+                    cur["workers"],
+                    fut_j,
+                    fut_w,
+                    dj,
+                    flag,
+                    wflag,
                 )
             )
 
