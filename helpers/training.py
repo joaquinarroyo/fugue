@@ -18,6 +18,8 @@ from helpers.registries import Registries
 from helpers.splitting import SplitSpec, Splitter
 from helpers.utils import Utils
 
+torch.set_float32_matmul_precision("high")  # TF32 matmul on Turing+ (T4, L4, ...)
+
 
 @dataclass(frozen=True)
 class JobSpec:
