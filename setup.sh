@@ -37,7 +37,7 @@ if [ -n "$CUDA_DRIVER_VER" ]; then
     CUDA_MAJOR=$(echo "$CUDA_DRIVER_VER" | cut -d. -f1)
     CUDA_MINOR=$(echo "$CUDA_DRIVER_VER" | cut -d. -f2)
     if [ "$CUDA_MAJOR" -ge 13 ]; then
-        TORCH_CUDA="cu128"
+        TORCH_CUDA="cu130"
     elif [ "$CUDA_MAJOR" -eq 12 ]; then
         if   [ "$CUDA_MINOR" -ge 8 ]; then TORCH_CUDA="cu128"
         elif [ "$CUDA_MINOR" -ge 6 ]; then TORCH_CUDA="cu126"
