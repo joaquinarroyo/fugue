@@ -546,16 +546,33 @@ def profile_subprocess_n(
         proc.start()
         procs.append(proc)
 
-        msg_type, _ = queues[
-            i
-        ].get()  # ("ready", None) — proc i at hold, before cleanup
+        # Poll with timeout so we detect subprocess crashes that happen before
+        # the try/except in _subprocess_worker (e.g. CUDA init failures).
+        msg_type, payload = None, None
+        while True:
+            try:
+                msg_type, payload = queues[i].get(timeout=5.0)
+                break
+            except mp.queues.Empty:
+                if not proc.is_alive():
+                    sampler.stop()
+                    for j in range(i):
+                        queues[j].put("done")
+                    for p in procs:
+                        p.join()
+                    raise RuntimeError(
+                        f"Subprocess {i} died before sending a message "
+                        f"(exit code {proc.exitcode}). "
+                        "Check CUDA driver/library compatibility on this GPU."
+                    )
+        _ = payload
         if msg_type == "error":
             sampler.stop()
             for j in range(i):
                 queues[j].put("done")
             for p in procs:
                 p.join()
-            raise _
+            raise _ if isinstance(_, BaseException) else RuntimeError(str(_))
 
         time.sleep(0.5)  # let compile daemons settle / memory stabilise
         # Use sampler minimum — captures the true peak including compile spike,
