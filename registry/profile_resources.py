@@ -581,7 +581,7 @@ def profile_subprocess_n(
                         f"Subprocess {i} died before sending a message "
                         f"(exit code {proc.exitcode}). "
                         "Check CUDA driver/library compatibility on this GPU."
-                    )
+                    ) from None
         _ = payload
         if msg_type == "error":
             sampler.stop()
