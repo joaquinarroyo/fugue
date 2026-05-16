@@ -4,12 +4,13 @@ version = "0.1.0"
 description = "Tesina — GPU concurrency benchmarks for neural network training (T4)."
 requires-python = ">=3.12"
 # Single dependency list — research project, no runtime/dev split.
-# torch+torchvision pinned to cu126 wheels: install with
-#   pip install --extra-index-url https://download.pytorch.org/whl/cu126 -e .
+# torch+torchvision: CUDA variant chosen at install time by setup.sh.
+# setup.sh detects the driver CUDA version and selects the right wheel URL.
+# Manual: pip install --extra-index-url https://download.pytorch.org/whl/cuXXX -e .
 # The extra index URL cannot be expressed in PEP 621 metadata.
 dependencies = [
     "torch==2.10.0",
-    "torchvision==0.25.0+cu126",
+    "torchvision==0.25.0",
     "torchaudio==2.10.0",
     "nvidia-ml-py==13.590.44",
     "numpy>=2.4.0",
