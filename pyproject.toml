@@ -9,9 +9,9 @@ requires-python = ">=3.12"
 # Manual: pip install --extra-index-url https://download.pytorch.org/whl/cuXXX -e .
 # The extra index URL cannot be expressed in PEP 621 metadata.
 dependencies = [
-    "torch==2.10.0",
-    "torchvision==0.25.0",
-    "torchaudio==2.10.0",
+    "torch==2.11.0",
+    "torchvision==0.26.0",
+    "torchaudio==2.11.0",
     "nvidia-ml-py==13.590.44",
     "numpy>=2.4.0",
     "scipy>=1.10.0",
