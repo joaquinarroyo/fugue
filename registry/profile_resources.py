@@ -318,10 +318,23 @@ def _drop_page_cache() -> bool:
     try:
         with open("/proc/sys/vm/drop_caches", "w") as f:
             f.write("3\n")
-        time.sleep(0.3)  # let the kernel finish evicting before sampling
+        time.sleep(0.3)
         return True
     except PermissionError:
-        return False
+        pass
+    # Fallback: passwordless sudo (common on GCP/cloud VMs)
+    try:
+        result = subprocess.run(
+            ["sudo", "sh", "-c", "echo 3 > /proc/sys/vm/drop_caches"],
+            capture_output=True,
+            timeout=5,
+        )
+        if result.returncode == 0:
+            time.sleep(0.3)
+            return True
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        pass
+    return False
 
 
 class _MemSampler:

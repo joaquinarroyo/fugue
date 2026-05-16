@@ -2,7 +2,7 @@
 name = "tesina"
 version = "0.1.0"
 description = "Tesina — GPU concurrency benchmarks for neural network training (T4)."
-requires-python = ">=3.12"
+requires-python = ">=3.13.3"
 # Single dependency list — research project, no runtime/dev split.
 # torch+torchvision: CUDA variant chosen at install time by setup.sh.
 # setup.sh detects the driver CUDA version and selects the right wheel URL.
