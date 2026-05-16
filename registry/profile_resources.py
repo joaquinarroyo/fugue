@@ -18,6 +18,7 @@ import json
 import logging
 import math
 import multiprocessing as mp
+import queue
 import warnings
 
 warnings.filterwarnings("ignore", category=RuntimeWarning, module="torch._dynamo")
@@ -570,7 +571,7 @@ def profile_subprocess_n(
             try:
                 msg_type, payload = queues[i].get(timeout=5.0)
                 break
-            except mp.queues.Empty:
+            except queue.Empty:
                 if not proc.is_alive():
                     sampler.stop()
                     for j in range(i):
