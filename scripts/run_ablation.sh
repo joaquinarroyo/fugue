@@ -42,7 +42,7 @@
 
 set -euo pipefail
 
-GROUPS="${1:-A,B,C,D}"
+ABLATION_GROUPS="${1:-A,B,C,D}"
 SEED=42
 
 run_ablation() {
@@ -75,22 +75,22 @@ run_ablation() {
 }
 
 echo "======================================================================"
-echo "UnifiedNN incremental ablation — groups: [${GROUPS}]"
+echo "UnifiedNN incremental ablation — groups: [${ABLATION_GROUPS}]"
 echo "======================================================================"
 
-if [[ "$GROUPS" == *"A"* ]]; then
+if [[ "$ABLATION_GROUPS" == *"A"* ]]; then
     run_ablation E16
 fi
 
-if [[ "$GROUPS" == *"B"* ]]; then
+if [[ "$ABLATION_GROUPS" == *"B"* ]]; then
     run_ablation E17
 fi
 
-if [[ "$GROUPS" == *"C"* ]]; then
+if [[ "$ABLATION_GROUPS" == *"C"* ]]; then
     run_ablation E06
 fi
 
-if [[ "$GROUPS" == *"D"* ]]; then
+if [[ "$ABLATION_GROUPS" == *"D"* ]]; then
     run_ablation E01
 fi
 
