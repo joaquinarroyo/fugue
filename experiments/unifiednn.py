@@ -349,6 +349,15 @@ def _unfused_loss(
             if epoch_mask is not None:
                 li = li * epoch_mask[i]
             total = total + li
+    elif task == "language_modeling":
+        # yp[i]: (B, seq_len, vocab_size), Y[i]: (B, seq_len)
+        for i in range(K):
+            li = F.cross_entropy(
+                yp[i].reshape(-1, yp[i].shape[-1]), Y[i].reshape(-1)
+            )
+            if epoch_mask is not None:
+                li = li * epoch_mask[i]
+            total = total + li
     else:
         for i in range(K):
             li = F.cross_entropy(yp[i], Y[i])
@@ -909,6 +918,14 @@ def _vectorized_loss(
     if task == "regression":
         # yp: (K, B), Y: (K, B)
         loss_per_sub = ((yp - Y) ** 2).mean(dim=-1) * epoch_mask
+        return loss_per_sub.sum()
+    if task == "language_modeling":
+        # yp: (K, B, seq_len, vocab_size), Y: (K, B, seq_len)
+        n, b, s, c = yp.shape
+        per_sample = F.cross_entropy(
+            yp.reshape(n * b * s, c), Y.reshape(n * b * s), reduction="none"
+        )
+        loss_per_sub = per_sample.reshape(n, b * s).mean(dim=-1) * epoch_mask
         return loss_per_sub.sum()
     # Classification: yp (K, B, C), Y (K, B)
     n, b, c = yp.shape
