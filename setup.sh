@@ -19,12 +19,52 @@ echo "✅ System dependencies installed"
 
 echo ""
 
+# ── Detect CUDA version from driver ─────────────────────────────────────────
+# The driver advertises the max CUDA version it supports. We use this to:
+#   1. Pick the closest PyTorch wheel tag (cu118/cu121/cu124/cu126/cu128).
+#   2. Install the matching cuda-toolkit so system libs and bundled libs agree.
+CUDA_DRIVER_VER=""
+if command -v nvidia-smi &> /dev/null; then
+    CUDA_DRIVER_VER=$(nvidia-smi 2>/dev/null \
+        | grep -oP "CUDA Version: \K[0-9]+\.[0-9]+" || true)
+fi
+
+# Map driver CUDA version → PyTorch wheel tag (pick highest supported ≤ driver)
+TORCH_CUDA="cu126"  # safe default
+if [ -n "$CUDA_DRIVER_VER" ]; then
+    CUDA_MAJOR=$(echo "$CUDA_DRIVER_VER" | cut -d. -f1)
+    CUDA_MINOR=$(echo "$CUDA_DRIVER_VER" | cut -d. -f2)
+    if [ "$CUDA_MAJOR" -ge 13 ]; then
+        TORCH_CUDA="cu128"
+    elif [ "$CUDA_MAJOR" -eq 12 ]; then
+        if   [ "$CUDA_MINOR" -ge 8 ]; then TORCH_CUDA="cu128"
+        elif [ "$CUDA_MINOR" -ge 6 ]; then TORCH_CUDA="cu126"
+        elif [ "$CUDA_MINOR" -ge 4 ]; then TORCH_CUDA="cu124"
+        elif [ "$CUDA_MINOR" -ge 1 ]; then TORCH_CUDA="cu121"
+        else                               TORCH_CUDA="cu118"
+        fi
+    elif [ "$CUDA_MAJOR" -eq 11 ]; then
+        TORCH_CUDA="cu118"
+    fi
+    echo "ℹ️  Driver CUDA: $CUDA_DRIVER_VER → PyTorch wheel: $TORCH_CUDA"
+
+    # Install the matching cuda-toolkit so system libs match the bundled ones.
+    TOOLKIT_PKG="cuda-toolkit-$(echo "$CUDA_DRIVER_VER" | tr '.' '-')"
+    if ! dpkg -l "$TOOLKIT_PKG" &>/dev/null; then
+        echo "📦 Installing $TOOLKIT_PKG to match driver..."
+        sudo apt-get install -y -qq "$TOOLKIT_PKG" 2>/dev/null \
+            || echo "⚠️  $TOOLKIT_PKG not found in APT — skipping (may need NVIDIA repo)."
+    else
+        echo "✅ $TOOLKIT_PKG already installed"
+    fi
+else
+    echo "ℹ️  No GPU detected — using default PyTorch wheel: $TORCH_CUDA"
+fi
+
 # ── Python packages (from pyproject.toml) ───────────────────────────────────
-# torch+torchvision require the CUDA 12.6 wheels; the extra index URL cannot
-# be expressed inside pyproject.toml so we pass it here.
-echo "📦 Installing Python packages from pyproject.toml..."
+echo "📦 Installing Python packages from pyproject.toml (torch wheel: $TORCH_CUDA)..."
 pip install \
-    --extra-index-url https://download.pytorch.org/whl/cu126 \
+    --extra-index-url "https://download.pytorch.org/whl/${TORCH_CUDA}" \
     -e .
 echo "✅ Python dependencies installed"
 

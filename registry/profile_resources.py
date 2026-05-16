@@ -510,19 +510,6 @@ def profile_subprocess_n(
         Dict with ram_first_mb (cold), ram_marginal_mb (avg of subsequent
         deltas), vram_peak_mb, epoch_s, and costs_mb list.
     """
-    # Ensure PyTorch's bundled CUDA libs are loaded in spawned subprocesses.
-    # When system CUDA > PyTorch's compiled CUDA, spawned procs may pick up the
-    # system cuBLAS-Lt instead of the pip-bundled one, causing SIGABRT on init.
-    try:
-        import nvidia.cublas as _cublas_pkg
-
-        _cublas_lib = str(Path(_cublas_pkg.__file__).parent / "lib")
-        _ldpath = os.environ.get("LD_LIBRARY_PATH", "")
-        if _cublas_lib not in _ldpath:
-            os.environ["LD_LIBRARY_PATH"] = f"{_cublas_lib}:{_ldpath}"
-    except ImportError:
-        pass
-
     ctx = mp.get_context("spawn")
     queues: list[mp.Queue] = [ctx.Queue() for _ in range(n)]
     procs: list[Any] = []  # ctx.Process returns SpawnProcess (Process subclass)
