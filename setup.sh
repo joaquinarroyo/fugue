@@ -10,6 +10,8 @@ APT_PACKAGES=(
     git
     openssh-client
     nvtop
+    lsb-release
+    wget
 )
 
 sudo apt-get update -qq
@@ -49,13 +51,27 @@ if [ -n "$CUDA_DRIVER_VER" ]; then
     echo "ℹ️  Driver CUDA: $CUDA_DRIVER_VER → PyTorch wheel: $TORCH_CUDA"
 
     # Install the matching cuda-toolkit so system libs match the bundled ones.
+    # Add the NVIDIA CUDA APT repo if the toolkit package isn't available yet.
     TOOLKIT_PKG="cuda-toolkit-$(echo "$CUDA_DRIVER_VER" | tr '.' '-')"
-    if ! dpkg -l "$TOOLKIT_PKG" &>/dev/null; then
-        echo "📦 Installing $TOOLKIT_PKG to match driver..."
-        sudo apt-get install -y -qq "$TOOLKIT_PKG" 2>/dev/null \
-            || echo "⚠️  $TOOLKIT_PKG not found in APT — skipping (may need NVIDIA repo)."
-    else
+    if dpkg -l "$TOOLKIT_PKG" &>/dev/null 2>&1; then
         echo "✅ $TOOLKIT_PKG already installed"
+    else
+        # Ensure NVIDIA repo is configured
+        if ! apt-cache show cuda-keyring &>/dev/null 2>&1; then
+            echo "📦 Adding NVIDIA CUDA APT repository..."
+            UBUNTU_VER=$(lsb_release -rs 2>/dev/null | tr -d '.' || echo "2404")
+            KEYRING_DEB="cuda-keyring_1.1-1_all.deb"
+            KEYRING_URL="https://developer.download.nvidia.com/compute/cuda/repos/ubuntu${UBUNTU_VER}/x86_64/${KEYRING_DEB}"
+            wget -q "$KEYRING_URL" -O "/tmp/${KEYRING_DEB}" \
+                && sudo dpkg -i "/tmp/${KEYRING_DEB}" \
+                && sudo apt-get update -qq \
+                || echo "⚠️  Could not add NVIDIA repo — skipping toolkit install."
+        fi
+        echo "📦 Installing $TOOLKIT_PKG to match driver..."
+        if ! sudo apt-get install -y -qq "$TOOLKIT_PKG" 2>/dev/null; then
+            echo "⚠️  $TOOLKIT_PKG not available yet (CUDA $CUDA_DRIVER_VER may be too new)."
+            echo "   The profiler will use bundled PyTorch libs as fallback."
+        fi
     fi
 else
     echo "ℹ️  No GPU detected — using default PyTorch wheel: $TORCH_CUDA"
