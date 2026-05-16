@@ -23,6 +23,7 @@ import warnings
 warnings.filterwarnings("ignore", category=RuntimeWarning, module="torch._dynamo")
 import os
 import resource
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
