@@ -1,76 +1,81 @@
 #!/usr/bin/env bash
-# UnifiedNN ablation study for E16 (Group A) and/or E17 (Group B).
+# UnifiedNN ablation study — 4 experiments, 6 configs each, 24 runs total.
 #
-# Each experiment runs 7 configurations isolating the contribution of every
-# extension over our paper-equivalent baseline:
+# Designed to run on an L4 (24 GB) for hardware consistency across all groups.
+# Results from E01-E15 on T4 are the main study; this is a separate ablation.
 #
-#   1. full        — all 5 extensions ON (streams, fused_loss, fused_optimizer,
-#                    batch_rr, compile). Default behaviour.
-#   2. baseline    — all 5 extensions OFF. Approximates the original UnifiedNN
-#                    paper design (epoch-level RR, no streams, no fused ops,
-#                    no graph capture).
-#   3. +streams        — baseline + CUDA streams in MultiModel.
-#   4. +fused_loss     — baseline + vectorised cross-entropy / MSE.
-#   5. +fused_optimizer— baseline + fused/foreach optimizer kernel.
-#   6. +batch_rr       — baseline + batch-level round-robin (vs epoch-level).
-#   7. +compile        — baseline + torch.compile.
+# Groups:
+#   A — E16: heterogeneous multi-model (LeNet/MNIST, ResNet18/CIFAR-10,
+#             ResNet50/CIFAR-100). 3 buckets K=1. Ext 1-3 are trivial (K=1);
+#             only batch_rr and compile contribute meaningfully.
+#   B — E17: paper workload (requires >= 24 GB VRAM for XLM-RoBERTa 278M).
+#             Direct comparison vs Taki et al. 2024.
+#   C — E06: small homogeneous ensemble (MLP/CaliforniaHousing, K=15).
+#             Maximum bucket size — all 4 extensions active at full.
+#   D — E01: medium homogeneous ensemble (ResNet18/CIFAR-10, K=3).
+#             Representative typical-use case.
 #
-# Combined with full + baseline this lets you measure each extension's
-# isolated contribution on the same hardware (an internal ablation, not a
-# cross-paper comparison). Filter the resulting rows in
-# runs/master_groups.csv by exp_id IN ('E16','E17') AND executor='unifiednn'
-# and read the ``unn_features`` column to identify each run.
+# Incremental ablation design (6 configs per experiment):
+#
+#   1. baseline          — all extensions OFF. Paper-equivalent design
+#                          (epoch-level RR, no streams, no fused ops).
+#   2. +Ext1             — add CUDA streams (intra + inter-bucket).
+#   3. +Ext1+2           — add fused loss (vectorised CE/MSE kernel).
+#   4. +Ext1+2+3         — add fused optimizer (bucket-wide fused/foreach).
+#   5. full (no compile) — add batch-level round-robin. All 4 extension
+#                          flags ON; streams active.
+#   6. full+compile      — add torch.compile (CUDA Graphs). Streams are
+#                          disabled internally (incompatible with graph
+#                          capture); compile replaces them.
+#
+# Filter results: exp_id IN ('E16','E17','E06','E01') AND executor='unifiednn'.
+# Read ``unn_features`` + ``compile`` columns to identify each config.
 #
 # Usage:
-#   ./run_ablation.sh                  # both E16 + E17 (14 runs total)
-#   ./run_ablation.sh A                # only E16 (Group A), 7 runs
-#   ./run_ablation.sh B                # only E17 (Group B), 7 runs
-#   ./run_ablation.sh A,B              # both, explicit
-#
-# Note: E17 (Group B) requires GPU with >= 24 GB VRAM (XLM-RoBERTa is 278M).
-# Both experiments use paper hyperparameters; expect long wall-clock on A100.
+#   ./run_ablation.sh                  # all 4 groups (24 runs)
+#   ./run_ablation.sh A                # E16 only (6 runs)
+#   ./run_ablation.sh B                # E17 only (6 runs)
+#   ./run_ablation.sh C                # E06 only (6 runs)
+#   ./run_ablation.sh D                # E01 only (6 runs)
+#   ./run_ablation.sh A,B              # heterogeneous only (12 runs)
+#   ./run_ablation.sh C,D              # homogeneous only (12 runs)
 
 set -euo pipefail
 
-GROUPS="${1:-A,B}"
+GROUPS="${1:-A,B,C,D}"
 SEED=42
 
 run_ablation() {
     local exp=$1
     echo ""
     echo "======================================================================"
-    echo "Ablation: $exp (UnifiedNN, 7 configs)"
+    echo "Ablation: $exp (UnifiedNN, 6 configs)"
     echo "======================================================================"
 
-    echo -e "\n[1/7] $exp  full (all extensions ON)"
-    python -m experiments.cli --exp $exp --exec unifiednn --compile --seed $SEED
-
-    echo -e "\n[2/7] $exp  baseline (all extensions OFF, paper-equivalent)"
+    echo -e "\n[1/6] $exp  baseline (all extensions OFF, paper-equivalent)"
     python -m experiments.cli --exp $exp --exec unifiednn --unifiednn-baseline --seed $SEED
 
-    echo -e "\n[3/7] $exp  baseline + streams"
+    echo -e "\n[2/6] $exp  +Ext1: baseline + streams"
     python -m experiments.cli --exp $exp --exec unifiednn --unifiednn-baseline \
         --enable-streams --seed $SEED
 
-    echo -e "\n[4/7] $exp  baseline + fused_loss"
+    echo -e "\n[3/6] $exp  +Ext1+2: baseline + streams + fused_loss"
     python -m experiments.cli --exp $exp --exec unifiednn --unifiednn-baseline \
-        --enable-fused-loss --seed $SEED
+        --enable-streams --enable-fused-loss --seed $SEED
 
-    echo -e "\n[5/7] $exp  baseline + fused_optimizer"
+    echo -e "\n[4/6] $exp  +Ext1+2+3: baseline + streams + fused_loss + fused_optimizer"
     python -m experiments.cli --exp $exp --exec unifiednn --unifiednn-baseline \
-        --enable-fused-optimizer --seed $SEED
+        --enable-streams --enable-fused-loss --enable-fused-optimizer --seed $SEED
 
-    echo -e "\n[6/7] $exp  baseline + batch_rr"
-    python -m experiments.cli --exp $exp --exec unifiednn --unifiednn-baseline \
-        --enable-batch-rr --seed $SEED
+    echo -e "\n[5/6] $exp  full (no compile): all 4 extensions ON"
+    python -m experiments.cli --exp $exp --exec unifiednn --seed $SEED
 
-    echo -e "\n[7/7] $exp  baseline + compile"
-    python -m experiments.cli --exp $exp --exec unifiednn --unifiednn-baseline \
-        --compile --seed $SEED
+    echo -e "\n[6/6] $exp  full+compile: all extensions + torch.compile (streams disabled internally)"
+    python -m experiments.cli --exp $exp --exec unifiednn --compile --seed $SEED
 }
 
 echo "======================================================================"
-echo "UnifiedNN extension ablation — groups: [${GROUPS}]"
+echo "UnifiedNN incremental ablation — groups: [${GROUPS}]"
 echo "======================================================================"
 
 if [[ "$GROUPS" == *"A"* ]]; then
@@ -81,9 +86,17 @@ if [[ "$GROUPS" == *"B"* ]]; then
     run_ablation E17
 fi
 
+if [[ "$GROUPS" == *"C"* ]]; then
+    run_ablation E06
+fi
+
+if [[ "$GROUPS" == *"D"* ]]; then
+    run_ablation E01
+fi
+
 echo ""
 echo "======================================================================"
 echo "Ablation complete. Results in runs/master_groups.csv."
-echo "Filter rows: exp_id IN ('E16','E17') AND executor='unifiednn'."
-echo "Read column ``unn_features`` (e.g. 's:1,fl:0,fo:0,br:0') to identify each run."
+echo "Filter rows: exp_id IN ('E16','E17','E06','E01') AND executor='unifiednn'."
+echo "Read ``unn_features`` + ``compile`` columns to identify each config."
 echo "======================================================================"
