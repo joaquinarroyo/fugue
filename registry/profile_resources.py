@@ -201,8 +201,8 @@ def profile_one(
     device = torch.device(f"cuda:{gpu}")
 
     train_ds, _, n_classes, in_shape = Registries.get_dataset(cfg["dataset"])
-    model: nn.Module = Registries.get_model(
-        cfg["model"], n_classes, in_shape, dataset=cfg["dataset"]
+    model: nn.Module = Registries.build_module(
+        cfg["model"], n_classes, in_shape
     ).to(device)
 
     if compile_:

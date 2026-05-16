@@ -559,81 +559,76 @@ class Registries:
     PROFILES: dict[str, dict[str, float]] = ALL_PROFILES[GPU_KEY]
 
     @staticmethod
-    def get_model(
-        name: str, n_classes: int, in_shape: tuple[int, ...], dataset: str
-    ) -> ModelSpec:
-        """
-        Create a model instance by name, wrapped in a ModelSpec that carries its resource profile (vram_mb, ram_mb).
+    def build_module(
+        name: str, n_classes: int, in_shape: tuple[int, ...]
+    ) -> nn.Module:
+        """Build a bare nn.Module by name — no profile required.
 
-        Args:
-            name: Model name ('simplecnn', 'resnet18', 'resnet50', 'mobilenet_v3_small')
-            n_classes: Number of output classes
-            in_shape: Input tensor shape (C, H, W)
-            dataset: Dataset name, used to load ram profile for the model
-
-        Returns:
-            ModelSpec wrapping the model with its resource profile
+        Used by the profiler to instantiate models before profiles exist.
         """
         key = name.lower()
-        profile = Registries.PROFILES.get(f"{key}__{dataset.lower()}")
-        if profile is None:
-            raise ValueError(
-                f"Model not supported: {name}. "
-                f"Available: {list(Registries.PROFILES.keys())}"
-            )
-
-        module: nn.Module
         match key:
             case "mlp":
                 (in_features,) = in_shape
-                module = MLP(in_features, n_classes)
+                return MLP(in_features, n_classes)
             case "simplecnn":
-                # in_shape is guaranteed to be (C, H, W) for image datasets
                 assert len(in_shape) == 3, (
                     f"SimpleCNN requires 3D input shape, got {in_shape}"
                 )
-                module = SimpleCNN(in_shape, n_classes)
+                return SimpleCNN(in_shape, n_classes)
             case "lenet":
                 assert len(in_shape) == 3, (
                     f"LeNet requires 3D input shape, got {in_shape}"
                 )
-                module = LeNet(in_shape, n_classes)
+                return LeNet(in_shape, n_classes)
             case "resnet18":
                 _r18 = torchvision.models.resnet18(weights=None)
                 _r18.fc = nn.Linear(_r18.fc.in_features, n_classes)
-                module = _r18
+                return _r18
             case "resnet50":
                 _r50 = torchvision.models.resnet50(weights=None)
                 _r50.fc = nn.Linear(_r50.fc.in_features, n_classes)
-                module = _r50
+                return _r50
             case "mobilenet_v3_small":
                 _mv3 = torchvision.models.mobilenet_v3_small(weights=None)
                 _mv3.classifier[-1] = nn.Linear(
                     _mv3.classifier[-1].in_features, n_classes
                 )
-                module = _mv3
+                return _mv3
             case "transformer":
-                # Language modeling: ``n_classes`` is repurposed as vocab_size
-                # by the WikiText loader, ``in_shape`` is ``(seq_len,)``.
                 assert len(in_shape) == 1, (
                     f"transformer requires 1D input shape (seq_len,), got {in_shape}"
                 )
-                module = TransformerLM(
-                    vocab_size=n_classes,
-                    seq_len=in_shape[0],
-                )
+                return TransformerLM(vocab_size=n_classes, seq_len=in_shape[0])
             case "xlm_roberta":
-                # SST-2: 2-class sequence classification on tokenized inputs.
-                module = XLMRobertaWrapper(num_labels=n_classes)
+                return XLMRobertaWrapper(num_labels=n_classes)
             case "vgg16_cbam":
                 assert len(in_shape) == 3, (
                     f"vgg16_cbam requires 3D input shape, got {in_shape}"
                 )
-                module = VGG16CBAM(n_classes)
+                return VGG16CBAM(n_classes)
             case _:
-                # Should never reach here if PROFILES is in sync
-                raise ValueError(f"Model not supported: {name}")
+                raise ValueError(f"Model not supported: {name!r}")
 
+    @staticmethod
+    def get_model(
+        name: str, n_classes: int, in_shape: tuple[int, ...], dataset: str
+    ) -> ModelSpec:
+        """Create a ModelSpec (model + resource profile) by name.
+
+        Requires a RAM/VRAM profile for this GPU. Use ``build_module()`` when
+        the profile is not yet available (e.g. during profiling).
+        """
+        key = name.lower()
+        profile_key = f"{key}__{dataset.lower()}"
+        profile = Registries.PROFILES.get(profile_key)
+        if profile is None:
+            raise ValueError(
+                f"No RAM/VRAM profile for '{profile_key}' on GPU '{Registries.GPU_KEY}'. "
+                f"Run: python -m registry.profile_resources --filter {profile_key}\n"
+                f"Profiled on this GPU: {list(Registries.PROFILES.keys())}"
+            )
+        module = Registries.build_module(name, n_classes, in_shape)
         spec_fields = {k: v for k, v in profile.items() if k in ModelSpec._KNOWN_FIELDS}
         return ModelSpec(module, **spec_fields)
 
