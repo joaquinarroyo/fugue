@@ -18,6 +18,9 @@ import json
 import logging
 import math
 import multiprocessing as mp
+import warnings
+
+warnings.filterwarnings("ignore", category=RuntimeWarning, module="torch._dynamo")
 import os
 import resource
 import time
