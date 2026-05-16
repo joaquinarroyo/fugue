@@ -813,8 +813,9 @@ def _step_bucket(s: _BucketState, device: torch.device, t0: float) -> None:
         y = y.to(device, non_blocking=True)
 
         def _loss_fn(yp: torch.Tensor) -> torch.Tensor:
-            # Expand shared y to (K, B) so epoch_mask is honoured uniformly.
-            Y2 = y.unsqueeze(0).expand(yp.shape[0], -1).contiguous()
+            # Expand shared y to (K, *y.shape) — handles 1-D (classification/
+            # regression) and 2-D targets (language modelling: B × seq_len).
+            Y2 = y.unsqueeze(0).expand((yp.shape[0],) + y.shape).contiguous()
             if s.features.fused_loss:
                 return _vectorized_loss(yp, Y2, s.epoch_mask, ref.task)
             return _unfused_loss(yp, Y2, s.epoch_mask, ref.task)
