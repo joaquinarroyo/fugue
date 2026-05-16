@@ -133,6 +133,39 @@
       "ram_mb_ray_marginal": 1380,
       "ram_mb_ray_compiled": 2408,
       "ram_mb_ray_marginal_compiled": null
+    },
+    "resnet18__cifar10": {
+      "vram_mb": 223,
+      "ram_mb": 1509,
+      "ram_mb_marginal": 1512,
+      "ram_mb_compiled": 2625,
+      "ram_mb_marginal_compiled": 2066,
+      "ram_mb_ray": 1509,
+      "ram_mb_ray_marginal": 1512,
+      "ram_mb_ray_compiled": 2625,
+      "ram_mb_ray_marginal_compiled": null
+    },
+    "resnet50__cifar100": {
+      "vram_mb": 431,
+      "ram_mb": 1473,
+      "ram_mb_marginal": 1462,
+      "ram_mb_compiled": 2562,
+      "ram_mb_marginal_compiled": 1968,
+      "ram_mb_ray": 1473,
+      "ram_mb_ray_marginal": 1462,
+      "ram_mb_ray_compiled": 2562,
+      "ram_mb_ray_marginal_compiled": null
+    },
+    "mlp__cal_housing": {
+      "vram_mb": 20,
+      "ram_mb": 872,
+      "ram_mb_marginal": 861,
+      "ram_mb_compiled": 1575,
+      "ram_mb_marginal_compiled": 1250,
+      "ram_mb_ray": 872,
+      "ram_mb_ray_marginal": 861,
+      "ram_mb_ray_compiled": 1575,
+      "ram_mb_ray_marginal_compiled": null
     }
   }
 }
