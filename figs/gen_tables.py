@@ -339,11 +339,12 @@ def _best_of(times: dict[str, float]) -> str | None:
 
 
 def _exec_names_phrase(names: list[str]) -> str:
+    conj = tt("and_connector")
     if len(names) == 1:
         return names[0]
     if len(names) == 2:
-        return f"{names[0]} y {names[1]}"
-    return ", ".join(names[:-1]) + f" y {names[-1]}"
+        return f"{names[0]} {conj} {names[1]}"
+    return ", ".join(names[:-1]) + f" {conj} {names[-1]}"
 
 
 def _legend_block(extra_lines: list[str] | None = None) -> str:

@@ -69,6 +69,15 @@ _TABLE: dict[str, dict[str, str]] = {
         "series_asha": r"\quad\textbf{ASHA}: \emph{Asynchronous Successive Halving}.",
         "series_median": r"\quad\textbf{Median}: parada por mediana de curvas.",
         "series_hyperband": r"\quad\textbf{HB}: Hyperband.",
+        # Conjunction used in caption phrases ("MPS y Ray")
+        "and_connector": "y",
+        # Ablation table strings
+        "col_config": "Configuración",
+        "caption_ablation": r"Estudio de ablaci\'on de extensiones UnifiedNN en cuatro experimentos,"
+        r" agrupados en heterog\'eneos (E16--E17) y homog\'eneos (E06, E01).",
+        "legend_spd_base": r"\quad\textbf{Spd}\,$=T_{\text{Baseline}}/T_{\text{config}}$: speedup relativo al tiempo de la configuraci\'on Baseline.",
+        "ablation_heterogeneous": "Heterogéneos",
+        "ablation_homogeneous": "Homogéneos",
     },
     "en": {
         "babel_lang": "english",
@@ -113,6 +122,15 @@ _TABLE: dict[str, dict[str, str]] = {
         "series_asha": r"\quad\textbf{ASHA}: \emph{Asynchronous Successive Halving}.",
         "series_median": r"\quad\textbf{Median}: median stopping.",
         "series_hyperband": r"\quad\textbf{HB}: Hyperband.",
+        # Conjunction used in caption phrases ("MPS and Ray")
+        "and_connector": "and",
+        # Ablation table strings
+        "col_config": "Configuration",
+        "caption_ablation": r"UnifiedNN extension ablation study across four experiments,"
+        r" grouped into heterogeneous (E16--E17) and homogeneous (E06, E01).",
+        "legend_spd_base": r"\quad\textbf{Spd}\,$=T_{\text{Baseline}}/T_{\text{config}}$: speedup relative to the Baseline configuration wall-clock time.",
+        "ablation_heterogeneous": "Heterogeneous",
+        "ablation_homogeneous": "Homogeneous",
     },
 }
 
@@ -169,6 +187,16 @@ _PLOT: dict[str, dict[str, str]] = {
             "Ideal: abajo-derecha  (alta util. GPU + bajo tiempo total)"
         ),
         "scatter_ideal": "Zona ideal \u2193\u2192",
+        # Ablation plots
+        "ablation_throughput_ylabel": "Rendimiento (muestras/s)",
+        "ablation_throughput_title": "Rendimiento por Configuraci\u00f3n UnifiedNN",
+        "ablation_speedup_ylabel": "Speedup (vs. Baseline UnifiedNN)",
+        "ablation_speedup_title": "Progresi\u00f3n de Extensiones UnifiedNN",
+        "ablation_xlabel": "Configuraci\u00f3n",
+        "ablation_heterogeneous": "Heterog\u00e9neos",
+        "ablation_homogeneous": "Homog\u00e9neos",
+        # GPU footer label
+        "gpu_label": "en GPU {name}",
     },
     "en": {
         # Size / legend
@@ -214,6 +242,16 @@ _PLOT: dict[str, dict[str, str]] = {
             "Ideal: bottom-right  (high GPU util + low total time)"
         ),
         "scatter_ideal": "Ideal zone \u2193\u2192",
+        # Ablation plots
+        "ablation_throughput_ylabel": "Throughput (samples/s)",
+        "ablation_throughput_title": "Throughput by UnifiedNN Configuration",
+        "ablation_speedup_ylabel": "Speedup (vs. UnifiedNN Baseline)",
+        "ablation_speedup_title": "UnifiedNN Extension Progression",
+        "ablation_xlabel": "Configuration",
+        "ablation_heterogeneous": "Heterogeneous",
+        "ablation_homogeneous": "Homogeneous",
+        # GPU footer label
+        "gpu_label": "on GPU {name}",
     },
 }
 
