@@ -62,6 +62,80 @@ _GROUP_GPU_EXECUTORS = {"mp", "ray", "unifiednn"}
 # ── Data loading ─────────────────────────────────────────────────────────────
 
 
+def extract_gpu_name(df: pd.DataFrame) -> str | None:
+    """Return the most common non-empty gpu_name in df, or None."""
+    if "gpu_name" not in df.columns:
+        return None
+    vals = df["gpu_name"].dropna()
+    vals = vals[vals != ""]
+    if vals.empty:
+        return None
+    return str(vals.mode().iloc[0])
+
+
+def filter_by_gpu(df: pd.DataFrame, gpu_filter: str | None) -> pd.DataFrame:
+    """Return df filtered to gpu_name == gpu_filter, or df unchanged if filter is None."""
+    if gpu_filter is None or "gpu_name" not in df.columns:
+        return df
+    return df[df["gpu_name"] == gpu_filter].copy()
+
+
+def slice_by_compile(
+    groups_raw: pd.DataFrame,
+    individual_raw: pd.DataFrame,
+    experiments: list[str],
+    compile_: bool,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Filter to one (experiment-set, compile) view with seq fallback for compile=True."""
+    gdf = groups_raw[groups_raw["exp_id"].isin(experiments)].copy()
+    idf = (
+        individual_raw[individual_raw["exp_id"].isin(experiments)].copy()
+        if not individual_raw.empty
+        else individual_raw
+    )
+    matching_mask = gdf["compile"] == compile_
+    if compile_:
+        seq = gdf[gdf["executor"] == "seq"]
+        seq_with_compile = set(seq[seq["compile"]]["exp_id"].unique())
+        seq_fallback_mask = (
+            (gdf["executor"] == "seq")
+            & ~gdf["compile"]
+            & (~gdf["exp_id"].isin(seq_with_compile))
+        )
+        gdf = gdf[matching_mask | seq_fallback_mask]
+    else:
+        gdf = gdf[matching_mask]
+    if not idf.empty and "compile" in idf.columns:
+        i_match = idf["compile"] == compile_
+        if compile_:
+            iseq = idf[idf["executor"] == "seq"]
+            iseq_with_compile = set(iseq[iseq["compile"]]["exp_id"].unique())
+            i_fallback = (
+                (idf["executor"] == "seq")
+                & ~idf["compile"]
+                & (~idf["exp_id"].isin(iseq_with_compile))
+            )
+            idf = idf[i_match | i_fallback]
+        else:
+            idf = idf[i_match]
+    return gdf, idf
+
+
+def _load_gpu_names(runs_dir: Path) -> dict[str, str]:
+    """Build {group_id: gpu_name} from per-run group_summary.json files."""
+    result: dict[str, str] = {}
+    for summary_path in runs_dir.glob("*/*/group_summary.json"):
+        try:
+            with summary_path.open() as f:
+                data = json.load(f)
+            group_id = data["group_id"]
+            gpu_name = data["env"]["gpu_name"]
+            result[group_id] = gpu_name
+        except Exception:
+            continue
+    return result
+
+
 def load_data(runs_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Load and return (groups_df, individual_df)."""
     groups_path = runs_dir / "master_groups.csv"
@@ -71,6 +145,9 @@ def load_data(runs_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
         raise FileNotFoundError(f"Not found: {groups_path}")
 
     groups_df = pd.read_csv(groups_path)
+    gpu_map = _load_gpu_names(runs_dir)
+    groups_df["gpu_name"] = groups_df["group_id"].map(gpu_map).fillna("")
+
     individual_df = (
         pd.read_csv(individual_path) if individual_path.exists() else pd.DataFrame()
     )
@@ -149,7 +226,7 @@ def apply_exclude_filters(df: pd.DataFrame, filters: dict[str, object]) -> pd.Da
     return df[~mask]
 
 
-def _add_series_key(df: pd.DataFrame, group_by: list[str]) -> pd.DataFrame:
+def add_series_key(df: pd.DataFrame, group_by: list[str]) -> pd.DataFrame:
     """
     Return a copy of *df* with a ``series_key`` column that serves as the
     plot-series identifier.
@@ -202,7 +279,7 @@ def _add_series_key(df: pd.DataFrame, group_by: list[str]) -> pd.DataFrame:
     return df
 
 
-def _make_series_palette(series_keys: list[str], group_by: list[str]) -> dict[str, str]:
+def make_series_palette(series_keys: list[str], group_by: list[str]) -> dict[str, str]:
     """
     Return a colour mapping for each series key.
 
@@ -222,7 +299,7 @@ def _make_series_palette(series_keys: list[str], group_by: list[str]) -> dict[st
     }
 
 
-def _series_order(
+def series_order(
     groups_df: pd.DataFrame,
     requested_executors: list[str],
     group_by: list[str],
@@ -521,8 +598,29 @@ def _bar_plot(
     ax.grid(axis="y", alpha=0.3)
 
 
-def _save(fig: plt.Figure, output_dir: Path, fname: str) -> None:
-    fig.tight_layout()
+def _save(
+    fig: plt.Figure,
+    output_dir: Path,
+    fname: str,
+    gpu_name: str | None = None,
+    tight_rect: tuple[float, float, float, float] | None = None,
+) -> None:
+    if gpu_name:
+        from figs.i18n import pt
+
+        label = pt("gpu_label").format(name=gpu_name)
+        fig.text(
+            0.99,
+            0.01,
+            label,
+            ha="right",
+            va="bottom",
+            fontsize=7,
+            color="gray",
+            style="italic",
+            transform=fig.transFigure,
+        )
+    fig.tight_layout(rect=tight_rect)
     fig.savefig(output_dir / fname, dpi=150)
     plt.close(fig)
     print(f"  Saved: {fname}")
@@ -537,6 +635,7 @@ def plot_wallclock(
     series_keys: list[str],
     series_colors: dict[str, str],
     output_dir: Path,
+    gpu_name: str | None = None,
 ) -> None:
     agg = agg_groups(groups_df, "T_group")
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
@@ -556,7 +655,7 @@ def plot_wallclock(
     ax.set_xlabel(pt("xlabel_experiment"))
     ax.set_ylabel(pt("wallclock_ylabel"))
     ax.set_title(pt("wallclock_title"))
-    _save(fig, output_dir, "wallclock.png")
+    _save(fig, output_dir, "wallclock.png", gpu_name=gpu_name)
 
 
 def plot_throughput(
@@ -565,6 +664,7 @@ def plot_throughput(
     series_keys: list[str],
     series_colors: dict[str, str],
     output_dir: Path,
+    gpu_name: str | None = None,
 ) -> None:
     agg = agg_groups(groups_df, "throughput_group")
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
@@ -584,7 +684,7 @@ def plot_throughput(
     ax.set_xlabel(pt("xlabel_experiment"))
     ax.set_ylabel(pt("throughput_ylabel"))
     ax.set_title(pt("throughput_title"))
-    _save(fig, output_dir, "throughput.png")
+    _save(fig, output_dir, "throughput.png", gpu_name=gpu_name)
 
 
 def plot_energy(
@@ -593,6 +693,7 @@ def plot_energy(
     series_keys: list[str],
     series_colors: dict[str, str],
     output_dir: Path,
+    gpu_name: str | None = None,
 ) -> None:
     agg = agg_groups(groups_df, "energy_group")
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
@@ -612,7 +713,7 @@ def plot_energy(
     ax.set_xlabel(pt("xlabel_experiment"))
     ax.set_ylabel(pt("energy_ylabel"))
     ax.set_title(pt("energy_title"))
-    _save(fig, output_dir, "energy.png")
+    _save(fig, output_dir, "energy.png", gpu_name=gpu_name)
 
 
 def plot_energy_efficiency(
@@ -621,6 +722,7 @@ def plot_energy_efficiency(
     series_keys: list[str],
     series_colors: dict[str, str],
     output_dir: Path,
+    gpu_name: str | None = None,
 ) -> None:
     df = groups_df.copy()
     df["samples_per_j"] = df["total_samples"] / df["energy_group"].replace(0, np.nan)
@@ -648,7 +750,7 @@ def plot_energy_efficiency(
     ax.set_xlabel(pt("xlabel_experiment"))
     ax.set_ylabel(pt("energy_eff_ylabel"))
     ax.set_title(pt("energy_eff_title"))
-    _save(fig, output_dir, "energy_efficiency.png")
+    _save(fig, output_dir, "energy_efficiency.png", gpu_name=gpu_name)
 
 
 def plot_speedup(
@@ -657,6 +759,7 @@ def plot_speedup(
     series_keys: list[str],
     series_colors: dict[str, str],
     output_dir: Path,
+    gpu_name: str | None = None,
 ) -> None:
     if "seq" not in groups_df["executor"].unique():
         print("  Skipping speedup plot: no seq baseline in data")
@@ -683,7 +786,7 @@ def plot_speedup(
     ax.set_ylabel(pt("speedup_ylabel"))
     ax.set_title(pt("speedup_title"))
     ax.legend(fontsize=8)
-    _save(fig, output_dir, "speedup.png")
+    _save(fig, output_dir, "speedup.png", gpu_name=gpu_name)
 
 
 def plot_ratio(
@@ -760,6 +863,7 @@ def plot_gpu_util(
     series_colors: dict[str, str],
     executors: list[str],
     output_dir: Path,
+    gpu_name: str | None = None,
 ) -> None:
     gpu_df = build_gpu_util_df(groups_df, individual_df, executors)
     if gpu_df.empty or gpu_df["gpu_util_mean"].isna().all():
@@ -785,7 +889,7 @@ def plot_gpu_util(
     ax.set_xlabel(pt("xlabel_experiment"))
     ax.set_ylabel(pt("gpu_util_ylabel"))
     ax.set_title(pt("gpu_util_title"))
-    _save(fig, output_dir, "gpu_util.png")
+    _save(fig, output_dir, "gpu_util.png", gpu_name=gpu_name)
 
 
 def plot_vram(
@@ -796,6 +900,7 @@ def plot_vram(
     series_colors: dict[str, str],
     executors: list[str],
     output_dir: Path,
+    gpu_name: str | None = None,
 ) -> None:
     vram_df = build_vram_df(groups_df, individual_df, executors)
     if vram_df.empty or vram_df["vram_peak_mb"].isna().all():
@@ -827,7 +932,7 @@ def plot_vram(
     ax.set_xlabel(pt("xlabel_experiment"))
     ax.set_ylabel(pt("vram_ylabel"))
     ax.set_title(pt("vram_title"))
-    _save(fig, output_dir, "vram_peak.png")
+    _save(fig, output_dir, "vram_peak.png", gpu_name=gpu_name)
 
 
 # ── Scatter helpers ──────────────────────────────────────────────────────────
@@ -895,6 +1000,7 @@ def plot_scatter_util_vs_time(
     experiments: list[str],
     executors: list[str],
     output_dir: Path,
+    gpu_name: str | None = None,
 ) -> None:
     """
     Scatter plot: GPU utilization (x-axis) vs wall-clock time (y-axis).
@@ -1154,9 +1260,28 @@ def plot_scatter_util_vs_time(
     ax.set_xlim(left=0)
     ax.set_ylim(bottom=0)
     ax.grid(alpha=0.3)
-    fig.savefig(output_dir / "scatter_util_vs_time.png", dpi=150)
-    plt.close(fig)
-    print("  Saved: scatter_util_vs_time.png")
+    _save(fig, output_dir, "scatter_util_vs_time.png", gpu_name=gpu_name)
+
+
+def run_all_plots(
+    gdf: pd.DataFrame,
+    idf: pd.DataFrame,
+    experiments: list[str],
+    series_keys: list[str],
+    series_colors: dict[str, str],
+    executors: list[str],
+    out_dir: Path,
+    gpu_name: str | None = None,
+) -> None:
+    """Run all 8 standard comparison plots for one (experiments, compile) slice."""
+    plot_wallclock(gdf, experiments, series_keys, series_colors, out_dir, gpu_name=gpu_name)
+    plot_throughput(gdf, experiments, series_keys, series_colors, out_dir, gpu_name=gpu_name)
+    plot_energy(gdf, experiments, series_keys, series_colors, out_dir, gpu_name=gpu_name)
+    plot_energy_efficiency(gdf, experiments, series_keys, series_colors, out_dir, gpu_name=gpu_name)
+    plot_speedup(gdf, experiments, series_keys, series_colors, out_dir, gpu_name=gpu_name)
+    plot_gpu_util(gdf, idf, experiments, series_keys, series_colors, executors, out_dir, gpu_name=gpu_name)
+    plot_vram(gdf, idf, experiments, series_keys, series_colors, executors, out_dir, gpu_name=gpu_name)
+    plot_scatter_util_vs_time(gdf, idf, experiments, executors, out_dir, gpu_name=gpu_name)
 
 
 # ── Summary table ────────────────────────────────────────────────────────────
@@ -1424,7 +1549,7 @@ def main() -> None:
             individual_f = apply_exclude_filters(individual_f, ind_excludes)
 
     # Build series keys from --group-by
-    groups_f = _add_series_key(groups_f, args.group_by)
+    groups_f = add_series_key(groups_f, args.group_by)
 
     # Propagate series_key to individual_f via group_id join
     # (needed so seq GPU util aggregation uses correct series keys)
@@ -1435,8 +1560,8 @@ def main() -> None:
             how="left",
         )
 
-    series_keys = _series_order(groups_f, executors, args.group_by)
-    series_colors = _make_series_palette(series_keys, args.group_by)
+    series_keys = series_order(groups_f, executors, args.group_by)
+    series_colors = make_series_palette(series_keys, args.group_by)
 
     # After all filters, trim experiments to those that actually have data.
     # This avoids empty-bar columns when --filter removes whole experiments.
@@ -1460,8 +1585,8 @@ def main() -> None:
     # Recompute series_keys from only the experiments that will be shown,
     # so series absent from the visible x-axis don't appear in the legend.
     visible_groups = groups_f[groups_f["exp_id"].isin(experiments)]
-    series_keys = _series_order(visible_groups, executors, args.group_by)
-    series_colors = _make_series_palette(series_keys, args.group_by)
+    series_keys = series_order(visible_groups, executors, args.group_by)
+    series_colors = make_series_palette(series_keys, args.group_by)
 
     print(f"Executors : {executors}")
     print(f"Group-by  : {args.group_by}")

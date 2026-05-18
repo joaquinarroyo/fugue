@@ -1,6 +1,6 @@
 ---
 name: analyze-results
-description: How to analyze, interpret, and visualize experiment results in the Tesina GPU benchmark project. Use this skill when reading master CSVs, generating plots, computing speedup or energy efficiency, comparing executors, filtering by experiment size or type, or understanding what the metrics mean.
+description: How to analyze, interpret, and visualize experiment results in the Tesina GPU benchmark project. Use this skill when reading master CSVs, generating plots and tables, computing speedup or energy efficiency, comparing executors, filtering by GPU or experiment type, or understanding what the metrics mean.
 ---
 
 # Analyzing Results
@@ -14,22 +14,24 @@ All results accumulate in two master CSV files under `runs/`:
 | `runs/master_groups.csv` | One row per executor run of an experiment | Wall-clock time, group throughput, energy, GPU utilization |
 | `runs/master_individual.csv` | One row per training job | Per-job throughput, per-job GPU stats, energy |
 
+`gpu_name` is NOT stored in the CSVs — it is read at load time from `runs/{exp_id}/{timestamp}/group_summary.json` and added as a virtual column to the groups DataFrame by `load_data()`.
+
 ## Column Reference
 
 ### master_groups.csv
 
 | Column | Description |
 |--------|-------------|
-| `group_id` | Timestamp-based unique run ID |
-| `exp_id` | Experiment (E01–E15) |
-| `executor` | `seq`, `mp`, `ray` |
+| `group_id` | Unique run ID (executor prefix + hash) |
+| `exp_id` | Experiment (E01–E17) |
+| `executor` | `seq`, `mp`, `ray`, `unifiednn` |
 | `compile` | Whether `torch.compile` was used (`True`/`False`) |
-| `mode` | Workload type: `ensemble`, `cv`, `hpo` |
-| `size` | `small`, `medium`, `large` |
+| `mode` | Workload type: `ensemble`, `cv`, `hpo`, `multi_model` |
+| `size` | `small`, `medium`, `large`, `mixed` |
 | `K` | Total number of jobs in the group |
-| `max_parallel` | Concurrency actually used (from `estimate_max_parallel()`) |
+| `max_parallel` | Concurrency actually used |
 | `num_workers` | DataLoader workers per job |
-| `scheduler` | Ray Tune trial scheduler for HPO+ray runs (`asha`, `fifo`, …); empty otherwise |
+| `scheduler` | Ray Tune trial scheduler (`asha`, `fifo`, …); empty otherwise |
 | `T_group` | Wall-clock time for the whole group (seconds) |
 | `total_samples` | Total training samples processed |
 | `throughput_group` | `total_samples / T_group` (samples/sec) |
@@ -38,181 +40,190 @@ All results accumulate in two master CSV files under `runs/`:
 | `gpu_util_max` | Peak GPU utilization % |
 | `vram_peak_mb` | Peak VRAM usage (MB) |
 | `timestamp` | ISO datetime of the run |
+| `unn_features` | UnifiedNN ablation config flags (e.g. `s:1,fl:1,fo:1,br:0`); empty for non-ablation rows |
+| `gpu_name` | Virtual column added by `load_data()` from `group_summary.json` (e.g. `"Tesla T4"`, `"NVIDIA L4"`) |
 
-> **`seq` GPU util quirk**: Sequential executor monitors per-job (stored in `master_individual.csv`), not at group level. `plotter.py` handles this by averaging individual rows when `executor == "seq"`.
+> **`seq` GPU util quirk**: Sequential executor monitors per-job (stored in `master_individual.csv`), not at group level. `plotter.py` handles this automatically by averaging individual rows.
 
-### master_individual.csv
-
-| Column | Description |
-|--------|-------------|
-| `group_id` | Links back to master_groups row |
-| `job_id` | Unique job identifier |
-| `exp_id` | Experiment ID |
-| `dataset`, `model` | Job configuration |
-| `executor` | Which executor ran this job |
-| `compile` | Whether `torch.compile` was used (`True`/`False`) |
-| `num_workers` | DataLoader workers used for this job |
-| `total_time_s` | Wall-clock time for this single job |
-| `total_samples` | Samples processed by this job |
-| `throughput_sps` | `total_samples / total_time_s` |
-| `gpu_util_mean`, `gpu_util_max` | Per-job GPU stats (populated for `seq`; NaN for `mp`/`ray`) |
-| `vram_peak_mb` | Peak VRAM for this job |
-| `energy_j` | Energy consumed by this job (Joules) |
-| `early_stopped` | Whether the trial was pruned by a Tune scheduler (`True`/`False`) |
-| `epochs_run` | Epochs actually completed (< configured epochs if early_stopped) |
-
-## Key Derived Metrics
-
-**Speedup** (not stored, must be computed):
-```python
-speedup = T_group_seq / T_group_executor
-```
-Filter to same `exp_id`, compare `seq` vs `mp` or `ray`.
-
-**Energy efficiency**:
-```python
-efficiency = total_samples / energy_group   # samples per Joule
-```
-
-**GPU utilization for seq** (workaround):
-```python
-seq_util = individual_df[individual_df.executor == "seq"].groupby("group_id")["gpu_util_mean"].mean()
-```
+> **Ablation rows**: Identified by non-empty `unn_features`. E01 and E06 have both original T4 rows (empty `unn_features`) and L4 ablation rows (with `unn_features`). Filter by `gpu_name` to separate them.
 
 ## Generating Plots and Tables
 
-### Master script (recommended)
+### Master orchestrator (recommended)
 
-Generates all 4 comparison sets (plots + PDF tables) into `figs/{timestamp}/`:
+Generates all comparison sets + PDF tables into `figs/{timestamp}/`:
 
 ```bash
 source venv/bin/activate
-python -m figs.gen_all_plots          # all 4 comparisons
-python -m figs.gen_all_plots --comparison base     # comparisons 1 + 2 only
-python -m figs.gen_all_plots --comparison hpo      # comparisons 3 + 4 only
-python -m figs.gen_all_plots --comparison 1 3      # specific comparisons
+
+# All groups (base + hpo + ablation)
+python -m figs.gen_all_plots \
+  --base-gpu "Tesla T4" \
+  --hpo-gpu "Tesla T4" \
+  --ablation-gpu "NVIDIA L4"
+
+# Subset
+python -m figs.gen_all_plots --comparison base
+python -m figs.gen_all_plots --comparison hpo
+python -m figs.gen_all_plots --comparison ablation --ablation-gpu "NVIDIA L4"
+
+# Per-group executor filter
+python -m figs.gen_all_plots --base-executors seq mp ray
+
+# English labels
+python -m figs.gen_all_plots --lang en --no-summary
 ```
+
+**Per-group CLI flags:**
+
+| Flag | Description |
+|------|-------------|
+| `--comparison base hpo ablation all` | Which groups to generate (default: all) |
+| `--base-gpu GPU_NAME` | Filter base runs by GPU name |
+| `--hpo-gpu GPU_NAME` | Filter HPO runs by GPU name |
+| `--ablation-gpu GPU_NAME` | Filter ablation runs by GPU name |
+| `--base-executors EXEC [...]` | Executors for base comparisons |
+| `--hpo-executors EXEC [...]` | Executors for HPO comparisons |
+| `--lang es\|en` | Output language (default: es) |
+| `--no-summary` | Skip printing summary table to console |
 
 Output structure:
 ```
 figs/{timestamp}/
-    base_nocompile/   → *.png + table.pdf  (seq/mps/ray, ensemble+CV, no compile)
-    base_compile/     → *.png + table.pdf  (seq/mps/ray, ensemble+CV, compiled)
-    hpo_nocompile/    → *.png + table.pdf  (MPS + Ray schedulers, HPO, no compile)
-    hpo_compile/      → *.png + table.pdf  (MPS + Ray schedulers, HPO, compiled)
+    base_nocompile/      → 8 plots (E01–E11, sin compile)
+    base_compile/        → 8 plots (E01–E11, con compile)
+    hpo_nocompile/       → 8 plots (E12–E15, sin compile)
+    hpo_compile/         → 8 plots (E12–E15, con compile)
+    ablation/            → ablation_throughput.png, ablation_speedup.png
+    table_base.{tex,pdf} → merged sin/con compile, ensemble+CV
+    table_hpo.{tex,pdf}  → merged sin/con compile, HPO
+    table_ablation.{tex,pdf} → ablation T/U/Spd by config and experiment
 ```
 
-The 4 comparisons:
-1. seq vs mps vs ray — no compile — ensemble + CV (E01–E11)
-2. seq vs mps vs ray — compiled — ensemble + CV (E01–E11)
-3. seq vs MPS + Ray schedulers — no compile — HPO (E12–E15)
-4. seq vs MPS + Ray schedulers — compiled — HPO (E12–E15)
+### Standalone generators
 
-> `seq` is always the no-compile baseline, even in compiled comparisons (seq was never re-run with `torch.compile`).
-
-### Tables only
+Each generator can run independently:
 
 ```bash
-python -m figs.gen_tables                    # all 4 tables
-python -m figs.gen_tables --table base       # base_nocompile + base_compile
-python -m figs.gen_tables --table hpo        # hpo_nocompile + hpo_compile
-python -m figs.gen_tables --table base_nocompile
+# Base comparisons only (E01–E11)
+python -m figs.gen_base --gpu "Tesla T4"
+python -m figs.gen_base --comparison nocompile --gpu "Tesla T4"
+
+# HPO only (E12–E15)
+python -m figs.gen_hpo --gpu "Tesla T4"
+
+# Ablation only (E16, E17, E06, E01 with unn_features set)
+python -m figs.gen_ablation --gpu "NVIDIA L4"
+python -m figs.gen_ablation --lang en
 ```
 
-Output: `figs/tables/{timestamp}/tabla_*.pdf`
-
-### Manual plotter (flexible)
+### Manual plotter (flexible, any subset)
 
 ```bash
 python -m figs.plotter
-```
-
-Supports extra CLI arguments for subset analysis:
-
-**`--filter KEY=VALUE [...]`** — pre-filter rows before plotting:
-```bash
-python -m figs.plotter --filter scheduler=asha
-python -m figs.plotter --filter compile=False
-```
-
-**`--group-by COL [COL ...]`** — split bars by any combination of columns (default: `executor`):
-```bash
+python -m figs.plotter --executors seq mp --experiments E01 E02 E03
 python -m figs.plotter -e ray --group-by executor scheduler
-python -m figs.plotter --group-by executor compile
+python -m figs.plotter --filter compile=False
+python -m figs.plotter --filter scheduler=asha --group-by executor scheduler
 ```
 
-**Typical use cases:**
+## Output: Plots
 
-| Goal | Command |
-|------|---------|
-| Ray HPO: asha vs fifo | `python -m figs.plotter -e ray --group-by executor scheduler` |
-| Effect of torch.compile | `python -m figs.plotter --group-by executor compile` |
-| HPO-only subset, all executors | `python -m figs.plotter --filter mode=hpo` |
-| Ray large experiments only | `python -m figs.plotter -e ray --filter size=large` |
-
-### Available Plots
+Each comparison generates 8 plots. All plots show the GPU name as a small footer annotation ("en GPU Tesla T4"):
 
 | File | What it shows |
 |------|--------------|
-| `scatter_util_vs_time.png` | GPU util (x) vs T_group (y); ideal = bottom-right; color=executor, marker=size |
 | `wallclock.png` | T_group by experiment and executor |
-| `throughput.png` | Group throughput (samples/s) by experiment and executor |
+| `throughput.png` | Group throughput (samples/s) |
 | `speedup.png` | Speedup over sequential baseline |
-| `energy.png` | Total energy (J) by group |
-| `energy_efficiency.png` | Samples/J by executor |
-| `gpu_util.png` | Mean GPU utilization by executor |
-| `vram_peak.png` | Peak VRAM by experiment |
+| `energy.png` | Total energy (J) |
+| `energy_efficiency.png` | Samples/J |
+| `gpu_util.png` | Mean GPU utilization % |
+| `vram_peak.png` | Peak VRAM (MB) |
+| `scatter_util_vs_time.png` | GPU util (x) vs T_group (y); ideal = bottom-right |
 
-## Quick Pandas Analysis
+Ablation-specific plots:
+
+| File | What it shows |
+|------|--------------|
+| `ablation_throughput.png` | Horizontal bars: throughput per config × experiment (2×2 grid: top=Heterogéneos, bottom=Homogéneos) |
+| `ablation_speedup.png` | Line chart: speedup vs Baseline config per experiment |
+
+## Output: Tables
+
+### table_base.pdf / table_hpo.pdf
+
+One row per executor per experiment, sin/con compile side-by-side. Columns: Exp. | Modelo | Dataset | Tipo | N | Ejecutor | Tiempo (s) | U (%) | Spd.
+
+### table_ablation.pdf
+
+Rows = experiments (E16, E17, E06, E01) with config sub-rows (Baseline → +Compile).
+Columns: Exp. | Modelo | Dataset | N | Tipo | Configuración | Tiempo (s) | U (%) | Spd.
+Groups: Heterogéneos (E16, E17) / Homogéneos (E06, E01).
+Best config per experiment highlighted in green.
+Spd = T_Baseline / T_config (within UnifiedNN only).
+
+## Ablation Config Reference
+
+The 6 UnifiedNN ablation configurations (identified by `unn_features` + `compile`):
+
+| Config label | compile | unn_features |
+|---|---|---|
+| Baseline | False | `s:0,fl:0,fo:0,br:0` |
+| +Streams | False | `s:1,fl:0,fo:0,br:0` |
+| +FusedLoss | False | `s:1,fl:1,fo:0,br:0` |
+| +FusedOpt. | False | `s:1,fl:1,fo:1,br:0` |
+| +BatchRR | False | `s:1,fl:1,fo:1,br:1` |
+| +Compile | True | `s:1,fl:1,fo:1,br:1` |
+
+## GPU Filtering
+
+`load_data()` adds `gpu_name` from `group_summary.json` to every row. To filter in code:
+
+```python
+from figs.plotter import load_data, filter_by_gpu
+groups, individual = load_data(Path("runs"))
+
+t4_only = filter_by_gpu(groups, "Tesla T4")
+l4_only = filter_by_gpu(groups, "NVIDIA L4")
+```
+
+Ablation rows are always identified by non-empty `unn_features`:
+```python
+ablation = groups[groups["unn_features"].notna() & (groups["unn_features"] != "")]
+```
+
+## Key Derived Metrics
 
 ```python
 import pandas as pd
-
 groups = pd.read_csv("runs/master_groups.csv")
-indiv  = pd.read_csv("runs/master_individual.csv")
 
 # Speedup: seq vs mp for each experiment
 seq = groups[groups.executor == "seq"][["exp_id", "T_group"]].rename(columns={"T_group": "T_seq"})
 mp  = groups[groups.executor == "mp"][["exp_id", "T_group"]].rename(columns={"T_group": "T_mp"})
 speedup = seq.merge(mp, on="exp_id")
 speedup["speedup"] = speedup.T_seq / speedup.T_mp
-print(speedup)
-
-# Filter by size
-large_exps = groups[groups["size"] == "large"]
 
 # Energy efficiency
 groups["efficiency"] = groups.total_samples / groups.energy_group
+
+# GPU util for seq (from individual CSV)
+indiv = pd.read_csv("runs/master_individual.csv")
+seq_util = (indiv[indiv.executor == "seq"]
+            .groupby("exp_id")["gpu_util_mean"].mean())
 ```
 
 ## Interpreting Results
 
-- **Speedup > 1**: concurrent executor is faster than sequential for the same experiment
-- **GPU util increase**: concurrency is keeping the GPU busier
-- **High VRAM peak**: approaching saturation; max_parallel may have been constrained by VRAM
+- **Speedup > 1**: concurrent executor is faster than sequential
+- **GPU util increase**: concurrency keeps the GPU busier
+- **High VRAM peak**: approaching saturation; `max_parallel` may have been constrained
 - **max_parallel < K**: jobs were batched — not all ran simultaneously
-- **Energy increase with speedup**: expected; higher power draw may still be worth it if throughput increases proportionally
+- **unn_features empty**: not an ablation run (original T4 baseline)
+- **Ablation +Streams large gain on E17**: inter-bucket CUDA stream parallelism effective for heterogeneous NLP+CV workloads
+- **Ablation +FusedOpt. gain on E06**: fused optimizer reduces kernel launch overhead for many small models (K=15)
 
----
+## i18n
 
-## LaTeX Tables
-
-Tables are generated programmatically from `figs/gen_tables.py`. There are 4 tables (one per comparison). The generator builds dynamic column specs and headers based on the executor list, so adding a new executor (e.g. UnifiedNN) only requires updating the extension constants at the top of `figs/gen_tables.py`:
-
-```python
-BASE_PARALLEL: list[tuple[str, str]] = [
-    ("mp",  "MPS"),
-    ("ray", "Ray"),
-    # ("unifiednn", "UnifiedNN"),  ← uncomment to add
-]
-```
-
-### Compiling to PDF
-
-The LaTeX compiler on this machine is **`tectonic`** (at `/opt/homebrew/bin/tectonic`). `pdflatex` is not installed. The generator calls tectonic automatically and deletes the `.tex` file, leaving only `table.pdf`.
-
-To compile manually:
-```bash
-cd figs/tables/<timestamp>
-/opt/homebrew/bin/tectonic tabla_base_nocompile.tex
-```
+All user-visible strings (plot labels, table headers, captions, legend lines) are in `figs/i18n.py`. Use `set_lang("en")` before generating for English output. Keys accessed via `pt(key)` (plots) and `tt(key)` (LaTeX tables).
