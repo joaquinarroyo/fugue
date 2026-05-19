@@ -378,7 +378,8 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     for name, helptext in [
-        ("streams", "per-sub-model CUDA streams + per-bucket ambient streams"),
+        ("vectorized-fwd", "vectorized forward via torch.vmap (single batched kernel for K>1 buckets)"),
+        ("streams", "per-bucket ambient CUDA streams for inter-bucket parallelism"),
         ("fused-loss", "single fused CE/MSE kernel over (K*B, C)"),
         ("fused-optimizer", "single bucket-wide optimizer with fused/foreach"),
         ("batch-rr", "sample-normalised batch-level inter-bucket round-robin"),
@@ -415,6 +416,7 @@ def main() -> None:
         return default_on if flag is None else flag
 
     unn_features = UnifiedNNFeatures(
+        vectorized_fwd=_resolve(args.enable_vectorized_fwd),
         streams=_resolve(args.enable_streams),
         fused_loss=_resolve(args.enable_fused_loss),
         fused_optimizer=_resolve(args.enable_fused_optimizer),
