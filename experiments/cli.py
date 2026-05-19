@@ -381,7 +381,6 @@ def build_parser() -> argparse.ArgumentParser:
         ("vectorized-fwd", "vectorized forward via torch.vmap (single batched kernel for K>1 buckets)"),
         ("streams", "per-bucket ambient CUDA streams for inter-bucket parallelism"),
         ("fused-loss", "single fused CE/MSE kernel over (K*B, C)"),
-        ("fused-optimizer", "single bucket-wide optimizer with fused/foreach"),
         ("batch-rr", "sample-normalised batch-level inter-bucket round-robin"),
     ]:
         p.add_argument(
@@ -419,7 +418,6 @@ def main() -> None:
         vectorized_fwd=_resolve(args.enable_vectorized_fwd),
         streams=_resolve(args.enable_streams),
         fused_loss=_resolve(args.enable_fused_loss),
-        fused_optimizer=_resolve(args.enable_fused_optimizer),
         batch_rr=_resolve(args.enable_batch_rr),
     )
     if args.executor == "unifiednn":

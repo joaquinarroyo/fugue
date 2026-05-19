@@ -49,19 +49,17 @@ ABLATION_EXPS = ["E16", "E17", "E06", "E01"]
 
 # Canonical config order: (compile, unn_features_string)
 ABLATION_CONFIGS: list[tuple[bool, str]] = [
-    (False, "s:0,fl:0,fo:0,br:0"),
-    (False, "s:1,fl:0,fo:0,br:0"),
-    (False, "s:1,fl:1,fo:0,br:0"),
-    (False, "s:1,fl:1,fo:1,br:0"),
-    (False, "s:1,fl:1,fo:1,br:1"),
-    (True, "s:1,fl:1,fo:1,br:1"),
+    (False, "s:0,fl:0,br:0"),
+    (False, "s:1,fl:0,br:0"),
+    (False, "s:1,fl:1,br:0"),
+    (False, "s:1,fl:1,br:1"),
+    (True, "s:1,fl:1,br:1"),
 ]
 
 ABLATION_CONFIG_LABELS = [
     "Baseline",
     "+Streams",
     "+FusedLoss",
-    "+FusedOpt.",
     "+BatchRR",
     "+Compile",
 ]

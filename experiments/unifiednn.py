@@ -61,8 +61,6 @@ class UnifiedNNFeatures:
       Automatically disabled when ``compile=True``.
     * ``fused_loss`` — one fused CE/MSE kernel over ``(K*B, C)`` instead
       of K separate ``nn.CrossEntropyLoss`` / ``nn.MSELoss`` calls.
-    * ``fused_optimizer`` — single bucket-wide optimizer with
-      ``fused=True``/``foreach=True`` instead of K standalone optimizers.
     * ``batch_rr`` — sample-normalised batch-level round-robin between
       buckets in the homogeneous trainer.  Off → per-epoch round-robin
       (bucket 1 runs 1 epoch, bucket 2 runs 1 epoch, …, then loop).
@@ -77,7 +75,6 @@ class UnifiedNNFeatures:
     vectorized_fwd: bool = True
     streams: bool = True
     fused_loss: bool = True
-    fused_optimizer: bool = True
     batch_rr: bool = True
 
     @classmethod
@@ -90,7 +87,6 @@ class UnifiedNNFeatures:
             vectorized_fwd=False,
             streams=False,
             fused_loss=False,
-            fused_optimizer=False,
             batch_rr=False,
         )
 
@@ -100,7 +96,6 @@ class UnifiedNNFeatures:
             f"vf:{int(self.vectorized_fwd)},"
             f"s:{int(self.streams)},"
             f"fl:{int(self.fused_loss)},"
-            f"fo:{int(self.fused_optimizer)},"
             f"br:{int(self.batch_rr)}"
         )
 
@@ -366,14 +361,12 @@ def _build_bucket_optimizer(
     device: torch.device,
     *,
     collapse: bool = True,
-    fused: bool = True,
-) -> torch.optim.Optimizer | list[torch.optim.Optimizer]:
+) -> torch.optim.Optimizer:
     """Build a bucket-wide optimizer with fused/foreach kernels on CUDA.
 
     UnifiedNN-only helper: avoids touching the shared
     ``TrainingManager._make_optimizer_scaler_crit`` so seq/MPS/Ray
-    comparability against existing master CSVs is preserved (commits
-    50357aa / 54fe9f0 attempted a global change and had to be reverted).
+    comparability against existing master CSVs is preserved.
 
     When ``multi._use_vmap`` is ``True`` (K > 1 homogeneous bucket), the
     stacked parameters live directly on ``multi`` (via ``_vparams``), so
@@ -382,62 +375,17 @@ def _build_bucket_optimizer(
     zeroes the gradient contribution of finished sub-models, making per-
     sub-model ``lr=0`` redundant.
 
-    When ``multi._use_vmap`` is ``False`` (K == 1 or ablation baseline
-    with ``fused=False``), the original per-sub-model param_group layout
-    is used unchanged.
+    When ``multi._use_vmap`` is ``False`` (K == 1), the original per-sub-model
+    param_group layout is used:
 
-    Two layouts when ``fused=True`` and not vmap:
-
-    * ``collapse=True`` — when all jobs share ``lr`` and
-      ``optimizer_kwargs``, all parameters merge into a single
-      ``param_group`` so the fused kernel runs once per ``step()``.  Used
-      by the ensemble trainer where all K sub-models share hyperparameters.
-    * ``collapse=False`` — one ``param_group`` per sub-model in a single
-      optimizer.  Used by the homogeneous bucket trainer where ``lr``
-      varies across CV folds / HPO trials, and per-sub-model freeze-on-
-      finish (``lr=0``) is required when an ``epoch_mask`` is in play.
-
-    When ``fused=False`` (ablation baseline), return ``list[Optimizer]``
-    with one standalone optimizer per sub-model and no ``fused``/
-    ``foreach`` kernel hint.  Call sites are responsible for iterating
-    the list (``for opt in opts: opt.zero_grad(); opt.step()``).
+    * ``collapse=True`` — when all jobs share ``lr`` and ``optimizer_kwargs``,
+      all parameters merge into a single ``param_group``.
+    * ``collapse=False`` — one ``param_group`` per sub-model; used for CV/HPO
+      where per-sub-model ``lr=0`` freeze-on-finish is needed.
     """
     name = jobs[0].optimizer.lower()
     first_lr = jobs[0].lr
     first_kwargs = dict(jobs[0].optimizer_kwargs)
-
-    if not fused:
-        # Paper-equivalent baseline: one optimizer per sub-model, no
-        # fused/foreach kernel hint, K independent zero_grad/step calls.
-        # For the vmap path we still iterate jobs; the stacked params are
-        # treated as a single unit (all share one optimizer call).
-        if multi._use_vmap:
-            params = list(multi.parameters())
-            kw = dict(first_kwargs)
-            match name:
-                case "sgd":
-                    return [torch.optim.SGD(params, lr=first_lr, **kw)]
-                case "adam":
-                    return [torch.optim.Adam(params, lr=first_lr, **kw)]
-                case "adamw":
-                    return [torch.optim.AdamW(params, lr=first_lr, **kw)]
-                case _:
-                    raise ValueError(f"Unsupported optimizer: {name}")
-        models = list(multi.models)
-        opts: list[torch.optim.Optimizer] = []
-        for j, m in zip(jobs, models):
-            params_m = list(m.parameters())
-            kw = dict(j.optimizer_kwargs)
-            match name:
-                case "sgd":
-                    opts.append(torch.optim.SGD(params_m, lr=j.lr, **kw))
-                case "adam":
-                    opts.append(torch.optim.Adam(params_m, lr=j.lr, **kw))
-                case "adamw":
-                    opts.append(torch.optim.AdamW(params_m, lr=j.lr, **kw))
-                case _:
-                    raise ValueError(f"Unsupported optimizer: {name}")
-        return opts
 
     use_fused = device.type == "cuda"
 
@@ -686,19 +634,16 @@ class _BucketState:
             f"features={features.to_csv_str()}",
             flush=True,
         )
-        # Bucket-wide optimizer.  For the vmap path (K > 1) all stacked
-        # parameters live in multi._vparams and the optimizer uses a single
-        # param_group over multi.parameters(); collapse and per-sub-model
-        # lr freeze are handled by epoch_mask in the loss instead.
-        # For K == 1 (or ablation baseline), collapse=False keeps one
-        # param_group per sub-model so each can be frozen individually.
-        # When fused_optimizer=False (ablation baseline) returns list[Optimizer].
+        # Bucket-wide fused optimizer.  For the vmap path (K > 1) all stacked
+        # parameters live in multi._vparams; a single param_group covers all of
+        # them and epoch_mask handles freeze-on-finish via the loss.
+        # For K == 1, collapse=False keeps one param_group per sub-model so
+        # each can have its lr zeroed individually when it finishes.
         opt_fused = _build_bucket_optimizer(
             jobs,
             multi,
             device,
             collapse=False,
-            fused=features.fused_optimizer,
         )
 
         # Compile AFTER optimizer is wired: parameters stay valid because
@@ -952,8 +897,7 @@ class UnifiedTrainer:
 
 
 def _bucket_opt_list(s: _BucketState) -> list[torch.optim.Optimizer]:
-    """Normalise the bucket optimizer to a list (single fused vs K standalones)."""
-    return s.opt_fused if isinstance(s.opt_fused, list) else [s.opt_fused]
+    return [s.opt_fused]
 
 
 def _step_bucket(s: _BucketState, device: torch.device, t0: float) -> None:
@@ -974,21 +918,15 @@ def _step_bucket(s: _BucketState, device: torch.device, t0: float) -> None:
     K = len(s.jobs)
     ref = s.jobs[0]
     opt_list = _bucket_opt_list(s)
-    fused_opt = not isinstance(s.opt_fused, list)
 
     def _finish_sub(i: int) -> None:
         s.finish_times[i] = time.time() - t0
         s.epoch_mask[i] = 0.0
-        # For the vmap path (s.multi._use_vmap=True) there is only one
-        # param_group and epoch_mask already zeroes the gradient; skip the
-        # lr=0 manipulation that would index param_groups[i] out of range.
-        # For the K==1 / eager path, freeze the per-sub-model param_group.
-        if fused_opt and not s.multi._use_vmap:
-            assert not isinstance(s.opt_fused, list)
+        # For vmap path: epoch_mask already zeroes the gradient contribution;
+        # no per-sub-model param_group to freeze (all share one optimizer).
+        # For K==1 eager path: freeze the per-sub-model param_group via lr=0.
+        if not s.multi._use_vmap:
             s.opt_fused.param_groups[i]["lr"] = 0.0
-        elif not fused_opt and not s.multi._use_vmap:
-            for g in opt_list[i].param_groups:
-                g["lr"] = 0.0
         s.active_count -= 1
 
     if s.shared_loader:
