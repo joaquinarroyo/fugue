@@ -986,7 +986,7 @@ def _step_bucket(s: _BucketState, device: torch.device, t0: float) -> None:
         if fused_opt and not s.multi._use_vmap:
             assert not isinstance(s.opt_fused, list)
             s.opt_fused.param_groups[i]["lr"] = 0.0
-        elif not fused_opt:
+        elif not fused_opt and not s.multi._use_vmap:
             for g in opt_list[i].param_groups:
                 g["lr"] = 0.0
         s.active_count -= 1
