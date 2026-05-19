@@ -104,20 +104,12 @@ Sobre esta estructura se construyen dos niveles de paralelismo:
     Cada bucket lanza su ciclo completo (forward, loss, backward, optimizer step) en un
     \emph{ambient stream} propio, de modo que mientras el bucket~A espera su backward,
     el bucket~B ya está lanzando kernels en su stream.  Este solapamiento opera sobre
-    todos los buckets, incluyendo los de tamaño $K=1$.
+    todos los buckets, incluyendo los de tamaño $K=1$.  Los ambient streams se desactivan
+    cuando algún job activa \texttt{torch.compile} (incompatible con captura de CUDA Graphs).
 \end{itemize}
 
-Los ambient streams se desactivan cuando algún job activa \texttt{torch.compile}
-(incompatible con captura de CUDA Graphs).
-
-Los datasets se cargan \textbf{una sola vez por nombre único} y se comparten entre todos
-los buckets que los referencian; si dos buckets distintos usan el mismo dataset (p.ej.\
-dos grupos de HPO sobre CIFAR-10), comparten el mismo objeto en memoria.
-
-La extensión 2 (loss fusionado) opera dentro de un bucket.
-
 \paragraph{2. Loss fusionado con máscara de época.}
-En vez de $K$ llamadas separadas a la función de pérdida, se usa un único kernel sobre
+Dentro de cada bucket, en vez de $K$ llamadas separadas a la función de pérdida, se usa un único kernel sobre
 $(K \cdot \mathit{BS}, C)$ con una máscara $m_i \in \{0, 1\}$ que excluye sub-modelos que ya
 completaron su presupuesto de épocas (\emph{freeze-on-finish}):
 \begin{equation}
@@ -141,6 +133,10 @@ Cuando se activa la compilación, el forward de cada bucket se compila en modo d
 overhead, capturando la secuencia de kernels en un CUDA Graph y reemplazando el
 dispatch Python por \emph{graph replay}.  Los streams de usuario se desactivan
 automáticamente en este modo (incompatibles con la captura de grafos CUDA).
+
+Los datasets se cargan \textbf{una sola vez por nombre único} y se comparten entre todos
+los buckets que los referencian; si dos buckets distintos usan el mismo dataset (p.ej.\
+dos grupos de HPO sobre CIFAR-10), comparten el mismo objeto en memoria.
 
 % ─────────────────────────────────────────────────────────────────
 \section*{Ejemplos de bucketing en experimentos reales}
