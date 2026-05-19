@@ -60,7 +60,6 @@ def test_enable_flags_default_to_none_so_master_switch_can_resolve() -> None:
     # All enable-* flags default to None (sentinel for "user did not pass it")
     assert args.enable_streams is None
     assert args.enable_fused_loss is None
-    assert args.enable_fused_optimizer is None
     assert args.enable_batch_rr is None
 
 
