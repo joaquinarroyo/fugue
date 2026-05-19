@@ -98,11 +98,6 @@ Sobre esta estructura se construyen dos niveles de paralelismo:
     y $X \in \mathbb{R}^{K \times \mathit{BS} \times \cdots}$ es el tensor de entrada
     apilado.  Esto reduce de $K$ dispatches Python a \textbf{uno} por paso.
 
-    Nota de implementación: \texttt{functional\_call} no soporta contexto de autocast
-    activo (el dispatcher recastea los parámetros explícitos y rompe cuDNN BatchNorm).
-    El forward vmap se ejecuta con \texttt{autocast(enabled=False)}; el
-    \texttt{GradScaler} del paso del optimizer sigue escalando el loss normalmente.
-
     Para $K=1$ el path vmap no aplica; se usa el dispatch eager original.
 
   \item \textbf{Inter-bucket: ambient stream por bucket.}
