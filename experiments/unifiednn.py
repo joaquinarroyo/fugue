@@ -178,25 +178,6 @@ class MultiModel(nn.Module):
             self._base = models[0]  # template for functional_call
             self.use_streams = False  # vmap replaces stream concurrency
             self._use_vmap = True
-            # Pre-compute BN/norm param keys (dot-format) once so _fwd can
-            # cast them back to float32 without per-step string matching.
-            # cudnn_batch_norm requires float32 weight/bias; autocast doesn't
-            # preserve this across the vmap boundary with explicit params.
-            self._fp32_param_keys: frozenset[str] = frozenset(
-                f"{mname}.{pname}"
-                for mname, mod in self._base.named_modules()
-                if isinstance(
-                    mod,
-                    (
-                        nn.BatchNorm1d,
-                        nn.BatchNorm2d,
-                        nn.BatchNorm3d,
-                        nn.GroupNorm,
-                        nn.LayerNorm,
-                    ),
-                )
-                for pname, _ in mod.named_parameters(recurse=False)
-            )
 
     # ------------------------------------------------------------------
     # K == 1 helpers (original stream-based path)
@@ -253,13 +234,6 @@ class MultiModel(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self._use_vmap:
             params, buffers = self._vmap_params_buffers()
-            # Cast BN/norm stacked params (K, C) to float32 BEFORE vmap.
-            # Casting inside _fwd is unreliable: vmap lifts tensors to its
-            # internal BatchedTensor representation first, so v.float() on a
-            # BatchedTensor does not persist across the vmap boundary.
-            for k in self._fp32_param_keys:
-                if k in params and params[k].dtype != torch.float32:
-                    params[k] = params[k].float()
 
             def _fwd(
                 p: dict[str, torch.Tensor],
@@ -268,7 +242,12 @@ class MultiModel(nn.Module):
             ) -> torch.Tensor:
                 return functional_call(self._base, (p, b), (xi,))
 
-            out = vmap(_fwd, in_dims=(0, 0, None))(params, buffers, x)
+            # torch.func.functional_call does not support an active autocast
+            # context (params are re-cast by the dispatcher, breaking cuDNN BN).
+            # Disable it around the vmap call; the GradScaler in _do_step
+            # still scales the loss so the backward pass is unaffected.
+            with torch.amp.autocast(x.device.type, enabled=False):
+                out = vmap(_fwd, in_dims=(0, 0, None))(params, buffers, x.float())
             return self._post_vmap(out)
 
         device = x.device
@@ -286,9 +265,6 @@ class MultiModel(nn.Module):
         """Distinct input per sub-model. ``xs`` shape: ``(n_models, B, ...)``."""
         if self._use_vmap:
             params, buffers = self._vmap_params_buffers()
-            for k in self._fp32_param_keys:
-                if k in params and params[k].dtype != torch.float32:
-                    params[k] = params[k].float()
 
             def _fwd(
                 p: dict[str, torch.Tensor],
@@ -297,7 +273,8 @@ class MultiModel(nn.Module):
             ) -> torch.Tensor:
                 return functional_call(self._base, (p, b), (xi,))
 
-            out = vmap(_fwd, in_dims=(0, 0, 0))(params, buffers, xs)
+            with torch.amp.autocast(xs.device.type, enabled=False):
+                out = vmap(_fwd, in_dims=(0, 0, 0))(params, buffers, xs.float())
             return self._post_vmap(out)
 
         device = xs.device
