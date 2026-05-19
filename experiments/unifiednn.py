@@ -207,17 +207,24 @@ class MultiModel(nn.Module):
     def _vmap_params_buffers(
         self,
     ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
-        """Reconstruct dot-keyed param/buffer dicts for functional_call."""
         params = {k.replace(self._SEP, "."): v for k, v in self._vparams.items()}
         buffers: dict[str, torch.Tensor] = {}
         for k in self._vbuffers_keys:
             safe = k.replace(".", self._SEP)
-            buf_name = f"_vbuf_{safe}"
-            buffers[k] = getattr(self, buf_name)
+            buffers[k] = getattr(self, f"_vbuf_{safe}")
         return params, buffers
 
+    def _vmap_fwd(
+        self,
+        p: dict[str, torch.Tensor],
+        b: dict[str, torch.Tensor],
+        xi: torch.Tensor,
+    ) -> torch.Tensor:
+        # torch.func.functional_call does not support active autocast;
+        # callers disable it before the vmap call.
+        return functional_call(self._base, (p, b), (xi,))
+
     def _post_vmap(self, out: torch.Tensor) -> torch.Tensor:
-        """Post-process vmap output ``(K, B, *)`` — squeeze regression dim."""
         if self.task == "regression":
             return out.squeeze(-1)
         return out
@@ -229,20 +236,9 @@ class MultiModel(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self._use_vmap:
             params, buffers = self._vmap_params_buffers()
-
-            def _fwd(
-                p: dict[str, torch.Tensor],
-                b: dict[str, torch.Tensor],
-                xi: torch.Tensor,
-            ) -> torch.Tensor:
-                return functional_call(self._base, (p, b), (xi,))
-
-            # torch.func.functional_call does not support an active autocast
-            # context (params are re-cast by the dispatcher, breaking cuDNN BN).
-            # Disable it around the vmap call; the GradScaler in _do_step
-            # still scales the loss so the backward pass is unaffected.
+            x_f = x if x.dtype == torch.float32 else x.float()
             with torch.amp.autocast(x.device.type, enabled=False):
-                out = vmap(_fwd, in_dims=(0, 0, None))(params, buffers, x.float())
+                out = vmap(self._vmap_fwd, in_dims=(0, 0, None))(params, buffers, x_f)
             return self._post_vmap(out)
 
         device = x.device
@@ -260,16 +256,9 @@ class MultiModel(nn.Module):
         """Distinct input per sub-model. ``xs`` shape: ``(n_models, B, ...)``."""
         if self._use_vmap:
             params, buffers = self._vmap_params_buffers()
-
-            def _fwd(
-                p: dict[str, torch.Tensor],
-                b: dict[str, torch.Tensor],
-                xi: torch.Tensor,
-            ) -> torch.Tensor:
-                return functional_call(self._base, (p, b), (xi,))
-
+            xs_f = xs if xs.dtype == torch.float32 else xs.float()
             with torch.amp.autocast(xs.device.type, enabled=False):
-                out = vmap(_fwd, in_dims=(0, 0, 0))(params, buffers, xs.float())
+                out = vmap(self._vmap_fwd, in_dims=(0, 0, 0))(params, buffers, xs_f)
             return self._post_vmap(out)
 
         device = xs.device
@@ -896,10 +885,6 @@ class UnifiedTrainer:
         return results, T_group
 
 
-def _bucket_opt_list(s: _BucketState) -> list[torch.optim.Optimizer]:
-    return [s.opt_fused]
-
-
 def _step_bucket(s: _BucketState, device: torch.device, t0: float) -> None:
     """Advance ``s`` by one batch over all K sub-models (fixed shape).
 
@@ -917,14 +902,11 @@ def _step_bucket(s: _BucketState, device: torch.device, t0: float) -> None:
     """
     K = len(s.jobs)
     ref = s.jobs[0]
-    opt_list = _bucket_opt_list(s)
 
     def _finish_sub(i: int) -> None:
         s.finish_times[i] = time.time() - t0
         s.epoch_mask[i] = 0.0
-        # For vmap path: epoch_mask already zeroes the gradient contribution;
-        # no per-sub-model param_group to freeze (all share one optimizer).
-        # For K==1 eager path: freeze the per-sub-model param_group via lr=0.
+        # K==1 eager path only: vmap uses epoch_mask to zero gradient contribution.
         if not s.multi._use_vmap:
             s.opt_fused.param_groups[i]["lr"] = 0.0
         s.active_count -= 1
@@ -959,22 +941,19 @@ def _step_bucket(s: _BucketState, device: torch.device, t0: float) -> None:
             return _unfused_loss(yp, Y2, s.epoch_mask, ref.task)
 
         def _do_step() -> None:
-            for o in opt_list:
-                o.zero_grad(set_to_none=True)
+            s.opt_fused.zero_grad(set_to_none=True)
             if s.scaler is not None:
                 with torch.amp.autocast(s.device_type):
                     yp = s.multi.forward(x)
                     total = _loss_fn(yp)
                 s.scaler.scale(total).backward()
-                for o in opt_list:
-                    s.scaler.step(o)
+                s.scaler.step(s.opt_fused)
                 s.scaler.update()
             else:
                 yp = s.multi.forward(x)
                 total = _loss_fn(yp)
                 total.backward()
-                for o in opt_list:
-                    o.step()
+                s.opt_fused.step()
     else:
         # K separate DataLoaders: distinct batch per sub-model via forward_per_sub(X).
         xs: list[torch.Tensor] = []
@@ -1006,22 +985,19 @@ def _step_bucket(s: _BucketState, device: torch.device, t0: float) -> None:
             return _unfused_loss(yp, Y, s.epoch_mask, ref.task)
 
         def _do_step() -> None:
-            for o in opt_list:
-                o.zero_grad(set_to_none=True)
+            s.opt_fused.zero_grad(set_to_none=True)
             if s.scaler is not None:
                 with torch.amp.autocast(s.device_type):
                     yp = s.multi.forward_per_sub(X)
                     total = _loss_fn(yp)
                 s.scaler.scale(total).backward()
-                for o in opt_list:
-                    s.scaler.step(o)
+                s.scaler.step(s.opt_fused)
                 s.scaler.update()
             else:
                 yp = s.multi.forward_per_sub(X)
                 total = _loss_fn(yp)
                 total.backward()
-                for o in opt_list:
-                    o.step()
+                s.opt_fused.step()
 
     if s.ambient_stream is not None:
         with torch.cuda.stream(s.ambient_stream):
