@@ -253,14 +253,19 @@ class MultiModel(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self._use_vmap:
             params, buffers = self._vmap_params_buffers()
-            fp32_keys = self._fp32_param_keys
+            # Cast BN/norm stacked params (K, C) to float32 BEFORE vmap.
+            # Casting inside _fwd is unreliable: vmap lifts tensors to its
+            # internal BatchedTensor representation first, so v.float() on a
+            # BatchedTensor does not persist across the vmap boundary.
+            for k in self._fp32_param_keys:
+                if k in params and params[k].dtype != torch.float32:
+                    params[k] = params[k].float()
 
             def _fwd(
                 p: dict[str, torch.Tensor],
                 b: dict[str, torch.Tensor],
                 xi: torch.Tensor,
             ) -> torch.Tensor:
-                p = {k: v.float() if k in fp32_keys else v for k, v in p.items()}
                 return functional_call(self._base, (p, b), (xi,))
 
             out = vmap(_fwd, in_dims=(0, 0, None))(params, buffers, x)
@@ -281,14 +286,15 @@ class MultiModel(nn.Module):
         """Distinct input per sub-model. ``xs`` shape: ``(n_models, B, ...)``."""
         if self._use_vmap:
             params, buffers = self._vmap_params_buffers()
-            fp32_keys = self._fp32_param_keys
+            for k in self._fp32_param_keys:
+                if k in params and params[k].dtype != torch.float32:
+                    params[k] = params[k].float()
 
             def _fwd(
                 p: dict[str, torch.Tensor],
                 b: dict[str, torch.Tensor],
                 xi: torch.Tensor,
             ) -> torch.Tensor:
-                p = {k: v.float() if k in fp32_keys else v for k, v in p.items()}
                 return functional_call(self._base, (p, b), (xi,))
 
             out = vmap(_fwd, in_dims=(0, 0, 0))(params, buffers, xs)
