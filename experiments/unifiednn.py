@@ -28,6 +28,11 @@ from typing import Any
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.func import (  # type: ignore[attr-defined]
+    functional_call,
+    stack_module_state,
+    vmap,
+)
 from torch.utils.data import DataLoader
 
 from helpers.hardware import HardwareInfo
@@ -45,11 +50,15 @@ class UnifiedNNFeatures:
     (Taki et al. 2024).  ``full()`` enables every extension (current
     default behaviour); ``baseline()`` disables all of them.
 
-    * ``streams`` — per-sub-model CUDA streams in :class:`MultiModel`
-      and per-bucket "ambient" streams in :class:`_BucketState`.
-      Automatically disabled when ``compile=True`` (CUDA Graph capture
-      is incompatible with user-created streams); the flag has no effect
-      in that combination.
+    * ``vectorized_fwd`` — for K > 1 homogeneous buckets, use
+      ``torch.vmap`` + ``functional_call`` to dispatch a single batched
+      kernel instead of K sequential Python calls.  When ``False``, falls
+      back to K async CUDA-stream dispatches (original behaviour).
+    * ``streams`` — per-bucket "ambient" CUDA stream in
+      :class:`_BucketState` so different buckets overlap on the GPU
+      (inter-bucket parallelism).  When ``vectorized_fwd`` is ``True``,
+      intra-bucket stream parallelism is handled by vmap instead.
+      Automatically disabled when ``compile=True``.
     * ``fused_loss`` — one fused CE/MSE kernel over ``(K*B, C)`` instead
       of K separate ``nn.CrossEntropyLoss`` / ``nn.MSELoss`` calls.
     * ``fused_optimizer`` — single bucket-wide optimizer with
@@ -65,6 +74,7 @@ class UnifiedNNFeatures:
     name.
     """
 
+    vectorized_fwd: bool = True
     streams: bool = True
     fused_loss: bool = True
     fused_optimizer: bool = True
@@ -77,6 +87,7 @@ class UnifiedNNFeatures:
     @classmethod
     def baseline(cls) -> UnifiedNNFeatures:
         return cls(
+            vectorized_fwd=False,
             streams=False,
             fused_loss=False,
             fused_optimizer=False,
@@ -86,6 +97,7 @@ class UnifiedNNFeatures:
     def to_csv_str(self) -> str:
         """Compact representation for the master_groups CSV column."""
         return (
+            f"vf:{int(self.vectorized_fwd)},"
             f"s:{int(self.streams)},"
             f"fl:{int(self.fused_loss)},"
             f"fo:{int(self.fused_optimizer)},"
@@ -96,19 +108,20 @@ class UnifiedNNFeatures:
 class MultiModel(nn.Module):
     """Stack ``N`` sub-models so they all run on the same input batch.
 
-    By default each sub-model is dispatched on its own CUDA stream when the
-    wrapper lives on a CUDA device, so the GPU scheduler can interleave
-    kernels of independent sub-models instead of serialising them on the
-    default stream.  Output tensors are joined with a single ``stack``
-    after a device-wide synchronisation, which is the simplest correct
-    way to keep autograd happy across streams.
+    For K > 1 homogeneous sub-models the forward is vectorised via
+    ``torch.vmap`` + ``torch.func.functional_call``: a single batched kernel
+    replaces K sequential Python dispatches.  The stacked parameters and
+    buffers are registered directly on ``MultiModel`` (as
+    ``nn.ParameterDict`` / named buffers) so the fused bucket-wide
+    optimizer sees them through ``multi.parameters()`` without needing K
+    separate param_groups.
 
-    Streams can be disabled via ``use_streams=False``.  This is required
-    when the wrapper will be wrapped in ``torch.compile(mode="reduce-overhead")``
-    because the ``cudagraphs`` backend does not support user-created streams
-    inside the captured region (PyTorch issues #114320, #155679, #170241);
-    on a single T4 with small models the launch-overhead reduction from
-    CUDA Graphs dominates any concurrency the manual streams could offer.
+    For K == 1 the original eager path is preserved unchanged so single-job
+    buckets carry no vmap overhead.
+
+    The per-sub-model CUDA stream path (original ``use_streams=True``
+    behaviour) is only active on the K == 1 eager path; vmap replaces
+    it for K > 1.
 
     Two forward modes:
 
@@ -122,18 +135,53 @@ class MultiModel(nn.Module):
     for regression the trailing dim is squeezed to ``(n_models, batch)``.
     """
 
+    # Separator used to encode param names in ParameterDict (dots are
+    # forbidden as ParameterDict keys, so we replace them with this).
+    _SEP = "+"
+
     def __init__(
         self,
         models: list[nn.Module],
         task: str,
         *,
         use_streams: bool = True,
+        use_vmap: bool = True,
     ):
         super().__init__()
-        self.models = nn.ModuleList(models)
         self.task = task
-        self.use_streams = use_streams
-        self._streams: list[torch.cuda.Stream] | None = None
+        self._K = len(models)
+
+        if self._K == 1 or not use_vmap:
+            # Single-model or ablation-baseline path: eager dispatch with
+            # optional per-sub-model CUDA streams.
+            self.models = nn.ModuleList(models)
+            self.use_streams = use_streams
+            self._streams: list[torch.cuda.Stream] | None = None
+            self._use_vmap = False
+        else:
+            # Vectorised path: stack parameters via torch.func so vmap can
+            # batch over them.  We do NOT keep nn.ModuleList (those params
+            # would be double-counted by the optimizer).
+            params, buffers = stack_module_state(models)
+            self._vparams = nn.ParameterDict(
+                {k.replace(".", self._SEP): nn.Parameter(v) for k, v in params.items()}
+            )
+            # Buffers (e.g. BatchNorm running stats) are registered by name.
+            # Buffer names cannot contain dots, so we use the same separator.
+            self._vbuffers_keys: list[str] = []
+            for k, v in buffers.items():
+                safe = k.replace(".", self._SEP)
+                # Unique internal name to avoid collisions with _vparams keys.
+                buf_name = f"_vbuf_{safe}"
+                self.register_buffer(buf_name, v)
+                self._vbuffers_keys.append(k)
+            self._base = models[0]  # template for functional_call
+            self.use_streams = False  # vmap replaces stream concurrency
+            self._use_vmap = True
+
+    # ------------------------------------------------------------------
+    # K == 1 helpers (original stream-based path)
+    # ------------------------------------------------------------------
 
     def _ensure_streams(self, device: torch.device) -> None:
         if not self.use_streams:
@@ -157,7 +205,46 @@ class MultiModel(nn.Module):
         for s in streams:
             cur.wait_stream(s)
 
+    # ------------------------------------------------------------------
+    # K > 1 vmap helpers
+    # ------------------------------------------------------------------
+
+    def _vmap_params_buffers(
+        self,
+    ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
+        """Reconstruct dot-keyed param/buffer dicts for functional_call."""
+        params = {k.replace(self._SEP, "."): v for k, v in self._vparams.items()}
+        buffers: dict[str, torch.Tensor] = {}
+        for k in self._vbuffers_keys:
+            safe = k.replace(".", self._SEP)
+            buf_name = f"_vbuf_{safe}"
+            buffers[k] = getattr(self, buf_name)
+        return params, buffers
+
+    def _post_vmap(self, out: torch.Tensor) -> torch.Tensor:
+        """Post-process vmap output ``(K, B, *)`` — squeeze regression dim."""
+        if self.task == "regression":
+            return out.squeeze(-1)
+        return out
+
+    # ------------------------------------------------------------------
+    # Forward methods
+    # ------------------------------------------------------------------
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self._use_vmap:
+            params, buffers = self._vmap_params_buffers()
+
+            def _fwd(
+                p: dict[str, torch.Tensor],
+                b: dict[str, torch.Tensor],
+                xi: torch.Tensor,
+            ) -> torch.Tensor:
+                return functional_call(self._base, (p, b), (xi,))
+
+            out = vmap(_fwd, in_dims=(0, 0, None))(params, buffers, x)
+            return self._post_vmap(out)
+
         device = x.device
         self._ensure_streams(device)
         if self._streams is None:
@@ -171,6 +258,19 @@ class MultiModel(nn.Module):
 
     def forward_per_sub(self, xs: torch.Tensor) -> torch.Tensor:
         """Distinct input per sub-model. ``xs`` shape: ``(n_models, B, ...)``."""
+        if self._use_vmap:
+            params, buffers = self._vmap_params_buffers()
+
+            def _fwd(
+                p: dict[str, torch.Tensor],
+                b: dict[str, torch.Tensor],
+                xi: torch.Tensor,
+            ) -> torch.Tensor:
+                return functional_call(self._base, (p, b), (xi,))
+
+            out = vmap(_fwd, in_dims=(0, 0, 0))(params, buffers, xs)
+            return self._post_vmap(out)
+
         device = xs.device
         self._ensure_streams(device)
         if self._streams is None:
@@ -181,6 +281,22 @@ class MultiModel(nn.Module):
                 outs[i] = m(xs[i])
         self._wait_streams(self._streams, device)
         return self._post(outs)
+
+    def get_sub_model_state(self, i: int) -> dict[str, torch.Tensor]:
+        """Return a state_dict-compatible dict for sub-model ``i`` (vmap path).
+
+        Used by the evaluation pass in ``UnifiedTrainer.run``.  For K == 1
+        use ``self.models[0].state_dict()`` directly instead.
+        """
+        state: dict[str, torch.Tensor] = {}
+        for k, v in self._vparams.items():
+            state[k.replace(self._SEP, ".")] = v[i].detach()
+        for k in self._vbuffers_keys:
+            safe = k.replace(".", self._SEP)
+            buf_name = f"_vbuf_{safe}"
+            buf = getattr(self, buf_name)
+            state[k] = buf[i].detach()
+        return state
 
 
 def _build_job_result(
@@ -240,7 +356,7 @@ def _setup_device(gpu_index: int) -> tuple[torch.device, str]:
 
 def _build_bucket_optimizer(
     jobs: list[JobSpec],
-    models: list[nn.Module],
+    multi: MultiModel,
     device: torch.device,
     *,
     collapse: bool = True,
@@ -253,7 +369,18 @@ def _build_bucket_optimizer(
     comparability against existing master CSVs is preserved (commits
     50357aa / 54fe9f0 attempted a global change and had to be reverted).
 
-    Two layouts when ``fused=True`` (default):
+    When ``multi._use_vmap`` is ``True`` (K > 1 homogeneous bucket), the
+    stacked parameters live directly on ``multi`` (via ``_vparams``), so
+    they are accessed through ``multi.parameters()``.  A single
+    param_group is used: the ``epoch_mask`` in the vectorised loss already
+    zeroes the gradient contribution of finished sub-models, making per-
+    sub-model ``lr=0`` redundant.
+
+    When ``multi._use_vmap`` is ``False`` (K == 1 or ablation baseline
+    with ``fused=False``), the original per-sub-model param_group layout
+    is used unchanged.
+
+    Two layouts when ``fused=True`` and not vmap:
 
     * ``collapse=True`` — when all jobs share ``lr`` and
       ``optimizer_kwargs``, all parameters merge into a single
@@ -276,22 +403,56 @@ def _build_bucket_optimizer(
     if not fused:
         # Paper-equivalent baseline: one optimizer per sub-model, no
         # fused/foreach kernel hint, K independent zero_grad/step calls.
+        # For the vmap path we still iterate jobs; the stacked params are
+        # treated as a single unit (all share one optimizer call).
+        if multi._use_vmap:
+            params = list(multi.parameters())
+            kw = dict(first_kwargs)
+            match name:
+                case "sgd":
+                    return [torch.optim.SGD(params, lr=first_lr, **kw)]
+                case "adam":
+                    return [torch.optim.Adam(params, lr=first_lr, **kw)]
+                case "adamw":
+                    return [torch.optim.AdamW(params, lr=first_lr, **kw)]
+                case _:
+                    raise ValueError(f"Unsupported optimizer: {name}")
+        models = list(multi.models)
         opts: list[torch.optim.Optimizer] = []
         for j, m in zip(jobs, models):
-            params = list(m.parameters())
+            params_m = list(m.parameters())
             kw = dict(j.optimizer_kwargs)
             match name:
                 case "sgd":
-                    opts.append(torch.optim.SGD(params, lr=j.lr, **kw))
+                    opts.append(torch.optim.SGD(params_m, lr=j.lr, **kw))
                 case "adam":
-                    opts.append(torch.optim.Adam(params, lr=j.lr, **kw))
+                    opts.append(torch.optim.Adam(params_m, lr=j.lr, **kw))
                 case "adamw":
-                    opts.append(torch.optim.AdamW(params, lr=j.lr, **kw))
+                    opts.append(torch.optim.AdamW(params_m, lr=j.lr, **kw))
                 case _:
                     raise ValueError(f"Unsupported optimizer: {name}")
         return opts
 
     use_fused = device.type == "cuda"
+
+    if multi._use_vmap:
+        # Stacked params: single param_group over multi.parameters().
+        # epoch_mask in the loss handles freeze-on-finish; no per-sub-model
+        # lr manipulation needed.
+        vmap_params: list[dict[str, Any]] = [
+            {"params": list(multi.parameters()), "lr": first_lr, **first_kwargs}
+        ]
+        match name:
+            case "sgd":
+                return torch.optim.SGD(vmap_params, lr=first_lr, foreach=use_fused)
+            case "adam":
+                return torch.optim.Adam(vmap_params, lr=first_lr, fused=use_fused)
+            case "adamw":
+                return torch.optim.AdamW(vmap_params, lr=first_lr, fused=use_fused)
+            case _:
+                raise ValueError(f"Unsupported optimizer: {name}")
+
+    models = list(multi.models)
     all_same = all(
         j.lr == first_lr and dict(j.optimizer_kwargs) == first_kwargs for j in jobs
     )
@@ -352,9 +513,7 @@ def _unfused_loss(
     elif task == "language_modeling":
         # yp[i]: (B, seq_len, vocab_size), Y[i]: (B, seq_len)
         for i in range(K):
-            li = F.cross_entropy(
-                yp[i].reshape(-1, yp[i].shape[-1]), Y[i].reshape(-1)
-            )
+            li = F.cross_entropy(yp[i].reshape(-1, yp[i].shape[-1]), Y[i].reshape(-1))
             if epoch_mask is not None:
                 li = li * epoch_mask[i]
             total = total + li
@@ -500,9 +659,12 @@ class _BucketState:
         # Streams are dropped when compile is on; see MultiModel docstring.
         # Also dropped when the streams ablation flag is off (paper baseline).
         use_streams = features.streams and not ref.compile
-        multi = MultiModel(sub_models, task=ref.task, use_streams=use_streams).to(
-            device
-        )
+        multi = MultiModel(
+            sub_models,
+            task=ref.task,
+            use_streams=use_streams,
+            use_vmap=features.vectorized_fwd,
+        ).to(device)
         multi.train()
 
         scaler = (
@@ -518,14 +680,16 @@ class _BucketState:
             f"features={features.to_csv_str()}",
             flush=True,
         )
-        # Bucket-wide single optimizer with one param_group per sub-model.
-        # collapse=False is required so each sub-model's lr can be set to 0.0
-        # individually when it finishes its epoch budget (freeze-on-finish),
-        # which lets us keep a fixed K active set for graph-capture stability.
+        # Bucket-wide optimizer.  For the vmap path (K > 1) all stacked
+        # parameters live in multi._vparams and the optimizer uses a single
+        # param_group over multi.parameters(); collapse and per-sub-model
+        # lr freeze are handled by epoch_mask in the loss instead.
+        # For K == 1 (or ablation baseline), collapse=False keeps one
+        # param_group per sub-model so each can be frozen individually.
         # When fused_optimizer=False (ablation baseline) returns list[Optimizer].
         opt_fused = _build_bucket_optimizer(
             jobs,
-            list(multi.models),
+            multi,
             device,
             collapse=False,
             fused=features.fused_optimizer,
@@ -585,6 +749,9 @@ class _BucketState:
         self.opt_fused = opt_fused
         self.scaler = scaler
         self.device_type = device_type
+        # Stored for eval materialisation of vmap sub-models.
+        self.n_classes = n_classes
+        self.in_shape = in_shape
         self.iters: list[Any] = (
             [iter(loaders[0])] if self.shared_loader else [iter(tl) for tl in loaders]
         )
@@ -738,11 +905,25 @@ class UnifiedTrainer:
             for i, job in enumerate(s.jobs):
                 _ft = s.finish_times[i]
                 t_done: float = _ft if _ft is not None else T_group
+                if s.multi._use_vmap:
+                    # Materialize a temporary single model for evaluation by
+                    # loading the i-th slice of the stacked parameters.
+                    eval_model = Registries.get_model(
+                        job.model,
+                        n_classes=s.n_classes,
+                        in_shape=s.in_shape,
+                        dataset=job.dataset,
+                    ).to(device)
+                    eval_model.load_state_dict(s.multi.get_sub_model_state(i))
+                    eval_model.eval()
+                    sub_for_eval: nn.Module = eval_model
+                else:
+                    sub_for_eval = s.multi.models[i]
                 train_m = TrainingManager._evaluate(
-                    s.multi.models[i], s.loaders[i], device, task=job.task
+                    sub_for_eval, s.loaders[i], device, task=job.task
                 )
                 val_m = TrainingManager._evaluate(
-                    s.multi.models[i], s.val_loaders[i], device, task=job.task
+                    sub_for_eval, s.val_loaders[i], device, task=job.task
                 )
                 results.append(
                     _build_job_result(
@@ -792,10 +973,14 @@ def _step_bucket(s: _BucketState, device: torch.device, t0: float) -> None:
     def _finish_sub(i: int) -> None:
         s.finish_times[i] = time.time() - t0
         s.epoch_mask[i] = 0.0
-        if fused_opt:
+        # For the vmap path (s.multi._use_vmap=True) there is only one
+        # param_group and epoch_mask already zeroes the gradient; skip the
+        # lr=0 manipulation that would index param_groups[i] out of range.
+        # For the K==1 / eager path, freeze the per-sub-model param_group.
+        if fused_opt and not s.multi._use_vmap:
             assert not isinstance(s.opt_fused, list)
             s.opt_fused.param_groups[i]["lr"] = 0.0
-        else:
+        elif not fused_opt:
             for g in opt_list[i].param_groups:
                 g["lr"] = 0.0
         s.active_count -= 1
