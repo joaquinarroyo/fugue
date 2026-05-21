@@ -100,6 +100,43 @@ class UnifiedNNFeatures:
         )
 
 
+class Float32BatchNorm2d(nn.BatchNorm2d):
+    """BatchNorm2d that casts weight/bias to float32 before the cuDNN kernel.
+
+    Under vmap + functional_call, autocast may inject a float16 weight into
+    the module. cuDNN batch_norm requires float32 weight when input is float16
+    (AMP mixed-precision contract). The .float() call is a pure tensor op that
+    vmap traces correctly — it is not intercepted by the autocast dispatcher.
+    """
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return F.batch_norm(
+            x,
+            self.running_mean,
+            self.running_var,
+            self.weight.float() if self.weight is not None else None,
+            self.bias.float() if self.bias is not None else None,
+            self.training,
+            self.momentum,
+            self.eps,
+        )
+
+
+def _replace_bn_with_fp32bn(model: nn.Module) -> nn.Module:
+    """Recursively replace nn.BatchNorm2d → Float32BatchNorm2d in-place."""
+    for name, child in list(model.named_children()):
+        if type(child) is nn.BatchNorm2d:
+            new_bn = Float32BatchNorm2d(
+                child.num_features, child.eps, child.momentum,
+                child.affine, child.track_running_stats,
+            )
+            new_bn.load_state_dict(child.state_dict())
+            setattr(model, name, new_bn)
+        else:
+            _replace_bn_with_fp32bn(child)
+    return model
+
+
 class MultiModel(nn.Module):
     """Stack ``N`` sub-models so they all run on the same input batch.
 
@@ -170,8 +207,10 @@ class MultiModel(nn.Module):
                 buf_name = f"_vbuf_{safe}"
                 self.register_buffer(buf_name, v)
                 self._vbuffers_keys.append(k)
-            self._base = models[0]  # template for functional_call
-            self._bn_params: frozenset[str] = self._compute_bn_params(self._base)
+            # Patch BN in the template: Float32BatchNorm2d.forward calls
+            # self.weight.float() so cuDNN always receives fp32 weight even
+            # when autocast injects fp16 params via functional_call.
+            self._base = _replace_bn_with_fp32bn(models[0])
             self.use_streams = False  # vmap replaces stream concurrency
             self._use_vmap = True
 
@@ -205,52 +244,24 @@ class MultiModel(nn.Module):
     # K > 1 vmap helpers
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _compute_bn_params(base: nn.Module) -> frozenset[str]:
-        """Param names belonging to norm layers — must stay float32 for cuDNN."""
-        norm_types = (
-            nn.BatchNorm1d, nn.BatchNorm2d, nn.BatchNorm3d,
-            nn.GroupNorm, nn.LayerNorm,
-            nn.InstanceNorm1d, nn.InstanceNorm2d, nn.InstanceNorm3d,
-        )
-        names: set[str] = set()
-        for mod_name, mod in base.named_modules():
-            if isinstance(mod, norm_types):
-                for pname in mod._parameters:
-                    full = f"{mod_name}.{pname}" if mod_name else pname
-                    names.add(full)
-        return frozenset(names)
-
     def _vmap_params_buffers(
         self,
-        use_amp: bool,
-    ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor], dict[str, torch.Tensor]]:
-        all_params = {k.replace(self._SEP, "."): v for k, v in self._vparams.items()}
-        if use_amp:
-            fp16_params = {k: v.to(torch.float16) for k, v in all_params.items() if k not in self._bn_params}
-            fp32_params = {k: v for k, v in all_params.items() if k in self._bn_params}
-        else:
-            fp16_params = {}
-            fp32_params = all_params
+    ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
+        params = {k.replace(self._SEP, "."): v for k, v in self._vparams.items()}
         buffers: dict[str, torch.Tensor] = {}
         for k in self._vbuffers_keys:
-            safe = k.replace(".", self._SEP)
-            buffers[k] = getattr(self, f"_vbuf_{safe}")
-        return fp16_params, fp32_params, buffers
+            buffers[k] = getattr(self, f"_vbuf_{k.replace('.', self._SEP)}")
+        return params, buffers
 
     def _vmap_fwd(
         self,
-        fp16_p: dict[str, torch.Tensor],
-        fp32_p: dict[str, torch.Tensor],
+        p: dict[str, torch.Tensor],
         b: dict[str, torch.Tensor],
         xi: torch.Tensor,
     ) -> torch.Tensor:
-        # fp16_p: non-norm params cast to float16 (empty dict when AMP disabled).
-        # fp32_p: norm-layer weight/bias kept in float32 (cuDNN batch_norm
-        #   requires this; autocast inside vmap does not enforce it — bug #105442).
-        # No autocast here: dtypes are managed explicitly via param splitting.
-        param_dicts: tuple[dict[str, torch.Tensor], ...] = (fp16_p, fp32_p, b) if fp16_p else (fp32_p, b)
-        return functional_call(self._base, param_dicts, (xi,))
+        # _base uses Float32BatchNorm2d: weight.float() inside its forward
+        # ensures cuDNN receives fp32 weight even when autocast injects fp16.
+        return functional_call(self._base, (p, b), (xi,))
 
     def _post_vmap(self, out: torch.Tensor) -> torch.Tensor:
         if self.task == "regression":
@@ -263,11 +274,8 @@ class MultiModel(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self._use_vmap:
-            use_amp = torch.is_autocast_enabled()
-            fp16_p, fp32_p, buffers = self._vmap_params_buffers(use_amp)
-            x_in = x.to(torch.float16) if use_amp else x
-            with torch.amp.autocast("cuda", enabled=False):
-                out = vmap(self._vmap_fwd, in_dims=(0, 0, 0, None))(fp16_p, fp32_p, buffers, x_in)
+            params, buffers = self._vmap_params_buffers()
+            out = vmap(self._vmap_fwd, in_dims=(0, 0, None))(params, buffers, x)
             return self._post_vmap(out)
 
         device = x.device
@@ -284,11 +292,8 @@ class MultiModel(nn.Module):
     def forward_per_sub(self, xs: torch.Tensor) -> torch.Tensor:
         """Distinct input per sub-model. ``xs`` shape: ``(n_models, B, ...)``."""
         if self._use_vmap:
-            use_amp = torch.is_autocast_enabled()
-            fp16_p, fp32_p, buffers = self._vmap_params_buffers(use_amp)
-            xs_in = xs.to(torch.float16) if use_amp else xs
-            with torch.amp.autocast("cuda", enabled=False):
-                out = vmap(self._vmap_fwd, in_dims=(0, 0, 0, 0))(fp16_p, fp32_p, buffers, xs_in)
+            params, buffers = self._vmap_params_buffers()
+            out = vmap(self._vmap_fwd, in_dims=(0, 0, 0))(params, buffers, xs)
             return self._post_vmap(out)
 
         device = xs.device
