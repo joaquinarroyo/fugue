@@ -110,12 +110,20 @@ class Float32BatchNorm2d(nn.BatchNorm2d):
     """
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        w = self.weight.float() if self.weight is not None else None
+        b = self.bias.float() if self.bias is not None else None
+        # DEBUG — remove after diagnosis
+        print(
+            f"[BN_DBG] x={x.dtype} w_before={self.weight.dtype if self.weight is not None else None}"
+            f" w_after={w.dtype if w is not None else None}",
+            flush=True,
+        )
         return F.batch_norm(
             x,
             self.running_mean,
             self.running_var,
-            self.weight.float() if self.weight is not None else None,
-            self.bias.float() if self.bias is not None else None,
+            w,
+            b,
             self.training,
             self.momentum,
             self.eps,
