@@ -110,24 +110,21 @@ class Float32BatchNorm2d(nn.BatchNorm2d):
     """
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        w = self.weight.float() if self.weight is not None else None
-        b = self.bias.float() if self.bias is not None else None
-        # DEBUG — remove after diagnosis
-        print(
-            f"[BN_DBG] x={x.dtype} w_before={self.weight.dtype if self.weight is not None else None}"
-            f" w_after={w.dtype if w is not None else None}",
-            flush=True,
-        )
-        return F.batch_norm(
-            x,
-            self.running_mean,
-            self.running_var,
-            w,
-            b,
-            self.training,
-            self.momentum,
-            self.eps,
-        )
+        # autocast intercepts F.batch_norm at the C++ dispatch level and
+        # casts the explicit weight argument to fp16, bypassing the
+        # Python-level .float() call. Disable it only for this op so the
+        # weight and running stats reach cuDNN as float32.
+        with torch.amp.autocast("cuda", enabled=False):
+            return F.batch_norm(
+                x.float(),
+                self.running_mean,
+                self.running_var,
+                self.weight.float() if self.weight is not None else None,
+                self.bias.float() if self.bias is not None else None,
+                self.training,
+                self.momentum,
+                self.eps,
+            )
 
 
 def _replace_bn_with_fp32bn(model: nn.Module) -> nn.Module:
