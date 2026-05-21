@@ -171,6 +171,7 @@ class MultiModel(nn.Module):
                 self.register_buffer(buf_name, v)
                 self._vbuffers_keys.append(k)
             self._base = models[0]  # template for functional_call
+            self._bn_params: frozenset[str] = self._compute_bn_params(self._base)
             self.use_streams = False  # vmap replaces stream concurrency
             self._use_vmap = True
 
@@ -204,28 +205,52 @@ class MultiModel(nn.Module):
     # K > 1 vmap helpers
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _compute_bn_params(base: nn.Module) -> frozenset[str]:
+        """Param names belonging to norm layers — must stay float32 for cuDNN."""
+        norm_types = (
+            nn.BatchNorm1d, nn.BatchNorm2d, nn.BatchNorm3d,
+            nn.GroupNorm, nn.LayerNorm,
+            nn.InstanceNorm1d, nn.InstanceNorm2d, nn.InstanceNorm3d,
+        )
+        names: set[str] = set()
+        for mod_name, mod in base.named_modules():
+            if isinstance(mod, norm_types):
+                for pname in mod._parameters:
+                    full = f"{mod_name}.{pname}" if mod_name else pname
+                    names.add(full)
+        return frozenset(names)
+
     def _vmap_params_buffers(
         self,
-    ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
-        params = {k.replace(self._SEP, "."): v for k, v in self._vparams.items()}
+        use_amp: bool,
+    ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor], dict[str, torch.Tensor]]:
+        all_params = {k.replace(self._SEP, "."): v for k, v in self._vparams.items()}
+        if use_amp:
+            fp16_params = {k: v.to(torch.float16) for k, v in all_params.items() if k not in self._bn_params}
+            fp32_params = {k: v for k, v in all_params.items() if k in self._bn_params}
+        else:
+            fp16_params = {}
+            fp32_params = all_params
         buffers: dict[str, torch.Tensor] = {}
         for k in self._vbuffers_keys:
             safe = k.replace(".", self._SEP)
             buffers[k] = getattr(self, f"_vbuf_{safe}")
-        return params, buffers
+        return fp16_params, fp32_params, buffers
 
     def _vmap_fwd(
         self,
-        p: dict[str, torch.Tensor],
+        fp16_p: dict[str, torch.Tensor],
+        fp32_p: dict[str, torch.Tensor],
         b: dict[str, torch.Tensor],
         xi: torch.Tensor,
     ) -> torch.Tensor:
-        # Autocast here (inside the vmapped function) so the dispatcher
-        # applies AMP rules at the correct level — after vmap has lifted
-        # params to BatchedTensors. Outer autocast must NOT be active when
-        # vmap is called; _do_step skips it for the vmap path.
-        with torch.amp.autocast("cuda"):
-            return functional_call(self._base, (p, b), (xi,))
+        # fp16_p: non-norm params cast to float16 (empty dict when AMP disabled).
+        # fp32_p: norm-layer weight/bias kept in float32 (cuDNN batch_norm
+        #   requires this; autocast inside vmap does not enforce it — bug #105442).
+        # No autocast here: dtypes are managed explicitly via param splitting.
+        param_dicts: tuple[dict[str, torch.Tensor], ...] = (fp16_p, fp32_p, b) if fp16_p else (fp32_p, b)
+        return functional_call(self._base, param_dicts, (xi,))
 
     def _post_vmap(self, out: torch.Tensor) -> torch.Tensor:
         if self.task == "regression":
@@ -238,8 +263,11 @@ class MultiModel(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self._use_vmap:
-            params, buffers = self._vmap_params_buffers()
-            out = vmap(self._vmap_fwd, in_dims=(0, 0, None))(params, buffers, x)
+            use_amp = torch.is_autocast_enabled()
+            fp16_p, fp32_p, buffers = self._vmap_params_buffers(use_amp)
+            x_in = x.to(torch.float16) if use_amp else x
+            with torch.amp.autocast("cuda", enabled=False):
+                out = vmap(self._vmap_fwd, in_dims=(0, 0, 0, None))(fp16_p, fp32_p, buffers, x_in)
             return self._post_vmap(out)
 
         device = x.device
@@ -256,8 +284,11 @@ class MultiModel(nn.Module):
     def forward_per_sub(self, xs: torch.Tensor) -> torch.Tensor:
         """Distinct input per sub-model. ``xs`` shape: ``(n_models, B, ...)``."""
         if self._use_vmap:
-            params, buffers = self._vmap_params_buffers()
-            out = vmap(self._vmap_fwd, in_dims=(0, 0, 0))(params, buffers, xs)
+            use_amp = torch.is_autocast_enabled()
+            fp16_p, fp32_p, buffers = self._vmap_params_buffers(use_amp)
+            xs_in = xs.to(torch.float16) if use_amp else xs
+            with torch.amp.autocast("cuda", enabled=False):
+                out = vmap(self._vmap_fwd, in_dims=(0, 0, 0, 0))(fp16_p, fp32_p, buffers, xs_in)
             return self._post_vmap(out)
 
         device = xs.device
@@ -942,15 +973,9 @@ def _step_bucket(s: _BucketState, device: torch.device, t0: float) -> None:
         def _do_step() -> None:
             s.opt_fused.zero_grad(set_to_none=True)
             if s.scaler is not None:
-                if s.multi._use_vmap:
-                    # autocast lives inside _vmap_fwd; outer context would
-                    # apply casting before vmap lifts params → BN break.
+                with torch.amp.autocast(s.device_type):
                     yp = s.multi.forward(x)
                     total = _loss_fn(yp)
-                else:
-                    with torch.amp.autocast(s.device_type):
-                        yp = s.multi.forward(x)
-                        total = _loss_fn(yp)
                 s.scaler.scale(total).backward()
                 s.scaler.step(s.opt_fused)
                 s.scaler.update()
@@ -992,13 +1017,9 @@ def _step_bucket(s: _BucketState, device: torch.device, t0: float) -> None:
         def _do_step() -> None:
             s.opt_fused.zero_grad(set_to_none=True)
             if s.scaler is not None:
-                if s.multi._use_vmap:
+                with torch.amp.autocast(s.device_type):
                     yp = s.multi.forward_per_sub(X)
                     total = _loss_fn(yp)
-                else:
-                    with torch.amp.autocast(s.device_type):
-                        yp = s.multi.forward_per_sub(X)
-                        total = _loss_fn(yp)
                 s.scaler.scale(total).backward()
                 s.scaler.step(s.opt_fused)
                 s.scaler.update()
