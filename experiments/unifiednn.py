@@ -220,9 +220,12 @@ class MultiModel(nn.Module):
         b: dict[str, torch.Tensor],
         xi: torch.Tensor,
     ) -> torch.Tensor:
-        # torch.func.functional_call does not support active autocast;
-        # callers disable it before the vmap call.
-        return functional_call(self._base, (p, b), (xi,))
+        # Autocast here (inside the vmapped function) so the dispatcher
+        # applies AMP rules at the correct level — after vmap has lifted
+        # params to BatchedTensors. Outer autocast must NOT be active when
+        # vmap is called; _do_step skips it for the vmap path.
+        with torch.amp.autocast("cuda"):
+            return functional_call(self._base, (p, b), (xi,))
 
     def _post_vmap(self, out: torch.Tensor) -> torch.Tensor:
         if self.task == "regression":
@@ -236,9 +239,7 @@ class MultiModel(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self._use_vmap:
             params, buffers = self._vmap_params_buffers()
-            x_f = x if x.dtype == torch.float32 else x.float()
-            with torch.amp.autocast(x.device.type, enabled=False):
-                out = vmap(self._vmap_fwd, in_dims=(0, 0, None))(params, buffers, x_f)
+            out = vmap(self._vmap_fwd, in_dims=(0, 0, None))(params, buffers, x)
             return self._post_vmap(out)
 
         device = x.device
@@ -256,9 +257,7 @@ class MultiModel(nn.Module):
         """Distinct input per sub-model. ``xs`` shape: ``(n_models, B, ...)``."""
         if self._use_vmap:
             params, buffers = self._vmap_params_buffers()
-            xs_f = xs if xs.dtype == torch.float32 else xs.float()
-            with torch.amp.autocast(xs.device.type, enabled=False):
-                out = vmap(self._vmap_fwd, in_dims=(0, 0, 0))(params, buffers, xs_f)
+            out = vmap(self._vmap_fwd, in_dims=(0, 0, 0))(params, buffers, xs)
             return self._post_vmap(out)
 
         device = xs.device
@@ -943,9 +942,15 @@ def _step_bucket(s: _BucketState, device: torch.device, t0: float) -> None:
         def _do_step() -> None:
             s.opt_fused.zero_grad(set_to_none=True)
             if s.scaler is not None:
-                with torch.amp.autocast(s.device_type):
+                if s.multi._use_vmap:
+                    # autocast lives inside _vmap_fwd; outer context would
+                    # apply casting before vmap lifts params → BN break.
                     yp = s.multi.forward(x)
                     total = _loss_fn(yp)
+                else:
+                    with torch.amp.autocast(s.device_type):
+                        yp = s.multi.forward(x)
+                        total = _loss_fn(yp)
                 s.scaler.scale(total).backward()
                 s.scaler.step(s.opt_fused)
                 s.scaler.update()
@@ -987,9 +992,13 @@ def _step_bucket(s: _BucketState, device: torch.device, t0: float) -> None:
         def _do_step() -> None:
             s.opt_fused.zero_grad(set_to_none=True)
             if s.scaler is not None:
-                with torch.amp.autocast(s.device_type):
+                if s.multi._use_vmap:
                     yp = s.multi.forward_per_sub(X)
                     total = _loss_fn(yp)
+                else:
+                    with torch.amp.autocast(s.device_type):
+                        yp = s.multi.forward_per_sub(X)
+                        total = _loss_fn(yp)
                 s.scaler.scale(total).backward()
                 s.scaler.step(s.opt_fused)
                 s.scaler.update()
