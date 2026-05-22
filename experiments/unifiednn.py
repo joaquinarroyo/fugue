@@ -806,16 +806,19 @@ class _BucketState:
             f"features={features.to_csv_str()}",
             flush=True,
         )
-        # Bucket-wide fused optimizer.  For the vmap path (K > 1) all stacked
-        # parameters live in multi._vparams; a single param_group covers all of
-        # them and epoch_mask handles freeze-on-finish via the loss.
-        # For K == 1, collapse=False keeps one param_group per sub-model so
-        # each can have its lr zeroed individually when it finishes.
+        # Bucket-wide fused optimizer.  Collapse policy:
+        #   - vmap path (K > 1): stacked params, always 1 param_group
+        #   - eager + lockstep (1 shared loader, all sub-models same epochs):
+        #     collapse=True → 1 param_group → 1 fused kernel per step
+        #     (matches the b0b222d baseline's single param_group behaviour)
+        #   - eager + async finish (CV folds / HPO with varied epochs):
+        #     collapse=False → K param_groups → freeze-on-finish via lr=0
+        lockstep_capable = self.shared_loader and len({j.epochs for j in jobs}) == 1
         opt_fused = _build_bucket_optimizer(
             jobs,
             multi,
             device,
-            collapse=False,
+            collapse=lockstep_capable,
         )
 
         # Compile AFTER optimizer is wired: parameters stay valid because
