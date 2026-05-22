@@ -129,16 +129,20 @@ def _bn_no_cudnn(
     eps: float,
 ) -> torch.Tensor:
     # Disable cuDNN for this op so dispatch routes to native CUDA BN, which
-    # accepts fp16 weight when input is fp16 (PyTorch issue #4547 / native
-    # AT_DISPATCH_FLOATING_TYPES_AND2 path). Avoids x.float() cast entirely.
+    # accepts mixed dtypes when input is fp16. Cast running stats + affine
+    # params to x.dtype so the native kernel sees consistent types — fp32
+    # weight/buffers would trigger "Expected running_mean to have type Half"
+    # in the backward pass.
+    dt = x.dtype
+    rm = running_mean.to(dt) if running_mean is not None else None
+    rv = running_var.to(dt) if running_var is not None else None
+    w = weight.to(dt) if weight is not None else None
+    b = bias.to(dt) if bias is not None else None
     prev = torch.backends.cudnn.enabled
     torch.backends.cudnn.enabled = False
     try:
         with torch.amp.autocast("cuda", enabled=False):
-            return F.batch_norm(
-                x, running_mean, running_var, weight, bias,
-                training, momentum, eps,
-            )
+            return F.batch_norm(x, rm, rv, w, b, training, momentum, eps)
     finally:
         torch.backends.cudnn.enabled = prev
 
