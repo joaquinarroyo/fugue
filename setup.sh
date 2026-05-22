@@ -5,6 +5,25 @@ set -e
 
 echo "Installing dependencies..."
 
+# ── Python 3.13 + venv ──────────────────────────────────────────────────────
+if ! command -v python3.13 &> /dev/null; then
+    echo "📦 Installing Python 3.13..."
+    sudo apt-get update -qq
+    sudo add-apt-repository ppa:deadsnakes/ppa -y
+    sudo apt-get update -qq
+    sudo apt-get install -y -qq python3.13 python3.13-venv python3.13-dev
+    echo "✅ Python 3.13 installed"
+fi
+
+VENV_DIR="$(dirname "$0")/venv"
+VENV_PYTHON="$VENV_DIR/bin/python"
+# Recreate venv if it doesn't exist or its python isn't 3.13
+if [ ! -f "$VENV_PYTHON" ] || ! "$VENV_PYTHON" --version 2>&1 | grep -q "^Python 3\.13"; then
+    echo "📦 Creating venv with Python 3.13..."
+    python3.13 -m venv "$VENV_DIR" --clear
+    echo "✅ venv created"
+fi
+
 # ── APT system packages ─────────────────────────────────────────────────────
 APT_PACKAGES=(
     git
@@ -53,7 +72,7 @@ fi
 
 # ── Python packages (from pyproject.toml) ───────────────────────────────────
 echo "📦 Installing Python packages from pyproject.toml (torch wheel: $TORCH_CUDA)..."
-pip install \
+"$VENV_DIR/bin/pip" install \
     --extra-index-url "https://download.pytorch.org/whl/${TORCH_CUDA}" \
     -e .
 echo "✅ Python dependencies installed"
@@ -65,16 +84,11 @@ echo "🔍 Verifying NVIDIA drivers and CUDA..."
 if ! command -v nvidia-smi &> /dev/null; then
     echo "⚠️  WARNING: nvidia-smi not found — NVIDIA drivers are not installed."
     echo ""
-    echo "   To install (Ubuntu/Debian, recommended driver auto-detected):"
-    echo "     sudo apt-get install -y ubuntu-drivers-common"
-    echo "     sudo ubuntu-drivers autoinstall"
+    echo "   Installing via CUDA deb repo (works on GCP and bare-metal Ubuntu/Debian):"
+    echo "     wget https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/cuda-keyring_1.1-1_all.deb"
+    echo "     sudo dpkg -i cuda-keyring_1.1-1_all.deb"
+    echo "     sudo apt-get update && sudo apt-get install -y cuda-drivers"
     echo "     sudo reboot"
-    echo ""
-    echo "   Or pin a specific version (e.g. 550 for the T4):"
-    echo "     sudo apt-get install -y nvidia-driver-550"
-    echo ""
-    echo "   On GCP/cloud images use the vendor's installer instead:"
-    echo "     https://cloud.google.com/compute/docs/gpus/install-drivers-gpu"
 else
     gpu_output=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>&1) && gpu_ok=true || gpu_ok=false
     if $gpu_ok && ! echo "$gpu_output" | grep -qi "failed\|error"; then
@@ -124,13 +138,12 @@ else
     echo "✅ CUDA toolkit detected: $(nvcc --version | grep 'release' | awk '{print $5}')"
 fi
 
-# Install CUDA MPS if missing
+# nvidia-cuda-mps-control ships with the NVIDIA driver — no separate package needed.
 if ! command -v nvidia-cuda-mps-control &> /dev/null; then
-    echo "📦 Installing NVIDIA CUDA MPS..."
-    sudo apt-get install -y -qq nvidia-cuda-mps
-    echo "✅ CUDA MPS installed"
+    echo "⚠️  nvidia-cuda-mps-control not found — MPS executor (--exec mp) will not work."
+    echo "   It is bundled with the NVIDIA driver; install the driver first (see above)."
 else
-    echo "✅ CUDA MPS already installed"
+    echo "✅ CUDA MPS available"
 fi
 
 echo ""
