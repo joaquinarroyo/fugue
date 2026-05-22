@@ -137,7 +137,14 @@ def _native_bn(
     rv = running_var.to(dt) if running_var is not None else None
     with torch.amp.autocast("cuda", enabled=False):
         out, _, _ = torch.native_batch_norm(
-            x, w, b, rm, rv, training, momentum, eps,
+            x,
+            w,
+            b,
+            rm,
+            rv,
+            training,
+            momentum,
+            eps,
         )
     return out
 
@@ -154,9 +161,14 @@ class _Float32BatchNormMixin:
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:  # type: ignore[override]
         return _native_bn(
-            x, self.weight, self.bias,                 # type: ignore[attr-defined]
-            self.running_mean, self.running_var,       # type: ignore[attr-defined]
-            self.training, self.momentum, self.eps,    # type: ignore[attr-defined]
+            x,
+            self.weight,
+            self.bias,  # type: ignore[attr-defined]
+            self.running_mean,
+            self.running_var,  # type: ignore[attr-defined]
+            self.training,
+            self.momentum,
+            self.eps,  # type: ignore[attr-defined]
         )
 
 
@@ -178,7 +190,11 @@ class Float32LayerNorm(nn.LayerNorm):
         # ATen kernel which respects Python-level dtype casts.
         with torch.amp.autocast("cuda", enabled=False):
             return F.layer_norm(
-                x, self.normalized_shape, self.weight, self.bias, self.eps,
+                x,
+                self.normalized_shape,
+                self.weight,
+                self.bias,
+                self.eps,
             )
 
 
@@ -205,8 +221,11 @@ def _replacement_for_bn(child: nn.modules.batchnorm._BatchNorm) -> nn.Module:
     else:
         cls = Float32BatchNorm2d
     new = cls(
-        child.num_features, child.eps, child.momentum,
-        child.affine, child.track_running_stats,
+        child.num_features,
+        child.eps,
+        child.momentum,
+        child.affine,
+        child.track_running_stats,
     )
     new.load_state_dict(child.state_dict())
     return new
@@ -214,7 +233,9 @@ def _replacement_for_bn(child: nn.modules.batchnorm._BatchNorm) -> nn.Module:
 
 def _replacement_for_ln(child: nn.LayerNorm) -> nn.Module:
     new = Float32LayerNorm(
-        child.normalized_shape, child.eps, child.elementwise_affine,
+        child.normalized_shape,
+        child.eps,
+        child.elementwise_affine,
     )
     new.load_state_dict(child.state_dict())
     return new
