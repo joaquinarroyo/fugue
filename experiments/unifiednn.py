@@ -100,45 +100,92 @@ class UnifiedNNFeatures:
         )
 
 
-class Float32BatchNorm2d(nn.BatchNorm2d):
-    """BatchNorm2d that casts weight/bias to float32 before the cuDNN kernel.
+# ---------------------------------------------------------------------------
+# vmap-safe norm replacements
+#
+# Under vmap + functional_call, autocast intercepts norm ops at the C++
+# dispatch level and casts the explicit weight/bias tensors to fp16 — even
+# though they were float32 in Python.  This breaks cuDNN batch_norm (which
+# requires float32 weight when input is fp16) and any norm op whose kernel
+# enforces the same constraint.
+#
+# Fix: subclass each norm type and disable autocast only for that single op,
+# casting inputs and parameters explicitly to float32.  Convolutions and
+# linear layers outside these wrappers still run in fp16 under outer autocast.
+# ---------------------------------------------------------------------------
 
-    Under vmap + functional_call, autocast may inject a float16 weight into
-    the module. cuDNN batch_norm requires float32 weight when input is float16
-    (AMP mixed-precision contract). The .float() call is a pure tensor op that
-    vmap traces correctly — it is not intercepted by the autocast dispatcher.
-    """
 
+class Float32BatchNorm1d(nn.BatchNorm1d):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # autocast intercepts F.batch_norm at the C++ dispatch level and
-        # casts the explicit weight argument to fp16, bypassing the
-        # Python-level .float() call. Disable it only for this op so the
-        # weight and running stats reach cuDNN as float32.
         with torch.amp.autocast("cuda", enabled=False):
             return F.batch_norm(
-                x.float(),
-                self.running_mean,
-                self.running_var,
+                x.float(), self.running_mean, self.running_var,
                 self.weight.float() if self.weight is not None else None,
                 self.bias.float() if self.bias is not None else None,
-                self.training,
-                self.momentum,
+                self.training, self.momentum, self.eps,
+            )
+
+
+class Float32BatchNorm2d(nn.BatchNorm2d):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        with torch.amp.autocast("cuda", enabled=False):
+            return F.batch_norm(
+                x.float(), self.running_mean, self.running_var,
+                self.weight.float() if self.weight is not None else None,
+                self.bias.float() if self.bias is not None else None,
+                self.training, self.momentum, self.eps,
+            )
+
+
+class Float32BatchNorm3d(nn.BatchNorm3d):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        with torch.amp.autocast("cuda", enabled=False):
+            return F.batch_norm(
+                x.float(), self.running_mean, self.running_var,
+                self.weight.float() if self.weight is not None else None,
+                self.bias.float() if self.bias is not None else None,
+                self.training, self.momentum, self.eps,
+            )
+
+
+class Float32LayerNorm(nn.LayerNorm):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        with torch.amp.autocast("cuda", enabled=False):
+            return F.layer_norm(
+                x.float(), self.normalized_shape,
+                self.weight.float() if self.weight is not None else None,
+                self.bias.float() if self.bias is not None else None,
                 self.eps,
             )
 
 
-def _replace_bn_with_fp32bn(model: nn.Module) -> nn.Module:
-    """Recursively replace nn.BatchNorm2d → Float32BatchNorm2d in-place."""
+_VMAP_NORM_REPLACEMENTS: dict[type, type] = {
+    nn.BatchNorm1d: Float32BatchNorm1d,
+    nn.BatchNorm2d: Float32BatchNorm2d,
+    nn.BatchNorm3d: Float32BatchNorm3d,
+    nn.LayerNorm: Float32LayerNorm,
+}
+
+
+def _make_vmap_safe_norms(model: nn.Module) -> nn.Module:
+    """Recursively replace norm layers with vmap-safe float32 variants."""
     for name, child in list(model.named_children()):
-        if type(child) is nn.BatchNorm2d:
-            new_bn = Float32BatchNorm2d(
+        new_norm: nn.Module | None = None
+        if type(child) in (nn.BatchNorm1d, nn.BatchNorm2d, nn.BatchNorm3d):
+            cls = _VMAP_NORM_REPLACEMENTS[type(child)]
+            new_norm = cls(
                 child.num_features, child.eps, child.momentum,
                 child.affine, child.track_running_stats,
             )
-            new_bn.load_state_dict(child.state_dict())
-            setattr(model, name, new_bn)
+        elif type(child) is nn.LayerNorm:
+            new_norm = Float32LayerNorm(
+                child.normalized_shape, child.eps, child.elementwise_affine,
+            )
+        if new_norm is not None:
+            new_norm.load_state_dict(child.state_dict())
+            setattr(model, name, new_norm)
         else:
-            _replace_bn_with_fp32bn(child)
+            _make_vmap_safe_norms(child)
     return model
 
 
@@ -212,10 +259,11 @@ class MultiModel(nn.Module):
                 buf_name = f"_vbuf_{safe}"
                 self.register_buffer(buf_name, v)
                 self._vbuffers_keys.append(k)
-            # Patch BN in the template: Float32BatchNorm2d.forward calls
-            # self.weight.float() so cuDNN always receives fp32 weight even
-            # when autocast injects fp16 params via functional_call.
-            self._base = _replace_bn_with_fp32bn(models[0])
+            # Replace norm layers in the template with vmap-safe variants:
+            # autocast casts explicit weight params to fp16 at the C++ dispatch
+            # level; the Float32* classes disable autocast per-op so norms
+            # always receive fp32 weight regardless of outer autocast state.
+            self._base = _make_vmap_safe_norms(models[0])
             self.use_streams = False  # vmap replaces stream concurrency
             self._use_vmap = True
 
