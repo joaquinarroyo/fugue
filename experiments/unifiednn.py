@@ -982,6 +982,24 @@ class UnifiedTrainer:
         single_bucket = len(states) == 1
         Utils.set_seed(base_seed)
 
+        # Fast path: single bucket + shared loader + lockstep epochs. Skips the
+        # bucket-dispatcher's per-step Python overhead (closures, epoch_mask,
+        # try/except iterator reset) by running a plain for-epoch/for-batch
+        # loop on the existing _BucketState (MultiModel + optimizer + loader).
+        # Covers ensemble (E01-E06) and same-split HPO whenever they collapse
+        # to one bucket.
+        if (
+            single_bucket
+            and states[0].shared_loader
+            and len(set(states[0].max_epochs)) == 1
+        ):
+            t0 = time.time()
+            _run_lockstep(states[0], device)
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
+            T_group = time.time() - t0
+            return _finalize(states, gpu_index, T_group, device)
+
         t0 = time.time()
         if features.batch_rr:
             # Sample-normalised batch-level round-robin: in each global step
@@ -1020,51 +1038,107 @@ class UnifiedTrainer:
         if device.type == "cuda":
             torch.cuda.synchronize(device)
         T_group = time.time() - t0
+        return _finalize(states, gpu_index, T_group, device)
 
-        env_info = HardwareInfo.get_env_info(gpu_index=gpu_index)
-        results: list[dict[str, Any]] = []
-        for s in states:
-            for i, job in enumerate(s.jobs):
-                _ft = s.finish_times[i]
-                t_done: float = _ft if _ft is not None else T_group
-                if s.multi._use_vmap:
-                    # Materialize a temporary single model for evaluation by
-                    # loading the i-th slice of the stacked parameters.
-                    eval_model = Registries.get_model(
-                        job.model,
-                        n_classes=s.n_classes,
-                        in_shape=s.in_shape,
-                        dataset=job.dataset,
-                    ).to(device)
-                    eval_model.load_state_dict(s.multi.get_sub_model_state(i))
-                    eval_model.eval()
-                    sub_for_eval: nn.Module = eval_model
-                else:
-                    sub_for_eval = s.multi.models[i]
-                train_m = TrainingManager._evaluate(
-                    sub_for_eval, s.loaders[i], device, task=job.task
+
+def _finalize(
+    states: list[_BucketState],
+    gpu_index: int,
+    T_group: float,
+    device: torch.device,
+) -> tuple[list[dict[str, Any]], float]:
+    """Evaluate each sub-model, build per-job results, free GPU state."""
+    env_info = HardwareInfo.get_env_info(gpu_index=gpu_index)
+    results: list[dict[str, Any]] = []
+    for s in states:
+        for i, job in enumerate(s.jobs):
+            _ft = s.finish_times[i]
+            t_done: float = _ft if _ft is not None else T_group
+            if s.multi._use_vmap:
+                eval_model = Registries.get_model(
+                    job.model,
+                    n_classes=s.n_classes,
+                    in_shape=s.in_shape,
+                    dataset=job.dataset,
+                ).to(device)
+                eval_model.load_state_dict(s.multi.get_sub_model_state(i))
+                eval_model.eval()
+                sub_for_eval: nn.Module = eval_model
+            else:
+                sub_for_eval = s.multi.models[i]
+            train_m = TrainingManager._evaluate(
+                sub_for_eval, s.loaders[i], device, task=job.task
+            )
+            val_m = TrainingManager._evaluate(
+                sub_for_eval, s.val_loaders[i], device, task=job.task
+            )
+            results.append(
+                _build_job_result(
+                    job,
+                    train_metrics=train_m,
+                    val_metrics=val_m,
+                    total_time_s=t_done,
+                    total_samples=s.sizes[i] * job.epochs,
+                    env_info=env_info,
+                    seed=s.seeds[i],
                 )
-                val_m = TrainingManager._evaluate(
-                    sub_for_eval, s.val_loaders[i], device, task=job.task
-                )
-                results.append(
-                    _build_job_result(
-                        job,
-                        train_metrics=train_m,
-                        val_metrics=val_m,
-                        total_time_s=t_done,
-                        total_samples=s.sizes[i] * job.epochs,
-                        env_info=env_info,
-                        seed=s.seeds[i],
+            )
+    for s in states:
+        del s.multi, s.loaders, s.val_loaders, s.opt_fused
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+    return results, T_group
+
+
+def _run_lockstep(s: _BucketState, device: torch.device) -> None:
+    """Fast path for single-bucket + shared_loader + lockstep epochs.
+
+    Skips the bucket dispatcher's per-step overhead (closures, epoch_mask,
+    try/except iterator reset, ambient stream context) by running a plain
+    for-epoch/for-batch loop directly on the existing ``_BucketState``.
+    Reuses ``MultiModel.forward`` and ``_vectorized_loss`` / ``_unfused_loss``
+    (with mask=None since active_count==K for the full run by construction).
+    """
+    ref = s.jobs[0]
+    loader = s.loaders[0]
+    multi = s.multi
+    opt = s.opt_fused
+    scaler = s.scaler
+    device_type = s.device_type
+    use_fused = s.features.fused_loss
+    task = ref.task
+
+    multi.train()
+    for epoch in range(ref.epochs):
+        for x, y in loader:
+            x = x.to(device, non_blocking=True)
+            y = y.to(device, non_blocking=True)
+            opt.zero_grad(set_to_none=True)
+            if scaler is not None:
+                with torch.amp.autocast(device_type):
+                    yp = multi.forward(x)
+                    total = (
+                        _vectorized_loss(yp, y, None, task)
+                        if use_fused
+                        else _unfused_loss(yp, y, None, task)
                     )
+                scaler.scale(total).backward()
+                scaler.step(opt)
+                scaler.update()
+            else:
+                yp = multi.forward(x)
+                total = (
+                    _vectorized_loss(yp, y, None, task)
+                    if use_fused
+                    else _unfused_loss(yp, y, None, task)
                 )
-
-        for s in states:
-            del s.multi, s.loaders, s.val_loaders, s.opt_fused
-        if device.type == "cuda":
-            torch.cuda.empty_cache()
-
-        return results, T_group
+                total.backward()
+                opt.step()
+        for job in s.jobs:
+            print(
+                f"[{job.job_id}/unifiednn] epoch {epoch + 1}/{ref.epochs}",
+                flush=True,
+            )
 
 
 def _step_bucket(
