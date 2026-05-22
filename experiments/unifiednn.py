@@ -72,11 +72,7 @@ class UnifiedNNFeatures:
     name.
     """
 
-    # Default: vectorized_fwd=False — empirical measurements (E01 K=3,
-    # E02 K=7 with ResNet18) show vmap + native_batch_norm is consistently
-    # slower than per-sub-model CUDA streams. Streams remain the fast path
-    # for the main sweep; vmap is exposed in the ablation as an alternative.
-    vectorized_fwd: bool = False
+    vectorized_fwd: bool = True
     streams: bool = True
     fused_loss: bool = True
     batch_rr: bool = True
