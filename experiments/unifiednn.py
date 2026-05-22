@@ -72,7 +72,11 @@ class UnifiedNNFeatures:
     name.
     """
 
-    vectorized_fwd: bool = True
+    # Default: vectorized_fwd=False — empirical measurements (E01 K=3,
+    # E02 K=7 with ResNet18) show vmap + native_batch_norm is consistently
+    # slower than per-sub-model CUDA streams. Streams remain the fast path
+    # for the main sweep; vmap is exposed in the ablation as an alternative.
+    vectorized_fwd: bool = False
     streams: bool = True
     fused_loss: bool = True
     batch_rr: bool = True
@@ -970,6 +974,9 @@ class UnifiedTrainer:
                     features=features,
                 )
             )
+        # Ambient stream only buys inter-bucket overlap; with a single bucket
+        # the `with cuda.stream(...)` per step is pure Python overhead. Skip it.
+        single_bucket = len(states) == 1
         Utils.set_seed(base_seed)
 
         t0 = time.time()
@@ -990,7 +997,7 @@ class UnifiedTrainer:
                     for _ in range(steps):
                         if s.fully_done():
                             break
-                        _step_bucket(s, device, t0)
+                        _step_bucket(s, device, t0, single_bucket)
         else:
             # Paper-equivalent per-epoch round-robin between buckets:
             # bucket 1 runs 1 epoch, bucket 2 runs 1 epoch, …, then loop
@@ -1004,7 +1011,7 @@ class UnifiedTrainer:
                         continue
                     epoch_target = min(s.epochs_done) + 1
                     while min(s.epochs_done) < epoch_target and not s.fully_done():
-                        _step_bucket(s, device, t0)
+                        _step_bucket(s, device, t0, single_bucket)
         # All bucket ambient streams may still hold pending kernels;
         # synchronise once before eval reads weights.
         if device.type == "cuda":
@@ -1057,7 +1064,9 @@ class UnifiedTrainer:
         return results, T_group
 
 
-def _step_bucket(s: _BucketState, device: torch.device, t0: float) -> None:
+def _step_bucket(
+    s: _BucketState, device: torch.device, t0: float, single_bucket: bool
+) -> None:
     """Advance ``s`` by one batch over all K sub-models (fixed shape).
 
     All K sub-models always iterate so the dispatched forward shape stays
@@ -1105,12 +1114,13 @@ def _step_bucket(s: _BucketState, device: torch.device, t0: float) -> None:
         y = y.to(device, non_blocking=True)
 
         def _loss_fn(yp: torch.Tensor) -> torch.Tensor:
-            # Expand shared y to (K, *y.shape) — handles 1-D (classification/
-            # regression) and 2-D targets (language modelling: B × seq_len).
-            Y2 = y.unsqueeze(0).expand((yp.shape[0],) + y.shape).contiguous()
+            # Pass y directly: the loss functions detect shared targets by
+            # rank and either repeat for CE or broadcast for MSE — no
+            # K-replicated copy materialised in Python.
+            mask = None if s.active_count == K else s.epoch_mask
             if s.features.fused_loss:
-                return _vectorized_loss(yp, Y2, s.epoch_mask, ref.task)
-            return _unfused_loss(yp, Y2, s.epoch_mask, ref.task)
+                return _vectorized_loss(yp, y, mask, ref.task)
+            return _unfused_loss(yp, y, mask, ref.task)
 
         def _do_step() -> None:
             s.opt_fused.zero_grad(set_to_none=True)
@@ -1152,9 +1162,10 @@ def _step_bucket(s: _BucketState, device: torch.device, t0: float) -> None:
         Y = torch.stack(ys, dim=0)
 
         def _loss_fn(yp: torch.Tensor) -> torch.Tensor:
+            mask = None if s.active_count == K else s.epoch_mask
             if s.features.fused_loss:
-                return _vectorized_loss(yp, Y, s.epoch_mask, ref.task)
-            return _unfused_loss(yp, Y, s.epoch_mask, ref.task)
+                return _vectorized_loss(yp, Y, mask, ref.task)
+            return _unfused_loss(yp, Y, mask, ref.task)
 
         def _do_step() -> None:
             s.opt_fused.zero_grad(set_to_none=True)
@@ -1171,7 +1182,7 @@ def _step_bucket(s: _BucketState, device: torch.device, t0: float) -> None:
                 total.backward()
                 s.opt_fused.step()
 
-    if s.ambient_stream is not None:
+    if s.ambient_stream is not None and not single_bucket:
         with torch.cuda.stream(s.ambient_stream):
             _do_step()
     else:
@@ -1181,33 +1192,45 @@ def _step_bucket(s: _BucketState, device: torch.device, t0: float) -> None:
 def _vectorized_loss(
     yp: torch.Tensor,
     Y: torch.Tensor,
-    epoch_mask: torch.Tensor,
+    epoch_mask: torch.Tensor | None,
     task: str,
 ) -> torch.Tensor:
     """Sum-of-mean per-sub-model loss in one fused kernel call.
 
     One ``cross_entropy`` over ``(K*B, C)`` for classification; one
-    elementwise MSE over ``(K, B)`` for regression.  Takes a per-sub-model
-    ``y`` (``Y`` shape ``(K, B)``); for the shared-loader path the caller
-    expands the shared ``(B,)`` target to ``(K, B)`` before calling here.
-    ``epoch_mask`` zero-masks finished sub-models' contributions.
+    elementwise MSE over ``(K, B)`` for regression.
+
+    ``Y`` may be per-sub-model — shape ``(K, B)`` for the homogeneous path
+    — or shared across sub-models — shape ``(B,)`` for the ensemble path.
+    The shared case fast-paths via ``y.repeat(K)`` instead of materialising
+    a ``(K, B)`` copy (the bottleneck identified vs the b0b222d baseline).
+
+    ``epoch_mask=None`` skips the per-sub-model multiply (the common case
+    while all sub-models are still active).  When non-None, finished
+    sub-models' contributions are zero-masked.
     """
+    shared = Y.dim() < yp.dim() - 1  # heuristic: Y missing the K-dim
     if task == "regression":
-        # yp: (K, B), Y: (K, B)
-        loss_per_sub = ((yp - Y) ** 2).mean(dim=-1) * epoch_mask
+        # yp: (K, B); Y: (B,) shared OR (K, B) per-sub
+        diff = yp - Y.unsqueeze(0) if shared else yp - Y
+        loss_per_sub = (diff * diff).mean(dim=-1)
+        if epoch_mask is not None:
+            loss_per_sub = loss_per_sub * epoch_mask
         return loss_per_sub.sum()
     if task == "language_modeling":
-        # yp: (K, B, seq_len, vocab_size), Y: (K, B, seq_len)
+        # yp: (K, B, seq_len, vocab_size); Y: (B, seq_len) shared OR (K, B, seq_len)
         n, b, s, c = yp.shape
-        per_sample = F.cross_entropy(
-            yp.reshape(n * b * s, c), Y.reshape(n * b * s), reduction="none"
-        )
-        loss_per_sub = per_sample.reshape(n, b * s).mean(dim=-1) * epoch_mask
+        y_flat = Y.reshape(b * s).repeat(n) if shared else Y.reshape(n * b * s)
+        per_sample = F.cross_entropy(yp.reshape(n * b * s, c), y_flat, reduction="none")
+        loss_per_sub = per_sample.reshape(n, b * s).mean(dim=-1)
+        if epoch_mask is not None:
+            loss_per_sub = loss_per_sub * epoch_mask
         return loss_per_sub.sum()
-    # Classification: yp (K, B, C), Y (K, B)
+    # Classification: yp (K, B, C); Y (B,) shared OR (K, B) per-sub
     n, b, c = yp.shape
-    per_sample = F.cross_entropy(
-        yp.reshape(n * b, c), Y.reshape(n * b), reduction="none"
-    )
-    loss_per_sub = per_sample.reshape(n, b).mean(dim=-1) * epoch_mask
+    y_flat = Y.repeat(n) if shared else Y.reshape(n * b)
+    per_sample = F.cross_entropy(yp.reshape(n * b, c), y_flat, reduction="none")
+    loss_per_sub = per_sample.reshape(n, b).mean(dim=-1)
+    if epoch_mask is not None:
+        loss_per_sub = loss_per_sub * epoch_mask
     return loss_per_sub.sum()
