@@ -142,31 +142,34 @@ def _native_bn(
     return out
 
 
-class Float32BatchNorm1d(nn.BatchNorm1d):
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+class _Float32BatchNormMixin:
+    """Mixin: shared vmap-safe forward for any ``_BatchNorm`` subclass.
+
+    Inherits ``num_features / eps / momentum / affine / track_running_stats /
+    running_mean / running_var / weight / bias`` from ``nn.BatchNorm{1,2,3}d``
+    (and ``SyncBatchNorm``).  The forward body is identical across dims, so
+    one method replaces three classes without adding a single instruction to
+    the hot path (attribute access cost unchanged).
+    """
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:  # type: ignore[override]
         return _native_bn(
-            x, self.weight, self.bias,
-            self.running_mean, self.running_var,
-            self.training, self.momentum, self.eps,
+            x, self.weight, self.bias,                 # type: ignore[attr-defined]
+            self.running_mean, self.running_var,       # type: ignore[attr-defined]
+            self.training, self.momentum, self.eps,    # type: ignore[attr-defined]
         )
 
 
-class Float32BatchNorm2d(nn.BatchNorm2d):
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return _native_bn(
-            x, self.weight, self.bias,
-            self.running_mean, self.running_var,
-            self.training, self.momentum, self.eps,
-        )
+class Float32BatchNorm1d(_Float32BatchNormMixin, nn.BatchNorm1d):
+    pass
 
 
-class Float32BatchNorm3d(nn.BatchNorm3d):
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return _native_bn(
-            x, self.weight, self.bias,
-            self.running_mean, self.running_var,
-            self.training, self.momentum, self.eps,
-        )
+class Float32BatchNorm2d(_Float32BatchNormMixin, nn.BatchNorm2d):
+    pass
+
+
+class Float32BatchNorm3d(_Float32BatchNormMixin, nn.BatchNorm3d):
+    pass
 
 
 class Float32LayerNorm(nn.LayerNorm):
@@ -179,30 +182,66 @@ class Float32LayerNorm(nn.LayerNorm):
             )
 
 
-_VMAP_NORM_REPLACEMENTS: dict[type, type] = {
-    nn.BatchNorm1d: Float32BatchNorm1d,
-    nn.BatchNorm2d: Float32BatchNorm2d,
-    nn.BatchNorm3d: Float32BatchNorm3d,
-    nn.LayerNorm: Float32LayerNorm,
+# Dim-to-class map for BN replacements.  SyncBatchNorm reports
+# ``_get_no_batch_dim() == 1`` like BN1d but its semantics are 2d/3d
+# depending on input rank; in single-GPU benchmarks SyncBN should not
+# appear, but if it does we map it to BN2d (the common case).
+_BN_DIM_TO_CLS: dict[int, type[nn.modules.batchnorm._BatchNorm]] = {
+    1: Float32BatchNorm1d,  # BatchNorm1d expects (N, C) or (N, C, L)
+    2: Float32BatchNorm2d,
+    3: Float32BatchNorm3d,
 }
 
 
+def _replacement_for_bn(child: nn.modules.batchnorm._BatchNorm) -> nn.Module:
+    """Build a vmap-safe replacement for any ``_BatchNorm`` subclass."""
+    # Pick the matching dim subclass: BatchNorm1d/2d/3d → same dim;
+    # SyncBatchNorm and unknown subclasses fall back to BN2d (the dominant
+    # case in CNNs).
+    if isinstance(child, nn.BatchNorm1d):
+        cls: type = Float32BatchNorm1d
+    elif isinstance(child, nn.BatchNorm3d):
+        cls = Float32BatchNorm3d
+    else:
+        cls = Float32BatchNorm2d
+    new = cls(
+        child.num_features, child.eps, child.momentum,
+        child.affine, child.track_running_stats,
+    )
+    new.load_state_dict(child.state_dict())
+    return new
+
+
+def _replacement_for_ln(child: nn.LayerNorm) -> nn.Module:
+    new = Float32LayerNorm(
+        child.normalized_shape, child.eps, child.elementwise_affine,
+    )
+    new.load_state_dict(child.state_dict())
+    return new
+
+
 def _make_vmap_safe_norms(model: nn.Module) -> nn.Module:
-    """Recursively replace norm layers with vmap-safe float32 variants."""
+    """Recursively replace norm layers with vmap-safe float32 variants.
+
+    Uses ``isinstance`` against the abstract base ``_BatchNorm`` so any
+    subclass (BatchNorm1d/2d/3d, SyncBatchNorm, future subclasses) is
+    caught.  ``nn.LayerNorm`` is matched directly.  ``GroupNorm`` and
+    ``InstanceNorm*`` are intentionally left alone — neither has a cuDNN
+    fast path that vmap+autocast trips over, so the default
+    ``F.group_norm`` / ``F.instance_norm`` already work.  Only triggered
+    once per model build, so the isinstance overhead is irrelevant.
+    """
     for name, child in list(model.named_children()):
+        if isinstance(child, _Float32BatchNormMixin):
+            continue  # already wrapped — idempotent re-runs
         new_norm: nn.Module | None = None
-        if type(child) in (nn.BatchNorm1d, nn.BatchNorm2d, nn.BatchNorm3d):
-            cls = _VMAP_NORM_REPLACEMENTS[type(child)]
-            new_norm = cls(
-                child.num_features, child.eps, child.momentum,
-                child.affine, child.track_running_stats,
-            )
-        elif type(child) is nn.LayerNorm:
-            new_norm = Float32LayerNorm(
-                child.normalized_shape, child.eps, child.elementwise_affine,
-            )
+        if isinstance(child, nn.modules.batchnorm._BatchNorm):
+            new_norm = _replacement_for_bn(child)
+        elif isinstance(child, nn.LayerNorm) and not isinstance(
+            child, Float32LayerNorm
+        ):
+            new_norm = _replacement_for_ln(child)
         if new_norm is not None:
-            new_norm.load_state_dict(child.state_dict())
             setattr(model, name, new_norm)
         else:
             _make_vmap_safe_norms(child)
