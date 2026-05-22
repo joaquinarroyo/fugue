@@ -106,10 +106,15 @@ class UnifiedNNFeatures:
 # Under vmap + functional_call, autocast intercepts norm ops at the C++
 # dispatch level and casts the explicit weight/bias tensors to fp16 — even
 # though they were float32 in Python.  nn.Module._call_impl restores the
-# autocast state inside vmap, so calling super().forward() does not honour
-# the outer autocast(enabled=False) context.  Calling F.batch_norm /
-# F.layer_norm directly inside the disabled context does work.  Inputs are
-# cast to float32 explicitly so cuDNN receives consistent dtypes.
+# autocast state inside vmap, so super().forward() does not honour the outer
+# autocast(enabled=False) context; calling F.batch_norm / F.layer_norm
+# directly inside the disabled context does work.
+#
+# Activation x is kept in its incoming dtype (typically fp16 under outer
+# autocast) — cuDNN natively accepts fp16 input + fp32 weight (the standard
+# AMP mixed-precision BN path), so no x.float() is needed.  Only weight/bias
+# (1-D tensors of size C) are upcast, which is microscopic.  This preserves
+# the native fp16 conv → fp16 BN → fp16 conv chain end-to-end.
 # ---------------------------------------------------------------------------
 
 
@@ -117,7 +122,7 @@ class Float32BatchNorm1d(nn.BatchNorm1d):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         with torch.amp.autocast("cuda", enabled=False):
             return F.batch_norm(
-                x.float(), self.running_mean, self.running_var,
+                x, self.running_mean, self.running_var,
                 self.weight.float() if self.weight is not None else None,
                 self.bias.float() if self.bias is not None else None,
                 self.training, self.momentum, self.eps,
@@ -128,7 +133,7 @@ class Float32BatchNorm2d(nn.BatchNorm2d):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         with torch.amp.autocast("cuda", enabled=False):
             return F.batch_norm(
-                x.float(), self.running_mean, self.running_var,
+                x, self.running_mean, self.running_var,
                 self.weight.float() if self.weight is not None else None,
                 self.bias.float() if self.bias is not None else None,
                 self.training, self.momentum, self.eps,
@@ -139,7 +144,7 @@ class Float32BatchNorm3d(nn.BatchNorm3d):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         with torch.amp.autocast("cuda", enabled=False):
             return F.batch_norm(
-                x.float(), self.running_mean, self.running_var,
+                x, self.running_mean, self.running_var,
                 self.weight.float() if self.weight is not None else None,
                 self.bias.float() if self.bias is not None else None,
                 self.training, self.momentum, self.eps,
@@ -150,7 +155,7 @@ class Float32LayerNorm(nn.LayerNorm):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         with torch.amp.autocast("cuda", enabled=False):
             return F.layer_norm(
-                x.float(), self.normalized_shape,
+                x, self.normalized_shape,
                 self.weight.float() if self.weight is not None else None,
                 self.bias.float() if self.bias is not None else None,
                 self.eps,
