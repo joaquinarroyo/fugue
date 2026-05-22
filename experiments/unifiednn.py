@@ -103,83 +103,65 @@ class UnifiedNNFeatures:
 # ---------------------------------------------------------------------------
 # vmap-safe norm replacements
 #
-# The functorch dispatcher has a BatchRule for batch_norm that redirects to
-# cudnn_batch_norm regardless of the cudnn_enabled flag passed to
-# torch.batch_norm.  Even `torch.batch_norm(..., cudnn_enabled=False)` fails
-# with "checking arguments for cudnn_batch_norm" inside vmap.
+# The functorch dispatcher has a BatchRule for torch.batch_norm that
+# redirects to cudnn_batch_norm regardless of the cudnn_enabled flag.  But
+# torch.native_batch_norm is the ATen-native kernel (no wrapper / no
+# BatchRule); calling it directly bypasses the redirect entirely and runs
+# the optimised native CUDA BN kernel — accepting fp16 input + fp32 weight
+# without complaint, with proper running_mean/var updates intact.
 #
-# Workaround: implement BatchNorm with elementary ops (mean/var/sqrt/+/*).
-# The dispatcher has no BatchRule for these arithmetic ops to redirect, so
-# vmap traces them transparently.  running_mean/var are not updated
-# (equivalent to track_running_stats=False); training-mode stats are
-# recomputed each batch.  Eval also uses batch stats (PyTorch's standard
-# behaviour when running stats are absent).
-#
-# LayerNorm has no cuDNN path at all, so F.layer_norm inside an
-# autocast(enabled=False) scope honours Python-level dtype casts correctly.
+# LayerNorm has no cuDNN path, so F.layer_norm inside autocast(enabled=False)
+# honours Python-level dtype casts correctly.
 # ---------------------------------------------------------------------------
 
 
-def _manual_bn(
+def _native_bn(
     x: torch.Tensor,
     weight: torch.Tensor | None,
     bias: torch.Tensor | None,
     running_mean: torch.Tensor | None,
     running_var: torch.Tensor | None,
     training: bool,
+    momentum: float,
     eps: float,
-    reduce_dims: tuple[int, ...],
-    affine_shape: tuple[int, ...],
 ) -> torch.Tensor:
-    # Manual BatchNorm using only elementary ops (mean/var/sqrt/+/*) so the
-    # functorch dispatcher cannot redirect to cudnn_batch_norm. No running
-    # stats update — equivalent to track_running_stats=False.  Eval uses
-    # batch stats too (PyTorch's standard behaviour for that mode).
-    if training or running_mean is None:
-        mean = x.mean(dim=reduce_dims, keepdim=True)
-        var = x.var(dim=reduce_dims, unbiased=False, keepdim=True)
-    else:
-        mean = running_mean.view(affine_shape)
-        var = running_var.view(affine_shape)  # type: ignore[union-attr]
-    x_norm = (x - mean) / torch.sqrt(var + eps)
-    if weight is not None:
-        x_norm = x_norm * weight.view(affine_shape)
-    if bias is not None:
-        x_norm = x_norm + bias.view(affine_shape)
-    return x_norm
+    # torch.native_batch_norm is the ATen-native kernel; it has no functorch
+    # BatchRule so vmap traces it without redirecting to cudnn_batch_norm
+    # (which torch.batch_norm + cudnn_enabled=False does not avoid). Wrap in
+    # autocast(enabled=False) so the surrounding AMP context does not cast
+    # weight to fp16 before dispatch.
+    with torch.amp.autocast("cuda", enabled=False):
+        out, _, _ = torch.native_batch_norm(
+            x, weight, bias, running_mean, running_var,
+            training, momentum, eps,
+        )
+    return out
 
 
 class Float32BatchNorm1d(nn.BatchNorm1d):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # x: (B, C) or (B, C, L)
-        if x.dim() == 2:
-            reduce_dims, affine_shape = (0,), (1, -1)
-        else:
-            reduce_dims, affine_shape = (0, 2), (1, -1, 1)
-        return _manual_bn(
+        return _native_bn(
             x, self.weight, self.bias,
             self.running_mean, self.running_var,
-            self.training, self.eps, reduce_dims, affine_shape,
+            self.training, self.momentum, self.eps,
         )
 
 
 class Float32BatchNorm2d(nn.BatchNorm2d):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # x: (B, C, H, W)
-        return _manual_bn(
+        return _native_bn(
             x, self.weight, self.bias,
             self.running_mean, self.running_var,
-            self.training, self.eps, (0, 2, 3), (1, -1, 1, 1),
+            self.training, self.momentum, self.eps,
         )
 
 
 class Float32BatchNorm3d(nn.BatchNorm3d):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # x: (B, C, D, H, W)
-        return _manual_bn(
+        return _native_bn(
             x, self.weight, self.bias,
             self.running_mean, self.running_var,
-            self.training, self.eps, (0, 2, 3, 4), (1, -1, 1, 1, 1),
+            self.training, self.momentum, self.eps,
         )
 
 
