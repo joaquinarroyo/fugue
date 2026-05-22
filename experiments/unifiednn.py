@@ -125,15 +125,19 @@ def _native_bn(
     momentum: float,
     eps: float,
 ) -> torch.Tensor:
-    # torch.native_batch_norm is the ATen-native kernel; it has no functorch
-    # BatchRule so vmap traces it without redirecting to cudnn_batch_norm
-    # (which torch.batch_norm + cudnn_enabled=False does not avoid). Wrap in
-    # autocast(enabled=False) so the surrounding AMP context does not cast
-    # weight to fp16 before dispatch.
+    # native_batch_norm requires all tensors to share dtype (validated in
+    # backward: "Expected running_mean to have type Half but got Float").
+    # Cast buffers + affine params to x.dtype on-the-fly — autograd inserts
+    # the inverse cast during backward so the original fp32 buffers
+    # accumulate the gradient correctly. Casts are cheap (1-D tensors of C).
+    dt = x.dtype
+    w = weight.to(dt) if weight is not None else None
+    b = bias.to(dt) if bias is not None else None
+    rm = running_mean.to(dt) if running_mean is not None else None
+    rv = running_var.to(dt) if running_var is not None else None
     with torch.amp.autocast("cuda", enabled=False):
         out, _, _ = torch.native_batch_norm(
-            x, weight, bias, running_mean, running_var,
-            training, momentum, eps,
+            x, w, b, rm, rv, training, momentum, eps,
         )
     return out
 
