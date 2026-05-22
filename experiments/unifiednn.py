@@ -891,6 +891,12 @@ class _BucketState:
     def fully_done(self) -> bool:
         return self.active_count == 0
 
+    @property
+    def can_run_lockstep(self) -> bool:
+        """True when this bucket can use the simple for-epoch/for-batch loop:
+        one shared DataLoader and all sub-models with the same epoch budget."""
+        return self.shared_loader and len(set(self.max_epochs)) == 1
+
 
 class UnifiedTrainer:
     """Universal bucket trainer: CV, HPO, and multi-model workloads.
@@ -988,11 +994,7 @@ class UnifiedTrainer:
         # loop on the existing _BucketState (MultiModel + optimizer + loader).
         # Covers ensemble (E01-E06) and same-split HPO whenever they collapse
         # to one bucket.
-        if (
-            single_bucket
-            and states[0].shared_loader
-            and len(set(states[0].max_epochs)) == 1
-        ):
+        if single_bucket and states[0].can_run_lockstep:
             t0 = time.time()
             _run_lockstep(states[0], device)
             if device.type == "cuda":
@@ -1105,8 +1107,8 @@ def _run_lockstep(s: _BucketState, device: torch.device) -> None:
     opt = s.opt_fused
     scaler = s.scaler
     device_type = s.device_type
-    use_fused = s.features.fused_loss
     task = ref.task
+    loss_fn = _vectorized_loss if s.features.fused_loss else _unfused_loss
 
     multi.train()
     for epoch in range(ref.epochs):
@@ -1116,22 +1118,12 @@ def _run_lockstep(s: _BucketState, device: torch.device) -> None:
             opt.zero_grad(set_to_none=True)
             if scaler is not None:
                 with torch.amp.autocast(device_type):
-                    yp = multi.forward(x)
-                    total = (
-                        _vectorized_loss(yp, y, None, task)
-                        if use_fused
-                        else _unfused_loss(yp, y, None, task)
-                    )
+                    total = loss_fn(multi.forward(x), y, None, task)
                 scaler.scale(total).backward()
                 scaler.step(opt)
                 scaler.update()
             else:
-                yp = multi.forward(x)
-                total = (
-                    _vectorized_loss(yp, y, None, task)
-                    if use_fused
-                    else _unfused_loss(yp, y, None, task)
-                )
+                total = loss_fn(multi.forward(x), y, None, task)
                 total.backward()
                 opt.step()
         for job in s.jobs:
