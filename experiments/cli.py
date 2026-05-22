@@ -407,22 +407,26 @@ def main() -> None:
     if not args.exp:
         raise SystemExit("Missing --exp (use --list to see options)")
 
-    # Resolve UnifiedNN ablation features only when relevant.  Default-on
-    # unless --unifiednn-baseline flips defaults to False.  Individual
-    # --enable-* flags (parsed as None when unset) still override.
+    # Resolve UnifiedNN ablation features. Start from dataclass defaults
+    # (UnifiedNNFeatures()) or baseline (all-off) when --unifiednn-baseline
+    # is set, then override individual flags that were explicitly passed.
+    from dataclasses import replace
+
     from experiments.unifiednn import UnifiedNNFeatures
 
-    default_on = not args.unifiednn_baseline
-
-    def _resolve(flag: bool | None) -> bool:
-        return default_on if flag is None else flag
-
-    unn_features = UnifiedNNFeatures(
-        vectorized_fwd=_resolve(args.enable_vectorized_fwd),
-        streams=_resolve(args.enable_streams),
-        fused_loss=_resolve(args.enable_fused_loss),
-        batch_rr=_resolve(args.enable_batch_rr),
+    base = (
+        UnifiedNNFeatures.baseline() if args.unifiednn_baseline else UnifiedNNFeatures()
     )
+    overrides: dict[str, bool] = {}
+    if args.enable_vectorized_fwd is not None:
+        overrides["vectorized_fwd"] = args.enable_vectorized_fwd
+    if args.enable_streams is not None:
+        overrides["streams"] = args.enable_streams
+    if args.enable_fused_loss is not None:
+        overrides["fused_loss"] = args.enable_fused_loss
+    if args.enable_batch_rr is not None:
+        overrides["batch_rr"] = args.enable_batch_rr
+    unn_features = replace(base, **overrides) if overrides else base
     if args.executor == "unifiednn":
         print(f"  [unifiednn/features] {unn_features.to_csv_str()}")
 
