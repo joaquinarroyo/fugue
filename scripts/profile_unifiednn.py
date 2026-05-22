@@ -81,9 +81,13 @@ def _profiled_lockstep(s: _BucketState, device: torch.device) -> None:
 
 
 def main() -> None:
+    import sys
+
     exp_id = "E01"
     seed = 42
     gpu = 0
+    # Pass --no-vmap to force vectorized_fwd=False (streams path).
+    vmap = "--no-vmap" not in sys.argv
 
     # Build jobs the same way the CLI does
     workload = EnsembleWorkload()
@@ -93,7 +97,7 @@ def main() -> None:
     # Patch _run_lockstep with the profiled version
     un._run_lockstep = _profiled_lockstep  # type: ignore[assignment]
 
-    features = UnifiedNNFeatures()  # defaults
+    features = UnifiedNNFeatures(vectorized_fwd=vmap)
     print(f"Profiling {exp_id} K={len(jobs)} features={features.to_csv_str()}")
     print("Will capture steps 50..80 (after warmup).")
 
