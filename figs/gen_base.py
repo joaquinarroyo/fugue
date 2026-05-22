@@ -122,7 +122,16 @@ def _gen_plots_for_comparison(
     if not no_summary:
         print_summary(gdf, series_keys, present_exps)
 
-    run_all_plots(gdf, idf, present_exps, series_keys, series_colors, executors, out_dir, gpu_name=gpu_name)
+    run_all_plots(
+        gdf,
+        idf,
+        present_exps,
+        series_keys,
+        series_colors,
+        executors,
+        out_dir,
+        gpu_name=gpu_name,
+    )
 
 
 def generate(

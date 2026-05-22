@@ -149,7 +149,7 @@ def _native_bn(
     return out
 
 
-class _Float32BatchNormMixin:
+class _Float32BatchNormMixin(nn.modules.batchnorm._BatchNorm):
     """Mixin: shared vmap-safe forward for any ``_BatchNorm`` subclass.
 
     Inherits ``num_features / eps / momentum / affine / track_running_stats /
@@ -157,18 +157,22 @@ class _Float32BatchNormMixin:
     (and ``SyncBatchNorm``).  The forward body is identical across dims, so
     one method replaces three classes without adding a single instruction to
     the hot path (attribute access cost unchanged).
+
+    Inherits from ``_BatchNorm`` (abstract) so mypy can see the attributes
+    without losing the dim-specific input checks from the concrete subclasses
+    (which take precedence in MRO).
     """
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:  # type: ignore[override]
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         return _native_bn(
             x,
             self.weight,
-            self.bias,  # type: ignore[attr-defined]
+            self.bias,
             self.running_mean,
-            self.running_var,  # type: ignore[attr-defined]
+            self.running_var,
             self.training,
             self.momentum,
-            self.eps,  # type: ignore[attr-defined]
+            self.eps,
         )
 
 

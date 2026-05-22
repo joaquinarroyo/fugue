@@ -90,7 +90,8 @@ def load_ablation(
 ) -> pd.DataFrame:
     """Return ablation rows: non-empty unn_features and exp_id in ABLATION_EXPS."""
     has_unn = (
-        groups_df["unn_features"].notna() & (groups_df["unn_features"].astype(str) != "")
+        groups_df["unn_features"].notna()
+        & (groups_df["unn_features"].astype(str) != "")
         if "unn_features" in groups_df.columns
         else pd.Series(False, index=groups_df.index)
     )
@@ -101,7 +102,6 @@ def load_ablation(
         df = df[df["gpu_name"] == gpu_filter]
 
     return df.reset_index(drop=True)
-
 
 
 # ── Lookup helpers ────────────────────────────────────────────────────────────
@@ -223,7 +223,13 @@ def _plot_throughput(
         ax.grid(axis="x", alpha=0.3)
 
     fig.suptitle(pt("ablation_throughput_title"), fontsize=12)
-    _save(fig, out_dir, "ablation_throughput.png", gpu_name=gpu_name, tight_rect=(0.05, 0, 1, 0.93))
+    _save(
+        fig,
+        out_dir,
+        "ablation_throughput.png",
+        gpu_name=gpu_name,
+        tight_rect=(0.05, 0, 1, 0.93),
+    )
 
 
 def _plot_speedup(
@@ -238,7 +244,11 @@ def _plot_speedup(
         vals = [_get_throughput(agg, exp_id, i) for i in range(len(ABLATION_CONFIGS))]
         baseline = vals[0]
         speedups = [
-            (v / baseline if (not math.isnan(v) and not math.isnan(baseline) and baseline > 0) else float("nan"))
+            (
+                v / baseline
+                if (not math.isnan(v) and not math.isnan(baseline) and baseline > 0)
+                else float("nan")
+            )
             for v in vals
         ]
         desc = ABLATION_EXP_INFO[exp_id]["desc"].replace(r"\,", " ")
@@ -262,7 +272,6 @@ def _plot_speedup(
 
 
 # ── Table ─────────────────────────────────────────────────────────────────────
-
 
 
 def _fmt_spd(val: float) -> str:
@@ -326,7 +335,11 @@ def _exp_cells(reg: dict, exp_id: str) -> tuple[str, str, str, str]:
     cfg = reg.get(exp_id, {})
     if cfg.get("type") == "multi_model":
         models = cfg.get("models", [])
-        marker = _MULTI_MODEL_FOOTNOTES[exp_id].marker if exp_id in _MULTI_MODEL_FOOTNOTES else ""
+        marker = (
+            _MULTI_MODEL_FOOTNOTES[exp_id].marker
+            if exp_id in _MULTI_MODEL_FOOTNOTES
+            else ""
+        )
         return f"Multi-modelo{marker}", "Multi", str(len(models)), "---"
     model = _MODEL_NAMES.get(cfg.get("model", ""), cfg.get("model", "---"))
     dataset = _DATASET_NAMES.get(cfg.get("dataset", ""), cfg.get("dataset", "---"))

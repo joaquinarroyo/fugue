@@ -378,7 +378,10 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     for name, helptext in [
-        ("vectorized-fwd", "vectorized forward via torch.vmap (single batched kernel for K>1 buckets)"),
+        (
+            "vectorized-fwd",
+            "vectorized forward via torch.vmap (single batched kernel for K>1 buckets)",
+        ),
         ("streams", "per-bucket ambient CUDA streams for inter-bucket parallelism"),
         ("fused-loss", "single fused CE/MSE kernel over (K*B, C)"),
         ("batch-rr", "sample-normalised batch-level inter-bucket round-robin"),

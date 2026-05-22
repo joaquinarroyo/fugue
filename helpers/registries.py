@@ -559,9 +559,7 @@ class Registries:
     PROFILES: dict[str, dict[str, float]] = ALL_PROFILES[GPU_KEY]
 
     @staticmethod
-    def build_module(
-        name: str, n_classes: int, in_shape: tuple[int, ...]
-    ) -> nn.Module:
+    def build_module(name: str, n_classes: int, in_shape: tuple[int, ...]) -> nn.Module:
         """Build a bare nn.Module by name — no profile required.
 
         Used by the profiler to instantiate models before profiles exist.

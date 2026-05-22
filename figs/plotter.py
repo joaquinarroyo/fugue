@@ -1274,14 +1274,44 @@ def run_all_plots(
     gpu_name: str | None = None,
 ) -> None:
     """Run all 8 standard comparison plots for one (experiments, compile) slice."""
-    plot_wallclock(gdf, experiments, series_keys, series_colors, out_dir, gpu_name=gpu_name)
-    plot_throughput(gdf, experiments, series_keys, series_colors, out_dir, gpu_name=gpu_name)
-    plot_energy(gdf, experiments, series_keys, series_colors, out_dir, gpu_name=gpu_name)
-    plot_energy_efficiency(gdf, experiments, series_keys, series_colors, out_dir, gpu_name=gpu_name)
-    plot_speedup(gdf, experiments, series_keys, series_colors, out_dir, gpu_name=gpu_name)
-    plot_gpu_util(gdf, idf, experiments, series_keys, series_colors, executors, out_dir, gpu_name=gpu_name)
-    plot_vram(gdf, idf, experiments, series_keys, series_colors, executors, out_dir, gpu_name=gpu_name)
-    plot_scatter_util_vs_time(gdf, idf, experiments, executors, out_dir, gpu_name=gpu_name)
+    plot_wallclock(
+        gdf, experiments, series_keys, series_colors, out_dir, gpu_name=gpu_name
+    )
+    plot_throughput(
+        gdf, experiments, series_keys, series_colors, out_dir, gpu_name=gpu_name
+    )
+    plot_energy(
+        gdf, experiments, series_keys, series_colors, out_dir, gpu_name=gpu_name
+    )
+    plot_energy_efficiency(
+        gdf, experiments, series_keys, series_colors, out_dir, gpu_name=gpu_name
+    )
+    plot_speedup(
+        gdf, experiments, series_keys, series_colors, out_dir, gpu_name=gpu_name
+    )
+    plot_gpu_util(
+        gdf,
+        idf,
+        experiments,
+        series_keys,
+        series_colors,
+        executors,
+        out_dir,
+        gpu_name=gpu_name,
+    )
+    plot_vram(
+        gdf,
+        idf,
+        experiments,
+        series_keys,
+        series_colors,
+        executors,
+        out_dir,
+        gpu_name=gpu_name,
+    )
+    plot_scatter_util_vs_time(
+        gdf, idf, experiments, executors, out_dir, gpu_name=gpu_name
+    )
 
 
 # ── Summary table ────────────────────────────────────────────────────────────
