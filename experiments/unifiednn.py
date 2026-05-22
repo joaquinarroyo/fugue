@@ -694,7 +694,7 @@ class _BucketState:
         train_ds,
         n_classes: int,
         in_shape,
-        workers_per_loader: int,
+        num_workers: int,
         features: UnifiedNNFeatures = UnifiedNNFeatures.full(),
     ):
         ref = jobs[0]
@@ -708,6 +708,17 @@ class _BucketState:
         # queues.  Applies to ensemble (identical fold) and HPO trials that
         # vary only hyperparameters, not data splits.
         self.shared_loader: bool = all(j.split == ref.split for j in jobs)
+        # Workers allocation: 1 shared loader gets the full budget;
+        # K separate loaders split it (with a floor of 2 to avoid 0-worker
+        # loaders that block the GPU enqueue loop). Matches b0b222d behaviour
+        # where UnifiedTrainerEnsemble used `num_workers` directly and
+        # UnifiedTrainerHomogeneous used `num_workers // K_total`.
+        K_bucket = len(jobs)
+        workers_per_loader = (
+            num_workers
+            if self.shared_loader
+            else max(min(2, num_workers), num_workers // K_bucket)
+        )
         if self.shared_loader:
             Utils.set_seed(seeds[0])
             tr, va = Splitter.make_split(train_ds, ref.split)
@@ -937,13 +948,9 @@ class UnifiedTrainer:
         buckets = group_by_homogeneity(jobs)
         seed_for: dict[int, int] = {id(j): seeds[i] for i, j in enumerate(jobs)}
 
-        K_total = len(jobs)
-        # K_total sub-models share the CPU; split workers proportionally, but
-        # never collapse a loader to 0 workers when at least 2 are available
-        # globally — a 0-worker DataLoader runs in the main process and blocks
-        # the GPU enqueue loop on every batch (the dominant host-bound cost on
-        # E14/E15 with K large vs CPUs).
-        workers_per_loader = max(min(2, num_workers), num_workers // K_total)
+        # Per-bucket workers allocation is decided inside _BucketState based on
+        # whether the bucket uses a single shared loader (ensemble) or K
+        # separate loaders (CV/HPO with varied splits).
 
         # Load each unique dataset once; share the object across all buckets
         # that reference it (core UnifiedNN memory advantage over MPS/Ray).
@@ -966,7 +973,7 @@ class UnifiedTrainer:
                     train_ds=ds,
                     n_classes=n_cls,
                     in_shape=ishape,
-                    workers_per_loader=workers_per_loader,
+                    num_workers=num_workers,
                     features=features,
                 )
             )
