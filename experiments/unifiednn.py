@@ -72,7 +72,13 @@ class UnifiedNNFeatures:
     name.
     """
 
-    vectorized_fwd: bool = True
+    # vectorized_fwd defaults to False: vmap + functional_call + autocast
+    # fails on models with Conv2d(bias=True) inside SqueezeExcitation blocks
+    # (MobileNetV3, EfficientNet, ...) — bias is injected as an explicit
+    # tensor that autocast does not re-cast, causing dtype mismatch with
+    # the fp16 input. Streams path (vf:0) works for all models. vmap is
+    # exposed as an ablation feature for compatible models (e.g. plain ResNet).
+    vectorized_fwd: bool = False
     streams: bool = True
     fused_loss: bool = True
     batch_rr: bool = True
