@@ -431,7 +431,9 @@ class MultiModel(nn.Module):
         if self._use_vmap:
             params, buffers = self._vmap_params_buffers()
             params = self._cast_for_autocast(params)
-            out = vmap(self._vmap_fwd, in_dims=(0, 0, None))(params, buffers, x)
+            out = vmap(self._vmap_fwd, in_dims=(0, 0, None), randomness="different")(
+                params, buffers, x
+            )
             return self._post_vmap(out)
 
         device = x.device
@@ -450,7 +452,9 @@ class MultiModel(nn.Module):
         if self._use_vmap:
             params, buffers = self._vmap_params_buffers()
             params = self._cast_for_autocast(params)
-            out = vmap(self._vmap_fwd, in_dims=(0, 0, 0))(params, buffers, xs)
+            out = vmap(self._vmap_fwd, in_dims=(0, 0, 0), randomness="different")(
+                params, buffers, xs
+            )
             return self._post_vmap(out)
 
         device = xs.device
