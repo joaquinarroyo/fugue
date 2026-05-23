@@ -1099,21 +1099,12 @@ class UnifiedTrainer:
                     epoch_target = min(s.epochs_done) + 1
                     while min(s.epochs_done) < epoch_target and not s.fully_done():
                         _step_bucket(s, device, t0, single_bucket)
-        tloop = time.time() - t0
         # All bucket ambient streams may still hold pending kernels;
         # synchronise once before eval reads weights.
         if device.type == "cuda":
             torch.cuda.synchronize(device)
         T_group = time.time() - t0
-        tfin0 = time.time()
-        results, _ = _finalize(states, gpu_index, T_group, device)
-        tfin = time.time() - tfin0
-        print(
-            f"  [unifiednn/timing] bucket-dispatcher loop={tloop:.2f}s sync_extra="
-            f"{T_group - tloop:.2f}s finalize={tfin:.2f}s",
-            flush=True,
-        )
-        return results, T_group
+        return _finalize(states, gpu_index, T_group, device)
 
 
 def _evaluate_per_model(
