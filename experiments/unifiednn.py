@@ -1126,6 +1126,15 @@ def _finalize(
     env_info = HardwareInfo.get_env_info(gpu_index=gpu_index)
     results: list[dict[str, Any]] = []
     for s in states:
+        shared_tr = all(s.loaders[i] is s.loaders[0] for i in range(len(s.loaders)))
+        shared_va = all(
+            s.val_loaders[i] is s.val_loaders[0] for i in range(len(s.val_loaders))
+        )
+        print(
+            f"  [unifiednn/eval-debug] K={len(s.jobs)} shared_train_loader={shared_tr} "
+            f"shared_val_loader={shared_va}",
+            flush=True,
+        )
         for i, job in enumerate(s.jobs):
             _ft = s.finish_times[i]
             t_done: float = _ft if _ft is not None else T_group
@@ -1141,11 +1150,19 @@ def _finalize(
                 sub_for_eval: nn.Module = eval_model
             else:
                 sub_for_eval = s.multi.models[i]
+            te0 = time.time()
             train_m = TrainingManager._evaluate(
                 sub_for_eval, s.loaders[i], device, task=job.task
             )
+            te1 = time.time()
             val_m = TrainingManager._evaluate(
                 sub_for_eval, s.val_loaders[i], device, task=job.task
+            )
+            te2 = time.time()
+            print(
+                f"  [unifiednn/eval-debug] job={job.job_id} "
+                f"train_eval={te1 - te0:.2f}s val_eval={te2 - te1:.2f}s",
+                flush=True,
             )
             results.append(
                 _build_job_result(
