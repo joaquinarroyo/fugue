@@ -1061,10 +1061,19 @@ class UnifiedTrainer:
         if single_bucket and states[0].can_run_lockstep:
             t0 = time.time()
             _run_lockstep(states[0], device)
+            tloop = time.time() - t0
             if device.type == "cuda":
                 torch.cuda.synchronize(device)
             T_group = time.time() - t0
-            return _finalize(states, gpu_index, T_group, device)
+            tfin0 = time.time()
+            results, _ = _finalize(states, gpu_index, T_group, device)
+            tfin = time.time() - tfin0
+            print(
+                f"  [unifiednn/timing] loop={tloop:.2f}s sync_extra="
+                f"{T_group - tloop:.2f}s finalize={tfin:.2f}s",
+                flush=True,
+            )
+            return results, T_group
 
         t0 = time.time()
         if features.batch_rr:
