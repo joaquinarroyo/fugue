@@ -588,13 +588,18 @@ def _build_bucket_optimizer(
             {"params": list(m.parameters()), "lr": j.lr, **dict(j.optimizer_kwargs)}
             for j, m in zip(jobs, models)
         ]
+    # When use_fused_kernel is False we must NOT pass fused=False explicitly
+    # (that disables both fused and foreach paths, slowing the step). Match
+    # b0b222d by letting PyTorch pick its default (_foreach=True on CUDA).
+    extra = {"fused": True} if use_fused else {}
+    extra_foreach = {"foreach": True} if use_fused else {}
     match name:
         case "sgd":
-            return torch.optim.SGD(param_groups, lr=first_lr, foreach=use_fused)
+            return torch.optim.SGD(param_groups, lr=first_lr, **extra_foreach)
         case "adam":
-            return torch.optim.Adam(param_groups, lr=first_lr, fused=use_fused)
+            return torch.optim.Adam(param_groups, lr=first_lr, **extra)
         case "adamw":
-            return torch.optim.AdamW(param_groups, lr=first_lr, fused=use_fused)
+            return torch.optim.AdamW(param_groups, lr=first_lr, **extra)
         case _:
             raise ValueError(f"Unsupported optimizer: {name}")
 
