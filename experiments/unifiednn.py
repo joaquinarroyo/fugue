@@ -72,13 +72,7 @@ class UnifiedNNFeatures:
     name.
     """
 
-    # vectorized_fwd defaults to False: vmap + functional_call + autocast
-    # fails on models with Conv2d(bias=True) inside SqueezeExcitation blocks
-    # (MobileNetV3, EfficientNet, ...) — bias is injected as an explicit
-    # tensor that autocast does not re-cast, causing dtype mismatch with
-    # the fp16 input. Streams path (vf:0) works for all models. vmap is
-    # exposed as an ablation feature for compatible models (e.g. plain ResNet).
-    vectorized_fwd: bool = False
+    vectorized_fwd: bool = True
     streams: bool = True
     fused_loss: bool = True
     batch_rr: bool = True
@@ -415,9 +409,28 @@ class MultiModel(nn.Module):
     # Forward methods
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _cast_for_autocast(
+        params: dict[str, torch.Tensor],
+    ) -> dict[str, torch.Tensor]:
+        """Pre-cast params to autocast dtype so ops inside vmap see consistent
+        dtypes across all layers.
+
+        Autocast cannot re-cast params injected as explicit tensors via
+        ``functional_call`` inside ``vmap`` (the dispatcher bug that makes
+        the whole vmap+AMP path fragile).  By casting upfront we sidestep
+        the per-layer dtype mismatches that bite models with Conv2d(bias=True)
+        in SqueezeExcitation blocks (MobileNetV3, EfficientNet, ...).
+        """
+        if not torch.is_autocast_enabled():
+            return params
+        dt = torch.get_autocast_dtype("cuda")
+        return {k: v.to(dt) if v.dtype != dt else v for k, v in params.items()}
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self._use_vmap:
             params, buffers = self._vmap_params_buffers()
+            params = self._cast_for_autocast(params)
             out = vmap(self._vmap_fwd, in_dims=(0, 0, None))(params, buffers, x)
             return self._post_vmap(out)
 
@@ -436,6 +449,7 @@ class MultiModel(nn.Module):
         """Distinct input per sub-model. ``xs`` shape: ``(n_models, B, ...)``."""
         if self._use_vmap:
             params, buffers = self._vmap_params_buffers()
+            params = self._cast_for_autocast(params)
             out = vmap(self._vmap_fwd, in_dims=(0, 0, 0))(params, buffers, xs)
             return self._post_vmap(out)
 
