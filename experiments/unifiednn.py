@@ -72,15 +72,7 @@ class UnifiedNNFeatures:
     name.
     """
 
-    # vectorized_fwd defaults to False based on empirical sweep:
-    # - MLP (E05 K=5, E06 K=15): vmap wins -23% to -27%
-    # - CNN big (ResNet50 K=5): paridad — vmap overhead diluted by compute
-    # - CNN medium with high K (ResNet18 K=7): vmap loses +16%
-    # - CNN small / K=3: paridad
-    # Streams is the safer default for CNN-dominant sweeps. vmap remains
-    # opt-in via --enable-vectorized-fwd for MLP/Linear-heavy workloads
-    # and as an ablation knob.
-    vectorized_fwd: bool = False
+    vectorized_fwd: bool = True
     streams: bool = True
     fused_loss: bool = True
     batch_rr: bool = True
@@ -359,6 +351,13 @@ class MultiModel(nn.Module):
             self.use_streams = False  # vmap replaces stream concurrency
             self._use_vmap = True
 
+        # cuDNN can use NHWC kernels natively when the input is channels_last,
+        # avoiding the ~280 NCHW↔NHWC conversion kernels per step that the
+        # profile flagged. Detect once at construction (Conv2d presence).
+        self._has_conv2d = any(
+            isinstance(m, nn.Conv2d) for m in models[0].modules()
+        )
+
     # ------------------------------------------------------------------
     # K == 1 helpers (original stream-based path)
     # ------------------------------------------------------------------
@@ -435,16 +434,23 @@ class MultiModel(nn.Module):
         dt = torch.get_autocast_dtype("cuda")
         return {k: v.to(dt) if v.dtype != dt else v for k, v in params.items()}
 
+    def _maybe_channels_last(self, x: torch.Tensor) -> torch.Tensor:
+        if self._has_conv2d and x.is_cuda and x.dim() == 4:
+            return x.contiguous(memory_format=torch.channels_last)
+        return x
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self._use_vmap:
             params, buffers = self._vmap_params_buffers()
             params = self._cast_for_autocast(params)
+            x = self._maybe_channels_last(x)
             out = vmap(self._vmap_fwd, in_dims=(0, 0, None), randomness="different")(
                 params, buffers, x
             )
             return self._post_vmap(out)
 
         device = x.device
+        x = self._maybe_channels_last(x)
         self._ensure_streams(device)
         if self._streams is None:
             return self._post([m(x) for m in self.models])
@@ -460,6 +466,9 @@ class MultiModel(nn.Module):
         if self._use_vmap:
             params, buffers = self._vmap_params_buffers()
             params = self._cast_for_autocast(params)
+            # xs is 5D (K, B, C, H, W); channels_last only applies per-slice
+            # under vmap, so we leave it untouched here. The slices inside
+            # vmap inherit the correct stride from the stacked input.
             out = vmap(self._vmap_fwd, in_dims=(0, 0, 0), randomness="different")(
                 params, buffers, xs
             )
@@ -831,6 +840,16 @@ class _BucketState:
             use_streams=use_streams,
             use_vmap=features.vectorized_fwd,
         ).to(device)
+        # channels_last memory format: cuDNN has native NHWC conv kernels that
+        # skip the per-step NCHW↔NHWC conversions the profile flagged (~280
+        # conversion-kernel launches per step for ResNet18 K=3). Only valid
+        # for CNN — applying to MLP/Linear-only models is a no-op but cheap.
+        self.channels_last = (
+            device.type == "cuda"
+            and any(isinstance(m, nn.Conv2d) for m in multi.modules())
+        )
+        if self.channels_last:
+            multi = multi.to(memory_format=torch.channels_last)
         multi.train()
 
         scaler = (
@@ -1183,12 +1202,15 @@ def _run_lockstep(s: _BucketState, device: torch.device) -> None:
     device_type = s.device_type
     task = ref.task
     loss_fn = _vectorized_loss if s.features.fused_loss else _unfused_loss
+    channels_last = s.channels_last
 
     multi.train()
     for epoch in range(ref.epochs):
         for x, y in loader:
             x = x.to(device, non_blocking=True)
             y = y.to(device, non_blocking=True)
+            if channels_last and x.dim() == 4:
+                x = x.contiguous(memory_format=torch.channels_last)
             opt.zero_grad(set_to_none=True)
             if scaler is not None:
                 with torch.amp.autocast(device_type):
@@ -1255,6 +1277,8 @@ def _step_bucket(
             x, y = next(s.iters[0])
         x = x.to(device, non_blocking=True)
         y = y.to(device, non_blocking=True)
+        if s.channels_last and x.dim() == 4:
+            x = x.contiguous(memory_format=torch.channels_last)
 
         def _loss_fn(yp: torch.Tensor) -> torch.Tensor:
             # Pass y directly: the loss functions detect shared targets by
