@@ -526,6 +526,7 @@ def _build_bucket_optimizer(
     device: torch.device,
     *,
     collapse: bool = True,
+    use_fused_kernel: bool = True,
 ) -> torch.optim.Optimizer:
     """Build a bucket-wide optimizer with fused/foreach kernels on CUDA.
 
@@ -552,7 +553,7 @@ def _build_bucket_optimizer(
     first_lr = jobs[0].lr
     first_kwargs = dict(jobs[0].optimizer_kwargs)
 
-    use_fused = device.type == "cuda"
+    use_fused = device.type == "cuda" and use_fused_kernel
 
     if multi._use_vmap:
         # Stacked params: single param_group over multi.parameters().
@@ -738,9 +739,10 @@ class _BucketState:
                 tr = train_ds
             if va is None:
                 va = tr
-            # drop_last_train=True keeps train batches at static shape so the
-            # vectorised loss + (optional) CUDA Graph capture see uniform K*B*…
-            # tensors; val keeps drop_last=False so accuracy uses the full holdout.
+            # drop_last_train: True when the bucket dispatcher / vmap path runs
+            # (needed for static shape under vectorised loss / CUDA Graph
+            # capture). False for the lockstep fast-path to byte-match the
+            # b0b222d UnifiedTrainerEnsemble baseline reported in figs/.
             tl, vl = TrainingManager.make_dataloaders(
                 tr,
                 va,
@@ -748,7 +750,7 @@ class _BucketState:
                 workers_per_loader,
                 device,
                 seeds[0],
-                drop_last_train=True,
+                drop_last_train=not lockstep_path,
             )
             for i, job in enumerate(jobs):
                 Utils.set_seed(seeds[i])
@@ -832,11 +834,16 @@ class _BucketState:
         #   - eager + async finish (CV folds / HPO with varied epochs):
         #     collapse=False → K param_groups → freeze-on-finish via lr=0
         lockstep_capable = self.shared_loader and len({j.epochs for j in jobs}) == 1
+        # For the lockstep fast-path, use the same Adam/SGD default kwargs as
+        # the b0b222d reference (no fused= / foreach= kernel hint).  The
+        # tuned-fused kernel measurably regressed ENS K=7 by ~5%.  Other
+        # paths (vmap, bucket-dispatcher) keep the fused/foreach hint.
         opt_fused = _build_bucket_optimizer(
             jobs,
             multi,
             device,
             collapse=lockstep_capable,
+            use_fused_kernel=not lockstep_path,
         )
 
         # Compile AFTER optimizer is wired: parameters stay valid because
@@ -1153,6 +1160,10 @@ def _run_lockstep(s: _BucketState, device: torch.device) -> None:
     Reuses ``MultiModel.forward`` and ``_vectorized_loss`` / ``_unfused_loss``
     (with mask=None since active_count==K for the full run by construction).
     """
+    # Loop kept byte-identical to b0b222d UnifiedTrainerEnsemble.run so the
+    # ENS single-bucket path reproduces the reference timings of the report.
+    # Any extra abstractions (loss_fn dispatch, channels_last, multi.forward
+    # direct calls) measurably regressed E02 K=7 by +5% vs the report.
     ref = s.jobs[0]
     loader = s.loaders[0]
     multi = s.multi
@@ -1160,25 +1171,21 @@ def _run_lockstep(s: _BucketState, device: torch.device) -> None:
     scaler = s.scaler
     device_type = s.device_type
     task = ref.task
-    loss_fn = _vectorized_loss if s.features.fused_loss else _unfused_loss
-    channels_last = s.channels_last
 
-    multi.train()
     for epoch in range(ref.epochs):
+        multi.train()
         for x, y in loader:
             x = x.to(device, non_blocking=True)
             y = y.to(device, non_blocking=True)
-            if channels_last and x.dim() == 4:
-                x = x.contiguous(memory_format=torch.channels_last)
             opt.zero_grad(set_to_none=True)
             if scaler is not None:
                 with torch.amp.autocast(device_type):
-                    total = loss_fn(multi.forward(x), y, None, task)
+                    total = _multi_loss(multi(x), y, task)
                 scaler.scale(total).backward()
                 scaler.step(opt)
                 scaler.update()
             else:
-                total = loss_fn(multi.forward(x), y, None, task)
+                total = _multi_loss(multi(x), y, task)
                 total.backward()
                 opt.step()
         for job in s.jobs:
@@ -1186,6 +1193,19 @@ def _run_lockstep(s: _BucketState, device: torch.device) -> None:
                 f"[{job.job_id}/unifiednn] epoch {epoch + 1}/{ref.epochs}",
                 flush=True,
             )
+
+
+def _multi_loss(yp: torch.Tensor, y: torch.Tensor, task: str) -> torch.Tensor:
+    """Inline equivalent of b0b222d MultiLoss.forward — fast-path lockstep.
+
+    yp: (K, B, C) classification or (K, B) regression.  y: (B,) — shared
+    target across the K sub-models (ensemble path only).
+    """
+    if task == "regression":
+        return ((yp - y.unsqueeze(0)) ** 2).mean(dim=-1).sum()
+    n, b, c = yp.shape
+    per_sample = F.cross_entropy(yp.reshape(n * b, c), y.repeat(n), reduction="none")
+    return per_sample.reshape(n, b).mean(dim=-1).sum()
 
 
 def _step_bucket(
