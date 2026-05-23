@@ -803,14 +803,12 @@ class _BucketState:
             use_streams=use_streams,
             use_vmap=features.vectorized_fwd,
         ).to(device)
-        # channels_last memory format on the INPUT only — cuDNN picks NHWC
-        # kernels natively when fed channels_last activations, skipping the
-        # ~280 NCHW↔NHWC conversion kernels per step the profile flagged.
-        # We don't convert params (multi.to(memory_format=...)) because the
-        # vmap path stacks params to rank 5 which cannot be channels_last.
-        self.channels_last = device.type == "cuda" and any(
-            isinstance(m, nn.Conv2d) for m in multi.modules()
-        )
+        # channels_last memory format experiment was a net regression on
+        # ENS K=7 ResNet18 (E02: +6% vs the report) — cuDNN picks NHWC
+        # kernels but the params stay NCHW, forcing K-fold reordering each
+        # step. Disabled by default; can be re-enabled per bucket if a
+        # future model benefits.
+        self.channels_last = False
         multi.train()
 
         scaler = (
