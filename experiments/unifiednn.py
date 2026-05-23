@@ -1049,6 +1049,11 @@ class UnifiedTrainer:
         # Covers ensemble (E01-E06) and same-split HPO whenever they collapse
         # to one bucket.
         if single_bucket and states[0].can_run_lockstep:
+            print(
+                f"  [unifiednn] PATH=lockstep-fast (1 bucket, shared_loader, "
+                f"lockstep epochs={states[0].max_epochs[0]})",
+                flush=True,
+            )
             t0 = time.time()
             _run_lockstep(states[0], device)
             if device.type == "cuda":
@@ -1056,6 +1061,15 @@ class UnifiedTrainer:
             T_group = time.time() - t0
             return _finalize(states, gpu_index, T_group, device)
 
+        bucket_info = ", ".join(
+            f"K={len(s.jobs)}/shared={s.shared_loader}/epochs={set(s.max_epochs)}"
+            for s in states
+        )
+        print(
+            f"  [unifiednn] PATH=bucket-dispatcher ({len(states)} bucket(s): "
+            f"{bucket_info})",
+            flush=True,
+        )
         t0 = time.time()
         if features.batch_rr:
             # Sample-normalised batch-level round-robin: in each global step
