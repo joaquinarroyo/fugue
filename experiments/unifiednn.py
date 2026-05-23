@@ -840,16 +840,14 @@ class _BucketState:
             use_streams=use_streams,
             use_vmap=features.vectorized_fwd,
         ).to(device)
-        # channels_last memory format: cuDNN has native NHWC conv kernels that
-        # skip the per-step NCHW↔NHWC conversions the profile flagged (~280
-        # conversion-kernel launches per step for ResNet18 K=3). Only valid
-        # for CNN — applying to MLP/Linear-only models is a no-op but cheap.
-        self.channels_last = (
-            device.type == "cuda"
-            and any(isinstance(m, nn.Conv2d) for m in multi.modules())
+        # channels_last memory format on the INPUT only — cuDNN picks NHWC
+        # kernels natively when fed channels_last activations, skipping the
+        # ~280 NCHW↔NHWC conversion kernels per step the profile flagged.
+        # We don't convert params (multi.to(memory_format=...)) because the
+        # vmap path stacks params to rank 5 which cannot be channels_last.
+        self.channels_last = device.type == "cuda" and any(
+            isinstance(m, nn.Conv2d) for m in multi.modules()
         )
-        if self.channels_last:
-            multi = multi.to(memory_format=torch.channels_last)
         multi.train()
 
         scaler = (
