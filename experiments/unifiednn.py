@@ -72,7 +72,15 @@ class UnifiedNNFeatures:
     name.
     """
 
-    vectorized_fwd: bool = True
+    # vectorized_fwd defaults to False based on empirical sweep:
+    # - MLP (E05 K=5, E06 K=15): vmap wins -23% to -27%
+    # - CNN big (ResNet50 K=5): paridad — vmap overhead diluted by compute
+    # - CNN medium with high K (ResNet18 K=7): vmap loses +16%
+    # - CNN small / K=3: paridad
+    # Streams is the safer default for CNN-dominant sweeps. vmap remains
+    # opt-in via --enable-vectorized-fwd for MLP/Linear-heavy workloads
+    # and as an ablation knob.
+    vectorized_fwd: bool = False
     streams: bool = True
     fused_loss: bool = True
     batch_rr: bool = True
