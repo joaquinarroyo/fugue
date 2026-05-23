@@ -1061,19 +1061,10 @@ class UnifiedTrainer:
         if single_bucket and states[0].can_run_lockstep:
             t0 = time.time()
             _run_lockstep(states[0], device)
-            tloop = time.time() - t0
             if device.type == "cuda":
                 torch.cuda.synchronize(device)
             T_group = time.time() - t0
-            tfin0 = time.time()
-            results, _ = _finalize(states, gpu_index, T_group, device)
-            tfin = time.time() - tfin0
-            print(
-                f"  [unifiednn/timing] loop={tloop:.2f}s sync_extra="
-                f"{T_group - tloop:.2f}s finalize={tfin:.2f}s",
-                flush=True,
-            )
-            return results, T_group
+            return _finalize(states, gpu_index, T_group, device)
 
         t0 = time.time()
         if features.batch_rr:
@@ -1116,65 +1107,152 @@ class UnifiedTrainer:
         return _finalize(states, gpu_index, T_group, device)
 
 
+def _evaluate_per_model(
+    multi: MultiModel,
+    loader: DataLoader,
+    device: torch.device,
+    task: str,
+) -> list[dict[str, float]]:
+    """Evaluate all K sub-models in one loader pass via the streamed forward.
+
+    Restored from b0b222d.  Replaces K sequential ``_evaluate`` calls (K full
+    loader passes) with a single pass that drives ``multi(x)`` once per batch
+    and accumulates per-model losses / hits on-device, avoiding K-1 redundant
+    data iterations.  For ENS K=7 on CIFAR-10 this collapses eval from ~22 s
+    to ~3 s.
+    """
+    multi.eval()
+    n = multi._K
+    if task == "regression":
+        ss_res = torch.zeros(n, device=device)
+        y_sum = torch.zeros((), device=device)
+        y_sq_sum = torch.zeros((), device=device)
+        total = 0
+        with torch.no_grad():
+            for x, y in loader:
+                x = x.to(device, non_blocking=True)
+                y = y.to(device, non_blocking=True)
+                yp = multi(x)
+                ss_res += ((yp - y.unsqueeze(0)) ** 2).sum(dim=-1)
+                y_sum += y.sum()
+                y_sq_sum += (y**2).sum()
+                total += x.size(0)
+        ss_res_cpu = ss_res.cpu()
+        mean_y = (y_sum / total).item() if total > 0 else 0.0
+        ss_tot = y_sq_sum.item() - total * (mean_y**2)
+        return [
+            {
+                "loss": (ss_res_cpu[i].item() / total) if total > 0 else 0.0,
+                "acc": (1.0 - ss_res_cpu[i].item() / ss_tot) if ss_tot > 0 else 0.0,
+            }
+            for i in range(n)
+        ]
+    loss_sum = torch.zeros(n, device=device)
+    correct = torch.zeros(n, dtype=torch.long, device=device)
+    total = 0
+    with torch.no_grad():
+        for x, y in loader:
+            x = x.to(device, non_blocking=True)
+            y = y.to(device, non_blocking=True)
+            yp = multi(x)
+            n_, b, c = yp.shape
+            loss_sum += (
+                F.cross_entropy(yp.reshape(n_ * b, c), y.repeat(n_), reduction="none")
+                .reshape(n_, b)
+                .sum(dim=-1)
+            )
+            correct += (yp.argmax(dim=-1) == y.unsqueeze(0)).sum(dim=-1)
+            total += b
+    loss_cpu = loss_sum.cpu()
+    correct_cpu = correct.cpu()
+    return [
+        {
+            "loss": (loss_cpu[i].item() / total) if total > 0 else 0.0,
+            "acc": (correct_cpu[i].item() / total) if total > 0 else 0.0,
+        }
+        for i in range(n)
+    ]
+
+
 def _finalize(
     states: list[_BucketState],
     gpu_index: int,
     T_group: float,
     device: torch.device,
 ) -> tuple[list[dict[str, Any]], float]:
-    """Evaluate each sub-model, build per-job results, free GPU state."""
+    """Evaluate each sub-model, build per-job results, free GPU state.
+
+    When the bucket shares a single loader across its K jobs (ENS, same-split
+    HPO) and is not on the vmap path, fall back to ``_evaluate_per_model``:
+    one pass evaluates all K sub-models in lockstep via MultiModel.forward,
+    saving K-1 redundant loader passes.
+    """
     env_info = HardwareInfo.get_env_info(gpu_index=gpu_index)
     results: list[dict[str, Any]] = []
     for s in states:
-        shared_tr = all(s.loaders[i] is s.loaders[0] for i in range(len(s.loaders)))
-        shared_va = all(
-            s.val_loaders[i] is s.val_loaders[0] for i in range(len(s.val_loaders))
+        K = len(s.jobs)
+        shared_tr = K > 1 and all(s.loaders[i] is s.loaders[0] for i in range(K))
+        shared_va = K > 1 and all(s.val_loaders[i] is s.val_loaders[0] for i in range(K))
+        use_fast = (
+            shared_tr
+            and shared_va
+            and not s.multi._use_vmap
+            and not getattr(s.multi, "_compiled", False)
         )
-        print(
-            f"  [unifiednn/eval-debug] K={len(s.jobs)} shared_train_loader={shared_tr} "
-            f"shared_val_loader={shared_va}",
-            flush=True,
-        )
-        for i, job in enumerate(s.jobs):
-            _ft = s.finish_times[i]
-            t_done: float = _ft if _ft is not None else T_group
-            if s.multi._use_vmap:
-                eval_model = Registries.get_model(
-                    job.model,
-                    n_classes=s.n_classes,
-                    in_shape=s.in_shape,
-                    dataset=job.dataset,
-                ).to(device)
-                eval_model.load_state_dict(s.multi.get_sub_model_state(i))
-                eval_model.eval()
-                sub_for_eval: nn.Module = eval_model
-            else:
-                sub_for_eval = s.multi.models[i]
-            te0 = time.time()
-            train_m = TrainingManager._evaluate(
-                sub_for_eval, s.loaders[i], device, task=job.task
+        if use_fast:
+            train_metrics_list = _evaluate_per_model(
+                s.multi, s.loaders[0], device, task=s.jobs[0].task
             )
-            te1 = time.time()
-            val_m = TrainingManager._evaluate(
-                sub_for_eval, s.val_loaders[i], device, task=job.task
+            val_metrics_list = _evaluate_per_model(
+                s.multi, s.val_loaders[0], device, task=s.jobs[0].task
             )
-            te2 = time.time()
-            print(
-                f"  [unifiednn/eval-debug] job={job.job_id} "
-                f"train_eval={te1 - te0:.2f}s val_eval={te2 - te1:.2f}s",
-                flush=True,
-            )
-            results.append(
-                _build_job_result(
-                    job,
-                    train_metrics=train_m,
-                    val_metrics=val_m,
-                    total_time_s=t_done,
-                    total_samples=s.sizes[i] * job.epochs,
-                    env_info=env_info,
-                    seed=s.seeds[i],
+            for i, job in enumerate(s.jobs):
+                _ft = s.finish_times[i]
+                t_done = _ft if _ft is not None else T_group
+                results.append(
+                    _build_job_result(
+                        job,
+                        train_metrics=train_metrics_list[i],
+                        val_metrics=val_metrics_list[i],
+                        total_time_s=t_done,
+                        total_samples=s.sizes[i] * job.epochs,
+                        env_info=env_info,
+                        seed=s.seeds[i],
+                    )
                 )
-            )
+        else:
+            for i, job in enumerate(s.jobs):
+                _ft = s.finish_times[i]
+                t_done = _ft if _ft is not None else T_group
+                if s.multi._use_vmap:
+                    eval_model = Registries.get_model(
+                        job.model,
+                        n_classes=s.n_classes,
+                        in_shape=s.in_shape,
+                        dataset=job.dataset,
+                    ).to(device)
+                    eval_model.load_state_dict(s.multi.get_sub_model_state(i))
+                    eval_model.eval()
+                    sub_for_eval: nn.Module = eval_model
+                else:
+                    sub_for_eval = s.multi.models[i]
+                train_m = TrainingManager._evaluate(
+                    sub_for_eval, s.loaders[i], device, task=job.task
+                )
+                val_m = TrainingManager._evaluate(
+                    sub_for_eval, s.val_loaders[i], device, task=job.task
+                )
+                results.append(
+                    _build_job_result(
+                        job,
+                        train_metrics=train_m,
+                        val_metrics=val_m,
+                        total_time_s=t_done,
+                        total_samples=s.sizes[i] * job.epochs,
+                        env_info=env_info,
+                        seed=s.seeds[i],
+                    )
+                )
     for s in states:
         del s.multi, s.loaders, s.val_loaders, s.opt_fused
     if device.type == "cuda":
