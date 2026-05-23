@@ -125,11 +125,10 @@ def _native_bn(
     momentum: float,
     eps: float,
 ) -> torch.Tensor:
-    # native_batch_norm requires all tensors to share dtype (validated in
-    # backward: "Expected running_mean to have type Half but got Float").
-    # Cast buffers + affine params to x.dtype on-the-fly — autograd inserts
-    # the inverse cast during backward so the original fp32 buffers
-    # accumulate the gradient correctly. Casts are cheap (1-D tensors of C).
+    # native_batch_norm requires all tensors to share dtype. Cast buffers +
+    # affine to x.dtype; autograd inserts the inverse cast on backward so
+    # the original fp32 buffers accumulate correctly. Casts on 1-D tensors
+    # of size C are cheap.
     dt = x.dtype
     w = weight.to(dt) if weight is not None else None
     b = bias.to(dt) if bias is not None else None
@@ -150,17 +149,11 @@ def _native_bn(
 
 
 class _Float32BatchNormMixin(nn.modules.batchnorm._BatchNorm):
-    """Mixin: shared vmap-safe forward for any ``_BatchNorm`` subclass.
+    """Shared vmap-safe forward for any ``_BatchNorm`` subclass.
 
-    Inherits ``num_features / eps / momentum / affine / track_running_stats /
-    running_mean / running_var / weight / bias`` from ``nn.BatchNorm{1,2,3}d``
-    (and ``SyncBatchNorm``).  The forward body is identical across dims, so
-    one method replaces three classes without adding a single instruction to
-    the hot path (attribute access cost unchanged).
-
-    Inherits from ``_BatchNorm`` (abstract) so mypy can see the attributes
-    without losing the dim-specific input checks from the concrete subclasses
-    (which take precedence in MRO).
+    Inherits from ``_BatchNorm`` so mypy sees the attributes; concrete
+    subclasses (BatchNorm1d/2d/3d) take precedence in the MRO and provide
+    the dim-specific ``_check_input_dim``.
     """
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -202,72 +195,44 @@ class Float32LayerNorm(nn.LayerNorm):
             )
 
 
-# Dim-to-class map for BN replacements.  SyncBatchNorm reports
-# ``_get_no_batch_dim() == 1`` like BN1d but its semantics are 2d/3d
-# depending on input rank; in single-GPU benchmarks SyncBN should not
-# appear, but if it does we map it to BN2d (the common case).
-_BN_DIM_TO_CLS: dict[int, type[nn.modules.batchnorm._BatchNorm]] = {
-    1: Float32BatchNorm1d,  # BatchNorm1d expects (N, C) or (N, C, L)
-    2: Float32BatchNorm2d,
-    3: Float32BatchNorm3d,
-}
-
-
-def _replacement_for_bn(child: nn.modules.batchnorm._BatchNorm) -> nn.Module:
-    """Build a vmap-safe replacement for any ``_BatchNorm`` subclass."""
-    # Pick the matching dim subclass: BatchNorm1d/2d/3d → same dim;
-    # SyncBatchNorm and unknown subclasses fall back to BN2d (the dominant
-    # case in CNNs).
-    if isinstance(child, nn.BatchNorm1d):
-        cls: type = Float32BatchNorm1d
-    elif isinstance(child, nn.BatchNorm3d):
-        cls = Float32BatchNorm3d
-    else:
-        cls = Float32BatchNorm2d
-    new = cls(
-        child.num_features,
-        child.eps,
-        child.momentum,
-        child.affine,
-        child.track_running_stats,
-    )
-    new.load_state_dict(child.state_dict())
-    return new
-
-
-def _replacement_for_ln(child: nn.LayerNorm) -> nn.Module:
-    new = Float32LayerNorm(
-        child.normalized_shape,
-        child.eps,
-        child.elementwise_affine,
-    )
-    new.load_state_dict(child.state_dict())
-    return new
-
-
 def _make_vmap_safe_norms(model: nn.Module) -> nn.Module:
-    """Recursively replace norm layers with vmap-safe float32 variants.
+    """Recursively replace BN/LN layers with vmap-safe float32 variants.
 
-    Uses ``isinstance`` against the abstract base ``_BatchNorm`` so any
-    subclass (BatchNorm1d/2d/3d, SyncBatchNorm, future subclasses) is
-    caught.  ``nn.LayerNorm`` is matched directly.  ``GroupNorm`` and
-    ``InstanceNorm*`` are intentionally left alone — neither has a cuDNN
-    fast path that vmap+autocast trips over, so the default
-    ``F.group_norm`` / ``F.instance_norm`` already work.  Only triggered
-    once per model build, so the isinstance overhead is irrelevant.
+    BatchNorm{1,2,3}d and SyncBatchNorm all match ``_BatchNorm``; map them
+    to the dim-specific subclass (SyncBN falls back to BN2d, the CNN case).
+    GroupNorm and InstanceNorm are left alone — their F.* kernels respect
+    Python-level dtype casts, no vmap+autocast issue.  Idempotent: already
+    wrapped modules are skipped.
     """
     for name, child in list(model.named_children()):
-        if isinstance(child, _Float32BatchNormMixin):
-            continue  # already wrapped — idempotent re-runs
-        new_norm: nn.Module | None = None
+        if isinstance(child, _Float32BatchNormMixin | Float32LayerNorm):
+            continue
+        new: nn.Module | None = None
         if isinstance(child, nn.modules.batchnorm._BatchNorm):
-            new_norm = _replacement_for_bn(child)
-        elif isinstance(child, nn.LayerNorm) and not isinstance(
-            child, Float32LayerNorm
-        ):
-            new_norm = _replacement_for_ln(child)
-        if new_norm is not None:
-            setattr(model, name, new_norm)
+            cls: type = (
+                Float32BatchNorm1d
+                if isinstance(child, nn.BatchNorm1d)
+                else Float32BatchNorm3d
+                if isinstance(child, nn.BatchNorm3d)
+                else Float32BatchNorm2d
+            )
+            new = cls(
+                child.num_features,
+                child.eps,
+                child.momentum,
+                child.affine,
+                child.track_running_stats,
+            )
+            new.load_state_dict(child.state_dict())
+        elif type(child) is nn.LayerNorm:
+            new = Float32LayerNorm(
+                child.normalized_shape,
+                child.eps,
+                child.elementwise_affine,
+            )
+            new.load_state_dict(child.state_dict())
+        if new is not None:
+            setattr(model, name, new)
         else:
             _make_vmap_safe_norms(child)
     return model
@@ -354,9 +319,7 @@ class MultiModel(nn.Module):
         # cuDNN can use NHWC kernels natively when the input is channels_last,
         # avoiding the ~280 NCHW↔NHWC conversion kernels per step that the
         # profile flagged. Detect once at construction (Conv2d presence).
-        self._has_conv2d = any(
-            isinstance(m, nn.Conv2d) for m in models[0].modules()
-        )
+        self._has_conv2d = any(isinstance(m, nn.Conv2d) for m in models[0].modules())
 
     # ------------------------------------------------------------------
     # K == 1 helpers (original stream-based path)
