@@ -696,9 +696,17 @@ class _BucketState:
         in_shape,
         num_workers: int,
         features: UnifiedNNFeatures = UnifiedNNFeatures.full(),
+        *,
+        lockstep_path: bool = False,
     ):
+        """``lockstep_path=True`` skips bucket-dispatcher state that the fast
+        path never reads (epoch_mask, iters, ambient_stream, finish_times,
+        active_count, epochs_done).  Set by ``UnifiedTrainer.run`` once it
+        knows the bucket will go through ``_run_lockstep``.
+        """
         ref = jobs[0]
         self.features = features
+        self.lockstep_path = lockstep_path
         sub_models: list[nn.Module] = []
         loaders: list[DataLoader] = []
         val_loaders: list[DataLoader] = []
@@ -861,11 +869,44 @@ class _BucketState:
         # cross-bucket stream interleaving.
         # Also gated by the streams ablation flag: without per-sub-model
         # streams there is no overlap to preserve across buckets either.
-        self.ambient_stream: torch.cuda.Stream | None = (
-            torch.cuda.Stream(device=device)
-            if (device.type == "cuda" and not ref.compile and features.streams)
-            else None
-        )
+        # Skip bucket-dispatcher state when the fast lockstep path will run:
+        # no inter-bucket overlap (1 bucket → ambient stream unused), no
+        # iterator reset bookkeeping, no per-sub-model finish tracking, no
+        # epoch_mask alloc on CUDA.  Cuts setup CUDA calls vs the full path.
+        self.ambient_stream: torch.cuda.Stream | None
+        self.iters: list[Any]
+        self.epochs_done: list[int]
+        self.finish_times: list[float | None] = [None] * K
+        self.epoch_mask: torch.Tensor
+        self.active_count = K
+        if lockstep_path:
+            self.ambient_stream = None
+            self.iters = []
+            self.epochs_done = []
+            # epoch_mask is never read on the lockstep path; allocate a tiny
+            # placeholder so the attribute exists with a consistent type.
+            self.epoch_mask = torch.empty(0)
+        else:
+            # Per-bucket "ambient" stream: forward+loss+backward+step queue here
+            # so different buckets do not implicitly synchronise via the
+            # default stream.  Disabled when ``ref.compile`` is on (CUDA Graphs
+            # capture conflicts).  Also gated by the streams ablation flag.
+            self.ambient_stream = (
+                torch.cuda.Stream(device=device)
+                if (device.type == "cuda" and not ref.compile and features.streams)
+                else None
+            )
+            self.iters = (
+                [iter(loaders[0])]
+                if self.shared_loader
+                else [iter(tl) for tl in loaders]
+            )
+            self.epochs_done = [0] * K
+            # Per-sub-model loss-mask: 1.0 while training, 0.0 once the
+            # sub-model exhausts its epoch budget.  Combined with lr=0 freeze
+            # on the corresponding param_group, finished sub-models keep
+            # producing batches without their weights moving.
+            self.epoch_mask = torch.ones(K, device=device)
         self.jobs = jobs
         self.seeds = seeds
         self.multi = multi
@@ -878,18 +919,7 @@ class _BucketState:
         # Stored for eval materialisation of vmap sub-models.
         self.n_classes = n_classes
         self.in_shape = in_shape
-        self.iters: list[Any] = (
-            [iter(loaders[0])] if self.shared_loader else [iter(tl) for tl in loaders]
-        )
-        self.epochs_done = [0] * K
         self.max_epochs = [j.epochs for j in jobs]
-        self.finish_times: list[float | None] = [None] * K
-        # Per-sub-model loss-mask: 1.0 while training, 0.0 once the sub-model
-        # exhausts its epoch budget.  Combined with lr=0 freeze on the
-        # corresponding param_group, finished sub-models keep producing
-        # batches (for static shape) without their weights moving.
-        self.epoch_mask = torch.ones(K, device=device)
-        self.active_count = K
 
     def fully_done(self) -> bool:
         return self.active_count == 0
@@ -970,6 +1000,17 @@ class UnifiedTrainer:
                 ds, _, n_cls, ishape = Registries.get_dataset(name)
                 ds_cache[name] = (ds, n_cls, ishape)
 
+        # Decide ahead of state construction whether the (single) bucket will
+        # take the lockstep fast path: shared split + uniform epoch budget.
+        # The flag is passed into _BucketState so it can skip allocating
+        # bucket-dispatcher state (epoch_mask, iters, ambient_stream, …).
+        single_bucket = len(buckets) == 1
+        lockstep_path = (
+            single_bucket
+            and all(j.split == buckets[0][0].split for j in buckets[0])
+            and len({j.epochs for j in buckets[0]}) == 1
+        )
+
         states: list[_BucketState] = []
         for b in buckets:
             ds, n_cls, ishape = ds_cache[b[0].dataset]
@@ -984,11 +1025,9 @@ class UnifiedTrainer:
                     in_shape=ishape,
                     num_workers=num_workers,
                     features=features,
+                    lockstep_path=lockstep_path,
                 )
             )
-        # Ambient stream only buys inter-bucket overlap; with a single bucket
-        # the `with cuda.stream(...)` per step is pure Python overhead. Skip it.
-        single_bucket = len(states) == 1
         Utils.set_seed(base_seed)
 
         # Fast path: single bucket + shared loader + lockstep epochs. Skips the
