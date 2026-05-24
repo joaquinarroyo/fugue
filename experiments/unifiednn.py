@@ -397,6 +397,25 @@ class MultiModel(nn.Module):
         dt = torch.get_autocast_dtype("cuda")
         return {k: v.to(dt) if v.dtype != dt else v for k, v in params.items()}
 
+    @staticmethod
+    def _cast_input_for_autocast(x: torch.Tensor) -> torch.Tensor:
+        """Match input dtype to the AMP autocast dtype so vmap'd params and
+        input stay consistent across Conv2d/Linear layers with ``bias=True``.
+
+        Autocast does not reliably propagate to ops called from inside ``vmap``,
+        leaving the input in fp32 while ``_cast_for_autocast`` has already
+        moved params to fp16.  Plain ResNets (Conv2d w/o bias) accidentally
+        survive because cuDNN's autocast policy still kicks in for the conv
+        kernel itself; models with conv-with-bias (SimpleCNN) trip the
+        ``Input type (float) and bias type (Half)`` check before autocast
+        gets a chance.  Casting the input upfront sidesteps the broken
+        propagation; no-op when autocast is off or input already matches.
+        """
+        if not torch.is_autocast_enabled():
+            return x
+        dt = torch.get_autocast_dtype("cuda")
+        return x if x.dtype == dt else x.to(dt)
+
     def _maybe_channels_last(self, x: torch.Tensor) -> torch.Tensor:
         if self._has_conv2d and x.is_cuda and x.dim() == 4:
             return x.contiguous(memory_format=torch.channels_last)
@@ -406,6 +425,7 @@ class MultiModel(nn.Module):
         if self._use_vmap:
             params, buffers = self._vmap_params_buffers()
             params = self._cast_for_autocast(params)
+            x = self._cast_input_for_autocast(x)
             x = self._maybe_channels_last(x)
             out = vmap(self._vmap_fwd, in_dims=(0, 0, None), randomness="different")(
                 params, buffers, x
@@ -429,6 +449,7 @@ class MultiModel(nn.Module):
         if self._use_vmap:
             params, buffers = self._vmap_params_buffers()
             params = self._cast_for_autocast(params)
+            xs = self._cast_input_for_autocast(xs)
             # xs is 5D (K, B, C, H, W); channels_last only applies per-slice
             # under vmap, so we leave it untouched here. The slices inside
             # vmap inherit the correct stride from the stacked input.
@@ -1192,7 +1213,9 @@ def _finalize(
     for s in states:
         K = len(s.jobs)
         shared_tr = K > 1 and all(s.loaders[i] is s.loaders[0] for i in range(K))
-        shared_va = K > 1 and all(s.val_loaders[i] is s.val_loaders[0] for i in range(K))
+        shared_va = K > 1 and all(
+            s.val_loaders[i] is s.val_loaders[0] for i in range(K)
+        )
         use_fast = (
             shared_tr
             and shared_va
