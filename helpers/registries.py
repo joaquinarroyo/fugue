@@ -729,13 +729,13 @@ class Registries:
                 cache_root = os.path.join(root, "hf_cache")
                 os.makedirs(cache_root, exist_ok=True)
                 ds_train = load_dataset(
-                    "wikitext",
+                    "Salesforce/wikitext",
                     "wikitext-2-raw-v1",
                     split="train",
                     cache_dir=cache_root,
                 )
                 ds_test = load_dataset(
-                    "wikitext",
+                    "Salesforce/wikitext",
                     "wikitext-2-raw-v1",
                     split="test",
                     cache_dir=cache_root,
