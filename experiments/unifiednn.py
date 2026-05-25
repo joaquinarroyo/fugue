@@ -657,9 +657,12 @@ def _unfused_loss(
                 li = li * epoch_mask[i]
             total = total + li
     elif task == "language_modeling":
-        # yp[i]: (B, seq_len, vocab_size), Y[i]: (B, seq_len)
+        # yp[i]: (B, seq_len, vocab_size)
+        # Y: (B, seq_len) when shared_loader (multi_model), (K, B, seq_len) otherwise
+        y_shared = Y.dim() == 2
         for i in range(K):
-            li = F.cross_entropy(yp[i].reshape(-1, yp[i].shape[-1]), Y[i].reshape(-1))
+            yi = Y if y_shared else Y[i]
+            li = F.cross_entropy(yp[i].reshape(-1, yp[i].shape[-1]), yi.reshape(-1))
             if epoch_mask is not None:
                 li = li * epoch_mask[i]
             total = total + li
