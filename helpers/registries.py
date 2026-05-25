@@ -761,7 +761,7 @@ class Registries:
 
                 cache_root = os.path.join(root, "hf_cache")
                 os.makedirs(cache_root, exist_ok=True)
-                raw = load_dataset("glue", "sst2", cache_dir=cache_root)
+                raw = load_dataset("nyu-mll/glue", "sst2", cache_dir=cache_root)
                 # GLUE SST-2's "test" split is unlabeled (label=-1); use the
                 # validation split for evaluation as is standard practice.
                 train = SST2Dataset(raw["train"])
