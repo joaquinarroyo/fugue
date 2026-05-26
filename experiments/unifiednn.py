@@ -1092,20 +1092,34 @@ class UnifiedTrainer:
 
         t0 = time.time()
         if features.batch_rr:
-            # Sample-normalised batch-level round-robin: in each global step
-            # every active bucket consumes the same number of training
-            # samples, regardless of its batch_size.  Without this, a bucket
-            # with large bs finishes its epochs much earlier than a bucket
-            # with small bs (E12 had bucket1 @bs=128 done at epoch 5 while
-            # bucket0 @bs=64 was at epoch 2), and the last ~50% of the run
-            # had only one bucket active — no overlap benefit.  Normalising
-            # keeps the overlap engaged over the full run.
+            # Work-proportional round-robin: assign each bucket a step count
+            # proportional to its total training work (dataset_size × epochs /
+            # batch_size) so all buckets finish at approximately the same
+            # global step.  This maximises the inter-bucket stream overlap
+            # window for multi-model workloads with asymmetric epoch counts.
+            total_batches = [
+                max(
+                    1,
+                    sum(s.sizes[i] * s.max_epochs[i] for i in range(len(s.jobs)))
+                    // s.jobs[0].batch_size,
+                )
+                for s in states
+            ]
+            tb_min = min(total_batches)
+            steps_per_round = [max(1, round(tb / tb_min)) for tb in total_batches]
+            print(
+                f"  [unifiednn/batch_rr] proportional steps/round: "
+                + ", ".join(
+                    f"{s.jobs[0].model}={steps_per_round[i]}"
+                    for i, s in enumerate(states)
+                ),
+                flush=True,
+            )
             while any(not s.fully_done() for s in states):
-                active = [s for s in states if not s.fully_done()]
-                target_bs = max(s.jobs[0].batch_size for s in active)
-                for s in active:
-                    steps = max(1, target_bs // s.jobs[0].batch_size)
-                    for _ in range(steps):
+                for idx, s in enumerate(states):
+                    if s.fully_done():
+                        continue
+                    for _ in range(steps_per_round[idx]):
                         if s.fully_done():
                             break
                         _step_bucket(s, device, t0, single_bucket)
