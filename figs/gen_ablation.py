@@ -48,24 +48,34 @@ from figs.plotter import _save, extract_gpu_name, load_data
 # Ordered for the 3×2 plot grid: heterogeneous arch / heterogeneous bs / homogeneous.
 ABLATION_EXPS = ["E16", "E17", "E15", "E12", "E06", "E01"]
 
-# Canonical config order: (compile, unn_features_string)
+# Canonical config order: (compile, unn_features_string).
 # Must match the exact string produced by UnifiedNNFeatures.to_csv_str().
+# Topology:
+#         A
+#         │
+#         B
+#        ╱ ╲
+#       C   D
+#           │
+#           D+FL
+# C terminates the streams branch; D and D+FL terminate the compile branch.
+# Streams and compile are mutually exclusive at runtime (CUDA Graph capture
+# disables ambient streams), so they are NOT sequential — D does not include
+# the gain of C.
 ABLATION_CONFIGS: list[tuple[bool, str]] = [
-    (False, "vf:0,s:0,fl:0,br:0"),  # A  — baseline (paper-equivalent)
-    (False, "vf:1,s:0,fl:0,br:0"),  # B  — +vmap vectorized forward
-    (False, "vf:1,s:1,fl:0,br:0"),  # C  — +ambient streams
-    (False, "vf:1,s:1,fl:1,br:0"),  # D  — +fused loss
-    (False, "vf:1,s:1,fl:1,br:1"),  # E  — +sample-normalised batch_rr (full)
-    (True, "vf:1,s:1,fl:1,br:1"),   # E+c — full + torch.compile
+    (False, "vf:0,s:0,fl:0"),  # A    — baseline (paper-equivalent)
+    (False, "vf:1,s:0,fl:0"),  # B    — +vmap
+    (False, "vf:1,s:1,fl:0"),  # C    — +streams (terminal: streams branch)
+    (True,  "vf:1,s:0,fl:0"),  # D    — +compile (no fused_loss)
+    (True,  "vf:1,s:0,fl:1"),  # D+FL — +compile +fused_loss
 ]
 
 ABLATION_CONFIG_LABELS = [
     "Baseline",
     "+Vmap",
     "+Streams",
-    "+FusedLoss",
-    "+BatchRR",
     "+Compile",
+    "+Compile+FL",
 ]
 
 # Experiment display info for table headers
@@ -96,7 +106,12 @@ def load_ablation(
     groups_df: pd.DataFrame,
     gpu_filter: str | None = None,
 ) -> pd.DataFrame:
-    """Return ablation rows: non-empty unn_features and exp_id in ABLATION_EXPS."""
+    """Return ablation rows: non-empty unn_features and exp_id in ABLATION_EXPS.
+
+    Legacy rows (pre-batch_rr removal) include a ``,br:0`` or ``,br:1`` token
+    that is stripped here so the query strings in ``ABLATION_CONFIGS`` match
+    both old and new rows uniformly.
+    """
     has_unn = (
         groups_df["unn_features"].notna()
         & (groups_df["unn_features"].astype(str) != "")
@@ -105,6 +120,11 @@ def load_ablation(
     )
     mask = has_unn & groups_df["exp_id"].isin(ABLATION_EXPS)
     df = groups_df[mask].copy()
+
+    if "unn_features" in df.columns:
+        df["unn_features"] = df["unn_features"].astype(str).str.replace(
+            r",br:[01]", "", regex=True
+        )
 
     if gpu_filter is not None and "gpu_name" in df.columns:
         df = df[df["gpu_name"] == gpu_filter]

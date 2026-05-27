@@ -1,53 +1,53 @@
 #!/usr/bin/env bash
-# UnifiedNN ablation study — 6 experiments, 6 configs each, 36 runs total.
+# UnifiedNN ablation study — 6 experiments × 5 configs = 30 runs total.
 #
 # Designed to run on an L4 (24 GB) for hardware consistency across all groups.
-# Results from E01-E15 on T4 are the main study; this is a separate ablation.
+# Results from E01-E15 on T4 are the main study; this ablation is independent.
 #
-# Groups:
-#   A — E16: heterogeneous multi-model (LeNet/MNIST, ResNet18/CIFAR-10,
-#             ResNet50/CIFAR-100). 3 buckets K=1. vf/streams contribute via
-#             inter-bucket overlap; fused ops apply per bucket.
+# Groups (workload categories):
+#   A — E16: heterogeneous architecture (LeNet/MNIST, ResNet18/CIFAR-10,
+#             ResNet50/CIFAR-100), 3 buckets K=1.
 #   B — E17: paper workload (requires >= 24 GB VRAM for XLM-RoBERTa 278M).
 #             Direct comparison vs Taki et al. 2024.
 #   C — E06: small homogeneous ensemble (MLP/CaliforniaHousing, K=15).
-#             Maximum bucket size — all extensions active at full.
 #   D — E01: medium homogeneous ensemble (ResNet18/CIFAR-10, K=3).
-#             Representative typical-use case.
 #   E — E12: medium HPO with batch_size variable (ResNet18/CIFAR-10,
-#             K=6, bs ∈ {64,128}). batch_rr targets this heterogeneity.
+#             K=6, bs ∈ {64,128}).  Two same-arch buckets.
 #   F — E15: small HPO with batch_size variable (MobileNetV3Small/CIFAR-10,
-#             K=9, bs ∈ {32,64,128}). Max bs variation in the sweep.
+#             K=9, bs ∈ {32,64,128}).  Maximum bs variation in the sweep.
 #
-# Incremental ablation design (6 configs per experiment):
+# Branching ablation design (5 configs per experiment):
 #
-#   1. baseline           — all extensions OFF. Paper-equivalent design
-#                           (epoch-level RR, no vmap, no streams, no fused loss).
-#   2. +VectorizedFwd     — add torch.vmap forward (single batched kernel, K>1).
-#   3. +VectorizedFwd     — add inter-bucket ambient CUDA streams.
-#      +Streams
-#   4. +VectorizedFwd     — add fused loss (vectorised CE/MSE kernel).
-#      +Streams+FusedLoss
-#   5. full (no compile)  — add batch-level round-robin. All 4 extension
-#                           flags ON; streams active.
-#   6. full+compile       — add torch.compile (CUDA Graphs). Streams are
-#                           disabled internally (incompatible with graph
-#                           capture); compile replaces them.
+#                A (baseline, paper-equivalent)
+#                │
+#                B (+vmap)
+#               ╱ ╲
+#              C   D
+#         (+streams) (+compile, no fused_loss)
+#                       │
+#                       D+FL (+compile +fused_loss)
 #
-# Filter results: exp_id IN ('E16','E17','E06','E01','E12','E15') AND executor='unifiednn'.
-# Read ``unn_features`` + ``compile`` columns to identify each config.
+# C terminates the streams branch (overlap inter-bucket via ambient streams).
+# D and D+FL terminate the compile branch (CUDA Graph captures a fused kernel
+# sequence).  Streams and compile are mutually exclusive: compile auto-disables
+# streams to capture the graph.  D vs D+FL tests whether fused_loss is truly a
+# prerequisite for compile or whether compile stands on its own.
+#
+# Filter results: exp_id IN ('E01','E06','E12','E15','E16','E17') AND
+# executor='unifiednn'.  Read ``unn_features`` + ``compile`` columns to
+# identify each config.
 #
 # Usage:
-#   ./run_ablation.sh                  # all 6 groups (36 runs)
-#   ./run_ablation.sh A                # E16 only (6 runs)
-#   ./run_ablation.sh B                # E17 only (6 runs)
-#   ./run_ablation.sh C                # E06 only (6 runs)
-#   ./run_ablation.sh D                # E01 only (6 runs)
-#   ./run_ablation.sh E                # E12 only (6 runs)
-#   ./run_ablation.sh F                # E15 only (6 runs)
-#   ./run_ablation.sh A,B              # heterogeneous arch only (12 runs)
-#   ./run_ablation.sh C,D              # homogeneous only (12 runs)
-#   ./run_ablation.sh E,F              # heterogeneous bs (HPO) only (12 runs)
+#   ./run_ablation.sh                  # all 6 groups (30 runs)
+#   ./run_ablation.sh A                # E16 only (5 runs)
+#   ./run_ablation.sh B                # E17 only (5 runs)
+#   ./run_ablation.sh C                # E06 only (5 runs)
+#   ./run_ablation.sh D                # E01 only (5 runs)
+#   ./run_ablation.sh E                # E12 only (5 runs)
+#   ./run_ablation.sh F                # E15 only (5 runs)
+#   ./run_ablation.sh A,B              # heterogeneous arch only (10 runs)
+#   ./run_ablation.sh C,D              # homogeneous only (10 runs)
+#   ./run_ablation.sh E,F              # heterogeneous bs (HPO) only (10 runs)
 
 set -euo pipefail
 
@@ -58,33 +58,31 @@ run_ablation() {
     local exp=$1
     echo ""
     echo "======================================================================"
-    echo "Ablation: $exp (UnifiedNN, 6 configs)"
+    echo "Ablation: $exp (UnifiedNN, 5 configs)"
     echo "======================================================================"
 
-    echo -e "\n[1/6] $exp  baseline (all extensions OFF, paper-equivalent)"
+    echo -e "\n[1/5] $exp  A: baseline (paper-equivalent, all extensions OFF)"
     python -m core.cli --exp $exp --exec unifiednn --unifiednn-baseline --seed $SEED
 
-    echo -e "\n[2/6] $exp  +VectorizedFwd: vmap forward (single batched kernel)"
+    echo -e "\n[2/5] $exp  B: +vmap (vectorized forward, single batched kernel)"
     python -m core.cli --exp $exp --exec unifiednn --unifiednn-baseline \
         --enable-vectorized-fwd --seed $SEED
 
-    echo -e "\n[3/6] $exp  +VectorizedFwd+Streams: add inter-bucket ambient streams"
+    echo -e "\n[3/5] $exp  C: +streams (terminal: streams branch)"
     python -m core.cli --exp $exp --exec unifiednn --unifiednn-baseline \
         --enable-vectorized-fwd --enable-streams --seed $SEED
 
-    echo -e "\n[4/6] $exp  +VectorizedFwd+Streams+FusedLoss: add fused loss"
+    echo -e "\n[4/5] $exp  D: +compile (no fused_loss; tests if compile stands alone)"
     python -m core.cli --exp $exp --exec unifiednn --unifiednn-baseline \
-        --enable-vectorized-fwd --enable-streams --enable-fused-loss --seed $SEED
+        --enable-vectorized-fwd --compile --seed $SEED
 
-    echo -e "\n[5/6] $exp  full (no compile): all 4 extensions ON"
-    python -m core.cli --exp $exp --exec unifiednn --seed $SEED
-
-    echo -e "\n[6/6] $exp  full+compile: all extensions + torch.compile (streams disabled internally)"
-    python -m core.cli --exp $exp --exec unifiednn --compile --seed $SEED
+    echo -e "\n[5/5] $exp  D+FL: +compile +fused_loss (full compile branch)"
+    python -m core.cli --exp $exp --exec unifiednn --unifiednn-baseline \
+        --enable-vectorized-fwd --enable-fused-loss --compile --seed $SEED
 }
 
 echo "======================================================================"
-echo "UnifiedNN incremental ablation — groups: [${ABLATION_GROUPS}]"
+echo "UnifiedNN ablation — groups: [${ABLATION_GROUPS}]"
 echo "======================================================================"
 
 if [[ "$ABLATION_GROUPS" == *"A"* ]]; then
@@ -114,6 +112,6 @@ fi
 echo ""
 echo "======================================================================"
 echo "Ablation complete. Results in runs/master_groups.csv."
-echo "Filter rows: exp_id IN ('E16','E17','E06','E01','E12','E15') AND executor='unifiednn'."
+echo "Filter rows: exp_id IN ('E01','E06','E12','E15','E16','E17') AND executor='unifiednn'."
 echo "Read ``unn_features`` + ``compile`` columns to identify each config."
 echo "======================================================================"

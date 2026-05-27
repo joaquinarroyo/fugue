@@ -63,10 +63,15 @@ class UnifiedNNFeatures:
       intra-bucket stream parallelism is handled by vmap instead.
       Automatically disabled when ``compile=True``.
     * ``fused_loss`` — one fused CE/MSE kernel over ``(K*B, C)`` instead
-      of K separate ``nn.CrossEntropyLoss`` / ``nn.MSELoss`` calls.
-    * ``batch_rr`` — sample-normalised batch-level round-robin between
-      buckets in the homogeneous trainer.  Off → per-epoch round-robin
-      (bucket 1 runs 1 epoch, bucket 2 runs 1 epoch, …, then loop).
+      of K separate ``nn.CrossEntropyLoss`` / ``nn.MSELoss`` calls.  Also
+      a prerequisite for ``torch.compile`` because the (K, B) shape stays
+      constant as sub-models freeze, which CUDA Graph capture requires.
+
+    Inter-bucket scheduling is fixed to **per-epoch round-robin** (paper
+    baseline): bucket 1 runs one full epoch, then bucket 2, … then loop.
+    A sample-normalised batch-level alternative existed in earlier
+    versions but was empirically a no-op across every workload in the
+    ablation sweep and was removed.
 
     Dataset sharing across sub-models is core to the single-process
     UnifiedNN approach (and to the paper-equivalent baseline), so it is
@@ -78,7 +83,6 @@ class UnifiedNNFeatures:
     vectorized_fwd: bool = True
     streams: bool = True
     fused_loss: bool = True
-    batch_rr: bool = True
 
     @classmethod
     def full(cls) -> UnifiedNNFeatures:
@@ -90,7 +94,6 @@ class UnifiedNNFeatures:
             vectorized_fwd=False,
             streams=False,
             fused_loss=False,
-            batch_rr=False,
         )
 
     def to_csv_str(self) -> str:
@@ -98,8 +101,7 @@ class UnifiedNNFeatures:
         return (
             f"vf:{int(self.vectorized_fwd)},"
             f"s:{int(self.streams)},"
-            f"fl:{int(self.fused_loss)},"
-            f"br:{int(self.batch_rr)}"
+            f"fl:{int(self.fused_loss)}"
         )
 
 
@@ -1094,38 +1096,18 @@ class UnifiedTrainer:
             return _finalize(states, gpu_index, T_group, device)
 
         t0 = time.time()
-        if features.batch_rr:
-            # Sample-normalised batch-level round-robin: in each global step
-            # every active bucket consumes the same number of training
-            # samples, regardless of its batch_size.  Without this, a bucket
-            # with large bs finishes its epochs much earlier than a bucket
-            # with small bs (E12 had bucket1 @bs=128 done at epoch 5 while
-            # bucket0 @bs=64 was at epoch 2), and the last ~50% of the run
-            # had only one bucket active — no overlap benefit.  Normalising
-            # keeps the overlap engaged over the full run.
-            while any(not s.fully_done() for s in states):
-                active = [s for s in states if not s.fully_done()]
-                target_bs = max(s.jobs[0].batch_size for s in active)
-                for s in active:
-                    steps = max(1, target_bs // s.jobs[0].batch_size)
-                    for _ in range(steps):
-                        if s.fully_done():
-                            break
-                        _step_bucket(s, device, t0, single_bucket)
-        else:
-            # Paper-equivalent per-epoch round-robin between buckets:
-            # bucket 1 runs 1 epoch, bucket 2 runs 1 epoch, …, then loop
-            # until every bucket has consumed its epoch budget.  Within a
-            # bucket all K sub-models still advance together (the unit of
-            # homogeneity-fusion is the bucket; the ablation toggles only
-            # the inter-bucket scheduling, not the intra-bucket forward).
-            while any(not s.fully_done() for s in states):
-                for s in states:
-                    if s.fully_done():
-                        continue
-                    epoch_target = min(s.epochs_done) + 1
-                    while min(s.epochs_done) < epoch_target and not s.fully_done():
-                        _step_bucket(s, device, t0, single_bucket)
+        # Paper-equivalent per-epoch round-robin between buckets:
+        # bucket 1 runs 1 epoch, bucket 2 runs 1 epoch, …, then loop
+        # until every bucket has consumed its epoch budget.  Within a
+        # bucket all K sub-models advance together (the unit of
+        # homogeneity-fusion is the bucket).
+        while any(not s.fully_done() for s in states):
+            for s in states:
+                if s.fully_done():
+                    continue
+                epoch_target = min(s.epochs_done) + 1
+                while min(s.epochs_done) < epoch_target and not s.fully_done():
+                    _step_bucket(s, device, t0, single_bucket)
         # All bucket ambient streams may still hold pending kernels;
         # synchronise once before eval reads weights.
         if device.type == "cuda":
