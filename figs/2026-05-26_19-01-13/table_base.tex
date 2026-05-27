@@ -1,0 +1,81 @@
+\begingroup
+\scriptsize
+\renewcommand{\arraystretch}{1.15}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{} l l l c c l r r r r r r @{}}
+\toprule
+ & & & & & & \multicolumn{3}{c}{\textbf{Sin \texttt{torch.compile}}} & \multicolumn{3}{c}{\textbf{Con \texttt{torch.compile}}} \\
+\cmidrule(lr){7-9}\cmidrule(lr){10-12}
+\textbf{Exp.} & \textbf{Modelo} & \textbf{Dataset} & \textbf{Tipo} & \textbf{$N$} & \textbf{Ejecutor} & \textbf{Tiempo}\,(s) & \textbf{$U$\,(\%)} & \textbf{Spd} & \textbf{Tiempo}\,(s) & \textbf{$U$\,(\%)} & \textbf{Spd} \\
+\midrule
+\multicolumn{12}{@{}l}{\textit{\small Modelos peque\~{n}os  ($<100$\,MB/\emph{job})}} \\
+\addlinespace[2pt]
+E05 & MLP & Cal.\ Housing & Ens. & 5 & Baseline & 36.8 & 8.3 & --- & 47.6 & 5.5 & --- \\
+ &  &  &  &  & MPS & 21.7 & 12.3 & 1.70$\times$ & 35.0 & 9.3 & 1.36$\times$ \\
+ &  &  &  &  & Ray & 20.5 & 36.7 & 1.79$\times$ & 32.1 & 26.0 & 1.48$\times$ \\
+ &  &  &  &  & \textbf{UnifiedNN} & \cellcolor{best}\textbf{10.6} & \cellcolor{best}\textbf{10.5} & \cellcolor{best}\textbf{3.46$\times$} & \cellcolor{best}\textbf{12.0} & \cellcolor{best}\textbf{8.3} & \cellcolor{best}\textbf{3.97$\times$} \\
+\addlinespace[2pt]
+E06 & MLP & Cal.\ Housing & Ens. & 15 & Baseline & 88.9 & 8.5 & --- & 104 & 6.4 & --- \\
+ &  &  &  &  & MPS & 52.4 & 20.2 & 1.70$\times$ & 76.4 & 15.7 & 1.37$\times$ \\
+ &  &  &  &  & Ray & 44.9 & 48.2 & 1.98$\times$ & 55.8 & 35.2 & 1.87$\times$ \\
+ &  &  &  &  & \textbf{UnifiedNN} & \cellcolor{best}\textbf{13.5} & \cellcolor{best}\textbf{11.9} & \cellcolor{best}\textbf{6.58$\times$} & \cellcolor{best}\textbf{14.6} & \cellcolor{best}\textbf{9.9} & \cellcolor{best}\textbf{7.13$\times$} \\
+\addlinespace[2pt]
+E07 & MobileNetV3-S & CIFAR-10 & CV & 3 & Baseline & 147 & 18.4 & --- & 290 & 11.4 & --- \\
+ &  &  &  &  & MPS & 96.2 & 37.2 & 1.53$\times$ & 243 & 17.8 & 1.19$\times$ \\
+ &  &  &  &  & Ray & 92.6 & 41.2 & 1.59$\times$ & 242 & 19.1 & 1.20$\times$ \\
+ &  &  &  &  & \textbf{UnifiedNN} & \cellcolor{best}\textbf{79.9} & \cellcolor{best}\textbf{35.0} & \cellcolor{best}\textbf{1.84$\times$} & \cellcolor{best}\textbf{137} & \cellcolor{best}\textbf{19.2} & \cellcolor{best}\textbf{2.12$\times$} \\
+\addlinespace[2pt]
+E09 & MobileNetV3-S & CIFAR-100 & CV & 5 & Baseline & 816 & 34.4 & --- & 1006 & 16.0 & --- \\
+ &  &  &  &  & MPS & 312 & 64.9 & 2.61$\times$ & 414 & 30.5 & 2.43$\times$ \\
+ &  &  &  &  & \textbf{Ray} & \cellcolor{best}\textbf{299} & \cellcolor{best}\textbf{88.5} & \cellcolor{best}\textbf{2.73$\times$} & 402 & 66.8 & 2.50$\times$ \\
+ &  &  &  &  & \textbf{UnifiedNN} & 402 & 35.8 & 2.03$\times$ & \cellcolor{best}\textbf{239} & \cellcolor{best}\textbf{41.9} & \cellcolor{best}\textbf{4.21$\times$} \\
+\midrule
+\multicolumn{12}{@{}l}{\textit{\small Modelos medianos  ($\approx\!230$\,MB/\emph{job})}} \\
+\addlinespace[2pt]
+E01 & ResNet-18 & CIFAR-10 & Ens. & 3 & Baseline & 237 & 42.2 & --- & 288 & 34.8 & --- \\
+ &  &  &  &  & \textbf{MPS} & \cellcolor{best}\textbf{160} & \cellcolor{best}\textbf{78.7} & \cellcolor{best}\textbf{1.49$\times$} & 216 & 55.7 & 1.34$\times$ \\
+ &  &  &  &  & Ray & 167 & 74.4 & 1.42$\times$ & 231 & 51.7 & 1.25$\times$ \\
+ &  &  &  &  & \textbf{UnifiedNN} & 178 & 73.4 & 1.33$\times$ & \cellcolor{best}\textbf{180} & \cellcolor{best}\textbf{73.5} & \cellcolor{best}\textbf{1.61$\times$} \\
+\addlinespace[2pt]
+E02 & ResNet-18 & CIFAR-10 & Ens. & 7 & Baseline & 552 & 42.4 & --- & 497 & 46.3 & --- \\
+ &  &  &  &  & \textbf{MPS} & \cellcolor{best}\textbf{350} & \cellcolor{best}\textbf{92.7} & \cellcolor{best}\textbf{1.58$\times$} & 363 & 87.3 & 1.37$\times$ \\
+ &  &  &  &  & \textbf{Ray} & 356 & 83.4 & 1.55$\times$ & \cellcolor{best}\textbf{359} & \cellcolor{best}\textbf{75.1} & \cellcolor{best}\textbf{1.38$\times$} \\
+ &  &  &  &  & UnifiedNN & 364 & 88.8 & 1.52$\times$ & 364 & 88.9 & 1.36$\times$ \\
+\addlinespace[2pt]
+E08 & ResNet-18 & CIFAR-100 & CV & 3 & Baseline & 114 & 41.2 & --- & 161 & 28.8 & --- \\
+ &  &  &  &  & \textbf{MPS} & \cellcolor{best}\textbf{80.5} & \cellcolor{best}\textbf{64.8} & \cellcolor{best}\textbf{1.41$\times$} & 130 & 39.3 & 1.24$\times$ \\
+ &  &  &  &  & Ray & 82.3 & 67.9 & 1.38$\times$ & 133 & 39.1 & 1.21$\times$ \\
+ &  &  &  &  & \textbf{UnifiedNN} & 84.1 & 60.5 & 1.35$\times$ & \cellcolor{best}\textbf{97.4} & \cellcolor{best}\textbf{45.6} & \cellcolor{best}\textbf{1.65$\times$} \\
+\addlinespace[2pt]
+E10 & ResNet-18 & CIFAR-10 & CV & 5 & Baseline & 770 & 55.4 & --- & 725 & 50.1 & --- \\
+ &  &  &  &  & \textbf{MPS} & \cellcolor{best}\textbf{380} & \cellcolor{best}\textbf{95.6} & \cellcolor{best}\textbf{2.02$\times$} & \cellcolor{best}\textbf{360} & \cellcolor{best}\textbf{86.5} & \cellcolor{best}\textbf{2.01$\times$} \\
+ &  &  &  &  & Ray & 509 & 96.8 & 1.51$\times$ & 459 & 89.0 & 1.58$\times$ \\
+ &  &  &  &  & UnifiedNN & 442 & 73.2 & 1.74$\times$ & 368 & 82.1 & 1.97$\times$ \\
+\midrule
+\multicolumn{12}{@{}l}{\textit{\small Modelos grandes   ($\approx\!450$\,MB/\emph{job})}} \\
+\addlinespace[2pt]
+E03 & ResNet-50 & CIFAR-100 & Ens. & 2 & Baseline & 784 & 46.7 & --- & 749 & 46.5 & --- \\
+ &  &  &  &  & \textbf{MPS} & \cellcolor{best}\textbf{432} & \cellcolor{best}\textbf{91.3} & \cellcolor{best}\textbf{1.82$\times$} & \cellcolor{best}\textbf{486} & \cellcolor{best}\textbf{70.4} & \cellcolor{best}\textbf{1.54$\times$} \\
+ &  &  &  &  & Ray & 495 & 93.6 & 1.58$\times$ & 543 & 73.7 & 1.38$\times$ \\
+ &  &  &  &  & UnifiedNN & 892 & 60.0 & 0.88$\times$ & 910 & 58.7 & 0.82$\times$ \\
+\addlinespace[2pt]
+E04 & ResNet-50 & CIFAR-100 & Ens. & 5 & Baseline & 1725 & 53.6 & --- & 1593 & 53.6 & --- \\
+ &  &  &  &  & \textbf{MPS} & \cellcolor{best}\textbf{899} & \cellcolor{best}\textbf{97.7} & \cellcolor{best}\textbf{1.92$\times$} & \cellcolor{best}\textbf{799} & \cellcolor{best}\textbf{95.0} & \cellcolor{best}\textbf{1.99$\times$} \\
+ &  &  &  &  & Ray & 1172 & 97.8 & 1.47$\times$ & 1025 & 95.8 & 1.55$\times$ \\
+ &  &  &  &  & UnifiedNN & 1454 & 94.9 & 1.19$\times$ & 1457 & 94.9 & 1.09$\times$ \\
+\addlinespace[2pt]
+E11 & ResNet-50 & CIFAR-100 & CV & 5 & Baseline & 1973 & 56.1 & --- & 1833 & 49.4 & --- \\
+ &  &  &  &  & \textbf{MPS} & \cellcolor{best}\textbf{978} & \cellcolor{best}\textbf{98.5} & \cellcolor{best}\textbf{2.02$\times$} & \cellcolor{best}\textbf{849} & \cellcolor{best}\textbf{92.1} & \cellcolor{best}\textbf{2.16$\times$} \\
+ &  &  &  &  & Ray & 1291 & 98.4 & 1.53$\times$ & 1093 & 93.2 & 1.68$\times$ \\
+ &  &  &  &  & UnifiedNN & 1188 & 71.5 & 1.66$\times$ & 851 & 84.4 & 2.15$\times$ \\
+\bottomrule
+\end{tabular}
+
+\vspace{6pt}
+\noindent{\scriptsize
+\textbf{$N$}: n\'{u}mero de \emph{jobs} del grupo.
+\quad\textbf{Tiempo}\,(s): tiempo total del grupo.
+\quad\textbf{$U$}\,(\%): utilizaci\'{o}n media del dispositivo GPU.
+\quad\textbf{Spd}\,$=T_{\text{base}}/T_{\text{ejec}}$.
+}
+\endgroup

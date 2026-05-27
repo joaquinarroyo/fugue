@@ -1,0 +1,51 @@
+\begingroup
+\scriptsize
+\renewcommand{\arraystretch}{1.15}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{} l l l c l l r r r @{}}
+\toprule
+\textbf{Exp.} & \textbf{Modelo} & \textbf{Dataset} & \textbf{$N$} & \textbf{Tipo} & \textbf{Configuración} & \textbf{Tiempo}\,(s) & \textbf{$U$\,(\%)} & \textbf{Spd} \\
+\midrule
+\multicolumn{9}{@{}l}{\textit{\small Heterogéneos}} \\
+\addlinespace[2pt]
+E16 & Multi-modelo$^\dag$ & Multi & 3 & --- & Baseline & 3334 & 29.1 & 1.00$\times$ \\
+ & & & & & +Vmap & \cellcolor{best}\textbf{3309} & \cellcolor{best}\textbf{29.5} & \cellcolor{best}\textbf{1.01$\times$} \\
+ & & & & & +Streams & 3310 & 28.9 & 1.01$\times$ \\
+ & & & & & +FusedLoss & 3341 & 28.6 & 1.00$\times$ \\
+ & & & & & +BatchRR & 3355 & 28.6 & 0.99$\times$ \\
+ & & & & & +Compile & 3329 & 29.4 & 1.00$\times$ \\
+\addlinespace[2pt]
+E17 & Multi-modelo$^\ddag$ & Multi & 3 & --- & Baseline & 3142 & 86.9 & 1.00$\times$ \\
+ & & & & & +Vmap & 3152 & 86.9 & 1.00$\times$ \\
+ & & & & & +Streams & 2180 & 85.4 & 1.44$\times$ \\
+ & & & & & +FusedLoss & 2155 & 85.7 & 1.46$\times$ \\
+ & & & & & +BatchRR & \cellcolor{best}\textbf{2155} & \cellcolor{best}\textbf{86.0} & \cellcolor{best}\textbf{1.46$\times$} \\
+ & & & & & +Compile & 3069 & 89.0 & 1.02$\times$ \\
+\midrule
+\multicolumn{9}{@{}l}{\textit{\small Homogéneos}} \\
+\addlinespace[2pt]
+E06 & MLP & Cal.\ Housing & 15 & Ens. & Baseline & 21.8 & 7.9 & 1.00$\times$ \\
+ & & & & & +Vmap & 13.1 & 4.3 & 1.67$\times$ \\
+ & & & & & +Streams & \cellcolor{best}\textbf{12.9} & \cellcolor{best}\textbf{4.2} & \cellcolor{best}\textbf{1.69$\times$} \\
+ & & & & & +FusedLoss & 13.1 & 4.2 & 1.67$\times$ \\
+ & & & & & +BatchRR & 13.1 & 4.3 & 1.66$\times$ \\
+ & & & & & +Compile & 14.1 & 4.2 & 1.55$\times$ \\
+\addlinespace[2pt]
+E01 & ResNet-18 & CIFAR-10 & 3 & Ens. & Baseline & 192 & 29.4 & 1.00$\times$ \\
+ & & & & & +Vmap & 177 & 36.2 & 1.08$\times$ \\
+ & & & & & +Streams & \cellcolor{best}\textbf{175} & \cellcolor{best}\textbf{36.4} & \cellcolor{best}\textbf{1.09$\times$} \\
+ & & & & & +FusedLoss & 182 & 35.5 & 1.06$\times$ \\
+ & & & & & +BatchRR & 177 & 35.9 & 1.08$\times$ \\
+ & & & & & +Compile & 177 & 35.8 & 1.08$\times$ \\
+\bottomrule
+\end{tabular}
+
+\vspace{6pt}
+\noindent{\scriptsize
+\quad\textbf{Tiempo}\,(s): tiempo total del grupo.
+\quad\textbf{$U$}\,(\%): utilizaci\'{o}n media del dispositivo GPU.
+\quad\textbf{Spd}\,$=T_{\text{Baseline}}/T_{\text{config}}$: speedup relativo al tiempo de la configuraci\'on Baseline.
+$^\dag$ LeNet/MNIST $+$ ResNet-18/CIFAR-10 $+$ ResNet-50/CIFAR-100.
+$^\ddag$ Transformer/WikiText $+$ XLM-R/SST-2 $+$ VGG16-CBAM/Imagenette.
+}
+\endgroup

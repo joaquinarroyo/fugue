@@ -3,7 +3,7 @@
 \usepackage[a4paper,margin=2.5cm]{geometry}
 \usepackage[utf8]{inputenc}
 \usepackage[T1]{fontenc}
-\usepackage[spanish]{babel}
+\usepackage[spanish,es-noshorthands]{babel}
 \usepackage[table]{xcolor}
 \usepackage{graphicx}
 \usepackage{caption}
@@ -16,6 +16,8 @@
 \usepackage{float}
 \usepackage{placeins}
 \usepackage{hyperref}
+\usepackage{tikz}
+\usetikzlibrary{positioning, arrows.meta, calc, fit, patterns, shapes.geometric}
 
 \hypersetup{colorlinks=true,linkcolor=blue!60!black}
 
@@ -26,7 +28,7 @@
 %  Path to the figs/ run that backs the tables/plots in this report.
 %  Update when regenerating with `python -m figs.gen_all_plots`.
 % ---------------------------------------------------------------------------
-\newcommand{\figsroot}{../../figs/2026-05-09_15-40-21}
+\newcommand{\figsroot}{../../figs/2026-05-26_19-01-13}
 
 \graphicspath{%
   {\figsroot/base_nocompile/}%
@@ -85,6 +87,42 @@ implementación, los $K$ jobs se agrupan en \emph{buckets} por homogeneidad estr
 Todos los jobs de un mismo bucket comparten la forma exacta del tensor de entrada/salida.
 Sobre esta estructura se construyen dos niveles de paralelismo:
 
+\begin{figure}[H]
+  \centering
+  \begin{tikzpicture}[
+    >=Stealth,
+    font=\scriptsize,
+    job/.style={draw, rounded corners=2pt, minimum width=3.1cm, minimum height=0.5cm, fill=blue!10},
+    keynode/.style={draw, dashed, rounded corners=2pt, minimum width=4.2cm, minimum height=0.5cm, fill=gray!12, font=\scriptsize\ttfamily},
+    bucketnode/.style={draw, very thick, rounded corners=4pt, minimum width=2.6cm, minimum height=1.0cm, fill=green!12, align=center},
+    coltitle/.style={font=\bfseries\footnotesize}
+  ]
+    \node[coltitle] at (0,    1.6) {Jobs};
+    \node[coltitle] at (5.6,  1.6) {Clave de homogeneidad $h(j)$};
+    \node[coltitle] at (11.0, 1.6) {Buckets};
+
+    \node[job] (j1) at (0,  0.6) {Job 1: lr=$10^{-4}$, BS=64};
+    \node[job] (j2) at (0,  0.0) {Job 2: lr=$10^{-3}$, BS=64};
+    \node[job] (j3) at (0, -1.0) {Job 3: lr=$10^{-4}$, BS=128};
+    \node[job] (j4) at (0, -1.6) {Job 4: lr=$10^{-3}$, BS=128};
+
+    \node[keynode] (k1) at (5.6,  0.3) {(CIFAR-10, RN18, BS=64, cls)};
+    \node[keynode] (k2) at (5.6, -1.3) {(CIFAR-10, RN18, BS=128, cls)};
+
+    \node[bucketnode] (b1) at (11.0,  0.3) {\textbf{Bucket 0}\\($K{=}2$)};
+    \node[bucketnode] (b2) at (11.0, -1.3) {\textbf{Bucket 1}\\($K{=}2$)};
+
+    \draw[->, gray] (j1.east) -- (k1.west);
+    \draw[->, gray] (j2.east) -- (k1.west);
+    \draw[->, gray] (j3.east) -- (k2.west);
+    \draw[->, gray] (j4.east) -- (k2.west);
+    \draw[->, thick] (k1.east) -- (b1.west);
+    \draw[->, thick] (k2.east) -- (b2.west);
+  \end{tikzpicture}
+  \caption{Formaci\'{o}n de buckets (ejemplo simplificado de E12).}
+  \label{fig:diag-buckets}
+\end{figure}
+
 \begin{itemize}[leftmargin=1.5em,itemsep=2pt]
   \item \textbf{Intra-bucket: forward vectorizado con \texttt{torch.vmap}.}
     Para $K > 1$, los $K$ conjuntos de parámetros se apilan en un único
@@ -100,12 +138,124 @@ Sobre esta estructura se construyen dos niveles de paralelismo:
 
     Para $K=1$ el path vmap no aplica; se usa el dispatch eager original.
 
+    \begin{figure}[H]
+      \centering
+      \begin{tikzpicture}[
+        >=Stealth,
+        font=\scriptsize,
+        inp/.style={draw, rounded corners=2pt, minimum width=1.3cm, minimum height=0.5cm, fill=blue!10},
+        op/.style={draw, rounded corners=3pt, minimum width=2.0cm, minimum height=0.6cm, fill=orange!18, font=\scriptsize\ttfamily},
+        outn/.style={draw, rounded corners=2pt, minimum width=1.3cm, minimum height=0.5cm, fill=green!15},
+        paneltitle/.style={font=\bfseries\footnotesize}
+      ]
+        \node[paneltitle, align=center] at (1.8, 1.5) {Paper: $K$ llamadas Python\\($K$ dispatches CUDA)};
+
+        \node[inp] (x1) at (0,  0.7) {$x_1$};
+        \node[inp] (x2) at (0,  0.0) {$x_2$};
+        \node[inp] (x3) at (0, -0.7) {$x_3$};
+
+        \node[op]  (f1) at (1.8,  0.7) {f($\theta_1$, $x_1$)};
+        \node[op]  (f2) at (1.8,  0.0) {f($\theta_2$, $x_2$)};
+        \node[op]  (f3) at (1.8, -0.7) {f($\theta_3$, $x_3$)};
+
+        \node[outn] (y1) at (3.6,  0.7) {$\hat y_1$};
+        \node[outn] (y2) at (3.6,  0.0) {$\hat y_2$};
+        \node[outn] (y3) at (3.6, -0.7) {$\hat y_3$};
+
+        \draw[->] (x1)--(f1); \draw[->] (f1)--(y1);
+        \draw[->] (x2)--(f2); \draw[->] (f2)--(y2);
+        \draw[->] (x3)--(f3); \draw[->] (f3)--(y3);
+
+        \draw[dashed, gray] (5.2, 1.7) -- (5.2, -1.5);
+
+        \node[paneltitle, align=center] at (8.8, 1.5) {Nuestra impl: 1 llamada Python\\(1 kernel CUDA batched de tama\~{n}o $K$)};
+
+        \node[inp] (P) at (6.6,  0.7) {$P\!\in\!\mathbb{R}^{K\times|\theta|}$};
+        \node[inp] (B) at (6.6,  0.0) {$B$};
+        \node[inp] (X) at (6.6, -0.7) {$X\!\in\!\mathbb{R}^{K\times\mathit{BS}\times\cdots}$};
+
+        \node[op, minimum height=1.8cm] (vmap) at (9.0, 0.0) {vmap(f)};
+
+        \node[outn] (Y) at (11.4, 0.0) {$\hat Y\!\in\!\mathbb{R}^{K\times\mathit{BS}\times\cdots}$};
+
+        \draw[->] (P.east) -- (vmap.west |- P.east);
+        \draw[->] (B.east) -- (vmap.west |- B.east);
+        \draw[->] (X.east) -- (vmap.west |- X.east);
+        \draw[->] (vmap.east) -- (Y.west);
+      \end{tikzpicture}
+      \caption{Forward vectorizado intra-bucket via \texttt{vmap} ($K{>}1$).}
+      \label{fig:diag-vmap}
+    \end{figure}
+
   \item \textbf{Inter-bucket: ambient stream por bucket.}
     Cada bucket lanza su ciclo completo (forward, loss, backward, optimizer step) en un
     \emph{ambient stream} propio, de modo que mientras el bucket~A espera su backward,
     el bucket~B ya está lanzando kernels en su stream.  Este solapamiento opera sobre
     todos los buckets, incluyendo los de tamaño $K=1$.  Los ambient streams se desactivan
     cuando algún job activa \texttt{torch.compile} (incompatible con captura de CUDA Graphs).
+
+    \begin{figure}[H]
+      \centering
+      \resizebox{\linewidth}{!}{%
+      \begin{tikzpicture}[
+        >=Stealth,
+        font=\scriptsize,
+        kf/.style={draw, fill=blue!22,   minimum height=0.55cm, inner sep=2pt, anchor=west},
+        kb/.style={draw, fill=orange!28, minimum height=0.55cm, inner sep=2pt, anchor=west},
+        ko/.style={draw, fill=green!25,  minimum height=0.55cm, inner sep=2pt, anchor=west},
+        rowlbl/.style={font=\scriptsize, anchor=east},
+        sectitle/.style={font=\bfseries\footnotesize, anchor=west}
+      ]
+        \node[sectitle] at (-2.8, 2.8) {Paper: \emph{default stream} (kernels serializados)};
+        \node[rowlbl]   at (0,    1.2) {stream:};
+
+        \node[kf, minimum width=0.8cm] (s1a) at (0.1, 1.2) {$F_A$};
+        \node[kb, minimum width=1.0cm] (s1b) at ($(s1a.east)$) {$B_A$};
+        \node[ko, minimum width=0.5cm] (s1c) at ($(s1b.east)$) {$O_A$};
+        \node[kf, minimum width=1.1cm] (s1d) at ($(s1c.east)$) {$F_B$};
+        \node[kb, minimum width=1.4cm] (s1e) at ($(s1d.east)$) {$B_B$};
+        \node[ko, minimum width=0.5cm] (s1f) at ($(s1e.east)$) {$O_B$};
+        \node[kf, minimum width=1.0cm] (s1g) at ($(s1f.east)$) {$F_C$};
+        \node[kb, minimum width=1.2cm] (s1h) at ($(s1g.east)$) {$B_C$};
+        \node[ko, minimum width=0.5cm] (s1i) at ($(s1h.east)$) {$O_C$};
+
+        \draw[->] (0, 0.65) -- (10.3, 0.65) node[right]{tiempo};
+
+        \node[sectitle] at (-2.8, 0.0) {Nuestra impl: un \emph{ambient stream} por bucket (kernels solapados)};
+        \node[rowlbl]   at (0, -0.8) {stream $A$:};
+        \node[rowlbl]   at (0, -1.4) {stream $B$:};
+        \node[rowlbl]   at (0, -2.0) {stream $C$:};
+
+        \node[kf, minimum width=0.8cm] (a1) at (0.1, -0.8) {$F_A$};
+        \node[kb, minimum width=1.0cm] (a2) at ($(a1.east)$) {$B_A$};
+        \node[ko, minimum width=0.5cm] (a3) at ($(a2.east)$) {$O_A$};
+
+        \node[kf, minimum width=1.1cm] (b1) at (0.3, -1.4) {$F_B$};
+        \node[kb, minimum width=1.4cm] (b2) at ($(b1.east)$) {$B_B$};
+        \node[ko, minimum width=0.5cm] (b3) at ($(b2.east)$) {$O_B$};
+
+        \node[kf, minimum width=1.0cm] (c1) at (0.6, -2.0) {$F_C$};
+        \node[kb, minimum width=1.2cm] (c2) at ($(c1.east)$) {$B_C$};
+        \node[ko, minimum width=0.5cm] (c3) at ($(c2.east)$) {$O_C$};
+
+        \draw[->] (0, -2.55) -- (10.3, -2.55) node[right]{tiempo};
+
+        \draw[thick, |-|] (0.1, 1.85)  -- (s1i.east |- 0,1.85);
+        \node[font=\scriptsize, above] at ($(0.1, 1.85)!0.5!(s1i.east |- 0,1.85)$) {$T_{\text{seq}}$};
+
+        \draw[thick, |-|] (0.1, -2.95) -- (c3.east |- 0,-2.95);
+        \node[font=\scriptsize, below] at ($(0.1, -2.95)!0.5!(c3.east |- 0,-2.95)$) {$T_{\text{ovlp}} < T_{\text{seq}}$};
+
+        \node[kf, minimum width=0.4cm] at (11.5,  1.0) {};
+        \node[font=\scriptsize, anchor=west] at (12.0,  1.0) {Forward};
+        \node[kb, minimum width=0.4cm] at (11.5,  0.4) {};
+        \node[font=\scriptsize, anchor=west] at (12.0,  0.4) {Backward};
+        \node[ko, minimum width=0.4cm] at (11.5, -0.2) {};
+        \node[font=\scriptsize, anchor=west] at (12.0, -0.2) {Optim};
+      \end{tikzpicture}}
+      \caption{Solapamiento inter-bucket via \emph{ambient streams}.}
+      \label{fig:diag-streams}
+    \end{figure}
 \end{itemize}
 
 \paragraph{2. Loss fusionado con máscara de época.}
@@ -118,25 +268,225 @@ completaron su presupuesto de épocas (\emph{freeze-on-finish}):
 La forma del tensor permanece $K \times \mathit{BS} \times \cdots$ aunque algunos sub-modelos
 terminen, lo que es un requisito para la captura de CUDA Graphs.
 
-\paragraph{3. Round-robin a nivel de batch.}
-En lugar del round-robin a nivel de época del paper, nuestra implementación intercala
-batches de distintos buckets en cada iteración global.  El número de pasos por bucket
-en cada ronda se normaliza por tamaño de batch:
-\begin{equation}
-  s_k = \max\!\left(1,\; \left\lfloor\frac{\mathit{BS}_{\max}}{\mathit{BS}_k}\right\rfloor\right)
-\end{equation}
-para mantener el overlap activo durante todo el entrenamiento independientemente de si
-los buckets tienen $\mathit{BS}$ distinto.
+\begin{figure}[H]
+  \centering
+  \resizebox{\linewidth}{!}{%
+  \begin{tikzpicture}[
+    >=Stealth,
+    font=\scriptsize,
+    inp/.style={draw, rounded corners=2pt, minimum width=1.4cm, minimum height=0.5cm, fill=blue!10},
+    op/.style={draw, rounded corners=3pt, minimum width=1.4cm, minimum height=0.5cm, fill=orange!18, font=\scriptsize\ttfamily},
+    outn/.style={draw, rounded corners=2pt, minimum width=1.0cm, minimum height=0.5cm, fill=green!15},
+    paneltitle/.style={font=\bfseries\footnotesize, align=center}
+  ]
+    \node[paneltitle] at (1.9, 2.2) {Paper: $K$ llamadas a la \emph{loss}};
 
-\paragraph{4. CUDA Graphs (\texttt{torch.compile}).}
+    \node[inp] (yh1) at (0,  1.0) {$\hat y_1, y_1$};
+    \node[inp] (yh2) at (0,  0.3) {$\hat y_2, y_2$};
+    \node[inp] (yh3) at (0, -0.4) {$\hat y_3, y_3$};
+
+    \node[op] (l1) at (2.0,  1.0) {loss};
+    \node[op] (l2) at (2.0,  0.3) {loss};
+    \node[op] (l3) at (2.0, -0.4) {loss};
+
+    \node[outn] (L1) at (3.8,  1.0) {$\mathcal{L}_1$};
+    \node[outn] (L2) at (3.8,  0.3) {$\mathcal{L}_2$};
+    \node[outn] (L3) at (3.8, -0.4) {$\mathcal{L}_3$};
+
+    \node[op, minimum width=0.7cm] (sum) at (5.2, 0.3) {$\sum$};
+    \node[outn] (L) at (6.4, 0.3) {$\mathcal{L}$};
+
+    \draw[->] (yh1)--(l1); \draw[->] (l1)--(L1); \draw[->] (L1)--(sum);
+    \draw[->] (yh2)--(l2); \draw[->] (l2)--(L2); \draw[->] (L2)--(sum);
+    \draw[->] (yh3)--(l3); \draw[->] (l3)--(L3); \draw[->] (L3)--(sum);
+    \draw[->] (sum)--(L);
+
+    \draw[dashed, gray] (7.4, 1.9) -- (7.4, -1.4);
+
+    \node[paneltitle] at (10.4, 1.8) {Nuestra impl: 1 kernel fusionado};
+
+    \node[inp, minimum width=2.2cm] (yhall) at (8.7,  0.9) {$\hat Y \in \mathbb{R}^{K\times \mathit{BS} \times C}$};
+    \node[inp, minimum width=2.2cm] (yall)  at (8.7,  0.2) {$y \in \mathbb{R}^{K\times \mathit{BS}}$};
+    \node[inp, minimum width=2.2cm] (mall)  at (8.7, -0.5) {$m \in \{0,1\}^K$};
+
+    \node[op, minimum height=1.7cm, minimum width=1.4cm, align=center] (lk) at (11.4, 0.2) {fused\\loss};
+
+    \node[outn, minimum width=2.0cm] (Lours) at (13.5, 0.2) {$\mathcal{L} = \sum_i m_i \mathcal{L}_i$};
+
+    \draw[->] (yhall.east) -- (lk.west |- yhall.east);
+    \draw[->] (yall.east)  -- (lk.west |- yall.east);
+    \draw[->] (mall.east)  -- (lk.west |- mall.east);
+    \draw[->] (lk.east) -- (Lours.west);
+
+    \node[font=\scriptsize\itshape, align=center] at (11.0, -1.2) {shape est\'{a}tica $K{\times}\mathit{BS}$ aunque $m_i{=}0$ (graph-capture safe)};
+  \end{tikzpicture}}
+  \caption{Loss fusionado con m\'{a}scara de \'{e}poca.}
+  \label{fig:diag-loss}
+\end{figure}
+
+\paragraph{3. Round-robin a nivel de batch, normalizado por batch size.}
+En lugar del round-robin a nivel de \'{e}poca del paper, nuestra implementaci\'{o}n
+intercala batches de distintos buckets en cada iteraci\'{o}n global, lo que permite
+solapar sus kernels en \emph{ambient streams} separados.  Si simplemente se emitiera
+un batch por bucket por ronda, el bucket con $\mathit{BS}$ mayor consumir\'{i}a m\'{a}s
+muestras por ronda y agotar\'{i}a su presupuesto de \'{e}pocas antes que los dem\'{a}s,
+dejando las \'{u}ltimas rondas sin solapamiento inter-bucket.  Para evitarlo, los pasos
+por ronda se normalizan por batch size: dado
+$\mathit{BS}_{\max} = \max_j \mathit{BS}_j$ entre buckets activos,
+\begin{equation}
+  s_k = \max\!\left(1,\;
+        \left\lfloor\frac{\mathit{BS}_{\max}}{\mathit{BS}_k}\right\rfloor\right)
+\end{equation}
+de modo que todos los buckets consumen el mismo n\'{u}mero de muestras
+($\mathit{BS}_{\max}$) por ronda global y alcanzan el fin de su presupuesto de
+\'{e}pocas aproximadamente al mismo paso, manteniendo la ventana de solapamiento
+abierta hasta el final.  Cuando todos los buckets comparten $\mathit{BS}$, los pasos
+por ronda colapsan a~1 para todos.
+
+\begin{figure}[H]
+  \centering
+  \resizebox{\linewidth}{!}{%
+  \begin{tikzpicture}[
+    >=Stealth,
+    font=\scriptsize,
+    blkA/.style={draw, fill=blue!22,   minimum height=0.55cm, inner sep=0pt, anchor=west},
+    blkB/.style={draw, fill=orange!28, minimum height=0.55cm, inner sep=0pt, anchor=west},
+    idle/.style={draw=red!50, fill=red!8, minimum height=0.55cm, inner sep=0pt, anchor=west},
+    rowlbl/.style={font=\scriptsize, anchor=east},
+    sectitle/.style={font=\bfseries\footnotesize, anchor=west}
+  ]
+    % --- Top panel: paper per-epoch RR (no overlap) ---
+    \node[sectitle] at (-3.2, 3.2) {Paper: round-robin a nivel de \emph{\'{e}poca} (sin solapamiento)};
+    \node[rowlbl]   at (0,    1.7) {bucket $A$ ($\mathit{BS}{=}64$):};
+    \node[rowlbl]   at (0,    1.0) {bucket $B$ ($\mathit{BS}{=}128$):};
+
+    % 3 epochs each; alternating A-epoch (4 cells) and B-epoch (2 batches × 2 cells = 4 cells)
+    \foreach \r in {0,1,2} {
+      \pgfmathsetmacro{\xa}{0.1 + 8*\r * 0.45}
+      \pgfmathsetmacro{\xi}{\xa + 4 * 0.45}
+      % A active (4 batches), then idle
+      \foreach \i in {0,1,2,3} {
+        \node[blkA, minimum width=0.45cm] at ({\xa + \i*0.45}, 1.7) {};
+      }
+      \foreach \i in {0,1,2,3} {
+        \node[idle, minimum width=0.45cm] at ({\xi + \i*0.45}, 1.7) {};
+      }
+      % B idle, then active (2 batches × 2 cells wide)
+      \foreach \i in {0,1,2,3} {
+        \node[idle, minimum width=0.45cm] at ({\xa + \i*0.45}, 1.0) {};
+      }
+      \foreach \i in {0,1} {
+        \node[blkB, minimum width=0.9cm] at ({\xi + \i*0.9}, 1.0) {};
+      }
+    }
+
+    % time bracket for paper (above title space)
+    \draw[thick, |-|] (0.1, 2.5) -- ({0.1 + 24*0.45}, 2.5);
+    \node[font=\scriptsize, above] at ({0.1 + 12*0.45}, 2.5) {$T_{\text{paper}}$};
+
+    \draw[->] (0, 0.4) -- ({0.1 + 24*0.45 + 0.5}, 0.4) node[right]{tiempo};
+
+    % --- Bottom panel: ours batch-RR normalised (parallel via ambient streams) ---
+    \node[sectitle] at (-3.2, -0.6) {Nuestra impl: batch-RR normalizado por $\mathit{BS}$ ($s_A{=}2$, $s_B{=}1$)};
+    \node[rowlbl]   at (0, -2.1) {bucket $A$ (stream $A$):};
+    \node[rowlbl]   at (0, -2.8) {bucket $B$ (stream $B$):};
+
+    % 12 A-batches continuous on stream A; 6 B-batches (each width 2) continuous on stream B
+    \foreach \i in {0,...,11} {
+      \node[blkA, minimum width=0.45cm] at ({0.1 + \i*0.45}, -2.1) {};
+    }
+    \foreach \i in {0,...,5} {
+      \node[blkB, minimum width=0.9cm] at ({0.1 + \i*0.9}, -2.8) {};
+    }
+
+    % time bracket for ours (between title and rows)
+    \draw[thick, |-|] (0.1, -1.3) -- ({0.1 + 12*0.45}, -1.3);
+    \node[font=\scriptsize, above] at ({0.1 + 6*0.45}, -1.3) {$T_{\text{ours}} \approx T_{\text{paper}}/2$};
+
+    \draw[->] (0, -3.4) -- ({0.1 + 24*0.45 + 0.5}, -3.4) node[right]{tiempo};
+
+    % Legend
+    \node[blkA, minimum width=0.35cm] at (12.6, 1.7) {};
+    \node[font=\scriptsize, anchor=west] at (13.05, 1.7) {batch $A$};
+    \node[blkB, minimum width=0.35cm] at (12.6, 1.0) {};
+    \node[font=\scriptsize, anchor=west] at (13.05, 1.0) {batch $B$};
+    \node[idle, minimum width=0.35cm] at (12.6, 0.3) {};
+    \node[font=\scriptsize, anchor=west] at (13.05, 0.3) {idle};
+  \end{tikzpicture}}
+  \caption{Round-robin por \'{e}poca (paper) vs.\ batch-RR normalizado por $\mathit{BS}$ (nuestra impl), ejemplo con dos buckets de $\mathit{BS}{=}64$ y $\mathit{BS}{=}128$.}
+  \label{fig:diag-scheduler}
+\end{figure}
+
+\paragraph{4. DataLoader compartido en buckets de split común.}
+Dentro de un bucket de ensemble o HPO donde todos los sub-modelos leen el mismo split
+de datos, un único \texttt{DataLoader} alimenta a todos: cada paso entrega un tensor
+$(B, \ldots)$ en lugar de $K$ tensores independientes o un tensor apilado
+$(K, B, \ldots)$.  Esto elimina $K-1$ colas de prefetch redundantes y reduce el uso
+de memoria del host.  Cuando los jobs de un bucket tienen splits distintos (p.ej.\ CV
+con $K$ folds distintos), cada sub-modelo conserva su propio DataLoader.
+
+Los datasets se cargan \textbf{una sola vez por nombre único} y se comparten entre
+todos los buckets que los referencian; si dos buckets distintos usan el mismo dataset
+(p.ej.\ dos grupos de HPO sobre CIFAR-10), comparten el mismo objeto en memoria.
+
+\begin{figure}[H]
+  \centering
+  \resizebox{\linewidth}{!}{%
+  \begin{tikzpicture}[
+    >=Stealth,
+    font=\scriptsize,
+    ds/.style={draw, cylinder, shape border rotate=90, aspect=0.3, minimum width=1.1cm, minimum height=0.85cm, fill=gray!15},
+    dl/.style={draw, rounded corners=2pt, minimum width=1.5cm, minimum height=0.5cm, fill=orange!18},
+    mdl/.style={draw, rounded corners=3pt, minimum width=1.4cm, minimum height=0.5cm, fill=blue!12},
+    paneltitle/.style={font=\bfseries\footnotesize, align=center}
+  ]
+    \node[paneltitle] at (2.4, 2.2) {Paper: $K$ DataLoaders independientes};
+
+    \node[ds] (ds1) at (0.4,  1.0) {ds};
+    \node[ds] (ds2) at (0.4,  0.0) {ds};
+    \node[ds] (ds3) at (0.4, -1.0) {ds};
+
+    \node[dl] (dl1) at (2.3,  1.0) {DL$_1$};
+    \node[dl] (dl2) at (2.3,  0.0) {DL$_2$};
+    \node[dl] (dl3) at (2.3, -1.0) {DL$_3$};
+
+    \node[mdl] (m1) at (4.4,  1.0) {model$_1$};
+    \node[mdl] (m2) at (4.4,  0.0) {model$_2$};
+    \node[mdl] (m3) at (4.4, -1.0) {model$_3$};
+
+    \draw[->] (ds1)--(dl1); \draw[->] (dl1)--(m1);
+    \draw[->] (ds2)--(dl2); \draw[->] (dl2)--(m2);
+    \draw[->] (ds3)--(dl3); \draw[->] (dl3)--(m3);
+
+    \node[font=\scriptsize\itshape, align=center] at (2.3, -1.9) {$K$ colas de prefetch};
+
+    \draw[dashed, gray] (6.0, 2.3) -- (6.0, -2.1);
+
+    \node[paneltitle] at (9.5, 2.2) {Nuestra impl: 1 DL + dataset compartidos};
+
+    \node[ds] (dsx) at (7.0, 0.0) {ds};
+    \node[dl] (dlx) at (9.0, 0.0) {DL};
+
+    \node[mdl] (m1b) at (11.4,  1.0) {model$_1$};
+    \node[mdl] (m2b) at (11.4,  0.0) {model$_2$};
+    \node[mdl] (m3b) at (11.4, -1.0) {model$_3$};
+
+    \draw[->] (dsx)--(dlx);
+    \draw[->] (dlx) -- (m1b);
+    \draw[->] (dlx) -- (m2b);
+    \draw[->] (dlx) -- (m3b);
+
+    \node[font=\scriptsize\itshape, align=center] at (9.0, -1.9) {1 cola de prefetch};
+  \end{tikzpicture}}
+  \caption{DataLoader y dataset compartidos cuando los $K$ jobs de un bucket leen el mismo split.}
+  \label{fig:diag-dataloader}
+\end{figure}
+
+\paragraph{5. CUDA Graphs (\texttt{torch.compile}).}
 Cuando se activa la compilación, el forward de cada bucket se compila en modo de bajo
 overhead, capturando la secuencia de kernels en un CUDA Graph y reemplazando el
 dispatch Python por \emph{graph replay}.  Los streams de usuario se desactivan
 automáticamente en este modo (incompatibles con la captura de grafos CUDA).
-
-Los datasets se cargan \textbf{una sola vez por nombre único} y se comparten entre todos
-los buckets que los referencian; si dos buckets distintos usan el mismo dataset (p.ej.\
-dos grupos de HPO sobre CIFAR-10), comparten el mismo objeto en memoria.
 
 % ─────────────────────────────────────────────────────────────────
 \section*{Ejemplos de bucketing en experimentos reales}
@@ -167,31 +517,62 @@ Cada bucket tiene $K=3$: forward vectorizado vía \texttt{vmap} y loss fusionado
 Los dos buckets se ejecutan intercalados en sus respectivos ambient streams, con
 solapamiento inter-bucket en la GPU.
 
-\paragraph{E16 ---Multi-modelo heterogéneo.}
-Tres jobs con arquitecturas y datasets distintos:
-LeNet/MNIST, ResNet18/CIFAR-10, ResNet50/CIFAR-100.  Ninguno comparte clave de
-homogeneidad, por lo que se generan tres buckets de $K=1$:
+\paragraph{E16 ---Multi-modelo heterogéneo (Grupo~A del paper).}
+Tres jobs con arquitecturas y datasets distintos: LeNet/MNIST (20~ep),
+ResNet18/CIFAR-10 (100~ep), ResNet50/CIFAR-100 (120~ep) --- los hiperparámetros
+exactos de la Tabla~2 de Taki et al.\ 2024.  Ninguno comparte clave de homogeneidad,
+por lo que se generan tres buckets de $K=1$:
 
 \begin{table}[H]
   \centering
   \small
   \caption{Bucketing de E16: tres buckets de $K=1$, uno por arquitectura.}
   \label{tab:bucket-e16}
-  \begin{tabular}{@{}clll@{}}
+  \begin{tabular}{@{}cllll@{}}
     \toprule
-    \textbf{Bucket} & \textbf{Modelo} & \textbf{Dataset} & $K$ \\
+    \textbf{Bucket} & \textbf{Modelo} & \textbf{Dataset} & \textbf{Épocas} & $K$ \\
     \midrule
-    0 & LeNet          & MNIST     & 1 \\
-    1 & ResNet18       & CIFAR-10  & 1 \\
-    2 & ResNet50       & CIFAR-100 & 1 \\
+    0 & LeNet    & MNIST     & 20  & 1 \\
+    1 & ResNet18 & CIFAR-10  & 100 & 1 \\
+    2 & ResNet50 & CIFAR-100 & 120 & 1 \\
     \bottomrule
   \end{tabular}
 \end{table}
 
-Cada bucket carga su propio dataset; no hay sharing posible.  Para $K=1$ el forward vectorizado vía \texttt{vmap} y el loss fusionado son inactivos.  Los tres
-buckets sí se benefician del contexto CUDA unificado (sin IPC), del solapamiento
-inter-bucket vía ambient streams y del round-robin a nivel de batch, que mantiene
-el overlap activo durante todo el entrenamiento.
+Cada bucket carga su propio dataset; no hay sharing posible.  Para $K=1$ el forward
+vectorizado vía \texttt{vmap} y el loss fusionado son inactivos.  Los tres buckets
+se benefician del contexto CUDA unificado (sin IPC), del solapamiento inter-bucket
+vía ambient streams y del round-robin proporcional al trabajo: dado que LeNet termina
+$5\times$ antes que los otros, el scheduler asigna proporcionalmente menos pasos por
+ronda a su bucket, manteniendo el overlap activo hasta que los buckets más pesados
+concluyen.
+
+\paragraph{E17 ---Multi-modelo NLP\,+\,CV pesado (Grupo~B del paper).}
+Tres jobs de dominio mixto: Transformer/WikiText-2 (lenguaje, 10~ep),
+XLM-RoBERTa/SST-2 (clasificación, 5~ep), VGG16+CBAM/Imagenette (clasificación,
+10~ep) --- también de la Tabla~2 de Taki et al.\ 2024.  Las claves de homogeneidad
+difieren en modelo, dataset, tarea y optimizer, generando tres buckets de $K=1$:
+
+\begin{table}[H]
+  \centering
+  \small
+  \caption{Bucketing de E17: tres buckets de $K=1$ de dominios distintos.}
+  \label{tab:bucket-e17}
+  \begin{tabular}{@{}cllll@{}}
+    \toprule
+    \textbf{Bucket} & \textbf{Modelo} & \textbf{Dataset} & \textbf{Tarea} & \textbf{Épocas} \\
+    \midrule
+    0 & Transformer  & WikiText-2  & \texttt{language\_modeling} & 10 \\
+    1 & XLM-RoBERTa & SST-2       & \texttt{classification}     & 5  \\
+    2 & VGG16+CBAM  & Imagenette  & \texttt{classification}     & 10 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+E17 requiere GPU $\geq 24$\,GB de VRAM (XLM-RoBERTa pesa ${\approx}278$M parámetros)
+y se ejecuta en L4.  Para $K=1$, vmap y loss fusionado son inactivos; el solapamiento
+inter-bucket vía ambient streams y el scheduler proporcional al trabajo son los
+mecanismos activos.
 
 % ─────────────────────────────────────────────────────────────────
 \section*{Comparación con el diseño del paper}
@@ -210,7 +591,7 @@ el overlap activo durante todo el entrenamiento.
     \textbf{Aspecto} & \textbf{UnifiedNN (Taki et al.\ 2024)} & \textbf{Esta implementación} \\
     \midrule
     Scheduler & Round-robin a nivel de \textbf{época}; non-preemptive; sufre con sub-modelos con épocas de distinta duración
-      & Round-robin a nivel de \textbf{batch}; normalizado por $\mathit{BS}$ \\
+      & Round-robin a nivel de \textbf{batch}; pasos por ronda proporcionales al trabajo total $(\sum N_i E_i / \mathit{BS})$ de cada bucket \\
     Forward multi-modelo & $K$ llamadas a forward independientes (una por sub-modelo)
       & \texttt{vmap} + \texttt{functional\_call} sobre parámetros apilados ($K>1$); dispatch eager para $K=1$ \\
     Función de pérdida & $K$ llamadas independientes (una por sub-modelo)
@@ -221,9 +602,13 @@ el overlap activo durante todo el entrenamiento.
       & Freeze-on-finish: $m_i=0$; forma del tensor estática (graph-capture safe) \\
     Paralelismo CUDA & Ninguno explícito (default stream)
       & \texttt{vmap} batched kernel intra-bucket ($K>1$) + ambient stream por bucket (inter-bucket); desactivados con \texttt{torch.compile} \\
+    DataLoader & Un DataLoader por sub-modelo
+      & DataLoader compartido cuando todos los jobs del bucket leen el mismo split; un DataLoader por sub-modelo en caso contrario \\
     Datasets & Un dataset por proceso & Un objeto por dataset único; compartido entre buckets que lo referencian \\
     Workloads heterogéneos & No contemplado
-      & Buckets $K=1$ con ambient streams; mismo path que workloads homogéneos \\
+      & Experimentado en E16 (Grupo~A) y E17 (Grupo~B): jobs estructuralmente distintos
+        forman buckets $K{=}1$ independientes; vmap y loss fusionado inactivos;
+        solapamiento inter-bucket vía ambient streams y scheduler proporcional al trabajo \\
     \texttt{torch.compile} & No implementado
       & Modo de bajo overhead con captura de grafos CUDA \\
     \bottomrule
@@ -253,6 +638,108 @@ el overlap activo durante todo el entrenamiento.
   \label{tab:hpo}
   \input{\figsroot/table_hpo.tex}
 \end{table}
+
+\FloatBarrier
+
+% ─────────────────────────────────────────────────────────────────
+\section*{Estudio de ablaci\'{o}n en L4 (E01, E06, E12, E15, E16, E17)}
+% ─────────────────────────────────────────────────────────────────
+
+Para cuantificar la contribuci\'{o}n individual de cada extensi\'{o}n se ejecut\'{o}
+un sweep de ablaci\'{o}n en L4 (Ada Lovelace, 24\,GB VRAM) con seis experimentos
+representativos agrupados en tres categor\'{i}as seg\'{u}n el tipo de
+heterogeneidad expuesta a UnifiedNN:
+\begin{itemize}[leftmargin=1.5em,itemsep=2pt]
+  \item \textbf{Heterog\'{e}neos de arquitectura}: E16 (multi-modelo Grupo~A,
+    $K{=}1$ por bucket) y E17 (multi-modelo NLP+CV Grupo~B, $K{=}1$ por bucket).
+  \item \textbf{Heterog\'{e}neos de \texttt{batch\_size}}: E12 (HPO medium,
+    $K{=}6$, $bs \in \{64, 128\}$) y E15 (HPO small, $K{=}9$,
+    $bs \in \{32, 64, 128\}$). Misma arquitectura por bucket, distintos
+    $bs$ entre configuraciones --- caso que apunta a \texttt{batch\_rr}.
+  \item \textbf{Homog\'{e}neos}: E01 (ensemble medium, $K{=}3$) y E06
+    (ensemble small, $K{=}15$).
+\end{itemize}
+Los sweeps E01--E15 de la secci\'{o}n anterior se realizaron en T4; los datos
+de ablaci\'{o}n son independientes y no comparables directamente en wall-clock
+absoluto.
+
+Cada configuraci\'{o}n activa las extensiones de forma acumulativa
+(Tabla~\ref{tab:ablation-configs}).  La configuraci\'{o}n~A equivale al
+dise\~{n}o original del paper.
+
+\begin{table}[H]
+  \centering
+  \footnotesize
+  \caption{Configuraciones del estudio de ablaci\'{o}n.  Cada fila activa las
+    extensiones de las filas anteriores m\'{a}s la indicada.}
+  \label{tab:ablation-configs}
+  \begin{tabular}{@{} c l cccc c @{}}
+    \toprule
+    \textbf{Config} & \textbf{Extensi\'{o}n a\~{n}adida}
+      & \textbf{vmap} & \textbf{streams} & \textbf{fused\_loss}
+      & \textbf{batch\_rr} & \textbf{compile} \\
+    \midrule
+    A & baseline (paper-equivalent) & --            & --            & --            & --            & -- \\
+    B & +forward vectorizado (vmap) & $\checkmark$  & --            & --            & --            & -- \\
+    C & +ambient streams            & $\checkmark$  & $\checkmark$  & --            & --            & -- \\
+    D & +loss fusionado             & $\checkmark$  & $\checkmark$  & $\checkmark$  & --            & -- \\
+    E & +batch\_rr normalizado por \emph{samples} & $\checkmark$  & $\checkmark$  & $\checkmark$  & $\checkmark$  & -- \\
+    E+c & \texttt{torch.compile}   & $\checkmark$  & $\checkmark$  & $\checkmark$  & $\checkmark$  & $\checkmark$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{table}[H]
+  \centering
+  \caption{Resultados del estudio de ablaci\'{o}n en L4 (NVIDIA~L4, 24\,GB).
+    Columnas: tiempo de grupo $T$\,(s), utilizaci\'{o}n media de GPU $U$\,(\%)
+    y \emph{speedup} vs.\ Baseline.  La celda sombreada es el mejor~$T$
+    por experimento.  \texttt{compile} desactiva los ambient streams
+    autom\'{a}ticamente (incompatible con captura de CUDA~Graphs).}
+  \label{tab:ablation-results}
+  \input{\figsroot/table_ablation.tex}
+\end{table}
+
+Los resultados muestran tres patrones distintos seg\'{u}n el tipo de workload:
+
+\begin{itemize}[leftmargin=1.5em,itemsep=2pt]
+  \item \textbf{Ensemble homog\'{e}neo ($K>1$) --- E01 y E06.}
+    La extensi\'{o}n dominante es el forward vectorizado (\textbf{B}): en E06
+    con $K{=}15$ modelos peque\~{n}os el speedup salta a ${\times}1.67$ sobre la
+    l\'{i}nea base, ya que \texttt{vmap} reduce 15 dispatches Python a uno.
+    En E01 ($K{=}3$, modelos medianos) la ganancia es m\'{a}s modesta
+    (${\times}1.08$), limitada por la saturaci\'{o}n de los SMs con un batch grande.
+    Los ambient streams (\textbf{C}) a\~{n}aden un peque\~{n}o margen adicional;
+    el loss fusionado y batch\_rr tienen impacto despreciable en workloads
+    homog\'{e}neos.  \texttt{torch.compile} no mejora el tiempo en ninguno de los dos,
+    y en E06 degrada ligeramente por la latencia de compilaci\'{o}n.
+
+  \item \textbf{Multi-modelo ligero heterog\'{e}neo ($K{=}1$) --- E16.}
+    Ninguna extensi\'{o}n produce una mejora significativa: todos los tiempos
+    se mantienen entre 3\,309\,s y 3\,355\,s (${\pm}0{.}7\%$).  La GPU opera
+    al ${\approx}29\%$ de utilizaci\'{o}n en todos los casos, indicando que el
+    cuello de botella no es el dispatch Python sino la carga de trabajo
+    intrínsecamente reducida de LeNet frente a los modelos más pesados del grupo.
+
+  \item \textbf{Multi-modelo NLP+CV pesado ($K{=}1$) --- E17.}
+    Los ambient streams (\textbf{C}) son la extensi\'{o}n cr\'{i}tica:
+    el tiempo cae de 3\,142\,s a 2\,180\,s (${\times}1.44$) porque Transformer,
+    XLM-RoBERTa y VGG16 son suficientemente grandes para solapar sus kernels
+    CUDA de forma efectiva.  \texttt{torch.compile} (\textbf{E+c}) revierte
+    esta ganancia (3\,069\,s) porque deshabilita autom\'{a}ticamente los ambient
+    streams al capturar el CUDA Graph, recuperando el comportamiento secuencial.
+
+  \item \textbf{HPO con \texttt{batch\_size} variable ($K{>}1$) --- E12 y E15.}
+    Categor\'{i}a dise\~{n}ada para exponer la contribuci\'{o}n de \texttt{batch\_rr}
+    (\textbf{E}): misma arquitectura por bucket, mismo presupuesto de epochs,
+    pero $bs$ distinto entre configuraciones --- bajo per-epoch RR (configs A--D)
+    el bucket de $bs$ mayor termina antes y deja al de $bs$ menor corriendo solo.
+    \texttt{batch\_rr} normaliza el progreso por \emph{samples consumidos} para
+    mantener todos los \emph{buckets} co-activos. Medici\'{o}n preliminar en E15
+    indica ${\approx}17\%$ de ganancia entre D ($T = 1\,697$\,s) y E
+    ($T = 1\,446$\,s); el sweep completo de las restantes configuraciones
+    queda pendiente.
+\end{itemize}
 
 \FloatBarrier
 
@@ -334,6 +821,29 @@ el overlap activo durante todo el entrenamiento.
     \caption{Con \texttt{torch.compile}.}
     \label{fig:speedup-hpo-compile}
   \end{subfigure}
+\end{figure}
+
+\FloatBarrier
+
+% ─────────────────────────────────────────────────────────────────
+\section*{Gr\'{a}ficos del estudio de ablaci\'{o}n (L4)}
+% ─────────────────────────────────────────────────────────────────
+
+\begin{figure}[H]
+  \centering
+  \caption{\emph{Throughput} (muestras/s) por configuraci\'{o}n de ablaci\'{o}n
+    en los cuatro experimentos representativos (NVIDIA~L4).}
+  \label{fig:ablation-throughput}
+  \includegraphics[width=\linewidth,keepaspectratio]{\figsroot/ablation/ablation_throughput.png}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \caption{\emph{Speedup} acumulativo por configuraci\'{o}n respecto del
+    Baseline (NVIDIA~L4).  Cada l\'{i}nea es un experimento; el \emph{hatch}
+    en la \'{u}ltima barra indica \texttt{torch.compile} (streams desactivados).}
+  \label{fig:ablation-speedup}
+  \includegraphics[width=\linewidth,keepaspectratio]{\figsroot/ablation/ablation_speedup.png}
 \end{figure}
 
 \end{document}
