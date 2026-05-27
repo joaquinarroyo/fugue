@@ -384,7 +384,6 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         ("streams", "per-bucket ambient CUDA streams for inter-bucket parallelism"),
         ("fused-loss", "single fused CE/MSE kernel over (K*B, C)"),
-        ("batch-rr", "sample-normalised batch-level inter-bucket round-robin"),
     ]:
         p.add_argument(
             f"--enable-{name}",
@@ -424,8 +423,6 @@ def main() -> None:
         overrides["streams"] = args.enable_streams
     if args.enable_fused_loss is not None:
         overrides["fused_loss"] = args.enable_fused_loss
-    if args.enable_batch_rr is not None:
-        overrides["batch_rr"] = args.enable_batch_rr
     unn_features = replace(base, **overrides) if overrides else base
     if args.executor == "unifiednn":
         print(f"  [unifiednn/features] {unn_features.to_csv_str()}")

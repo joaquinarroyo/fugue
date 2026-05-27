@@ -324,14 +324,13 @@ Soporta `--scheduler asha` para HPO con early stopping.
 
 #### UnifiedNN
 
-Modelo unificado que entrena todos los jobs dentro de un único proceso PyTorch (comparte CUDA context y datasets entre sub-modelos). Implementa 4 extensiones sobre el diseño paper-equivalente de Taki et al. 2024 (toggleables para ablation studies):
+Modelo unificado que entrena todos los jobs dentro de un único proceso PyTorch (comparte CUDA context y datasets entre sub-modelos). Implementa 3 extensiones sobre el diseño paper-equivalente de Taki et al. 2024 (toggleables para ablation studies):
 
-| Flag                | Activado por                  | Qué hace                                                                          |
-|---------------------|-------------------------------|-----------------------------------------------------------------------------------|
-| `streams`           | `--enable-streams` (default ON) | Despacha cada sub-modelo en su propio `torch.cuda.Stream` para overlap de kernels. Auto-deshabilitado si `--compile` (CUDA Graphs no soporta streams custom). |
-| `fused_loss`        | `--enable-fused-loss` (ON)    | Una llamada CE/MSE vectorizada sobre `(K·B, C)` en lugar de K calls separadas.     |
-| `fused_optimizer`   | `--enable-fused-optimizer` (ON) | Un único optimizer bucket-wide con `fused=True`/`foreach=True` en lugar de K standalone. |
-| `batch_rr`          | `--enable-batch-rr` (ON)      | Round-robin batch-level normalizado por samples entre buckets. OFF → epoch-level RR (paper-style). |
+| Flag             | Activado por                     | Qué hace                                                                          |
+|------------------|----------------------------------|-----------------------------------------------------------------------------------|
+| `vectorized_fwd` | `--enable-vectorized-fwd` (ON)   | `torch.vmap` + `functional_call` → un único kernel batched intra-bucket para K>1. |
+| `streams`        | `--enable-streams` (ON)          | Ambient stream por bucket para overlap inter-bucket. Auto-deshabilitado si `--compile` (incompatible con CUDA Graphs). |
+| `fused_loss`     | `--enable-fused-loss` (ON)       | Un único kernel CE/MSE sobre `(K·B, C)` en vez de K separadas; prerequisito para `--compile` (estabilidad de shape para CUDA Graph). |
 
 ```bash
 ./scripts/run_unifiednn.sh
@@ -346,24 +345,26 @@ python -m core.cli --exp E12 --exec unifiednn --unifiednn-baseline
 python -m core.cli --exp E16 --exec unifiednn --unifiednn-baseline --enable-streams
 ```
 
-Los flags activos se persisten en `master_groups.csv` columna `unn_features` (ej. `s:1,fl:0,fo:0,br:0`).
+Los flags activos se persisten en `master_groups.csv` columna `unn_features` (ej. `vf:1,s:1,fl:0`).
 
 #### Ablation study (UnifiedNN, E01/E06/E12/E15/E16/E17)
 
-`scripts/run_ablation.sh` ejecuta 6 configuraciones por experimento que aíslan la contribución de cada extensión: `baseline` + 4 variantes incrementales + `full+compile`. Cubre tres categorías de heterogeneidad: arquitecturas distintas (E16/E17), `batch_size` variable en HPO (E12/E15) y homogéneos (E01/E06).
+`scripts/run_ablation.sh` ejecuta 5 configuraciones por experimento en un ladder bifurcado: `A → B → C` (rama streams) y `B → D → D+FL` (rama compile). C y D/D+FL son terminales mutuamente excluyentes (compile auto-desactiva streams). Cubre arquitectura heterogénea (E16/E17), `batch_size` variable en HPO (E12/E15) y homogéneos (E01/E06).
 
 ```bash
-./scripts/run_ablation.sh        # 6 experimentos (36 runs)
-./scripts/run_ablation.sh A      # E16 (heterog. arquitectura, 6 runs)
-./scripts/run_ablation.sh B      # E17 (heterog. arquitectura, 6 runs — requiere ≥24 GB VRAM)
-./scripts/run_ablation.sh C      # E06 (homogéneo, 6 runs)
-./scripts/run_ablation.sh D      # E01 (homogéneo, 6 runs)
-./scripts/run_ablation.sh E      # E12 (heterog. batch_size, 6 runs)
-./scripts/run_ablation.sh F      # E15 (heterog. batch_size, 6 runs)
-./scripts/run_ablation.sh A,B    # solo heterog. arquitectura (12 runs)
-./scripts/run_ablation.sh E,F    # solo heterog. batch_size (12 runs)
-./scripts/run_ablation.sh C,D    # solo homogéneos (12 runs)
+./scripts/run_ablation.sh        # 6 experimentos (30 runs)
+./scripts/run_ablation.sh A      # E16 (heterog. arquitectura, 5 runs)
+./scripts/run_ablation.sh B      # E17 (heterog. arquitectura, 5 runs — requiere ≥24 GB VRAM)
+./scripts/run_ablation.sh C      # E06 (homogéneo, 5 runs)
+./scripts/run_ablation.sh D      # E01 (homogéneo, 5 runs)
+./scripts/run_ablation.sh E      # E12 (heterog. batch_size, 5 runs)
+./scripts/run_ablation.sh F      # E15 (heterog. batch_size, 5 runs)
+./scripts/run_ablation.sh A,B    # solo heterog. arquitectura (10 runs)
+./scripts/run_ablation.sh E,F    # solo heterog. batch_size (10 runs)
+./scripts/run_ablation.sh C,D    # solo homogéneos (10 runs)
 ```
+
+`scripts/run_ablation_compile_branch.sh` agrega únicamente la rama compile (D, D+FL) para los 6 experimentos sin re-correr A/B/C — útil cuando el sweep previo ya tiene las tiers no-compile.
 
 Para analizar resultados: filtrar `master_groups.csv` por `exp_id IN ('E01','E06','E12','E15','E16','E17') AND executor='unifiednn'` y leer `unn_features` para identificar cada run.
 
@@ -502,7 +503,7 @@ figs/                              # Plots y tablas generados (per-render)
 | gpu_util_max     | Utilización GPU máxima del grupo (%) — vacío en `seq` ²                      |
 | vram_peak_mb     | Pico de VRAM del dispositivo durante el grupo (MB) — vacío en `seq` ²        |
 | timestamp        | Fecha/hora de ejecución                                                      |
-| unn_features     | Feature flags activos en UnifiedNN (`s:1,fl:1,fo:1,br:1`); vacío para otros executors |
+| unn_features     | Feature flags activos en UnifiedNN (`vf:1,s:1,fl:1`); vacío para otros executors |
 
 > ² En `seq` el monitoreo GPU se realiza por job individual (ver `master_individual.csv`). No hay monitor de grupo porque los jobs corren uno a la vez.
 

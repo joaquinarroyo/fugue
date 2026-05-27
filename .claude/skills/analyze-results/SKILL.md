@@ -40,7 +40,7 @@ All results accumulate in two master CSV files under `runs/`:
 | `gpu_util_max` | Peak GPU utilization % |
 | `vram_peak_mb` | Peak VRAM usage (MB) |
 | `timestamp` | ISO datetime of the run |
-| `unn_features` | UnifiedNN ablation config flags (e.g. `s:1,fl:1,fo:1,br:0`); empty for non-ablation rows |
+| `unn_features` | UnifiedNN ablation config flags (e.g. `vf:1,s:1,fl:0`); legacy rows may include a trailing `,br:0`/`,br:1` token, stripped automatically by `figs.gen_ablation.load_ablation`; empty for non-ablation rows |
 | `gpu_name` | Virtual column added by `load_data()` from `group_summary.json` (e.g. `"Tesla T4"`, `"NVIDIA L4"`) |
 
 > **`seq` GPU util quirk**: Sequential executor monitors per-job (stored in `master_individual.csv`), not at group level. `plotter.py` handles this automatically by averaging individual rows.
@@ -165,16 +165,18 @@ Spd = T_Baseline / T_config (within UnifiedNN only).
 
 ## Ablation Config Reference
 
-The 6 UnifiedNN ablation configurations (identified by `unn_features` + `compile`):
+The 5 UnifiedNN ablation configurations (identified by `unn_features` + `compile`).
+Layout is a tree: A → B → C terminates the streams branch; B → D → D+FL
+terminates the compile branch.  Streams and compile are mutually exclusive
+(compile auto-disables streams), so C and D/D+FL are **not** sequential.
 
-| Config label | compile | unn_features |
-|---|---|---|
-| Baseline | False | `s:0,fl:0,fo:0,br:0` |
-| +Streams | False | `s:1,fl:0,fo:0,br:0` |
-| +FusedLoss | False | `s:1,fl:1,fo:0,br:0` |
-| +FusedOpt. | False | `s:1,fl:1,fo:1,br:0` |
-| +BatchRR | False | `s:1,fl:1,fo:1,br:1` |
-| +Compile | True | `s:1,fl:1,fo:1,br:1` |
+| Config label | compile | unn_features | Branch |
+|---|---|---|---|
+| A (Baseline)    | False | `vf:0,s:0,fl:0` | root |
+| B (+Vmap)       | False | `vf:1,s:0,fl:0` | root |
+| C (+Streams)    | False | `vf:1,s:1,fl:0` | streams (terminal) |
+| D (+Compile)    | True  | `vf:1,s:0,fl:0` | compile |
+| D+FL (+Compile+FL) | True | `vf:1,s:0,fl:1` | compile (terminal) |
 
 ## GPU Filtering
 
