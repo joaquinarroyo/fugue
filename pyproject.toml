@@ -38,7 +38,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-include = ["helpers*", "experiments*", "registry*", "figs*"]
+include = ["helpers*", "core*", "registry*", "figs*"]
 exclude = ["tests*", "docs*", "runs*", "data*", "scripts*", "venv*"]
 
 [tool.ruff]
@@ -76,7 +76,7 @@ ignore = [
 "figs/gen_all_plots.py" = ["E712", "E701"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["helpers", "experiments", "registry", "figs", "scripts"]
+known-first-party = ["helpers", "core", "registry", "figs", "scripts"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -84,7 +84,7 @@ indent-style = "space"
 
 [tool.mypy]
 python_version = "3.12"
-files = ["helpers", "experiments", "figs", "registry", "scripts", "tests"]
+files = ["helpers", "core", "figs", "registry", "scripts", "tests"]
 exclude = ['^\.claude/', '^venv/', '^\.venv/', '^runs/', '^data/', '^docs/']
 warn_return_any = false
 warn_unused_configs = true

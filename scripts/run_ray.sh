@@ -67,81 +67,81 @@ SEED=42
 
 if should_run 1; then
     echo -e "\n[1/15] E01: CIFAR-10 + ResNet18 (ENS N=3)"
-    python -m experiments.cli --exp E01 --exec ray --seed $SEED $COMPILE
+    python -m core.cli --exp E01 --exec ray --seed $SEED $COMPILE
 fi
 
 if should_run 2; then
     echo -e "\n[2/15] E02: CIFAR-10 + ResNet18 (ENS N=7)"
-    python -m experiments.cli --exp E02 --exec ray --seed $SEED $COMPILE
+    python -m core.cli --exp E02 --exec ray --seed $SEED $COMPILE
 fi
 
 if should_run 3; then
     echo -e "\n[3/15] E03: CIFAR-100 + ResNet50 (ENS N=2)"
-    python -m experiments.cli --exp E03 --exec ray --seed $SEED $COMPILE
+    python -m core.cli --exp E03 --exec ray --seed $SEED $COMPILE
 fi
 
 if should_run 4; then
     echo -e "\n[4/15] E04: CIFAR-100 + ResNet50 (ENS N=5)"
-    python -m experiments.cli --exp E04 --exec ray --seed $SEED $COMPILE
+    python -m core.cli --exp E04 --exec ray --seed $SEED $COMPILE
 fi
 
 if should_run 5; then
     echo -e "\n[5/15] E05: CalHousing + MLP (ENS N=5)"
-    python -m experiments.cli --exp E05 --exec ray --seed $SEED $COMPILE
+    python -m core.cli --exp E05 --exec ray --seed $SEED $COMPILE
 fi
 
 if should_run 6; then
     echo -e "\n[6/15] E06: CalHousing + MLP (ENS N=15)"
-    python -m experiments.cli --exp E06 --exec ray --seed $SEED $COMPILE
+    python -m core.cli --exp E06 --exec ray --seed $SEED $COMPILE
 fi
 
 # ─── Cross-Validation (E07-E11) ───
 
 if should_run 7; then
     echo -e "\n[7/15] E07: CIFAR-10 + MobileNetV3 (CV 3-fold)"
-    python -m experiments.cli --exp E07 --exec ray --seed $SEED $COMPILE
+    python -m core.cli --exp E07 --exec ray --seed $SEED $COMPILE
 fi
 
 if should_run 8; then
     echo -e "\n[8/15] E08: CIFAR-100 + ResNet18 (CV 3-fold)"
-    python -m experiments.cli --exp E08 --exec ray --seed $SEED $COMPILE
+    python -m core.cli --exp E08 --exec ray --seed $SEED $COMPILE
 fi
 
 if should_run 9; then
     echo -e "\n[9/15] E09: CIFAR-100 + MobileNetV3 (CV 5-fold)"
-    python -m experiments.cli --exp E09 --exec ray --seed $SEED $COMPILE
+    python -m core.cli --exp E09 --exec ray --seed $SEED $COMPILE
 fi
 
 if should_run 10; then
     echo -e "\n[10/15] E10: CIFAR-10 + ResNet18 (CV 5-fold)"
-    python -m experiments.cli --exp E10 --exec ray --seed $SEED $COMPILE
+    python -m core.cli --exp E10 --exec ray --seed $SEED $COMPILE
 fi
 
 if should_run 11; then
     echo -e "\n[11/15] E11: CIFAR-100 + ResNet50 (CV 5-fold)"
-    python -m experiments.cli --exp E11 --exec ray --seed $SEED $COMPILE
+    python -m core.cli --exp E11 --exec ray --seed $SEED $COMPILE
 fi
 
 # ─── HPO (E12-E15) ───
 
 if should_run 12; then
     echo -e "\n[12/15] E12: CIFAR-10 + ResNet18 (HPO 6 trials)"
-    python -m experiments.cli --exp E12 --exec ray --scheduler $SCHEDULER --seed $SEED $COMPILE
+    python -m core.cli --exp E12 --exec ray --scheduler $SCHEDULER --seed $SEED $COMPILE
 fi
 
 if should_run 13; then
     echo -e "\n[13/15] E13: CIFAR-10 + ResNet50 (HPO 6 trials)"
-    python -m experiments.cli --exp E13 --exec ray --scheduler $SCHEDULER --seed $SEED $COMPILE
+    python -m core.cli --exp E13 --exec ray --scheduler $SCHEDULER --seed $SEED $COMPILE
 fi
 
 if should_run 14; then
     echo -e "\n[14/15] E14: CIFAR-10 + SimpleCNN (HPO 8 trials)"
-    python -m experiments.cli --exp E14 --exec ray --scheduler $SCHEDULER --seed $SEED $COMPILE
+    python -m core.cli --exp E14 --exec ray --scheduler $SCHEDULER --seed $SEED $COMPILE
 fi
 
 if should_run 15; then
     echo -e "\n[15/15] E15: CIFAR-100 + MobileNetV3 (HPO 9 trials)"
-    python -m experiments.cli --exp E15 --exec ray --scheduler $SCHEDULER --seed $SEED $COMPILE
+    python -m core.cli --exp E15 --exec ray --scheduler $SCHEDULER --seed $SEED $COMPILE
 fi
 
 # E16/E17 are L4-only ablation experiments — see scripts/run_ablation.sh

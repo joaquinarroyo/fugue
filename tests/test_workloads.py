@@ -1,10 +1,10 @@
-"""Tests for experiments.workloads — pure job-generation logic, no GPU."""
+"""Tests for core.workloads — pure job-generation logic, no GPU."""
 
 from __future__ import annotations
 
 import pytest
 
-from experiments.workloads import (
+from core.workloads import (
     CVWorkload,
     EnsembleWorkload,
     HPOWorkload,

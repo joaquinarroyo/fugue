@@ -21,7 +21,9 @@ is preserved.
 
 from __future__ import annotations
 
+import gc
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Any
 
@@ -35,7 +37,8 @@ from torch.func import (  # type: ignore[attr-defined]
 )
 from torch.utils.data import DataLoader
 
-from helpers.hardware import HardwareInfo
+from core.executors.base import ExecutionStrategy
+from helpers.hardware import HardwareInfo, optimize_cluster_layout
 from helpers.registries import Registries
 from helpers.splitting import Splitter
 from helpers.training import JobSpec, TrainingManager
@@ -1515,3 +1518,161 @@ def _vectorized_loss(
     if epoch_mask is not None:
         loss_per_sub = loss_per_sub * epoch_mask
     return loss_per_sub.sum()
+
+
+class UnifiedNNExecutor(ExecutionStrategy):
+    """Framework-level executor: train multiple models in a single process / CUDA context.
+
+    All workload types (ensemble, CV, HPO, multi-model) go through
+    ``UnifiedTrainer``.  Jobs are bucketed by homogeneity key; within each
+    bucket ``_BucketState`` automatically uses a single shared DataLoader when
+    all jobs share the same split (ensemble, same-split HPO), and K separate
+    DataLoaders otherwise (CV folds).
+
+    When the combined VRAM of all buckets would exceed the free VRAM, buckets
+    are run sequentially — same pooling pattern as ``MPSExecutor`` when
+    ``eff_parallel < K``.
+    """
+
+    def __init__(self, features=None):
+        """Args:
+        features: Ablation flags (``UnifiedNNFeatures``) controlling which
+                  UnifiedNN extensions are enabled.  Defaults to ``full()``
+                  i.e. every extension on (current production behaviour).
+        """
+        self._features = features if features is not None else UnifiedNNFeatures.full()
+
+    def execute(
+        self,
+        jobs: list[JobSpec],
+        gpu_index: int,
+        seed: int,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """
+        Execute jobs by dispatching to the ensemble or per-model path
+        depending on the workload type recorded in the registry.
+
+        Args:
+            jobs: List of JobSpec instances to execute
+            gpu_index: CUDA device index to use
+            seed: Base random seed for reproducibility
+
+        Returns:
+            Tuple of (results list, group_metrics dict)
+        """
+        if not jobs:
+            raise ValueError("No jobs to execute")
+
+        K_total = len(jobs)
+
+        # Build the execution plan: list of (sub_jobs, num_workers, trainer).
+        # _BucketState detects shared-split buckets (ensemble, same-split HPO)
+        # and uses a single DataLoader automatically.
+        plan: list[tuple[list[JobSpec], int, Any]] = []
+
+        buckets = group_by_homogeneity(jobs)
+        sizes = [len(b) for b in buckets]
+        print(f"  [unifiednn] {K_total} jobs → {len(buckets)} bucket(s) {sizes}")
+
+        # Per-bucket VRAM: each bucket may reference a different profile.
+        bucket_profiles = [
+            Registries.PROFILES[f"{b[0].model.lower()}__{b[0].dataset}"]
+            for b in buckets
+        ]
+        total_vram = sum(
+            p["vram_mb"] * len(b) for p, b in zip(bucket_profiles, buckets)
+        )
+        total_ram = max(
+            ExecutionStrategy._mps_ram(p, b[0].compile)
+            for p, b in zip(bucket_profiles, buckets)
+        )
+
+        fits_all = ExecutionStrategy._vram_fits(total_vram, gpu_index)
+        if fits_all:
+            layout = optimize_cluster_layout(
+                vram_mb=total_vram,
+                ram_mb=total_ram,
+                gpu_index=gpu_index,
+                max_jobs=1,
+            )
+            plan.append((jobs, layout["workers"], UnifiedTrainer.run))
+        else:
+            print(
+                f"  [unifiednn] all buckets need {total_vram:.0f} MB "
+                f"— falling back to sequential buckets"
+            )
+            for b, bp in zip(buckets, bucket_profiles):
+                layout_b = optimize_cluster_layout(
+                    vram_mb=bp["vram_mb"] * len(b),
+                    ram_mb=ExecutionStrategy._mps_ram(bp, b[0].compile),
+                    gpu_index=gpu_index,
+                    max_jobs=1,
+                )
+                plan.append((b, layout_b["workers"], UnifiedTrainer.run))
+
+        return self._execute_subgrouped(jobs, gpu_index, seed, plan)
+
+    def _execute_subgrouped(
+        self,
+        all_jobs: list[JobSpec],
+        gpu_index: int,
+        seed: int,
+        plan: list[tuple[list[JobSpec], int, Any]],
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """Run each (bucket, num_workers, trainer) tuple in ``plan`` sequentially
+        and aggregate group metrics.
+
+        Each tuple represents one structurally-coherent group of sub-models.
+        Buckets share the single GPUMonitor and the single CUDA context — only
+        the model/loader/optimizer state is reset between buckets.
+        """
+        from helpers.hardware import GPUMonitor
+
+        group_id = f"unn_{uuid.uuid4().hex[:8]}"
+        K_total = len(all_jobs)
+
+        group_mon = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)
+        group_mon.start()
+        t0 = time.perf_counter()
+
+        # Bucketing reorders jobs, so a sequential seed_offset would assign
+        # job j_2 a seed of seed+0 inside its bucket instead of seed+2 like
+        # mp/ray do. Map each job back to its original index for reproducible
+        # cross-executor comparisons.
+        original_idx = {id(j): i for i, j in enumerate(all_jobs)}
+
+        results: list[dict[str, Any]] = []
+        for bucket, nw, trainer in plan:
+            seeds = [seed + original_idx[id(j)] for j in bucket]
+            sg_results, _ = trainer(
+                bucket, gpu_index, seeds, nw, features=self._features
+            )
+            results.extend(sg_results)
+            gc.collect()
+
+        T_group = time.perf_counter() - t0
+        group_mon.stop()
+        gpu_group = group_mon.summary()
+
+        # Group-level metrics report the largest bucket as max_parallel
+        # (peak co-resident sub-models) and the workers used for it.
+        biggest = max(plan, key=lambda p: len(p[0]))
+        K_eff = len(biggest[0])
+        num_workers = biggest[1]
+
+        metrics = self._build_group_metrics(
+            group_id,
+            "unifiednn",
+            results,
+            T_group,
+            K_total,
+            gpu_group,
+            K_eff,
+            num_workers,
+            compile=all_jobs[0].compile,
+        )
+        # Ablation provenance: tag the group row with the feature config so
+        # downstream analysis can compare full vs baseline vs single-feature
+        # runs without needing the CLI flags.
+        metrics["unn_features"] = self._features.to_csv_str()
+        return results, metrics

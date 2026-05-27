@@ -95,22 +95,22 @@ for COMPILE_MODE in "${COMPILE_LIST[@]}"; do
 
         if should_run 12; then
             echo -e "\nE12: CIFAR-10 + ResNet18 (HPO 6 trials)"
-            python -m experiments.cli --exp E12 --exec ray --scheduler "$SCHEDULER" --seed $SEED $COMPILE
+            python -m core.cli --exp E12 --exec ray --scheduler "$SCHEDULER" --seed $SEED $COMPILE
         fi
 
         if should_run 13; then
             echo -e "\nE13: CIFAR-10 + ResNet50 (HPO 6 trials)"
-            python -m experiments.cli --exp E13 --exec ray --scheduler "$SCHEDULER" --seed $SEED $COMPILE
+            python -m core.cli --exp E13 --exec ray --scheduler "$SCHEDULER" --seed $SEED $COMPILE
         fi
 
         if should_run 14; then
             echo -e "\nE14: CIFAR-10 + SimpleCNN (HPO 8 trials)"
-            python -m experiments.cli --exp E14 --exec ray --scheduler "$SCHEDULER" --seed $SEED $COMPILE
+            python -m core.cli --exp E14 --exec ray --scheduler "$SCHEDULER" --seed $SEED $COMPILE
         fi
 
         if should_run 15; then
             echo -e "\nE15: CIFAR-100 + MobileNetV3 (HPO 9 trials)"
-            python -m experiments.cli --exp E15 --exec ray --scheduler "$SCHEDULER" --seed $SEED $COMPILE
+            python -m core.cli --exp E15 --exec ray --scheduler "$SCHEDULER" --seed $SEED $COMPILE
         fi
     done
 done

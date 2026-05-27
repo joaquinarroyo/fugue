@@ -14,14 +14,14 @@ import time
 import torch
 from torch.profiler import ProfilerActivity, profile, record_function
 
-import experiments.unifiednn as un
-from experiments.unifiednn import (
+import core.unifiednn as un
+from core.unifiednn import (
     UnifiedNNFeatures,
     UnifiedTrainer,
     _BucketState,
     _vectorized_loss,
 )
-from experiments.workloads import EnsembleWorkload
+from core.workloads import EnsembleWorkload
 
 
 def _profiled_lockstep(s: _BucketState, device: torch.device) -> None:

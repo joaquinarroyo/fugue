@@ -17,12 +17,12 @@ import time
 import torch
 from torch.profiler import ProfilerActivity, profile, record_function
 
-import experiments.unifiednn as un
-from experiments.unifiednn import (
+import core.unifiednn as un
+from core.unifiednn import (
     MultiLoss,
     MultiModel,
 )
-from experiments.workloads import EnsembleWorkload
+from core.workloads import EnsembleWorkload
 from helpers.registries import Registries
 from helpers.splitting import Splitter
 from helpers.training import TrainingManager

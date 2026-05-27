@@ -1,4 +1,4 @@
-"""Tests for experiments.cli argparse contract.
+"""Tests for core.cli argparse contract.
 
 Verifies that the CLI accepts/rejects flag combinations as expected without
 actually launching an experiment.
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from experiments.cli import build_parser
+from core.cli import build_parser
 
 
 def test_minimal_invocation_parses() -> None:
