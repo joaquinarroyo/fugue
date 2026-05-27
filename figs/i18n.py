@@ -73,10 +73,12 @@ _TABLE: dict[str, dict[str, str]] = {
         "and_connector": "y",
         # Ablation table strings
         "col_config": "Configuración",
-        "caption_ablation": r"Estudio de ablaci\'on de extensiones UnifiedNN en cuatro experimentos,"
-        r" agrupados en heterog\'eneos (E16--E17) y homog\'eneos (E06, E01).",
+        "caption_ablation": r"Estudio de ablaci\'on de extensiones UnifiedNN en seis experimentos,"
+        r" agrupados en heterog\'eneos de arquitectura (E16--E17), heterog\'eneos de"
+        r" \texttt{batch\_size} (E15, E12) y homog\'eneos (E06, E01).",
         "legend_spd_base": r"\quad\textbf{Spd}\,$=T_{\text{Baseline}}/T_{\text{config}}$: speedup relativo al tiempo de la configuraci\'on Baseline.",
-        "ablation_heterogeneous": "Heterogéneos",
+        "ablation_heterogeneous": "Heterog. arquitectura",
+        "ablation_hetero_bs": "Heterog. batch_size",
         "ablation_homogeneous": "Homogéneos",
     },
     "en": {
@@ -126,10 +128,12 @@ _TABLE: dict[str, dict[str, str]] = {
         "and_connector": "and",
         # Ablation table strings
         "col_config": "Configuration",
-        "caption_ablation": r"UnifiedNN extension ablation study across four experiments,"
-        r" grouped into heterogeneous (E16--E17) and homogeneous (E06, E01).",
+        "caption_ablation": r"UnifiedNN extension ablation study across six experiments,"
+        r" grouped into architecturally heterogeneous (E16--E17), heterogeneous in"
+        r" \texttt{batch\_size} (E15, E12) and homogeneous (E06, E01).",
         "legend_spd_base": r"\quad\textbf{Spd}\,$=T_{\text{Baseline}}/T_{\text{config}}$: speedup relative to the Baseline configuration wall-clock time.",
-        "ablation_heterogeneous": "Heterogeneous",
+        "ablation_heterogeneous": "Hetero. architecture",
+        "ablation_hetero_bs": "Hetero. batch_size",
         "ablation_homogeneous": "Homogeneous",
     },
 }
@@ -193,7 +197,8 @@ _PLOT: dict[str, dict[str, str]] = {
         "ablation_speedup_ylabel": "Speedup (vs. Baseline UnifiedNN)",
         "ablation_speedup_title": "Progresi\u00f3n de Extensiones UnifiedNN",
         "ablation_xlabel": "Configuraci\u00f3n",
-        "ablation_heterogeneous": "Heterog\u00e9neos",
+        "ablation_heterogeneous": "Heterog. arquitectura",
+        "ablation_hetero_bs": "Heterog. batch_size",
         "ablation_homogeneous": "Homog\u00e9neos",
         # GPU footer label
         "gpu_label": "en GPU {name}",
@@ -248,7 +253,8 @@ _PLOT: dict[str, dict[str, str]] = {
         "ablation_speedup_ylabel": "Speedup (vs. UnifiedNN Baseline)",
         "ablation_speedup_title": "UnifiedNN Extension Progression",
         "ablation_xlabel": "Configuration",
-        "ablation_heterogeneous": "Heterogeneous",
+        "ablation_heterogeneous": "Hetero. architecture",
+        "ablation_hetero_bs": "Hetero. batch_size",
         "ablation_homogeneous": "Homogeneous",
         # GPU footer label
         "gpu_label": "on GPU {name}",
