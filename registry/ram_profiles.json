@@ -136,13 +136,13 @@
     },
     "resnet18__cifar10": {
       "vram_mb": 223,
-      "ram_mb": 1509,
-      "ram_mb_marginal": 1512,
-      "ram_mb_compiled": 2625,
-      "ram_mb_marginal_compiled": 2066,
-      "ram_mb_ray": 1509,
-      "ram_mb_ray_marginal": 1512,
-      "ram_mb_ray_compiled": 2625,
+      "ram_mb": 1396,
+      "ram_mb_marginal": 1404,
+      "ram_mb_compiled": 2453,
+      "ram_mb_marginal_compiled": 1827,
+      "ram_mb_ray": 1396,
+      "ram_mb_ray_marginal": 1404,
+      "ram_mb_ray_compiled": 2453,
       "ram_mb_ray_marginal_compiled": null
     },
     "resnet50__cifar100": {
@@ -165,6 +165,17 @@
       "ram_mb_ray": 872,
       "ram_mb_ray_marginal": 861,
       "ram_mb_ray_compiled": 1575,
+      "ram_mb_ray_marginal_compiled": null
+    },
+    "mobilenet_v3_small__cifar100": {
+      "vram_mb": 70,
+      "ram_mb": 1398,
+      "ram_mb_marginal": 1436,
+      "ram_mb_compiled": 3483,
+      "ram_mb_marginal_compiled": 2097,
+      "ram_mb_ray": 1398,
+      "ram_mb_ray_marginal": 1436,
+      "ram_mb_ray_compiled": 3483,
       "ram_mb_ray_marginal_compiled": null
     }
   }
