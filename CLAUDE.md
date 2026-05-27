@@ -11,7 +11,7 @@ Results accumulate in `runs/master_groups.csv` and `runs/master_individual.csv`.
 **All experiments and pytest runs happen on a remote GCP VM with a real GPU** — typically a **T4 (16 GB)** for E01–E16, or an **L4 (24 GB)** when reproducing the UnifiedNN paper workloads (E16–E17). The L4 shares the Ada Lovelace architecture and 24 GB VRAM with the RTX 4090 used in Taki et al. 2024, making it the closest reproduction target available on GCP.
 
 **If you are running on a machine without an NVIDIA GPU (e.g. local macOS dev box):**
-- ❌ **Do NOT run experiments** (`python -m experiments.cli ...`, `scripts/run_*.sh`) — they require CUDA and will fail or fall back to CPU producing meaningless wall-clock data.
+- ❌ **Do NOT run experiments** (`python -m core.cli ...`, `scripts/run_*.sh`) — they require CUDA and will fail or fall back to CPU producing meaningless wall-clock data.
 - ❌ **Do NOT run `pytest tests/`** — most tests import `torch` and depend on real GPU profiling paths. CI runs them on Linux + CPU torch wheels; that's the supported test environment.
 - ❌ **Do NOT run `python -m registry.profile_resources`** — the profiler reads from NVML and runs real training loops.
 - ✅ **Do** run `ruff check .`, `ruff format .`, `mypy` — these are pure static analysis and work anywhere.
@@ -36,10 +36,10 @@ pytest tests/                    # unit tests
 cd docs/tex && tectonic tabla_seq_vs_mps_vs_ray.tex
 
 # Run a single experiment (example: E01 with MPS, optional torch.compile)
-python -m experiments.cli --exp E01 --exec mp --compile
+python -m core.cli --exp E01 --exec mp --compile
 
 # Run an HPO experiment with a Ray Tune scheduler
-python -m experiments.cli --exp E12 --exec ray --scheduler asha
+python -m core.cli --exp E12 --exec ray --scheduler asha
 
 # Run all experiments (sequential baseline)
 bash scripts/run_baseline.sh
@@ -66,7 +66,7 @@ python -m figs.plotter
 
 ## Architecture
 
-Strategy pattern throughout `experiments/`:
+Strategy pattern throughout `core/`:
 
 ```
 ExperimentRunner (cli.py)
@@ -79,16 +79,15 @@ Key files:
 registry/experiments.json    # E01–E15 definitions (dataset, model, type, size, ...)
 registry/ram_profiles.json   # Empirical VRAM/RAM per (model, dataset) at max batch size
 
-experiments/cli.py           # ExperimentRunner + CLI entry point (--compile, --scheduler)
-experiments/executors.py     # SequentialExecutor, MPSExecutor, RayExecutor, UnifiedNNExecutor
-experiments/workloads.py     # EnsembleWorkload, CVWorkload, HPOWorkload
-experiments/unifiednn.py     # UnifiedNN backend: MultiModel + UnifiedTrainer{Ensemble,Homogeneous,PerModel}
+core/cli.py                  # ExperimentRunner + CLI entry point (--compile, --scheduler)
+core/executors/              # SequentialExecutor, MPSExecutor (+MPSManager), RayExecutor (+TrainActor, HpoTrainable), UnifiedNNExecutor
+core/workloads.py            # EnsembleWorkload, CVWorkload, HPOWorkload
+core/unifiednn.py            # UnifiedNN backend: MultiModel + UnifiedTrainer{Ensemble,Homogeneous,PerModel}
 
-helpers/training.py          # JobSpec (frozen dataclass) + train_one()
+helpers/training.py          # JobSpec (frozen dataclass) + TrainingManager.train_one()
 helpers/hardware.py          # GPUMonitor, estimate_max_parallel(), optimize_cluster_layout()
 helpers/artifacts.py         # ArtifactManager: CSV/JSON persistence
 helpers/registries.py        # ModelSpec, model/dataset registry
-helpers/mps.py               # MPSManager: start/stop CUDA MPS daemon
 helpers/splitting.py         # SplitSpec + make_split()
 helpers/utils.py             # Shared utilities
 
@@ -105,7 +104,7 @@ figs/i18n.py                 # String registry: pt(key) for plots, tt(key) for L
 
 - **Language**: English only — code, comments, identifiers, string values, log messages
 - **Formatter / linter**: `ruff` (lint + format, replaces black + isort). Config in `pyproject.toml`.
-- **Type checker**: `mypy` over `helpers/`, `experiments/`, `figs/`, `registry/`, `scripts/`, `tests/`. Heavy ML deps ignored via overrides.
+- **Type checker**: `mypy` over `helpers/`, `core/`, `figs/`, `registry/`, `scripts/`, `tests/`. Heavy ML deps ignored via overrides.
 - **Type hints**: required on all new functions; use `from __future__ import annotations`
 - **Dataclasses**: `@dataclass(frozen=True)` for value objects (`JobSpec`, `SplitSpec`, `ModelSpec`)
 - **New executors/workloads**: implement the ABC, register in `cli.py`

@@ -100,12 +100,11 @@ helpers/
 ├── training.py      # Lógica de entrenamiento (JobSpec, train_one)
 ├── artifacts.py     # Persistencia de resultados (JSON, CSV)
 ├── splitting.py     # Estrategias de partición (CV folds, holdout)
-├── mps.py           # Gestión del servicio CUDA MPS
 └── utils.py         # Utilidades (seeds, device, mkdir)
 
-experiments/
+core/
 ├── cli.py           # Interfaz de línea de comandos (--compile, --scheduler, --features)
-├── executors.py     # SequentialExecutor, MPSExecutor, RayExecutor, UnifiedNNExecutor
+├── executors/       # SequentialExecutor, MPSExecutor (+MPSManager), RayExecutor (+TrainActor, HpoTrainable), UnifiedNNExecutor
 ├── workloads.py     # EnsembleWorkload, CVWorkload, HPOWorkload, MultiModelWorkload
 └── unifiednn.py     # Backend de UnifiedNN: MultiModel + UnifiedTrainer
 
@@ -164,7 +163,7 @@ model.ram_mb_marginal              # RAM "warm" (instancias subsiguientes)
 
 ### CUDA MPS
 
-La ejecución paralela con `mp` activa automáticamente **CUDA Multi-Process Service (MPS)** vía `helpers/mps.py`, que permite a múltiples procesos compartir la GPU mediante time-slicing eficiente sin el overhead de contextos CUDA separados. El daemon se levanta al inicio del grupo y se detiene al final (también en caso de error o `Ctrl+C`).
+La ejecución paralela con `mp` activa automáticamente **CUDA Multi-Process Service (MPS)** vía `core/executors/mps.py` (clase `MPSManager`), que permite a múltiples procesos compartir la GPU mediante time-slicing eficiente sin el overhead de contextos CUDA separados. El daemon se levanta al inicio del grupo y se detiene al final (también en caso de error o `Ctrl+C`).
 
 Si un run anterior dejó MPS huérfano:
 ```bash
@@ -338,28 +337,35 @@ Modelo unificado que entrena todos los jobs dentro de un único proceso PyTorch 
 ./scripts/run_unifiednn.sh
 
 # Default: full (todas ON) + compile
-python -m experiments.cli --exp E12 --exec unifiednn --compile
+python -m core.cli --exp E12 --exec unifiednn --compile
 
 # Baseline paper-equivalente (todas OFF)
-python -m experiments.cli --exp E12 --exec unifiednn --unifiednn-baseline
+python -m core.cli --exp E12 --exec unifiednn --unifiednn-baseline
 
 # Toggle individual sobre baseline
-python -m experiments.cli --exp E16 --exec unifiednn --unifiednn-baseline --enable-streams
+python -m core.cli --exp E16 --exec unifiednn --unifiednn-baseline --enable-streams
 ```
 
 Los flags activos se persisten en `master_groups.csv` columna `unn_features` (ej. `s:1,fl:0,fo:0,br:0`).
 
-#### Ablation study (UnifiedNN, E16/E17)
+#### Ablation study (UnifiedNN, E01/E06/E12/E15/E16/E17)
 
-`scripts/run_ablation.sh` ejecuta 7 configuraciones por experimento que aíslan la contribución de cada extensión: `full`, `baseline`, y 5 variantes `baseline + 1 extensión`.
+`scripts/run_ablation.sh` ejecuta 6 configuraciones por experimento que aíslan la contribución de cada extensión: `baseline` + 4 variantes incrementales + `full+compile`. Cubre tres categorías de heterogeneidad: arquitecturas distintas (E16/E17), `batch_size` variable en HPO (E12/E15) y homogéneos (E01/E06).
 
 ```bash
-./scripts/run_ablation.sh        # E16 + E17 (14 runs)
-./scripts/run_ablation.sh A      # solo E16 (Group A, 7 runs)
-./scripts/run_ablation.sh B      # solo E17 (Group B, 7 runs — requiere ≥24 GB VRAM)
+./scripts/run_ablation.sh        # 6 experimentos (36 runs)
+./scripts/run_ablation.sh A      # E16 (heterog. arquitectura, 6 runs)
+./scripts/run_ablation.sh B      # E17 (heterog. arquitectura, 6 runs — requiere ≥24 GB VRAM)
+./scripts/run_ablation.sh C      # E06 (homogéneo, 6 runs)
+./scripts/run_ablation.sh D      # E01 (homogéneo, 6 runs)
+./scripts/run_ablation.sh E      # E12 (heterog. batch_size, 6 runs)
+./scripts/run_ablation.sh F      # E15 (heterog. batch_size, 6 runs)
+./scripts/run_ablation.sh A,B    # solo heterog. arquitectura (12 runs)
+./scripts/run_ablation.sh E,F    # solo heterog. batch_size (12 runs)
+./scripts/run_ablation.sh C,D    # solo homogéneos (12 runs)
 ```
 
-Para analizar resultados: filtrar `master_groups.csv` por `exp_id IN ('E16','E17') AND executor='unifiednn'` y leer `unn_features` para identificar cada run.
+Para analizar resultados: filtrar `master_groups.csv` por `exp_id IN ('E01','E06','E12','E15','E16','E17') AND executor='unifiednn'` y leer `unn_features` para identificar cada run.
 
 #### Compile
 
@@ -367,7 +373,7 @@ Cualquier ejecutor admite `--compile` para envolver el modelo en `torch.compile`
 antes del entrenamiento.
 
 ```bash
-python -m experiments.cli --exp E01 --exec mp --compile
+python -m core.cli --exp E01 --exec mp --compile
 ```
 
 ### Pre-descargar datasets

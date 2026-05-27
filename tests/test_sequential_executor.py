@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from experiments.executors import SequentialExecutor
+from core.executors import SequentialExecutor
 from helpers.splitting import SplitSpec
 from helpers.training import JobSpec, TrainingManager
 

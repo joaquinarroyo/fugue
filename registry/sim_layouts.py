@@ -21,7 +21,7 @@ Runtime-measured constants (not hardcoded in production — update from experime
 
 import math
 
-from experiments.executors import RayExecutor
+from core.executors import RayExecutor
 from helpers.hardware import _WORKER_RAM_MB
 
 AVAIL_RAM = 26500

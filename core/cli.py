@@ -12,8 +12,8 @@ from typing import TYPE_CHECKING, Any
 from helpers.registries import Registries
 
 if TYPE_CHECKING:
-    from experiments.executors import ExecutionStrategy
-    from experiments.workloads import WorkloadStrategy
+    from core.executors import ExecutionStrategy
+    from core.workloads import WorkloadStrategy
 
 # ── Suppress noisy warnings ──────────────────────────────────────────
 # NumPy 2.4: torchvision CIFAR pickle loader calls dtype(align=0) instead of align=False
@@ -241,13 +241,13 @@ class ExperimentRunner:
         Returns:
             Tuple of (results list, group_metrics dict)
         """
-        from experiments.executors import (
+        from core.executors import (
             MPSExecutor,
             RayExecutor,
             SequentialExecutor,
             UnifiedNNExecutor,
         )
-        from experiments.workloads import (
+        from core.workloads import (
             CVWorkload,
             EnsembleWorkload,
             HPOWorkload,
@@ -412,7 +412,7 @@ def main() -> None:
     # is set, then override individual flags that were explicitly passed.
     from dataclasses import replace
 
-    from experiments.unifiednn import UnifiedNNFeatures
+    from core.unifiednn import UnifiedNNFeatures
 
     base = (
         UnifiedNNFeatures.baseline() if args.unifiednn_baseline else UnifiedNNFeatures()

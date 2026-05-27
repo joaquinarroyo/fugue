@@ -1,8 +1,8 @@
-"""Tests for experiments.executors helper functions (pure logic, no GPU)."""
+"""Tests for core.executors helper functions (pure logic, no GPU)."""
 
 from __future__ import annotations
 
-from experiments.executors import (
+from core.executors import (
     _is_heterogeneous,
     _mps_ram,
     _mps_ram_marginal,

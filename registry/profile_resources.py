@@ -35,7 +35,7 @@ from torch.utils.data import DataLoader
 
 logging.getLogger("torch._inductor").setLevel(logging.ERROR)
 
-from experiments.executors import MPSExecutor, RayExecutor
+from core.executors import MPSExecutor, RayExecutor
 from helpers.hardware import HardwareInfo
 from helpers.registries import Registries
 
