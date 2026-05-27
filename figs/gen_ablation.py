@@ -45,19 +45,23 @@ from figs.plotter import _save, extract_gpu_name, load_data
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
-ABLATION_EXPS = ["E16", "E17", "E06", "E01"]
+# Ordered for the 3×2 plot grid: heterogeneous arch / heterogeneous bs / homogeneous.
+ABLATION_EXPS = ["E16", "E17", "E15", "E12", "E06", "E01"]
 
 # Canonical config order: (compile, unn_features_string)
+# Must match the exact string produced by UnifiedNNFeatures.to_csv_str().
 ABLATION_CONFIGS: list[tuple[bool, str]] = [
-    (False, "s:0,fl:0,br:0"),
-    (False, "s:1,fl:0,br:0"),
-    (False, "s:1,fl:1,br:0"),
-    (False, "s:1,fl:1,br:1"),
-    (True, "s:1,fl:1,br:1"),
+    (False, "vf:0,s:0,fl:0,br:0"),  # A  — baseline (paper-equivalent)
+    (False, "vf:1,s:0,fl:0,br:0"),  # B  — +vmap vectorized forward
+    (False, "vf:1,s:1,fl:0,br:0"),  # C  — +ambient streams
+    (False, "vf:1,s:1,fl:1,br:0"),  # D  — +fused loss
+    (False, "vf:1,s:1,fl:1,br:1"),  # E  — +sample-normalised batch_rr (full)
+    (True, "vf:1,s:1,fl:1,br:1"),   # E+c — full + torch.compile
 ]
 
 ABLATION_CONFIG_LABELS = [
     "Baseline",
+    "+Vmap",
     "+Streams",
     "+FusedLoss",
     "+BatchRR",
@@ -66,8 +70,10 @@ ABLATION_CONFIG_LABELS = [
 
 # Experiment display info for table headers
 ABLATION_EXP_INFO: dict[str, dict[str, str]] = {
-    "E16": {"desc": r"Multi-model\,(K=3)", "size": "mixed"},
-    "E17": {"desc": r"AMP\,(K=3)", "size": "mixed"},
+    "E16": {"desc": r"Multi-model hetero.\,(K=3)", "size": "mixed"},
+    "E17": {"desc": r"NLP+CV\,(K=3)", "size": "mixed"},
+    "E15": {"desc": r"HPO bs\,variable\,(K=9)", "size": "small"},
+    "E12": {"desc": r"HPO bs\,variable\,(K=6)", "size": "medium"},
     "E06": {"desc": r"Ensemble\,(K=15)", "size": "small"},
     "E01": {"desc": r"Ensemble\,(K=3)", "size": "medium"},
 }
@@ -76,6 +82,8 @@ ABLATION_EXP_INFO: dict[str, dict[str, str]] = {
 _EXP_COLORS: dict[str, str] = {
     "E16": "#4C72B0",
     "E17": "#C44E52",
+    "E15": "#8172B2",
+    "E12": "#937860",
     "E06": "#55A868",
     "E01": "#DD8452",
 }
@@ -158,33 +166,33 @@ def _plot_throughput(
     cmap = plt.cm.Oranges  # type: ignore[attr-defined]
     colors = [cmap(v) for v in np.linspace(0.35, 0.95, n_configs)]
 
-    fig, axes = plt.subplots(2, 2, figsize=(12, 8))
-    axes_flat: list[plt.Axes] = [axes[0, 0], axes[0, 1], axes[1, 0], axes[1, 1]]
+    fig, axes = plt.subplots(3, 2, figsize=(12, 12))
+    axes_flat: list[plt.Axes] = [
+        axes[0, 0], axes[0, 1],
+        axes[1, 0], axes[1, 1],
+        axes[2, 0], axes[2, 1],
+    ]
 
-    # Row group labels (outside the subplot area)
+    # Row group labels (outside the subplot area) — 3 categories.
     from figs.i18n import pt as _pt
 
     fig.text(
-        0.01,
-        0.75,
+        0.01, 0.83,
         _pt("ablation_heterogeneous"),
-        va="center",
-        ha="left",
-        fontsize=9,
-        fontweight="bold",
-        rotation=90,
-        color="#444444",
+        va="center", ha="left",
+        fontsize=9, fontweight="bold", rotation=90, color="#444444",
     )
     fig.text(
-        0.01,
-        0.27,
+        0.01, 0.51,
+        _pt("ablation_hetero_bs"),
+        va="center", ha="left",
+        fontsize=9, fontweight="bold", rotation=90, color="#444444",
+    )
+    fig.text(
+        0.01, 0.18,
         _pt("ablation_homogeneous"),
-        va="center",
-        ha="left",
-        fontsize=9,
-        fontweight="bold",
-        rotation=90,
-        color="#444444",
+        va="center", ha="left",
+        fontsize=9, fontweight="bold", rotation=90, color="#444444",
     )
 
     for ax, exp_id in zip(axes_flat, ABLATION_EXPS):
@@ -294,6 +302,7 @@ def _fmt_u(val: float) -> str:
 
 _ABLATION_GROUPS: list[tuple[str, list[str]]] = [
     ("ablation_heterogeneous", ["E16", "E17"]),
+    ("ablation_hetero_bs", ["E15", "E12"]),
     ("ablation_homogeneous", ["E06", "E01"]),
 ]
 

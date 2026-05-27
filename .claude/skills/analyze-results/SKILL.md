@@ -112,7 +112,7 @@ python -m figs.gen_base --comparison nocompile --gpu "Tesla T4"
 # HPO only (E12–E15)
 python -m figs.gen_hpo --gpu "Tesla T4"
 
-# Ablation only (E16, E17, E06, E01 with unn_features set)
+# Ablation only (E16, E17, E15, E12, E06, E01 with unn_features set)
 python -m figs.gen_ablation --gpu "NVIDIA L4"
 python -m figs.gen_ablation --lang en
 ```
@@ -146,7 +146,7 @@ Ablation-specific plots:
 
 | File | What it shows |
 |------|--------------|
-| `ablation_throughput.png` | Horizontal bars: throughput per config × experiment (2×2 grid: top=Heterogéneos, bottom=Homogéneos) |
+| `ablation_throughput.png` | Horizontal bars: throughput per config × experiment (3×2 grid: row1=Heterog. arquitectura, row2=Heterog. batch_size, row3=Homogéneos) |
 | `ablation_speedup.png` | Line chart: speedup vs Baseline config per experiment |
 
 ## Output: Tables
@@ -157,9 +157,9 @@ One row per executor per experiment, sin/con compile side-by-side. Columns: Exp.
 
 ### table_ablation.pdf
 
-Rows = experiments (E16, E17, E06, E01) with config sub-rows (Baseline → +Compile).
+Rows = experiments (E16, E17, E15, E12, E06, E01) with config sub-rows (Baseline → +Compile).
 Columns: Exp. | Modelo | Dataset | N | Tipo | Configuración | Tiempo (s) | U (%) | Spd.
-Groups: Heterogéneos (E16, E17) / Homogéneos (E06, E01).
+Groups: Heterog. arquitectura (E16, E17) / Heterog. batch_size (E15, E12) / Homogéneos (E06, E01).
 Best config per experiment highlighted in green.
 Spd = T_Baseline / T_config (within UnifiedNN only).
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# UnifiedNN ablation study — 4 experiments, 6 configs each, 24 runs total.
+# UnifiedNN ablation study — 6 experiments, 6 configs each, 36 runs total.
 #
 # Designed to run on an L4 (24 GB) for hardware consistency across all groups.
 # Results from E01-E15 on T4 are the main study; this is a separate ablation.
@@ -14,6 +14,10 @@
 #             Maximum bucket size — all extensions active at full.
 #   D — E01: medium homogeneous ensemble (ResNet18/CIFAR-10, K=3).
 #             Representative typical-use case.
+#   E — E12: medium HPO with batch_size variable (ResNet18/CIFAR-10,
+#             K=6, bs ∈ {64,128}). batch_rr targets this heterogeneity.
+#   F — E15: small HPO with batch_size variable (MobileNetV3Small/CIFAR-10,
+#             K=9, bs ∈ {32,64,128}). Max bs variation in the sweep.
 #
 # Incremental ablation design (6 configs per experiment):
 #
@@ -30,21 +34,24 @@
 #                           disabled internally (incompatible with graph
 #                           capture); compile replaces them.
 #
-# Filter results: exp_id IN ('E16','E17','E06','E01') AND executor='unifiednn'.
+# Filter results: exp_id IN ('E16','E17','E06','E01','E12','E15') AND executor='unifiednn'.
 # Read ``unn_features`` + ``compile`` columns to identify each config.
 #
 # Usage:
-#   ./run_ablation.sh                  # all 4 groups (24 runs)
+#   ./run_ablation.sh                  # all 6 groups (36 runs)
 #   ./run_ablation.sh A                # E16 only (6 runs)
 #   ./run_ablation.sh B                # E17 only (6 runs)
 #   ./run_ablation.sh C                # E06 only (6 runs)
 #   ./run_ablation.sh D                # E01 only (6 runs)
-#   ./run_ablation.sh A,B              # heterogeneous only (12 runs)
+#   ./run_ablation.sh E                # E12 only (6 runs)
+#   ./run_ablation.sh F                # E15 only (6 runs)
+#   ./run_ablation.sh A,B              # heterogeneous arch only (12 runs)
 #   ./run_ablation.sh C,D              # homogeneous only (12 runs)
+#   ./run_ablation.sh E,F              # heterogeneous bs (HPO) only (12 runs)
 
 set -euo pipefail
 
-ABLATION_GROUPS="${1:-A,B,C,D}"
+ABLATION_GROUPS="${1:-A,B,C,D,E,F}"
 SEED=42
 
 run_ablation() {
@@ -55,25 +62,25 @@ run_ablation() {
     echo "======================================================================"
 
     echo -e "\n[1/6] $exp  baseline (all extensions OFF, paper-equivalent)"
-    python -m experiments.cli --exp $exp --exec unifiednn --unifiednn-baseline --seed $SEED
+    python -m core.cli --exp $exp --exec unifiednn --unifiednn-baseline --seed $SEED
 
     echo -e "\n[2/6] $exp  +VectorizedFwd: vmap forward (single batched kernel)"
-    python -m experiments.cli --exp $exp --exec unifiednn --unifiednn-baseline \
+    python -m core.cli --exp $exp --exec unifiednn --unifiednn-baseline \
         --enable-vectorized-fwd --seed $SEED
 
     echo -e "\n[3/6] $exp  +VectorizedFwd+Streams: add inter-bucket ambient streams"
-    python -m experiments.cli --exp $exp --exec unifiednn --unifiednn-baseline \
+    python -m core.cli --exp $exp --exec unifiednn --unifiednn-baseline \
         --enable-vectorized-fwd --enable-streams --seed $SEED
 
     echo -e "\n[4/6] $exp  +VectorizedFwd+Streams+FusedLoss: add fused loss"
-    python -m experiments.cli --exp $exp --exec unifiednn --unifiednn-baseline \
+    python -m core.cli --exp $exp --exec unifiednn --unifiednn-baseline \
         --enable-vectorized-fwd --enable-streams --enable-fused-loss --seed $SEED
 
     echo -e "\n[5/6] $exp  full (no compile): all 4 extensions ON"
-    python -m experiments.cli --exp $exp --exec unifiednn --seed $SEED
+    python -m core.cli --exp $exp --exec unifiednn --seed $SEED
 
     echo -e "\n[6/6] $exp  full+compile: all extensions + torch.compile (streams disabled internally)"
-    python -m experiments.cli --exp $exp --exec unifiednn --compile --seed $SEED
+    python -m core.cli --exp $exp --exec unifiednn --compile --seed $SEED
 }
 
 echo "======================================================================"
@@ -96,9 +103,17 @@ if [[ "$ABLATION_GROUPS" == *"D"* ]]; then
     run_ablation E01
 fi
 
+if [[ "$ABLATION_GROUPS" == *"E"* ]]; then
+    run_ablation E12
+fi
+
+if [[ "$ABLATION_GROUPS" == *"F"* ]]; then
+    run_ablation E15
+fi
+
 echo ""
 echo "======================================================================"
 echo "Ablation complete. Results in runs/master_groups.csv."
-echo "Filter rows: exp_id IN ('E16','E17','E06','E01') AND executor='unifiednn'."
+echo "Filter rows: exp_id IN ('E16','E17','E06','E01','E12','E15') AND executor='unifiednn'."
 echo "Read ``unn_features`` + ``compile`` columns to identify each config."
 echo "======================================================================"
