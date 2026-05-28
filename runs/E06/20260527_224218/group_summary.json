@@ -1,0 +1,41 @@
+{
+  "group_id": "unn_9c044f12",
+  "exp_id": "E06",
+  "executor": "unifiednn",
+  "mode": "ensemble",
+  "size": "small",
+  "K": 15,
+  "max_parallel": 15,
+  "scheduler": null,
+  "T_group": 16.866357767000004,
+  "total_samples": 6192000,
+  "throughput_group": 367121.3480432037,
+  "energy_group": 478.0620393423601,
+  "timestamp": "20260527_224218",
+  "job_ids": [
+    "E06_ens_s0",
+    "E06_ens_s1",
+    "E06_ens_s2",
+    "E06_ens_s3",
+    "E06_ens_s4",
+    "E06_ens_s5",
+    "E06_ens_s6",
+    "E06_ens_s7",
+    "E06_ens_s8",
+    "E06_ens_s9",
+    "E06_ens_s10",
+    "E06_ens_s11",
+    "E06_ens_s12",
+    "E06_ens_s13",
+    "E06_ens_s14"
+  ],
+  "env": {
+    "torch_version": "2.11.0+cu126",
+    "cuda_version": "12.6",
+    "cpu_cores": 8,
+    "cpu_model": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+    "gpu_name": "NVIDIA L4",
+    "nv_driver_version": "595.71.05",
+    "gpu_vram_total_mb": 23034.0
+  }
+}
