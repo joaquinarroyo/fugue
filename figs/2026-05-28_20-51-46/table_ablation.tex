@@ -1,0 +1,68 @@
+\begingroup
+\scriptsize
+\renewcommand{\arraystretch}{1.15}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{} l l l c l l r r c r @{}}
+\toprule
+\textbf{Exp.} & \textbf{Modelo} & \textbf{Dataset} & \textbf{$N$} & \textbf{Tipo} & \textbf{Configuración} & \textbf{Tiempo}\,(s) & \textbf{$U$\,(\%)} & \textbf{VRAM} & \textbf{Spd} \\
+\midrule
+\multicolumn{10}{@{}l}{\textit{\small Heterogéneos}} \\
+\addlinespace[2pt]
+E16 & Multi-modelo$^\dag$ & Multi & 3 & --- & Baseline & 3334 & 29.1 & 1.3 & 1.00$\times$ \\
+ & & & & & \tcorner Vmap & \cellcolor{best}\textbf{3309} & \cellcolor{best}\textbf{29.5} & 2.3 & \cellcolor{best}\textbf{1.01$\times$} \\
+ & & & & & \hspace{1.0em}\ttee Streams & 3310 & 28.9 & 1.4 & 1.01$\times$ \\
+ & & & & & \hspace{1.0em}\tvbar\hspace{1.0em}\tcorner fl & 3341 & 28.6 & 1.4 & 1.00$\times$ \\
+ & & & & & \hspace{1.0em}\tcorner Compile & 3549 & 27.5 & 1.2 & 0.94$\times$ \\
+ & & & & & \hspace{2.0em}\tcorner fl & 3329 & 29.4 & 2.5 & 1.00$\times$ \\
+\addlinespace[2pt]
+E17 & Multi-modelo$^\ddag$ & Multi & 3 & --- & Baseline & 3142 & 86.9 & 13.7 & 1.00$\times$ \\
+ & & & & & \tcorner Vmap & 3152 & 86.9 & 13.7 & 1.00$\times$ \\
+ & & & & & \hspace{1.0em}\ttee Streams & 2180 & 85.4 & 13.2 & 1.44$\times$ \\
+ & & & & & \hspace{1.0em}\tvbar\hspace{1.0em}\tcorner fl & \cellcolor{best}\textbf{2155} & \cellcolor{best}\textbf{85.7} & 13.2 & \cellcolor{best}\textbf{1.46$\times$} \\
+ & & & & & \hspace{1.0em}\tcorner Compile & 3202 & 85.5 & 13.7 & 0.98$\times$ \\
+ & & & & & \hspace{2.0em}\tcorner fl & 3069 & 89.0 & 14.0 & 1.02$\times$ \\
+\midrule
+\multicolumn{10}{@{}l}{\textit{\small Homogéneos estructurales}} \\
+\addlinespace[2pt]
+E15 & MobileNetV3-S & CIFAR-100 & 9 & HPO & Baseline & 2013 & 10.0 & 1.0 & 1.00$\times$ \\
+ & & & & & \tcorner Vmap & 1750 & 12.3 & 1.1 & 1.15$\times$ \\
+ & & & & & \hspace{1.0em}\ttee Streams & 1725 & 12.4 & 1.3 & 1.17$\times$ \\
+ & & & & & \hspace{1.0em}\tvbar\hspace{1.0em}\tcorner fl & 1724 & 12.4 & 1.3 & 1.17$\times$ \\
+ & & & & & \hspace{1.0em}\tcorner Compile & 949 & 17.6 & 1.2 & 2.12$\times$ \\
+ & & & & & \hspace{2.0em}\tcorner fl & \cellcolor{best}\textbf{922} & \cellcolor{best}\textbf{18.3} & 1.2 & \cellcolor{best}\textbf{2.18$\times$} \\
+\addlinespace[2pt]
+E12 & ResNet-18 & CIFAR-10 & 6 & HPO & Baseline & 253 & 27.6 & 1.9 & 1.00$\times$ \\
+ & & & & & \tcorner Vmap & 241 & 31.1 & 2.0 & 1.05$\times$ \\
+ & & & & & \hspace{1.0em}\ttee Streams & 237 & 31.7 & 2.2 & 1.07$\times$ \\
+ & & & & & \hspace{1.0em}\tvbar\hspace{1.0em}\tcorner fl & 245 & 30.5 & 2.2 & 1.03$\times$ \\
+ & & & & & \hspace{1.0em}\tcorner Compile & 219 & 31.0 & 2.3 & 1.16$\times$ \\
+ & & & & & \hspace{2.0em}\tcorner fl & \cellcolor{best}\textbf{218} & \cellcolor{best}\textbf{31.5} & 3.5 & \cellcolor{best}\textbf{1.16$\times$} \\
+\midrule
+\multicolumn{10}{@{}l}{\textit{\small Homogéneos puros}} \\
+\addlinespace[2pt]
+E06 & MLP & Cal.\ Housing & 15 & Ens. & Baseline & 21.8 & 7.9 & 0.7 & 1.00$\times$ \\
+ & & & & & \tcorner Vmap & 13.1 & 4.3 & 0.7 & 1.67$\times$ \\
+ & & & & & \hspace{1.0em}\ttee Streams & \cellcolor{best}\textbf{12.9} & \cellcolor{best}\textbf{4.2} & 0.7 & \cellcolor{best}\textbf{1.69$\times$} \\
+ & & & & & \hspace{1.0em}\tvbar\hspace{1.0em}\tcorner fl & 13.1 & 4.2 & 0.7 & 1.67$\times$ \\
+ & & & & & \hspace{1.0em}\tcorner Compile & 16.9 & 3.4 & 0.7 & 1.29$\times$ \\
+ & & & & & \hspace{2.0em}\tcorner fl & 14.1 & 4.2 & 0.7 & 1.55$\times$ \\
+\addlinespace[2pt]
+E01 & ResNet-18 & CIFAR-10 & 3 & Ens. & Baseline & 192 & 29.4 & 1.2 & 1.00$\times$ \\
+ & & & & & \tcorner Vmap & 177 & 36.2 & 1.3 & 1.08$\times$ \\
+ & & & & & \hspace{1.0em}\ttee Streams & \cellcolor{best}\textbf{175} & \cellcolor{best}\textbf{36.4} & 1.3 & \cellcolor{best}\textbf{1.09$\times$} \\
+ & & & & & \hspace{1.0em}\tvbar\hspace{1.0em}\tcorner fl & 182 & 35.5 & 1.3 & 1.06$\times$ \\
+ & & & & & \hspace{1.0em}\tcorner Compile & 181 & 35.0 & 1.3 & 1.06$\times$ \\
+ & & & & & \hspace{2.0em}\tcorner fl & 177 & 35.8 & 1.3 & 1.08$\times$ \\
+\bottomrule
+\end{tabular}
+
+\vspace{6pt}
+\noindent{\scriptsize
+\quad\textbf{Tiempo}\,(s): tiempo total del grupo.
+\quad\textbf{$U$}\,(\%): utilizaci\'{o}n media del dispositivo GPU.
+\quad\textbf{VRAM}\,(GB): pico de memoria de v\'{i}deo del grupo.
+\quad\textbf{Spd}\,$=T_{\text{Baseline}}/T_{\text{config}}$: speedup relativo al tiempo de la configuraci\'on Baseline.
+$^\dag$ LeNet/MNIST $+$ ResNet-18/CIFAR-10 $+$ ResNet-50/CIFAR-100.
+$^\ddag$ Transformer/WikiText $+$ XLM-R/SST-2 $+$ VGG16-CBAM/Imagenette.
+}
+\endgroup

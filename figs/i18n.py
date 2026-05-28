@@ -62,6 +62,7 @@ _TABLE: dict[str, dict[str, str]] = {
         "legend_t": r"\quad\textbf{Tiempo}\,(s): tiempo total del grupo.",
         "legend_u": r"\quad\textbf{$U$}\,(\%): utilizaci\'{o}n media del dispositivo GPU.",
         "legend_spd": r"\quad\textbf{Spd}\,$=T_{\text{base}}/T_{\text{ejec}}$.",
+        "legend_vram": r"\quad\textbf{VRAM}\,(GB): pico de memoria de v\'{i}deo del grupo.",
         "legend_n_hpo": r"\textbf{$N$}: n\'{u}mero de trials HPO.",
         # Series notes (HPO legend)
         "series_mps": r"\quad\textbf{MPS}: procesos paralelos con servicio CUDA MPS activo, scheduler na\"{i}ve.",
@@ -73,13 +74,19 @@ _TABLE: dict[str, dict[str, str]] = {
         "and_connector": "y",
         # Ablation table strings
         "col_config": "Configuración",
+        "col_branch": "Rama",
+        "branch_trunk": "Tronco",
+        "branch_streams": "Streams",
+        "branch_compile": "Compile",
         "caption_ablation": r"Estudio de ablaci\'on de extensiones UnifiedNN en seis experimentos,"
-        r" agrupados en heterog\'eneos de arquitectura (E16--E17), heterog\'eneos de"
-        r" \texttt{batch\_size} (E15, E12) y homog\'eneos (E06, E01).",
+        r" agrupados en heterog\'eneos (E16--E17), homog\'eneos estructurales"
+        r" (E15, E12) y homog\'eneos puros (E06, E01)."
+        r" Cada nodo del \'arbol activa su extensi\'on sobre las del nodo padre"
+        r" (configuraciones incrementales).",
         "legend_spd_base": r"\quad\textbf{Spd}\,$=T_{\text{Baseline}}/T_{\text{config}}$: speedup relativo al tiempo de la configuraci\'on Baseline.",
-        "ablation_heterogeneous": "Heterog. arquitectura",
-        "ablation_hetero_bs": "Heterog. batch_size",
-        "ablation_homogeneous": "Homogéneos",
+        "ablation_heterogeneous": "Heterogéneos",
+        "ablation_struct_homog": "Homogéneos estructurales",
+        "ablation_pure_homog": "Homogéneos puros",
     },
     "en": {
         "babel_lang": "english",
@@ -117,6 +124,7 @@ _TABLE: dict[str, dict[str, str]] = {
         "legend_t": r"\quad\textbf{Time}\,(s): total wall-clock time.",
         "legend_u": r"\quad\textbf{$U$}\,(\%): mean GPU utilization.",
         "legend_spd": r"\quad\textbf{Spd}\,$=T_{\text{base}}/T_{\text{exec}}$.",
+        "legend_vram": r"\quad\textbf{VRAM}\,(GB): peak video memory for the group.",
         "legend_n_hpo": r"\textbf{$N$}: number of HPO trials.",
         # Series notes (HPO legend)
         "series_mps": r"\quad\textbf{MPS}: parallel processes with CUDA MPS service active, na\"{i}ve scheduler.",
@@ -128,13 +136,19 @@ _TABLE: dict[str, dict[str, str]] = {
         "and_connector": "and",
         # Ablation table strings
         "col_config": "Configuration",
+        "col_branch": "Branch",
+        "branch_trunk": "Trunk",
+        "branch_streams": "Streams",
+        "branch_compile": "Compile",
         "caption_ablation": r"UnifiedNN extension ablation study across six experiments,"
-        r" grouped into architecturally heterogeneous (E16--E17), heterogeneous in"
-        r" \texttt{batch\_size} (E15, E12) and homogeneous (E06, E01).",
+        r" grouped into heterogeneous (E16--E17), structurally homogeneous"
+        r" (E15, E12) and purely homogeneous (E06, E01)."
+        r" Each tree node activates its extension on top of the parent's"
+        r" (incremental configurations).",
         "legend_spd_base": r"\quad\textbf{Spd}\,$=T_{\text{Baseline}}/T_{\text{config}}$: speedup relative to the Baseline configuration wall-clock time.",
-        "ablation_heterogeneous": "Hetero. architecture",
-        "ablation_hetero_bs": "Hetero. batch_size",
-        "ablation_homogeneous": "Homogeneous",
+        "ablation_heterogeneous": "Heterogeneous",
+        "ablation_struct_homog": "Structurally homogeneous",
+        "ablation_pure_homog": "Purely homogeneous",
     },
 }
 
@@ -195,11 +209,14 @@ _PLOT: dict[str, dict[str, str]] = {
         "ablation_throughput_ylabel": "Rendimiento (muestras/s)",
         "ablation_throughput_title": "Rendimiento por Configuraci\u00f3n UnifiedNN",
         "ablation_speedup_ylabel": "Speedup (vs. Baseline UnifiedNN)",
-        "ablation_speedup_title": "Progresi\u00f3n de Extensiones UnifiedNN",
+        "ablation_speedup_title": "Ablaci\u00f3n UnifiedNN \u2014 Ramas de extensiones",
         "ablation_xlabel": "Configuraci\u00f3n",
-        "ablation_heterogeneous": "Heterog. arquitectura",
-        "ablation_hetero_bs": "Heterog. batch_size",
-        "ablation_homogeneous": "Homog\u00e9neos",
+        "ablation_heterogeneous": "Heterog\u00e9neos",
+        "ablation_struct_homog": "Homog\u00e9neos estructurales",
+        "ablation_pure_homog": "Homog\u00e9neos puros",
+        "branch_trunk": "Tronco",
+        "branch_streams": "Rama: Streams",
+        "branch_compile": "Rama: Compile",
         # GPU footer label
         "gpu_label": "en GPU {name}",
     },
@@ -251,11 +268,14 @@ _PLOT: dict[str, dict[str, str]] = {
         "ablation_throughput_ylabel": "Throughput (samples/s)",
         "ablation_throughput_title": "Throughput by UnifiedNN Configuration",
         "ablation_speedup_ylabel": "Speedup (vs. UnifiedNN Baseline)",
-        "ablation_speedup_title": "UnifiedNN Extension Progression",
+        "ablation_speedup_title": "UnifiedNN Ablation — Extension Branches",
         "ablation_xlabel": "Configuration",
-        "ablation_heterogeneous": "Hetero. architecture",
-        "ablation_hetero_bs": "Hetero. batch_size",
-        "ablation_homogeneous": "Homogeneous",
+        "ablation_heterogeneous": "Heterogeneous",
+        "ablation_struct_homog": "Structurally homogeneous",
+        "ablation_pure_homog": "Purely homogeneous",
+        "branch_trunk": "Trunk",
+        "branch_streams": "Branch: Streams",
+        "branch_compile": "Branch: Compile",
         # GPU footer label
         "gpu_label": "on GPU {name}",
     },

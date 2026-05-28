@@ -146,7 +146,7 @@ Ablation-specific plots:
 
 | File | What it shows |
 |------|--------------|
-| `ablation_throughput.png` | Horizontal bars: throughput per config × experiment (3×2 grid: row1=Heterog. arquitectura, row2=Heterog. batch_size, row3=Homogéneos) |
+| `ablation_throughput.png` | Horizontal bars: throughput per config × experiment (3×2 grid: row1=Heterogéneos, row2=Homogéneos estructurales, row3=Homogéneos puros) |
 | `ablation_speedup.png` | Line chart: speedup vs Baseline config per experiment |
 
 ## Output: Tables
@@ -159,22 +159,23 @@ One row per executor per experiment, sin/con compile side-by-side. Columns: Exp.
 
 Rows = experiments (E16, E17, E15, E12, E06, E01) with config sub-rows (Baseline → +Compile).
 Columns: Exp. | Modelo | Dataset | N | Tipo | Configuración | Tiempo (s) | U (%) | Spd.
-Groups: Heterog. arquitectura (E16, E17) / Heterog. batch_size (E15, E12) / Homogéneos (E06, E01).
+Groups: Heterogéneos (E16, E17) / Homogéneos estructurales (E15, E12) / Homogéneos puros (E06, E01).
 Best config per experiment highlighted in green.
 Spd = T_Baseline / T_config (within UnifiedNN only).
 
 ## Ablation Config Reference
 
 The 5 UnifiedNN ablation configurations (identified by `unn_features` + `compile`).
-Layout is a tree: A → B → C terminates the streams branch; B → D → D+FL
-terminates the compile branch.  Streams and compile are mutually exclusive
-(compile auto-disables streams), so C and D/D+FL are **not** sequential.
+Layout is a tree: A → B, then two mutually exclusive branches.
+Streams and compile are mutually exclusive (compile auto-disables streams).
+C vs C+FL and D vs D+FL each isolate the contribution of fused_loss within their branch.
 
 | Config label | compile | unn_features | Branch |
 |---|---|---|---|
 | A (Baseline)    | False | `vf:0,s:0,fl:0` | root |
 | B (+Vmap)       | False | `vf:1,s:0,fl:0` | root |
-| C (+Streams)    | False | `vf:1,s:1,fl:0` | streams (terminal) |
+| C (+Streams)    | False | `vf:1,s:1,fl:0` | streams |
+| C+FL (+Streams+FL) | False | `vf:1,s:1,fl:1` | streams (terminal) |
 | D (+Compile)    | True  | `vf:1,s:0,fl:0` | compile |
 | D+FL (+Compile+FL) | True | `vf:1,s:0,fl:1` | compile (terminal) |
 

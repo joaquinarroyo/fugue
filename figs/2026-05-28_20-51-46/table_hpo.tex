@@ -1,0 +1,63 @@
+\begingroup
+\scriptsize
+\renewcommand{\arraystretch}{1.15}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{} l l l c l r r r r r r @{}}
+\toprule
+ & & & & & \multicolumn{3}{c}{\textbf{Sin \texttt{torch.compile}}} & \multicolumn{3}{c}{\textbf{Con \texttt{torch.compile}}} \\
+\cmidrule(lr){6-8}\cmidrule(lr){9-11}
+\textbf{Exp.} & \textbf{Modelo} & \textbf{Dataset} & \textbf{$N$} & \textbf{Ejecutor} & \textbf{Tiempo}\,(s) & \textbf{$U$\,(\%)} & \textbf{Spd} & \textbf{Tiempo}\,(s) & \textbf{$U$\,(\%)} & \textbf{Spd} \\
+\midrule
+\multicolumn{11}{@{}l}{\textit{\small Modelos peque\~{n}os  ($<100$\,MB/\emph{job})}} \\
+\addlinespace[2pt]
+E14 & SimpleCNN & CIFAR-10 & 8 & Baseline & 382 & 35.6 & --- & 455 & 23.8 & --- \\
+ &  &  &  & \textbf{MPS} & \cellcolor{best}\textbf{264} & \cellcolor{best}\textbf{66.6} & \cellcolor{best}\textbf{1.45$\times$} & 307 & 44.7 & 1.48$\times$ \\
+ &  &  &  & Ray (FIFO) & 330 & 41.7 & 1.16$\times$ & 361 & 36.5 & 1.26$\times$ \\
+ &  &  &  & \textbf{Ray (ASHA)} & 292 & 36.4 & 1.31$\times$ & \cellcolor{best}\textbf{292} & \cellcolor{best}\textbf{31.5} & \cellcolor{best}\textbf{1.56$\times$} \\
+ &  &  &  & Ray (Median) & 346 & 39.4 & 1.10$\times$ & 352 & 35.8 & 1.30$\times$ \\
+ &  &  &  & Ray (HB) & 280 & 38.6 & 1.37$\times$ & 312 & 32.4 & 1.46$\times$ \\
+ &  &  &  & UnifiedNN & 372 & 29.7 & 1.03$\times$ & 373 & 21.4 & 1.22$\times$ \\
+\addlinespace[2pt]
+E15 & MobileNetV3-S & CIFAR-100 & 9 & Baseline & 1798 & 35.5 & --- & 2073 & 25.4 & --- \\
+ &  &  &  & \textbf{MPS} & \cellcolor{best}\textbf{693} & \cellcolor{best}\textbf{86.5} & \cellcolor{best}\textbf{2.59$\times$} & 874 & 51.2 & 2.37$\times$ \\
+ &  &  &  & Ray (FIFO) & 785 & 91.8 & 2.29$\times$ & 1065 & 63.8 & 1.95$\times$ \\
+ &  &  &  & Ray (ASHA) & 821 & 88.5 & 2.19$\times$ & 677 & 59.3 & 3.06$\times$ \\
+ &  &  &  & Ray (Median) & 798 & 92.2 & 2.25$\times$ & 768 & 75.9 & 2.70$\times$ \\
+ &  &  &  & Ray (HB) & 756 & 82.9 & 2.38$\times$ & 737 & 65.7 & 2.81$\times$ \\
+ &  &  &  & \textbf{UnifiedNN} & 1447 & 33.6 & 1.24$\times$ & \cellcolor{best}\textbf{644} & \cellcolor{best}\textbf{40.6} & \cellcolor{best}\textbf{3.22$\times$} \\
+\midrule
+\multicolumn{11}{@{}l}{\textit{\small Modelos medianos  ($\approx\!230$\,MB/\emph{job})}} \\
+\addlinespace[2pt]
+E12 & ResNet-18 & CIFAR-10 & 6 & Baseline & 276 & 52.9 & --- & 288 & 49.1 & --- \\
+ &  &  &  & MPS & 163 & 90.4 & 1.69$\times$ & 184 & 75.4 & 1.57$\times$ \\
+ &  &  &  & Ray (FIFO) & 208 & 79.2 & 1.33$\times$ & 209 & 70.7 & 1.38$\times$ \\
+ &  &  &  & Ray (ASHA) & 190 & 79.3 & 1.46$\times$ & 222 & 59.5 & 1.30$\times$ \\
+ &  &  &  & Ray (Median) & 208 & 80.4 & 1.33$\times$ & 187 & 78.4 & 1.54$\times$ \\
+ &  &  &  & \textbf{Ray (HB)} & \cellcolor{best}\textbf{160} & \cellcolor{best}\textbf{72.1} & \cellcolor{best}\textbf{1.73$\times$} & \cellcolor{best}\textbf{147} & \cellcolor{best}\textbf{63.0} & \cellcolor{best}\textbf{1.97$\times$} \\
+ &  &  &  & UnifiedNN & 233 & 59.6 & 1.19$\times$ & 224 & 57.7 & 1.28$\times$ \\
+\midrule
+\multicolumn{11}{@{}l}{\textit{\small Modelos grandes   ($\approx\!450$\,MB/\emph{job})}} \\
+\addlinespace[2pt]
+E13 & ResNet-50 & CIFAR-10 & 6 & Baseline & 878 & 65.2 & --- & 914 & 58.7 & --- \\
+ &  &  &  & MPS & 543 & 97.0 & 1.62$\times$ & 499 & 82.2 & 1.83$\times$ \\
+ &  &  &  & Ray (FIFO) & 682 & 95.5 & 1.29$\times$ & 618 & 83.8 & 1.48$\times$ \\
+ &  &  &  & \textbf{Ray (ASHA)} & \cellcolor{best}\textbf{459} & \cellcolor{best}\textbf{92.1} & \cellcolor{best}\textbf{1.92$\times$} & 502 & 78.1 & 1.82$\times$ \\
+ &  &  &  & Ray (Median) & 689 & 95.1 & 1.27$\times$ & 549 & 93.2 & 1.66$\times$ \\
+ &  &  &  & \textbf{Ray (HB)} & 490 & 92.3 & 1.79$\times$ & \cellcolor{best}\textbf{393} & \cellcolor{best}\textbf{83.2} & \cellcolor{best}\textbf{2.32$\times$} \\
+ &  &  &  & UnifiedNN & 804 & 67.3 & 1.09$\times$ & 608 & 75.2 & 1.50$\times$ \\
+\bottomrule
+\end{tabular}
+
+\vspace{6pt}
+\noindent{\scriptsize
+\textbf{$N$}: n\'{u}mero de trials HPO.
+\quad\textbf{Tiempo}\,(s): tiempo total del grupo.
+\quad\textbf{$U$}\,(\%): utilizaci\'{o}n media del dispositivo GPU.
+\quad\textbf{Spd}\,$=T_{\text{base}}/T_{\text{ejec}}$.
+\quad\textbf{MPS}: procesos paralelos con servicio CUDA MPS activo, scheduler na\"{i}ve.
+\quad\textbf{FIFO}: Ray \emph{First In First Out}.
+\quad\textbf{ASHA}: \emph{Asynchronous Successive Halving}.
+\quad\textbf{Median}: parada por mediana de curvas.
+\quad\textbf{HB}: Hyperband.
+}
+\endgroup
