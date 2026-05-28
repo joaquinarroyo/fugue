@@ -349,19 +349,19 @@ Los flags activos se persisten en `master_groups.csv` columna `unn_features` (ej
 
 #### Ablation study (UnifiedNN, E01/E06/E12/E15/E16/E17)
 
-`scripts/run_ablation.sh` ejecuta 5 configuraciones por experimento en un ladder bifurcado: `A → B → C` (rama streams) y `B → D → D+FL` (rama compile). C y D/D+FL son terminales mutuamente excluyentes (compile auto-desactiva streams). Cubre arquitectura heterogénea (E16/E17), `batch_size` variable en HPO (E12/E15) y homogéneos (E01/E06).
+`scripts/run_ablation.sh` ejecuta 5 configuraciones por experimento en un ladder bifurcado: `A → B → C` (rama streams) y `B → D → D+FL` (rama compile). C y D/D+FL son terminales mutuamente excluyentes (compile auto-desactiva streams). Cubre heterogéneos (E16/E17), homogéneos estructurales con `batch_size` variable en HPO (E12/E15) y homogéneos puros (E01/E06).
 
 ```bash
 ./scripts/run_ablation.sh        # 6 experimentos (30 runs)
-./scripts/run_ablation.sh A      # E16 (heterog. arquitectura, 5 runs)
-./scripts/run_ablation.sh B      # E17 (heterog. arquitectura, 5 runs — requiere ≥24 GB VRAM)
-./scripts/run_ablation.sh C      # E06 (homogéneo, 5 runs)
-./scripts/run_ablation.sh D      # E01 (homogéneo, 5 runs)
-./scripts/run_ablation.sh E      # E12 (heterog. batch_size, 5 runs)
-./scripts/run_ablation.sh F      # E15 (heterog. batch_size, 5 runs)
-./scripts/run_ablation.sh A,B    # solo heterog. arquitectura (10 runs)
-./scripts/run_ablation.sh E,F    # solo heterog. batch_size (10 runs)
-./scripts/run_ablation.sh C,D    # solo homogéneos (10 runs)
+./scripts/run_ablation.sh A      # E16 (heterogéneo, 5 runs)
+./scripts/run_ablation.sh B      # E17 (heterogéneo, 5 runs — requiere ≥24 GB VRAM)
+./scripts/run_ablation.sh C      # E06 (homogéneo puro, 5 runs)
+./scripts/run_ablation.sh D      # E01 (homogéneo puro, 5 runs)
+./scripts/run_ablation.sh E      # E12 (homogéneo estructural, 5 runs)
+./scripts/run_ablation.sh F      # E15 (homogéneo estructural, 5 runs)
+./scripts/run_ablation.sh A,B    # solo heterogéneos (10 runs)
+./scripts/run_ablation.sh E,F    # solo homogéneos estructurales (10 runs)
+./scripts/run_ablation.sh C,D    # solo homogéneos puros (10 runs)
 ```
 
 `scripts/run_ablation_compile_branch.sh` agrega únicamente la rama compile (D, D+FL) para los 6 experimentos sin re-correr A/B/C — útil cuando el sweep previo ya tiene las tiers no-compile.

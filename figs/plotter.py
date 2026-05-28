@@ -602,24 +602,9 @@ def _save(
     fig: plt.Figure,
     output_dir: Path,
     fname: str,
-    gpu_name: str | None = None,
+    gpu_name: str | None = None,  # kept for call-site compat; unused
     tight_rect: tuple[float, float, float, float] | None = None,
 ) -> None:
-    if gpu_name:
-        from figs.i18n import pt
-
-        label = pt("gpu_label").format(name=gpu_name)
-        fig.text(
-            0.99,
-            0.01,
-            label,
-            ha="right",
-            va="bottom",
-            fontsize=7,
-            color="gray",
-            style="italic",
-            transform=fig.transFigure,
-        )
     fig.tight_layout(rect=tight_rect)
     fig.savefig(output_dir / fname, dpi=150)
     plt.close(fig)
@@ -1087,7 +1072,7 @@ def plot_scatter_util_vs_time(
     x_span = scatter_df["gpu_util_mean"].max() - scatter_df["gpu_util_mean"].min() or 1
     y_span = scatter_df["T_group"].max() - scatter_df["T_group"].min() or 1
 
-    fig, ax = plt.subplots(figsize=(11, 6), layout="constrained")
+    fig, ax = plt.subplots(figsize=(9, 7), layout="constrained")
 
     # ── Path: worst → intermediate → best, one arrow per segment ────────────
     for _exp_id, grp in scatter_df.groupby("exp_id"):

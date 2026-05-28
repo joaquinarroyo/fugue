@@ -51,24 +51,26 @@ def main() -> None:
         default="es",
         help="Output language: es (default) or en.",
     )
-    # Per-group GPU filters
+    # Per-group GPU filters — defaults match the GPU each study was designed for.
+    # base/hpo were run on T4 (E01–E15); ablation is L4-only (E01,E06,E12,E15,E16,E17).
+    # Pass --base-gpu "" / --ablation-gpu "" to disable filtering.
     parser.add_argument(
         "--base-gpu",
-        default=None,
+        default="Tesla T4",
         metavar="GPU_NAME",
-        help="GPU filter for base comparisons (e.g. 'Tesla T4').",
+        help="GPU filter for base comparisons (default: 'Tesla T4').",
     )
     parser.add_argument(
         "--hpo-gpu",
-        default=None,
+        default="Tesla T4",
         metavar="GPU_NAME",
-        help="GPU filter for HPO comparisons.",
+        help="GPU filter for HPO comparisons (default: 'Tesla T4').",
     )
     parser.add_argument(
         "--ablation-gpu",
-        default=None,
+        default="NVIDIA L4",
         metavar="GPU_NAME",
-        help="GPU filter for ablation comparisons (e.g. 'Tesla L4').",
+        help="GPU filter for ablation comparisons (default: 'NVIDIA L4').",
     )
     # Per-group executor filters
     parser.add_argument(
@@ -94,6 +96,14 @@ def main() -> None:
     )
     args = parser.parse_args()
     set_lang(args.lang)
+
+    # Empty string disables the per-group GPU filter.
+    if args.base_gpu == "":
+        args.base_gpu = None
+    if args.hpo_gpu == "":
+        args.hpo_gpu = None
+    if args.ablation_gpu == "":
+        args.ablation_gpu = None
 
     # Expand comparison group aliases
     requested: set[str] = set()

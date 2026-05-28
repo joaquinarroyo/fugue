@@ -40,6 +40,9 @@ from figs.gen_tables import (
     emit_table,
     load_registry,
 )
+from figs.gen_tables import (
+    fmt_vram as _fmt_vram,
+)
 from figs.i18n import pt, set_lang, tt
 from figs.plotter import _save, extract_gpu_name, load_data
 
@@ -53,30 +56,42 @@ ABLATION_EXPS = ["E16", "E17", "E15", "E12", "E06", "E01"]
 # Topology:
 #         A
 #         │
-#         B
+#         B (+vmap)
 #        ╱ ╲
 #       C   D
-#           │
-#           D+FL
-# C terminates the streams branch; D and D+FL terminate the compile branch.
-# Streams and compile are mutually exclusive at runtime (CUDA Graph capture
-# disables ambient streams), so they are NOT sequential — D does not include
-# the gain of C.
+#  (+streams) (+compile)
+#       │       │
+#      C+FL   D+FL
+#      (+fl)  (+fl)
+# fl (fused_loss) is the terminal step in BOTH branches.  streams and compile
+# are mutually exclusive (CUDA Graph capture disables ambient streams), so
+# C+FL and D+FL are independent terminals — D does NOT include the gain of C.
 ABLATION_CONFIGS: list[tuple[bool, str]] = [
     (False, "vf:0,s:0,fl:0"),  # A    — baseline (paper-equivalent)
     (False, "vf:1,s:0,fl:0"),  # B    — +vmap
-    (False, "vf:1,s:1,fl:0"),  # C    — +streams (terminal: streams branch)
-    (True,  "vf:1,s:0,fl:0"),  # D    — +compile (no fused_loss)
-    (True,  "vf:1,s:0,fl:1"),  # D+FL — +compile +fused_loss
+    (False, "vf:1,s:1,fl:0"),  # C    — +streams
+    (False, "vf:1,s:1,fl:1"),  # C+FL — +streams +fl
+    (True,  "vf:1,s:0,fl:0"),  # D    — +compile
+    (True,  "vf:1,s:0,fl:1"),  # D+FL — +compile +fl
 ]
 
-ABLATION_CONFIG_LABELS = [
-    "Baseline",
-    "+Vmap",
-    "+Streams",
-    "+Compile",
-    "+Compile+FL",
+ABLATION_CONFIG_LABELS = ["Baseline", "Vmap", "Streams", "fl", "Compile", "fl"]
+
+# Branch index of each config: 0=trunk, 1=streams, 2=compile
+_CONFIG_BRANCH = [0, 0, 1, 1, 2, 2]
+
+# Semantic colors per config: trunk=grays, streams=green, compile=oranges
+_BRANCH_COLORS = [
+    "#AAAAAA",  # A — Baseline (light gray)
+    "#555555",  # B — +Vmap   (medium gray)
+    "#2CA02C",  # C — +Streams (green)
+    "#1A7A1A",  # C+FL — +Streams+fl (darker green)
+    "#FF7F0E",  # D — +Compile (orange)
+    "#D62728",  # D+FL — +Compile+fl (red-orange)
 ]
+
+# Non-uniform bar positions: visible gap between trunk/streams/compile groups
+_BRANCH_Y_POS = np.array([0.0, 0.7, 1.8, 2.5, 3.6, 4.3])
 
 # Experiment display info for table headers
 ABLATION_EXP_INFO: dict[str, dict[str, str]] = {
@@ -154,10 +169,11 @@ def _get_throughput(agg: pd.DataFrame, exp_id: str, config_idx: int) -> float:
 
 def _build_agg(df: pd.DataFrame) -> pd.DataFrame:
     """Aggregate multiple runs of the same (exp_id, compile, unn_features)."""
+    cols = ["throughput_group", "T_group", "gpu_util_mean"]
+    if "vram_peak_mb" in df.columns:
+        cols.append("vram_peak_mb")
     return (
-        df.groupby(["exp_id", "compile", "unn_features"])[
-            ["throughput_group", "T_group", "gpu_util_mean"]
-        ]
+        df.groupby(["exp_id", "compile", "unn_features"])[cols]
         .mean()
         .reset_index()
     )
@@ -183,8 +199,10 @@ def _plot_throughput(
     agg: pd.DataFrame, out_dir: Path, gpu_name: str | None = None
 ) -> None:
     n_configs = len(ABLATION_CONFIG_LABELS)
-    cmap = plt.cm.Oranges  # type: ignore[attr-defined]
-    colors = [cmap(v) for v in np.linspace(0.35, 0.95, n_configs)]
+    # Separator y-positions (midpoint of each inter-group gap).
+    # _BRANCH_Y_POS gaps: trunk(0,0.7) → gap → streams(1.8,2.5) → gap → compile(3.6,4.3)
+    sep_trunk_streams = 1.25   # midpoint between B(0.7) and C(1.8)
+    sep_streams_compile = 3.05  # midpoint between C+FL(2.5) and D(3.6)
 
     fig, axes = plt.subplots(3, 2, figsize=(12, 12))
     axes_flat: list[plt.Axes] = [
@@ -204,28 +222,25 @@ def _plot_throughput(
     )
     fig.text(
         0.01, 0.51,
-        _pt("ablation_hetero_bs"),
+        _pt("ablation_struct_homog"),
         va="center", ha="left",
         fontsize=9, fontweight="bold", rotation=90, color="#444444",
     )
     fig.text(
         0.01, 0.18,
-        _pt("ablation_homogeneous"),
+        _pt("ablation_pure_homog"),
         va="center", ha="left",
         fontsize=9, fontweight="bold", rotation=90, color="#444444",
     )
 
     for ax, exp_id in zip(axes_flat, ABLATION_EXPS):
         vals = [_get_throughput(agg, exp_id, i) for i in range(n_configs)]
-        y_pos = np.arange(n_configs)
 
-        for i, (val, color, _label) in enumerate(
-            zip(vals, colors, ABLATION_CONFIG_LABELS)
-        ):
+        for i, (val, color) in enumerate(zip(vals, _BRANCH_COLORS)):
             bar_val = val if not math.isnan(val) else 0.0
             hatch = "//" if i == n_configs - 1 else None
             ax.barh(
-                y_pos[i],
+                _BRANCH_Y_POS[i],
                 bar_val,
                 color=color,
                 hatch=hatch,
@@ -235,15 +250,19 @@ def _plot_throughput(
             if not math.isnan(val) and val > 0:
                 ax.text(
                     bar_val * 1.01,
-                    y_pos[i],
+                    _BRANCH_Y_POS[i],
                     f"{val:,.0f}",
                     va="center",
                     ha="left",
                     fontsize=8,
                 )
 
-        ax.set_yticks(y_pos)
-        ax.set_yticklabels(ABLATION_CONFIG_LABELS[::-1][::-1], fontsize=9)
+        # Separator lines between trunk / streams / compile groups
+        ax.axhline(y=sep_trunk_streams, color="#cccccc", linestyle="--", linewidth=0.8)
+        ax.axhline(y=sep_streams_compile, color="#cccccc", linestyle="--", linewidth=0.8)
+
+        ax.set_yticks(_BRANCH_Y_POS)
+        ax.set_yticklabels(ABLATION_CONFIG_LABELS, fontsize=9)
         ax.invert_yaxis()
         ax.set_xlabel(pt("ablation_throughput_ylabel"), fontsize=9)
         desc = ABLATION_EXP_INFO[exp_id]["desc"].replace(r"\,", " ")
@@ -260,43 +279,162 @@ def _plot_throughput(
     )
 
 
+_COLOR_TRUNK = "#555555"
+_COLOR_STREAMS = "#2CA02C"
+_COLOR_COMPILE = "#D6601D"
+
+
 def _plot_speedup(
     agg: pd.DataFrame, out_dir: Path, gpu_name: str | None = None
 ) -> None:
-    fig, ax = plt.subplots(figsize=(9, 5))
-    x = np.arange(len(ABLATION_CONFIG_LABELS))
+    """One subplot per experiment showing the bifurcated speedup ladder.
 
-    ax.axhline(y=1.0, color="gray", linestyle="--", alpha=0.5, linewidth=1)
+    Topology per subplot:
+        Baseline ─ Vmap ─┬─ Streams ─ C+FL     (streams branch, green)
+                         └─ Compile ─ D+FL       (compile branch, orange)
 
-    for exp_id in ABLATION_EXPS:
+    X positions: 0=Baseline, 1=Vmap, 2=step (C and D), 3=terminal (C+FL and D+FL).
+    """
+    fig, axes = plt.subplots(3, 2, figsize=(12, 13))
+    axes_flat: list[plt.Axes] = [
+        axes[0, 0], axes[0, 1],
+        axes[1, 0], axes[1, 1],
+        axes[2, 0], axes[2, 1],
+    ]
+
+    x_baseline, x_vmap, x_step, x_terminal = 0, 1, 2, 3
+    _COLOR_CFL = "#1A7A1A"   # darker green for C+FL
+    _COLOR_DFL = "#D62728"   # red-orange for D+FL
+
+    for ax, exp_id in zip(axes_flat, ABLATION_EXPS):
         vals = [_get_throughput(agg, exp_id, i) for i in range(len(ABLATION_CONFIGS))]
-        baseline = vals[0]
-        speedups = [
-            (
-                v / baseline
-                if (not math.isnan(v) and not math.isnan(baseline) and baseline > 0)
-                else float("nan")
-            )
-            for v in vals
-        ]
-        desc = ABLATION_EXP_INFO[exp_id]["desc"].replace(r"\,", " ")
+        baseline_v = vals[0]
+
+        def _spd(v: float, base: float = baseline_v) -> float:
+            if math.isnan(v) or math.isnan(base) or base <= 0:
+                return float("nan")
+            return v / base
+
+        spd_baseline = _spd(vals[0])
+        spd_vmap     = _spd(vals[1])
+        spd_streams  = _spd(vals[2])
+        spd_cfl      = _spd(vals[3])
+        spd_compile  = _spd(vals[4])
+        spd_fl       = _spd(vals[5])
+
+        ax.axhline(y=1.0, color="gray", linestyle="--", alpha=0.5, linewidth=1)
+
+        # Trunk: Baseline → Vmap
         ax.plot(
-            x,
-            speedups,
-            marker="o",
-            markersize=6,
-            color=_EXP_COLORS.get(exp_id, "#999999"),
-            label=f"{exp_id}: {desc}",
+            [x_baseline, x_vmap],
+            [spd_baseline, spd_vmap],
+            color=_COLOR_TRUNK, marker="o", markersize=7, linewidth=2.2,
+        )
+        # Streams branch: Vmap → Streams → C+FL
+        ax.plot(
+            [x_vmap, x_step, x_terminal],
+            [spd_vmap, spd_streams, spd_cfl],
+            color=_COLOR_STREAMS, marker="o", markersize=7, linewidth=2.2,
+        )
+        # Compile branch: Vmap → Compile → D+FL
+        ax.plot(
+            [x_vmap, x_step, x_terminal],
+            [spd_vmap, spd_compile, spd_fl],
+            color=_COLOR_COMPILE, marker="o", markersize=7, linewidth=2.2,
         )
 
-    ax.set_xticks(x)
-    ax.set_xticklabels(ABLATION_CONFIG_LABELS, rotation=30, ha="right", fontsize=9)
-    ax.set_ylabel(pt("ablation_speedup_ylabel"), fontsize=10)
-    title = pt("ablation_speedup_title")
-    ax.set_title(title, fontsize=11)
-    ax.legend(fontsize=9)
-    ax.grid(alpha=0.3)
-    _save(fig, out_dir, "ablation_speedup.png", gpu_name=gpu_name)
+        # Annotations for trunk
+        for xv, yv in ((x_baseline, spd_baseline), (x_vmap, spd_vmap)):
+            if not math.isnan(yv):
+                ax.annotate(
+                    f"{yv:.2f}×", (xv, yv), xytext=(0, 8),
+                    textcoords="offset points", ha="center",
+                    fontsize=8, color=_COLOR_TRUNK,
+                )
+        # Annotations at x_step (C and D)
+        if not math.isnan(spd_streams):
+            ax.annotate(
+                f"{spd_streams:.2f}×", (x_step, spd_streams), xytext=(-8, 0),
+                textcoords="offset points", ha="right", va="center",
+                fontsize=8, color=_COLOR_STREAMS,
+            )
+        if not math.isnan(spd_compile):
+            ax.annotate(
+                f"{spd_compile:.2f}×", (x_step, spd_compile), xytext=(8, 0),
+                textcoords="offset points", ha="left", va="center",
+                fontsize=8, color=_COLOR_COMPILE,
+            )
+        # Annotations at x_terminal (C+FL and D+FL)
+        if not math.isnan(spd_cfl):
+            ax.annotate(
+                f"{spd_cfl:.2f}×", (x_terminal, spd_cfl), xytext=(-8, 0),
+                textcoords="offset points", ha="right", va="center",
+                fontsize=8, color=_COLOR_CFL,
+            )
+        if not math.isnan(spd_fl):
+            ax.annotate(
+                f"{spd_fl:.2f}×", (x_terminal, spd_fl), xytext=(8, 0),
+                textcoords="offset points", ha="left", va="center",
+                fontsize=8, color=_COLOR_DFL,
+            )
+
+        ax.set_xticks([x_baseline, x_vmap, x_step, x_terminal])
+        ax.set_xticklabels(
+            [ABLATION_CONFIG_LABELS[0], ABLATION_CONFIG_LABELS[1], "", ""],
+            fontsize=9,
+        )
+        ticklabels = ax.get_xticklabels()
+        ticklabels[0].set_color(_COLOR_TRUNK)
+        ticklabels[1].set_color(_COLOR_TRUNK)
+
+        # Dual-color labels at x_step: Streams (green) above, Compile (orange) below
+        ax.annotate(
+            ABLATION_CONFIG_LABELS[2],  # C / Streams
+            xy=(x_step, 0), xycoords=("data", "axes fraction"),
+            xytext=(0, -8), textcoords="offset points",
+            ha="center", va="top", fontsize=9, color=_COLOR_STREAMS,
+        )
+        ax.annotate(
+            ABLATION_CONFIG_LABELS[4],  # D / Compile
+            xy=(x_step, 0), xycoords=("data", "axes fraction"),
+            xytext=(0, -20), textcoords="offset points",
+            ha="center", va="top", fontsize=9, color=_COLOR_COMPILE,
+        )
+        # Dual-color labels at x_terminal: fl above, fl below
+        ax.annotate(
+            ABLATION_CONFIG_LABELS[3],  # C+FL
+            xy=(x_terminal, 0), xycoords=("data", "axes fraction"),
+            xytext=(0, -8), textcoords="offset points",
+            ha="center", va="top", fontsize=9, color=_COLOR_CFL,
+        )
+        ax.annotate(
+            ABLATION_CONFIG_LABELS[5],  # D+FL
+            xy=(x_terminal, 0), xycoords=("data", "axes fraction"),
+            xytext=(0, -20), textcoords="offset points",
+            ha="center", va="top", fontsize=9, color=_COLOR_DFL,
+        )
+
+        ax.set_xlim(-0.3, 3.3)
+        y_vals = [v for v in [spd_baseline, spd_vmap, spd_streams, spd_cfl,
+                               spd_compile, spd_fl] if not math.isnan(v)]
+        if y_vals:
+            y_min, y_max = min(y_vals), max(y_vals)
+            margin = (y_max - y_min) * 0.18 + 0.05
+            ax.set_ylim(y_min - margin * 0.5, y_max + margin)
+
+        desc = ABLATION_EXP_INFO[exp_id]["desc"].replace(r"\,", " ")
+        ax.set_title(f"{exp_id}: {desc}", fontsize=10)
+        ax.set_ylabel(pt("ablation_speedup_ylabel"), fontsize=9)
+        ax.grid(alpha=0.3, axis="y")
+
+    fig.suptitle(pt("ablation_speedup_title"), fontsize=12)
+    _save(
+        fig,
+        out_dir,
+        "ablation_speedup.png",
+        gpu_name=gpu_name,
+        tight_rect=(0, 0.04, 1, 0.95),
+    )
 
 
 # ── Table ─────────────────────────────────────────────────────────────────────
@@ -322,8 +460,8 @@ def _fmt_u(val: float) -> str:
 
 _ABLATION_GROUPS: list[tuple[str, list[str]]] = [
     ("ablation_heterogeneous", ["E16", "E17"]),
-    ("ablation_hetero_bs", ["E15", "E12"]),
-    ("ablation_homogeneous", ["E06", "E01"]),
+    ("ablation_struct_homog", ["E15", "E12"]),
+    ("ablation_pure_homog", ["E06", "E01"]),
 ]
 
 _MODEL_NAMES: dict[str, str] = {
@@ -372,7 +510,12 @@ def _exp_cells(reg: dict, exp_id: str) -> tuple[str, str, str, str]:
         return f"Multi-modelo{marker}", "Multi", str(len(models)), "---"
     model = _MODEL_NAMES.get(cfg.get("model", ""), cfg.get("model", "---"))
     dataset = _DATASET_NAMES.get(cfg.get("dataset", ""), cfg.get("dataset", "---"))
-    k = cfg.get("committee_size") or cfg.get("folds") or "---"
+    if cfg.get("type") == "hpo" and "search_space" in cfg:
+        k: int | str = 1
+        for vals in cfg["search_space"].values():
+            k *= len(vals)
+    else:
+        k = cfg.get("committee_size") or cfg.get("folds") or "---"
     tipo = TYPE_NAMES.get(cfg.get("type", ""), "---")
     return model, dataset, str(k), tipo
 
@@ -404,19 +547,40 @@ def gen_ablation_table(
         if valid:
             best_cfg[exp] = min(valid, key=lambda i: valid[i])
 
-    ncols = 9  # Exp + Modelo + Dataset + N + Tipo + Config + T + U + Spd
+    # Tree drawing via per-row TikZ snippets (\tcorner / \ttee / \tvbar defined
+    # in the preamble). Each snippet draws the connector for its row and the
+    # right label sits on the same text baseline. Indentation via \hspace.
+    #   Baseline
+    #   └─ Vmap
+    #      ├─ Streams
+    #      │  └─ fl
+    #      └─ Compile
+    #         └─ fl
+    # The \tvbar in row index 3 (C+FL) extends Vmap's vertical line down past
+    # Streams so the tree visually connects to Compile.
+    tree_prefix = [
+        "",
+        r"\tcorner ",
+        r"\hspace{1.0em}\ttee ",
+        r"\hspace{1.0em}\tvbar\hspace{1.0em}\tcorner ",
+        r"\hspace{1.0em}\tcorner ",
+        r"\hspace{2.0em}\tcorner ",
+    ]
+
+    ncols = 10  # Exp + Modelo + Dataset + N + Tipo + Config + T + U + VRAM + Spd
     body: list[str] = [
         r"\begingroup",
         r"\scriptsize",
         r"\renewcommand{\arraystretch}{1.15}",
         r"\setlength{\tabcolsep}{4pt}",
-        r"\begin{tabular}{@{} l l l c l l r r r @{}}",
+        r"\begin{tabular}{@{} l l l c l l r r c r @{}}",
         r"\toprule",
         (
             f"\\textbf{{{tt('col_exp')}}} & \\textbf{{{tt('col_model')}}} &"
             f" \\textbf{{{tt('col_dataset')}}} & \\textbf{{{tt('col_n')}}} &"
             f" \\textbf{{{tt('col_type')}}} & \\textbf{{{tt('col_config')}}} &"
-            f" \\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{Spd}} \\\\"
+            f" \\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}}"
+            f" & \\textbf{{VRAM}} & \\textbf{{Spd}} \\\\"
         ),
         r"\midrule",
     ]
@@ -440,16 +604,27 @@ def gen_ablation_table(
                     else float("nan")
                 )
                 is_best = best_cfg.get(exp) == cfg_idx
-                t_str, u_str, spd_str = _fmt_t(t_val), _fmt_u(u_val), _fmt_spd(spd)
+                t_str = _fmt_t(t_val)
+                u_str = _fmt_u(u_val)
+                vram_val = _get_metric(agg, exp, cfg_idx, "vram_peak_mb")
+                vram_str = _fmt_vram(vram_val)
+                spd_str = _fmt_spd(spd)
                 if is_best:
                     t_str = r"\cellcolor{best}\textbf{" + t_str + "}"
                     u_str = r"\cellcolor{best}\textbf{" + u_str + "}"
                     spd_str = r"\cellcolor{best}\textbf{" + spd_str + "}"
+                cfg_cell = tree_prefix[cfg_idx] + cfg_label.replace("_", r"\_")
                 # Exp/Modelo/Dataset/N/Tipo only on first sub-row (Baseline)
                 if cfg_idx == 0:
-                    row = f"{exp} & {modelo_cell} & {dataset_cell} & {n_str} & {tipo_cell} & {cfg_label} & {t_str} & {u_str} & {spd_str} \\\\"
+                    row = (
+                        f"{exp} & {modelo_cell} & {dataset_cell} & {n_str} & {tipo_cell}"
+                        f" & {cfg_cell} & {t_str} & {u_str} & {vram_str} & {spd_str} \\\\"
+                    )
                 else:
-                    row = f" & & & & & {cfg_label} & {t_str} & {u_str} & {spd_str} \\\\"
+                    row = (
+                        f" & & & & & {cfg_cell}"
+                        f" & {t_str} & {u_str} & {vram_str} & {spd_str} \\\\"
+                    )
                 body.append(row)
 
             if e_idx < len(exps) - 1:
@@ -470,6 +645,8 @@ def gen_ablation_table(
         + "\n"
         + tt("legend_u")
         + "\n"
+        + tt("legend_vram")
+        + "\n"
         + tt("legend_spd_base")
         + "\n"
         + footnote_lines
@@ -483,7 +660,7 @@ def gen_ablation_table(
         return fragment
 
     caption = tt("caption_ablation")
-    return _make_standalone(fragment, caption, "tab:ablation", "200mm", "150mm")
+    return _make_standalone(fragment, caption, "tab:ablation", "250mm", "160mm")
 
 
 # ── Public API ────────────────────────────────────────────────────────────────

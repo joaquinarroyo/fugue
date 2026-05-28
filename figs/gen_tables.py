@@ -131,6 +131,33 @@ _PREAMBLE = r"""\documentclass[11pt]{article}
 \usepackage{amsmath}
 \usepackage{makecell}
 \usepackage[table]{xcolor}
+\usepackage{tikz}
+
+% Tree connector macros — small TikZ snippets that stack vertically across
+% adjacent tabular rows to form a directory-style tree. Each macro renders a
+% fixed-size box whose origin sits on the text baseline, so the right-side
+% label aligns naturally with the row content.
+%   \tcorner : └─   (last child of its parent)
+%   \ttee    : ├─   (non-last child)
+%   \tvbar   : │    (vertical pass-through; extends an ancestor's line)
+\newcommand{\tboxh}{0.4em}
+\newcommand{\tboxv}{0.55em}
+\newcommand{\tcorner}{%
+  \tikz[baseline=0.1ex]{
+    \draw[line width=0.4pt] (0,1ex+\tboxv) -- (0,0.4ex) -- (\tboxh,0.4ex);
+  }\hspace{0.15em}%
+}
+\newcommand{\ttee}{%
+  \tikz[baseline=0.1ex]{
+    \draw[line width=0.4pt] (0,1ex+\tboxv) -- (0,-\tboxv);
+    \draw[line width=0.4pt] (0,0.4ex) -- (\tboxh,0.4ex);
+  }\hspace{0.15em}%
+}
+\newcommand{\tvbar}{%
+  \tikz[baseline=0.1ex]{
+    \draw[line width=0.4pt] (0,1ex+\tboxv) -- (0,-\tboxv);
+  }\hspace{0.15em}%
+}
 \definecolor{best}{rgb}{0.82, 0.93, 0.82}
 \definecolor{rowalt}{gray}{0.94}
 
@@ -188,6 +215,12 @@ def fmt_spd(val: float, best: bool = False) -> str:
         return "---"
     txt = f"{val:.2f}$\\times$"
     return _cell(txt, bold=best)
+
+
+def fmt_vram(val_mb: float) -> str:
+    if math.isnan(val_mb):
+        return "---"
+    return f"{val_mb / 1024:.1f}"
 
 
 # ── Registry helpers ──────────────────────────────────────────────────────────
@@ -272,6 +305,7 @@ def load_base(
             T_group=("T_group", "mean"),
             energy_group=("energy_group", "mean"),
             gpu_util_mean=("gpu_util_mean", "mean"),
+            vram_peak_mb=("vram_peak_mb", "mean"),
         )
         .reset_index()
     )
@@ -316,6 +350,7 @@ def load_hpo(
             T_group=("T_group", "mean"),
             energy_group=("energy_group", "mean"),
             gpu_util_mean=("gpu_util_mean", "mean"),
+            vram_peak_mb=("vram_peak_mb", "mean"),
         )
         .reset_index()
     )
@@ -380,7 +415,7 @@ def gen_base_merged_tex(
     all_execs: list[tuple[str, str]] = [("seq", "Baseline")] + list(parallel)
     n_info = 5  # Exp, Modelo, Dataset, Tipo, N
     n_label = 1  # Executor
-    n_data = 6  # T,U,Spd × 2 compile variants
+    n_data = 6   # T,U,Spd × 2 compile variants
     ncols = n_info + n_label + n_data  # 12
 
     def get(exp_id: str, executor: str, compile_: bool, col: str) -> float:
@@ -510,8 +545,7 @@ def gen_base_merged_tex(
 
     exec_names = _exec_names_phrase([name for _, name in parallel])
     caption = tt("caption_base_merged").format(exec_names=exec_names)
-    # Width grows with the number of parallel executors (extra rows, same columns).
-    return _make_standalone(fragment, caption, "tab:base", "260mm", "180mm")
+    return _make_standalone(fragment, caption, "tab:base", "280mm", "180mm")
 
 
 # ── Merged HPO table ──────────────────────────────────────────────────────────
@@ -532,7 +566,7 @@ def gen_hpo_merged_tex(
     ]
     n_info = 4  # Exp, Modelo, Dataset, N
     n_label = 1  # Executor
-    n_data = 6
+    n_data = 6   # T,U,Spd × 2 compile variants
     ncols = n_info + n_label + n_data  # 11
 
     def get(exp_id: str, series: str, compile_: bool, col: str) -> float:
@@ -678,7 +712,7 @@ def gen_hpo_merged_tex(
     has_ray = "Ray" in top_groups
     ray_note = tt("caption_ray_note") if has_ray else ""
     caption = tt("caption_hpo_merged").format(exec_names=exec_names, ray_note=ray_note)
-    return _make_standalone(fragment, caption, "tab:hpo", "260mm", "200mm")
+    return _make_standalone(fragment, caption, "tab:hpo", "280mm", "200mm")
 
 
 # ── LaTeX compilation ─────────────────────────────────────────────────────────
