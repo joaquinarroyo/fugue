@@ -415,7 +415,7 @@ def gen_base_merged_tex(
     all_execs: list[tuple[str, str]] = [("seq", "Baseline")] + list(parallel)
     n_info = 5  # Exp, Modelo, Dataset, Tipo, N
     n_label = 1  # Executor
-    n_data = 6   # T,U,Spd × 2 compile variants
+    n_data = 6  # T,U,Spd × 2 compile variants
     ncols = n_info + n_label + n_data  # 12
 
     def get(exp_id: str, executor: str, compile_: bool, col: str) -> float:
@@ -566,7 +566,7 @@ def gen_hpo_merged_tex(
     ]
     n_info = 4  # Exp, Modelo, Dataset, N
     n_label = 1  # Executor
-    n_data = 6   # T,U,Spd × 2 compile variants
+    n_data = 6  # T,U,Spd × 2 compile variants
     ncols = n_info + n_label + n_data  # 11
 
     def get(exp_id: str, series: str, compile_: bool, col: str) -> float:
