@@ -71,8 +71,8 @@ ABLATION_CONFIGS: list[tuple[bool, str]] = [
     (False, "vf:1,s:0,fl:0"),  # B    — +vmap
     (False, "vf:1,s:1,fl:0"),  # C    — +streams
     (False, "vf:1,s:1,fl:1"),  # C+FL — +streams +fl
-    (True,  "vf:1,s:0,fl:0"),  # D    — +compile
-    (True,  "vf:1,s:0,fl:1"),  # D+FL — +compile +fl
+    (True, "vf:1,s:0,fl:0"),  # D    — +compile
+    (True, "vf:1,s:0,fl:1"),  # D+FL — +compile +fl
 ]
 
 ABLATION_CONFIG_LABELS = ["Baseline", "Vmap", "Streams", "fl", "Compile", "fl"]
@@ -137,8 +137,8 @@ def load_ablation(
     df = groups_df[mask].copy()
 
     if "unn_features" in df.columns:
-        df["unn_features"] = df["unn_features"].astype(str).str.replace(
-            r",br:[01]", "", regex=True
+        df["unn_features"] = (
+            df["unn_features"].astype(str).str.replace(r",br:[01]", "", regex=True)
         )
 
     if gpu_filter is not None and "gpu_name" in df.columns:
@@ -172,11 +172,7 @@ def _build_agg(df: pd.DataFrame) -> pd.DataFrame:
     cols = ["throughput_group", "T_group", "gpu_util_mean"]
     if "vram_peak_mb" in df.columns:
         cols.append("vram_peak_mb")
-    return (
-        df.groupby(["exp_id", "compile", "unn_features"])[cols]
-        .mean()
-        .reset_index()
-    )
+    return df.groupby(["exp_id", "compile", "unn_features"])[cols].mean().reset_index()
 
 
 # ── Plots ─────────────────────────────────────────────────────────────────────
@@ -201,36 +197,54 @@ def _plot_throughput(
     n_configs = len(ABLATION_CONFIG_LABELS)
     # Separator y-positions (midpoint of each inter-group gap).
     # _BRANCH_Y_POS gaps: trunk(0,0.7) → gap → streams(1.8,2.5) → gap → compile(3.6,4.3)
-    sep_trunk_streams = 1.25   # midpoint between B(0.7) and C(1.8)
+    sep_trunk_streams = 1.25  # midpoint between B(0.7) and C(1.8)
     sep_streams_compile = 3.05  # midpoint between C+FL(2.5) and D(3.6)
 
     fig, axes = plt.subplots(3, 2, figsize=(12, 12))
     axes_flat: list[plt.Axes] = [
-        axes[0, 0], axes[0, 1],
-        axes[1, 0], axes[1, 1],
-        axes[2, 0], axes[2, 1],
+        axes[0, 0],
+        axes[0, 1],
+        axes[1, 0],
+        axes[1, 1],
+        axes[2, 0],
+        axes[2, 1],
     ]
 
     # Row group labels (outside the subplot area) — 3 categories.
     from figs.i18n import pt as _pt
 
     fig.text(
-        0.01, 0.83,
+        0.01,
+        0.83,
         _pt("ablation_heterogeneous"),
-        va="center", ha="left",
-        fontsize=9, fontweight="bold", rotation=90, color="#444444",
+        va="center",
+        ha="left",
+        fontsize=9,
+        fontweight="bold",
+        rotation=90,
+        color="#444444",
     )
     fig.text(
-        0.01, 0.51,
+        0.01,
+        0.51,
         _pt("ablation_struct_homog"),
-        va="center", ha="left",
-        fontsize=9, fontweight="bold", rotation=90, color="#444444",
+        va="center",
+        ha="left",
+        fontsize=9,
+        fontweight="bold",
+        rotation=90,
+        color="#444444",
     )
     fig.text(
-        0.01, 0.18,
+        0.01,
+        0.18,
         _pt("ablation_pure_homog"),
-        va="center", ha="left",
-        fontsize=9, fontweight="bold", rotation=90, color="#444444",
+        va="center",
+        ha="left",
+        fontsize=9,
+        fontweight="bold",
+        rotation=90,
+        color="#444444",
     )
 
     for ax, exp_id in zip(axes_flat, ABLATION_EXPS):
@@ -259,7 +273,9 @@ def _plot_throughput(
 
         # Separator lines between trunk / streams / compile groups
         ax.axhline(y=sep_trunk_streams, color="#cccccc", linestyle="--", linewidth=0.8)
-        ax.axhline(y=sep_streams_compile, color="#cccccc", linestyle="--", linewidth=0.8)
+        ax.axhline(
+            y=sep_streams_compile, color="#cccccc", linestyle="--", linewidth=0.8
+        )
 
         ax.set_yticks(_BRANCH_Y_POS)
         ax.set_yticklabels(ABLATION_CONFIG_LABELS, fontsize=9)
@@ -297,14 +313,17 @@ def _plot_speedup(
     """
     fig, axes = plt.subplots(3, 2, figsize=(12, 13))
     axes_flat: list[plt.Axes] = [
-        axes[0, 0], axes[0, 1],
-        axes[1, 0], axes[1, 1],
-        axes[2, 0], axes[2, 1],
+        axes[0, 0],
+        axes[0, 1],
+        axes[1, 0],
+        axes[1, 1],
+        axes[2, 0],
+        axes[2, 1],
     ]
 
     x_baseline, x_vmap, x_step, x_terminal = 0, 1, 2, 3
-    _COLOR_CFL = "#1A7A1A"   # darker green for C+FL
-    _COLOR_DFL = "#D62728"   # red-orange for D+FL
+    _COLOR_CFL = "#1A7A1A"  # darker green for C+FL
+    _COLOR_DFL = "#D62728"  # red-orange for D+FL
 
     for ax, exp_id in zip(axes_flat, ABLATION_EXPS):
         vals = [_get_throughput(agg, exp_id, i) for i in range(len(ABLATION_CONFIGS))]
@@ -316,11 +335,11 @@ def _plot_speedup(
             return v / base
 
         spd_baseline = _spd(vals[0])
-        spd_vmap     = _spd(vals[1])
-        spd_streams  = _spd(vals[2])
-        spd_cfl      = _spd(vals[3])
-        spd_compile  = _spd(vals[4])
-        spd_fl       = _spd(vals[5])
+        spd_vmap = _spd(vals[1])
+        spd_streams = _spd(vals[2])
+        spd_cfl = _spd(vals[3])
+        spd_compile = _spd(vals[4])
+        spd_fl = _spd(vals[5])
 
         ax.axhline(y=1.0, color="gray", linestyle="--", alpha=0.5, linewidth=1)
 
@@ -328,54 +347,87 @@ def _plot_speedup(
         ax.plot(
             [x_baseline, x_vmap],
             [spd_baseline, spd_vmap],
-            color=_COLOR_TRUNK, marker="o", markersize=7, linewidth=2.2,
+            color=_COLOR_TRUNK,
+            marker="o",
+            markersize=7,
+            linewidth=2.2,
         )
         # Streams branch: Vmap → Streams → C+FL
         ax.plot(
             [x_vmap, x_step, x_terminal],
             [spd_vmap, spd_streams, spd_cfl],
-            color=_COLOR_STREAMS, marker="o", markersize=7, linewidth=2.2,
+            color=_COLOR_STREAMS,
+            marker="o",
+            markersize=7,
+            linewidth=2.2,
         )
         # Compile branch: Vmap → Compile → D+FL
         ax.plot(
             [x_vmap, x_step, x_terminal],
             [spd_vmap, spd_compile, spd_fl],
-            color=_COLOR_COMPILE, marker="o", markersize=7, linewidth=2.2,
+            color=_COLOR_COMPILE,
+            marker="o",
+            markersize=7,
+            linewidth=2.2,
         )
 
         # Annotations for trunk
         for xv, yv in ((x_baseline, spd_baseline), (x_vmap, spd_vmap)):
             if not math.isnan(yv):
                 ax.annotate(
-                    f"{yv:.2f}×", (xv, yv), xytext=(0, 8),
-                    textcoords="offset points", ha="center",
-                    fontsize=8, color=_COLOR_TRUNK,
+                    f"{yv:.2f}×",
+                    (xv, yv),
+                    xytext=(0, 8),
+                    textcoords="offset points",
+                    ha="center",
+                    fontsize=8,
+                    color=_COLOR_TRUNK,
                 )
         # Annotations at x_step (C and D)
         if not math.isnan(spd_streams):
             ax.annotate(
-                f"{spd_streams:.2f}×", (x_step, spd_streams), xytext=(-8, 0),
-                textcoords="offset points", ha="right", va="center",
-                fontsize=8, color=_COLOR_STREAMS,
+                f"{spd_streams:.2f}×",
+                (x_step, spd_streams),
+                xytext=(-8, 0),
+                textcoords="offset points",
+                ha="right",
+                va="center",
+                fontsize=8,
+                color=_COLOR_STREAMS,
             )
         if not math.isnan(spd_compile):
             ax.annotate(
-                f"{spd_compile:.2f}×", (x_step, spd_compile), xytext=(8, 0),
-                textcoords="offset points", ha="left", va="center",
-                fontsize=8, color=_COLOR_COMPILE,
+                f"{spd_compile:.2f}×",
+                (x_step, spd_compile),
+                xytext=(8, 0),
+                textcoords="offset points",
+                ha="left",
+                va="center",
+                fontsize=8,
+                color=_COLOR_COMPILE,
             )
         # Annotations at x_terminal (C+FL and D+FL)
         if not math.isnan(spd_cfl):
             ax.annotate(
-                f"{spd_cfl:.2f}×", (x_terminal, spd_cfl), xytext=(-8, 0),
-                textcoords="offset points", ha="right", va="center",
-                fontsize=8, color=_COLOR_CFL,
+                f"{spd_cfl:.2f}×",
+                (x_terminal, spd_cfl),
+                xytext=(-8, 0),
+                textcoords="offset points",
+                ha="right",
+                va="center",
+                fontsize=8,
+                color=_COLOR_CFL,
             )
         if not math.isnan(spd_fl):
             ax.annotate(
-                f"{spd_fl:.2f}×", (x_terminal, spd_fl), xytext=(8, 0),
-                textcoords="offset points", ha="left", va="center",
-                fontsize=8, color=_COLOR_DFL,
+                f"{spd_fl:.2f}×",
+                (x_terminal, spd_fl),
+                xytext=(8, 0),
+                textcoords="offset points",
+                ha="left",
+                va="center",
+                fontsize=8,
+                color=_COLOR_DFL,
             )
 
         ax.set_xticks([x_baseline, x_vmap, x_step, x_terminal])
@@ -390,33 +442,56 @@ def _plot_speedup(
         # Dual-color labels at x_step: Streams (green) above, Compile (orange) below
         ax.annotate(
             ABLATION_CONFIG_LABELS[2],  # C / Streams
-            xy=(x_step, 0), xycoords=("data", "axes fraction"),
-            xytext=(0, -8), textcoords="offset points",
-            ha="center", va="top", fontsize=9, color=_COLOR_STREAMS,
+            xy=(x_step, 0),
+            xycoords=("data", "axes fraction"),
+            xytext=(0, -8),
+            textcoords="offset points",
+            ha="center",
+            va="top",
+            fontsize=9,
+            color=_COLOR_STREAMS,
         )
         ax.annotate(
             ABLATION_CONFIG_LABELS[4],  # D / Compile
-            xy=(x_step, 0), xycoords=("data", "axes fraction"),
-            xytext=(0, -20), textcoords="offset points",
-            ha="center", va="top", fontsize=9, color=_COLOR_COMPILE,
+            xy=(x_step, 0),
+            xycoords=("data", "axes fraction"),
+            xytext=(0, -20),
+            textcoords="offset points",
+            ha="center",
+            va="top",
+            fontsize=9,
+            color=_COLOR_COMPILE,
         )
         # Dual-color labels at x_terminal: fl above, fl below
         ax.annotate(
             ABLATION_CONFIG_LABELS[3],  # C+FL
-            xy=(x_terminal, 0), xycoords=("data", "axes fraction"),
-            xytext=(0, -8), textcoords="offset points",
-            ha="center", va="top", fontsize=9, color=_COLOR_CFL,
+            xy=(x_terminal, 0),
+            xycoords=("data", "axes fraction"),
+            xytext=(0, -8),
+            textcoords="offset points",
+            ha="center",
+            va="top",
+            fontsize=9,
+            color=_COLOR_CFL,
         )
         ax.annotate(
             ABLATION_CONFIG_LABELS[5],  # D+FL
-            xy=(x_terminal, 0), xycoords=("data", "axes fraction"),
-            xytext=(0, -20), textcoords="offset points",
-            ha="center", va="top", fontsize=9, color=_COLOR_DFL,
+            xy=(x_terminal, 0),
+            xycoords=("data", "axes fraction"),
+            xytext=(0, -20),
+            textcoords="offset points",
+            ha="center",
+            va="top",
+            fontsize=9,
+            color=_COLOR_DFL,
         )
 
         ax.set_xlim(-0.3, 3.3)
-        y_vals = [v for v in [spd_baseline, spd_vmap, spd_streams, spd_cfl,
-                               spd_compile, spd_fl] if not math.isnan(v)]
+        y_vals = [
+            v
+            for v in [spd_baseline, spd_vmap, spd_streams, spd_cfl, spd_compile, spd_fl]
+            if not math.isnan(v)
+        ]
         if y_vals:
             y_min, y_max = min(y_vals), max(y_vals)
             margin = (y_max - y_min) * 0.18 + 0.05

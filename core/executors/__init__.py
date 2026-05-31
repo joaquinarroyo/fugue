@@ -17,6 +17,7 @@ def __getattr__(name: str):
         return UnifiedNNExecutor
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
+
 # Backward-compat aliases for tests that import helpers directly
 _vram_fits = ExecutionStrategy._vram_fits
 _is_heterogeneous = ExecutionStrategy._is_heterogeneous
