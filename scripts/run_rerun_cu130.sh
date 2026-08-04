@@ -90,10 +90,14 @@ run_unit() {  # $@ = cli args (seed appended automatically)
         [[ "$a" == "--compile" ]] && comp="True"
         prev="$a"
     done
+    # Resume skips PER PASS: in pass p, skip cells that already have >= p clean
+    # rows (so pass 1 skips cells already done once, and each cell is topped up to
+    # PASSES total). Comparing against PASSES globally would re-run in pass 1
+    # every cell that isn't already at PASSES, over-producing rows.
     if [[ "$RESUME" == 1 ]]; then
         local have; have="$(_cell_done_count "$exp" "$exec_" "$comp" "$sched")"
-        if [[ "${have:-0}" -ge "$PASSES" ]]; then
-            SKIP=$((SKIP + 1)); log "== skip [$TOTAL] (have ${have}>=${PASSES}): $*"; return
+        if [[ "${have:-0}" -ge "$PASS" ]]; then
+            SKIP=$((SKIP + 1)); log "== skip [$TOTAL] pass $PASS (have ${have}>=${PASS}): $*"; return
         fi
     fi
     if [[ "$DRY_RUN" == 1 ]]; then echo "    (dry) python -m core.cli $* --seed $SEED"; return; fi
