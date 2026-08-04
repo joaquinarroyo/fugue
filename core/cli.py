@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
+import shutil
 import warnings
 from datetime import datetime
 from pathlib import Path
@@ -284,6 +286,20 @@ class ExperimentRunner:
                 self.set_executor_strategy(UnifiedNNExecutor(features=unn_features))
             case _:
                 raise ValueError(f"Unknown executor: {executor_name}")
+
+        # Cold TorchInductor cache per invocation. Each benchmark run measures
+        # torch.compile warmup from scratch, so repeated runs are comparable and
+        # no experiment reuses another's compiled kernels (a warm cross-run cache
+        # silently understated compile times, especially for short runs). Pin the
+        # cache dir explicitly — executors os.environ.setdefault to it and Ray
+        # actors inherit it — then wipe it before any compilation. The cache
+        # still warms WITHIN a run (shared across the group's jobs / actors);
+        # only cross-invocation reuse is eliminated.
+        cache_dir = os.environ.setdefault(
+            "TORCHINDUCTOR_CACHE_DIR", "/tmp/tesina_inductor"
+        )
+        if compile:
+            shutil.rmtree(cache_dir, ignore_errors=True)
 
         # Generate jobs
         jobs = self.generate_jobs(split_seed=split_seed, compile=compile)
