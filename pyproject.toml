@@ -71,6 +71,8 @@ ignore = [
 # Module-level warnings/logging filter must precede heavy imports.
 "helpers/registries.py" = ["E402"]
 "registry/profile_resources.py" = ["E402"]
+# Pins TORCHINDUCTOR_CACHE_DIR before torch is imported (via helpers.registries).
+"core/cli.py" = ["E402"]
 # Pandas boolean masks intentionally use `==`/`!=` against True/False (not `is`).
 # Aligned one-line if/elif chain is more readable than the canonical block form.
 "figs/gen_all_plots.py" = ["E712", "E701"]

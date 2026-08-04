@@ -11,6 +11,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+# Pin the TorchInductor cache dir BEFORE torch is imported (helpers.registries
+# pulls in torch, and inductor resolves/memoizes its cache dir at import time).
+# ExperimentRunner.run wipes this dir before each compiled run so torch.compile
+# warmup is measured cold and repeated runs stay comparable.
+os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", "/tmp/tesina_inductor")
+
 from helpers.registries import Registries
 
 if TYPE_CHECKING:
