@@ -8,26 +8,12 @@ Provides:
 - Device selection (CPU/CUDA)
 """
 
-import functools
 import random
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 import torch
-
-
-def _seed_dataloader_worker(worker_id: int, seed: int) -> None:
-    """Seed a DataLoader worker's RNGs.
-
-    Defined at module level (not a closure) so it is picklable for
-    ``forkserver``/``spawn`` DataLoader contexts used by the Ray executor.
-    ``fork`` inherits memory and does not require this, but Ray Tune trials
-    must not fork DataLoader workers (deadlocks under recent CUDA/Python).
-    """
-    worker_seed = seed + worker_id
-    random.seed(worker_seed)
-    np.random.seed(worker_seed % (2**32))
 
 
 class Utils:
@@ -98,4 +84,9 @@ class Utils:
             Function that accepts worker_id and seeds RNGs accordingly
         """
 
-        return functools.partial(_seed_dataloader_worker, seed=seed)
+        def fn(worker_id: int):
+            worker_seed = seed + worker_id
+            random.seed(worker_seed)
+            np.random.seed(worker_seed % (2**32))
+
+        return fn
