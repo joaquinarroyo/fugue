@@ -35,6 +35,8 @@ PASSES="${PASSES:-3}"
 SEED="${SEED:-42}"
 GPU="${GPU:-0}"
 DRY_RUN="${DRY_RUN:-0}"
+RESUME="${RESUME:-1}"                                   # 1 = skip cells already at PASSES clean rows
+CAMPAIGN_CUTOFF="${CAMPAIGN_CUTOFF:-20260804_005658}"   # rows with timestamp >= this = current cu130 campaign
 SCHEDULERS=(fifo asha hyperband median)
 
 # ── locate + enter repo root (this script lives in scripts/) ─────────────────
@@ -56,7 +58,8 @@ CLILOG="runs/rerun_logs/rerun_cu130_${RUN_TS}.cli.log" # full experiment output
 FAILLOG="runs/rerun_logs/rerun_cu130_${RUN_TS}.failures.log"
 log() { echo "[$(date +%H:%M:%S)] $*" | tee -a "$LOG"; }
 
-TOTAL=0; OK=0; FAIL=0; PASS=0
+TOTAL=0; OK=0; FAIL=0; PASS=0; SKIP=0
+MASTER="runs/master_groups.csv"
 
 # ── compute-mode switch (MPS needs EXCLUSIVE_PROCESS; ray/seq need DEFAULT) ────
 set_mode() {  # $1 = EXCLUSIVE_PROCESS | DEFAULT
@@ -66,8 +69,33 @@ set_mode() {  # $1 = EXCLUSIVE_PROCESS | DEFAULT
 }
 
 # ── run one experiment unit (log + count, never aborts the campaign) ─────────
+# Count clean campaign rows already recorded for a cell (exp/exec/compile/scheduler).
+# Used by resume so an interrupted campaign continues instead of re-doing done cells.
+_cell_done_count() {  # $1=exp $2=exec $3=compile(True/False) $4=scheduler(- if none)
+    awk -F, -v e="$1" -v x="$2" -v c="$3" -v s="$4" -v cut="$CAMPAIGN_CUTOFF" \
+        'NR>1 && $2==e && $3==x && $4==c && ($10==""?"-":$10)==s && $18>=cut {n++}
+         END {print n+0}' "$MASTER" 2>/dev/null || echo 0
+}
+
 run_unit() {  # $@ = cli args (seed appended automatically)
     TOTAL=$((TOTAL + 1))
+    # Derive cell identity from the CLI args for resume bookkeeping.
+    local exp="" exec_="" comp="False" sched="-" prev="" a
+    for a in "$@"; do
+        case "$prev" in
+            --exp) exp="$a" ;;
+            --exec) exec_="$a" ;;
+            --scheduler) sched="$a" ;;
+        esac
+        [[ "$a" == "--compile" ]] && comp="True"
+        prev="$a"
+    done
+    if [[ "$RESUME" == 1 ]]; then
+        local have; have="$(_cell_done_count "$exp" "$exec_" "$comp" "$sched")"
+        if [[ "${have:-0}" -ge "$PASSES" ]]; then
+            SKIP=$((SKIP + 1)); log "== skip [$TOTAL] (have ${have}>=${PASSES}): $*"; return
+        fi
+    fi
     if [[ "$DRY_RUN" == 1 ]]; then echo "    (dry) python -m core.cli $* --seed $SEED"; return; fi
     log ">>> [$TOTAL] python -m core.cli $*"
     if python -m core.cli "$@" --seed "$SEED" >>"$CLILOG" 2>&1; then
@@ -158,8 +186,8 @@ one_pass() {
 
 # ── main ─────────────────────────────────────────────────────────────────────
 log "==============================================================="
-log "cu130 re-run | passes=$PASSES seed=$SEED gpu=$GPU dry_run=$DRY_RUN"
-log "expected units: $((114 * PASSES))  (114 per pass)"
+log "cu130 re-run | passes=$PASSES seed=$SEED gpu=$GPU dry_run=$DRY_RUN resume=$RESUME"
+log "expected units: $((114 * PASSES))  (114/pass; resume skips cells already at $PASSES rows since $CAMPAIGN_CUTOFF)"
 log "log=$LOG"
 log "==============================================================="
 
@@ -175,7 +203,7 @@ set_mode DEFAULT   # leave the GPU in a clean state
 
 log "########## SUMMARY ##########"
 log "elapsed: $(( (END - START) / 3600 ))h $(( ((END - START) % 3600) / 60 ))m"
-log "units: total=$TOTAL ok=$OK fail=$FAIL"
+log "units: total=$TOTAL ok=$OK fail=$FAIL skipped(done)=$SKIP"
 if [[ "$FAIL" -gt 0 ]]; then
     log "FAILED units listed in: $FAILLOG"
     exit 1
