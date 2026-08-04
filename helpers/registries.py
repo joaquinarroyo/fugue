@@ -631,17 +631,22 @@ class Registries:
         return ModelSpec(module, **spec_fields)
 
     @staticmethod
-    def get_dataset(name: str, root: str = "./data"):
+    def get_dataset(name: str, root: str | None = None):
         """
         Load a dataset by name with appropriate transforms.
 
         Args:
             name: Dataset name ('mnist', 'cifar10', 'cifar100', 'flowers102')
-            root: Root directory for dataset storage
+            root: Dataset storage dir. Defaults to the repo-level ``data/`` dir
+                as an ABSOLUTE path, so Ray Tune trials — which chdir to a
+                per-trial working directory — find the cached dataset instead of
+                re-downloading it (the real cause of the HPO throughput collapse).
 
         Returns:
             Tuple of (train_dataset, test_dataset, n_classes, input_shape)
         """
+        if root is None:
+            root = str((Path(__file__).parent.parent / "data").resolve())
         name = name.lower()
         match name:
             case "mnist":
