@@ -489,6 +489,7 @@ class TrainActor:
             self.num_workers,
             self.device,
             seed,
+            mp_context="forkserver",  # Ray anti-pattern: don't fork DataLoader workers
         )
         self._loader_cache[cache_key] = (train_loader, val_loader)
         self._loader_lru.append(cache_key)
@@ -611,7 +612,13 @@ class HpoTrainable:
         model = TrainingManager.maybe_compile(model, job, device)
 
         train_loader, val_loader = TrainingManager.make_dataloaders(
-            train_subset, val_subset, job.batch_size, num_workers, device, seed
+            train_subset,
+            val_subset,
+            job.batch_size,
+            num_workers,
+            device,
+            seed,
+            mp_context="forkserver",  # Ray anti-pattern: don't fork DataLoader workers
         )
 
         opt, scaler, crit = TrainingManager._make_optimizer_scaler_crit(

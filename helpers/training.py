@@ -287,6 +287,7 @@ class TrainingManager:
         seed: int,
         *,
         drop_last_train: bool = False,
+        mp_context: str = "fork",
     ) -> tuple[DataLoader, DataLoader]:
         """Create train and val DataLoaders with standard benchmark settings.
 
@@ -295,7 +296,10 @@ class TrainingManager:
         capture).  Default preserves seq/MPS/Ray byte-identical behavior.
         """
         use_pin = device.type == "cuda"
-        mp_ctx = "fork" if num_workers > 0 else None
+        # ``fork`` inherits memory (fast) for seq/MPS. The Ray executor passes
+        # ``forkserver`` — forking DataLoader workers inside Ray Tune trials is an
+        # anti-pattern that deadlocks/starves the GPU under recent CUDA/Python.
+        mp_ctx = mp_context if num_workers > 0 else None
         w_init_fn = Utils.make_worker_init_fn(seed)
         train_loader = DataLoader(
             train_subset,
