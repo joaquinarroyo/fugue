@@ -44,8 +44,10 @@ echo ""
 #   2. Install the matching cuda-toolkit so system libs and bundled libs agree.
 CUDA_DRIVER_VER=""
 if command -v nvidia-smi &> /dev/null; then
+    # Driver >=580 (CUDA 13) renamed the header field "CUDA Version:" to
+    # "CUDA UMD Version:", so match both spellings.
     CUDA_DRIVER_VER=$(nvidia-smi 2>/dev/null \
-        | grep -oP "CUDA Version: \K[0-9]+\.[0-9]+" || true)
+        | grep -oP "CUDA (UMD )?Version:\s*\K[0-9]+\.[0-9]+" | head -n1 || true)
 fi
 
 # Map driver CUDA version → PyTorch wheel tag (pick highest supported ≤ driver)
