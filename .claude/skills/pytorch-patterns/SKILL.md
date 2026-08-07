@@ -51,6 +51,19 @@ def set_seed(seed: int = 42) -> None:
 model = MyModel()  # Different weights every run
 ```
 
+For **benchmark reproducibility** (comparing executors across torch/CUDA versions), add
+two controls on top of `set_seed`:
+
+- `torch.use_deterministic_algorithms(True)` — forces deterministic kernels where they
+  exist and *raises* if an op has none, so non-determinism surfaces instead of hiding.
+  Stronger than `cudnn.deterministic` alone.
+- Persist RNG state in checkpoints (`torch.get_rng_state()`, `np.random.get_state()`,
+  `random.getstate()`) so a resumed run reproduces bit-for-bit.
+
+Trade-off: deterministic mode and `cudnn.benchmark = False` cost throughput. For runs
+where you are *measuring* wall-clock (not debugging), `cudnn.benchmark = True` with a
+fixed input size is faster — just record which mode each run used.
+
 ### 3. Explicit Shape Management
 
 Always document and verify tensor shapes.
