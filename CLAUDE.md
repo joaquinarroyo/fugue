@@ -6,6 +6,24 @@ Benchmarks GPU concurrency strategies for neural network training on a single NV
 Executors (sequential, MPS multiprocessing, Ray, UnifiedNN) run the same workloads (ensemble, CV, HPO, multi_model) across 17 experiments (E01–E17).
 Results accumulate in `runs/master_groups.csv` and `runs/master_individual.csv`.
 
+## Current stage (as of 2026-08): results analysis + thesis writing
+
+The benchmark campaigns are essentially complete. The active work is **analysing the
+accumulated results and writing the thesis document** (`thesis/doc/`), not launching new
+experiments. Orient help accordingly:
+
+- **Reach for** the ★ skills in the *Available skills* table below: `analyze-results`,
+  `data-visualization`, `scientific-visualization`, `statistical-analysis`,
+  `statistical-power`, `uncertainty-and-units`, `latex-tables`, `scientific-writing`,
+  `research`, `peer-review`, `experimental-design`.
+- **Agents:** `analyze` (numerical results / plots), `researcher` (related work),
+  `changelog` (design-change docs), `dev` (code changes).
+- **Experiments are paused and GPU-only** — they run on the GCP VM (T4/L4), never on this
+  macOS box (see below). Treat `run-experiment` / `edit-experiment` / `profile-ram` as
+  secondary.
+- **Open threads live in auto-memory** (theoretical-limit analysis, version-confound
+  rerun, conclusions chapter, D vs D+FL ablation). Check `MEMORY.md` before asking.
+
 ## Execution environment
 
 **All experiments and pytest runs happen on a remote GCP VM with a real GPU** — typically a **T4 (16 GB)** for E01–E16, or an **L4 (24 GB)** when reproducing the UnifiedNN paper workloads (E16–E17). The L4 shares the Ada Lovelace architecture and 24 GB VRAM with the RTX 4090 used in Taki et al. 2024, making it the closest reproduction target available on GCP.
@@ -32,8 +50,9 @@ ruff format .                    # auto-format
 mypy                             # type check (paths from pyproject.toml)
 pytest tests/                    # unit tests
 
-# Compile LaTeX tables (tectonic is installed at /opt/homebrew/bin/tectonic)
-cd docs/tex && tectonic tabla_seq_vs_mps_vs_ray.tex
+# Compile the thesis (tectonic is installed at /opt/homebrew/bin/tectonic)
+# Tables are generated into figs/<timestamp>/table_*.tex, then copied into thesis/doc/src/
+cd thesis/doc && tectonic -X compile main.tex   # -> thesis/doc/main.pdf
 
 # Run a single experiment (example: E01 with MPS, optional torch.compile)
 python -m core.cli --exp E01 --exec mp --compile
@@ -76,7 +95,7 @@ ExperimentRunner (cli.py)
 
 Key files:
 ```
-registry/experiments.json    # E01–E15 definitions (dataset, model, type, size, ...)
+registry/experiments.json    # E01–E17 definitions (E16–E17 = UnifiedNN paper workloads)
 registry/ram_profiles.json   # Empirical VRAM/RAM per (model, dataset) at max batch size
 
 core/cli.py                  # ExperimentRunner + CLI entry point (--compile, --scheduler)
@@ -95,7 +114,10 @@ registry/profile_resources.py  # Empirical VRAM/RAM profiler — writes ram_prof
 registry/sim_layouts.py        # Simulate cluster layout impact of profile changes
 
 figs/plotter.py              # Plot functions — reads master CSVs
-figs/gen_tables.py           # LaTeX table generators (4 tables, dynamic columns)
+figs/gen_tables.py           # LaTeX table generators (dynamic columns)
+figs/gen_base.py             # Base-comparison plots + table (E01–E11)
+figs/gen_hpo.py              # HPO-comparison plots + table (E12–E15)
+figs/gen_ablation.py         # Ablation (D vs D+FL) plots + table
 figs/gen_all_plots.py        # Master script: plots + tables → figs/{timestamp}/{approach}/
 figs/i18n.py                 # String registry: pt(key) for plots, tt(key) for LaTeX; set_lang("es"|"en")
 ```
@@ -160,17 +182,28 @@ Conventional Commits — `feat`, `fix`, `refactor`, `add`, `docs`, `test`, `chor
 
 Use `/skill-name` or describe the task — Claude will invoke the right skill automatically:
 
+> ★ = most relevant to the current stage (results analysis + thesis writing).
+
 | Skill | Triggers on |
 |-------|-------------|
-| `run-experiment` | Running, monitoring, or debugging experiments |
-| `edit-experiment` | Adding or modifying experiments/registry |
-| `analyze-results` | Reading CSVs, generating plots, computing metrics |
-| `python-refactor` | Restructuring code, applying patterns |
-| `git-commit` | Committing changes |
+| `analyze-results` ★ | Reading CSVs, generating plots, computing metrics |
+| `data-visualization` ★ | Which comparison to run; regenerating figures via `figs/` |
+| `scientific-visualization` ★ | Figure integrity/accessibility audit — honest baselines, uncertainty with stated n, colorblind-safe palettes, export provenance |
+| `statistical-analysis` ★ | Comparing executors/groups, test selection, effect sizes, significance of speedups |
+| `statistical-power` ★ | Justifying number of passes/replicates, minimum detectable effect |
+| `uncertainty-and-units` ★ | Error-bar propagation and unit correctness for time (s), energy (J), throughput (sps), VRAM (MB) |
+| `latex-tables` ★ | Formatting/improving LaTeX tables (booktabs, academic style) |
+| `scientific-writing` ★ | Drafting/auditing thesis sections with evidence provenance and consistency checks |
+| `research` ★ | Finding papers, related work, state of the art (dispatches the `researcher` agent) |
+| `peer-review` ★ | Structured self-review of a draft (methods/stats/reproducibility/figures) before advisor submission |
+| `experimental-design` ★ | Benchmark methodology — controlling confounds, run assignment, blocking |
+| `pandas-pro` ★ | DataFrame manipulation, joins, groupby, time series, performance |
+| `git-commit` | Committing changes (Conventional Commits) |
 | `update-docs` | Auto-updating CHANGELOG, CLAUDE.md, README before a commit |
-| `research` | Finding papers, related work, state of the art, literature review |
-| `profile-ram` | Re-profiling, reading `ram_profiles.json`, simulating layout impact with `sim_layouts.py` |
-| `latex-tables` | Formatting/improving LaTeX tables (booktabs, academic style) |
-| `data-visualization` | Choosing chart types, building publication-quality figures with matplotlib/seaborn/plotly |
-| `pandas-pro` | DataFrame manipulation, joins, groupby, time series, performance |
+| `python-refactor` | Restructuring code, applying patterns |
 | `pytorch-patterns` | PyTorch best practices for training pipelines, model architectures, data loading |
+| `run-experiment` | Running/monitoring/debugging experiments (GPU-only — on the VM) |
+| `edit-experiment` | Adding or modifying experiments/registry |
+| `profile-ram` | Re-profiling `ram_profiles.json`, simulating layout with `sim_layouts.py` |
+| `find-skills` / `skill-creator` | Discovering or authoring skills |
+| `caveman` | Ultra-compressed responses when token efficiency is requested |

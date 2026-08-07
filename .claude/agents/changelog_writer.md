@@ -30,7 +30,7 @@ Only document changes that affect **system design or behavior**:
 |-----------------|---------|
 | Bug fixes | Fixed type annotation; corrected off-by-one in loop |
 | Code style | Black formatting; isort; variable rename for clarity |
-| Result additions | New run data for E01–E15 |
+| Result additions | New run data for E01–E17 |
 | Paper/plot additions | New reference papers; new plot files |
 | Dev tooling | Added pyproject.toml; updated .gitignore |
 | Log message wording | "Batching" → "Pooling" (unless it signals a real semantic change) |

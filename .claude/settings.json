@@ -1,0 +1,19 @@
+{
+  "$comment": "Shared project settings (committed). Personal/local grants live in settings.local.json (gitignored). Keep this list to commands that are always safe and stage-relevant (static analysis, figure/table generation, thesis compile, git reads).",
+  "permissions": {
+    "allow": [
+      "Bash(ruff check:*)",
+      "Bash(ruff format:*)",
+      "Bash(mypy:*)",
+      "Bash(pre-commit run:*)",
+      "Bash(python -m figs.gen_all_plots:*)",
+      "Bash(python -m figs.plotter:*)",
+      "Bash(tectonic:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git show:*)",
+      "Bash(ls:*)"
+    ]
+  }
+}
