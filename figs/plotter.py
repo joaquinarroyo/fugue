@@ -148,11 +148,11 @@ def load_data(runs_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
     gpu_map = _load_gpu_names(runs_dir)
     groups_df["gpu_name"] = groups_df["group_id"].map(gpu_map)
     # Fallback for rows without a local group_summary.json (e.g. CSVs copied
-    # without per-run dirs): infer from executor — seq/mp/ray ran on T4,
-    # unifiednn ablation ran on L4.
+    # without per-run dirs): seq/mp/ray always ran on T4. For unifiednn: old
+    # L4 ablation rows always have their JSON locally (synced with the repo),
+    # so any unifiednn row still missing gpu_name here must be a new T4 run.
     missing = groups_df["gpu_name"].isna()
-    groups_df.loc[missing & (groups_df["executor"] != "unifiednn"), "gpu_name"] = "Tesla T4"
-    groups_df.loc[missing & (groups_df["executor"] == "unifiednn"), "gpu_name"] = "NVIDIA L4"
+    groups_df.loc[missing, "gpu_name"] = "Tesla T4"
 
     individual_df = (
         pd.read_csv(individual_path) if individual_path.exists() else pd.DataFrame()
