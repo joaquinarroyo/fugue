@@ -219,3 +219,6 @@ data/
 .claude/settings.local.json
 **/.DS_Store
 .DS_Store
+
+# Logs de BibTeX (se regeneran en cada compilacion)
+*.blg
