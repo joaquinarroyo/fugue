@@ -112,8 +112,14 @@ class UnifiedNNFeatures:
 # redirects to cudnn_batch_norm regardless of the cudnn_enabled flag.  But
 # torch.native_batch_norm is the ATen-native kernel (no wrapper / no
 # BatchRule); calling it directly bypasses the redirect entirely and runs
-# the optimised native CUDA BN kernel — accepting fp16 input + fp32 weight
-# without complaint, with proper running_mean/var updates intact.
+# the optimised native CUDA BN kernel.
+#
+# Outside vmap that kernel happily takes fp16 input with fp32 weight and
+# fp32 running stats (the standard AMP "mixed dtype" BN path).  Under vmap
+# it does not: with batched running stats functorch's batch rule folds the
+# batch dim into the channel dim and re-dispatches, and that path enforces
+# a single dtype ("expected scalar type Half but found Float").  Everything
+# below exists to work around that constraint without demoting the buffers.
 #
 # LayerNorm has no cuDNN path, so F.layer_norm inside autocast(enabled=False)
 # honours Python-level dtype casts correctly.
@@ -130,21 +136,83 @@ def _native_bn(
     momentum: float,
     eps: float,
 ) -> torch.Tensor:
-    # native_batch_norm requires all tensors to share dtype AND updates
-    # running_mean/running_var **in place**.  Casting the buffers to x.dtype
-    # (the previous approach) produced temporaries whenever x was fp16: the
-    # kernel updated the copy, the copy was discarded, and the module's
-    # running stats stayed frozen at their init values (0, 1) for the whole
-    # run.  Training was unaffected — BN uses batch statistics in train mode —
-    # but every eval-mode forward then normalised with (0, 1) and collapsed
-    # to chance accuracy.  The old comment claimed autograd wrote the values
-    # back on the backward pass; it does not: running stats are buffers, not
-    # gradients.
-    #
-    # Instead, promote the *input* to fp32 and hand the kernel the real fp32
-    # buffers, so the in-place update lands on them.  When x is already fp32
-    # every cast below is a no-op returning the same tensor, so the non-AMP
-    # path is byte-for-byte unchanged.
+    """BatchNorm forward that keeps fp32 running stats correct under vmap.
+
+    ``torch.native_batch_norm`` updates ``running_mean`` / ``running_var``
+    **in place**.  Casting those buffers to ``x.dtype`` (the original
+    approach) produced temporaries whenever x was fp16: the kernel updated
+    the copy, the copy was discarded, and the running stats stayed frozen at
+    their init values (0, 1) for the whole run.  Training was unaffected — BN
+    uses batch statistics in train mode — but every eval-mode forward then
+    normalised with (0, 1) and collapsed to chance accuracy.
+
+    Four branches, none of which lets a *copy* of the buffers reach the
+    kernel:
+
+    * **no running stats** (``track_running_stats=False``) — nothing to
+      reconcile, run in the activation dtype.
+    * **dtypes already agree** — the non-AMP path, and the only branch that
+      runs when x is fp32.  The kernel performs its own in-place update
+      exactly as it did before this function existed.
+    * **AMP + train** — call the kernel with ``running_*=None`` so it stays
+      entirely in the activation dtype (no fp32 promotion of the
+      activations), then apply PyTorch's own momentum update by hand to the
+      real fp32 buffers, reconstructing the batch variance from the returned
+      ``save_invstd``.  In-place writes on a vmap-batched buffer propagate to
+      the physical tensor, which is exactly what the kernel relied on before.
+    * **AMP + eval** — the kernel *reads* the fp32 buffers, so the dtype
+      clash is back and the input has to be promoted.  Not on the hot path
+      (the vmap path evaluates through freshly materialised sub-models).
+    """
+    if running_mean is None or running_var is None:
+        with torch.amp.autocast("cuda", enabled=False):
+            out, _, _ = torch.native_batch_norm(
+                x, weight, bias, None, None, training, momentum, eps
+            )
+        return out
+
+    if x.dtype == running_mean.dtype:
+        with torch.amp.autocast("cuda", enabled=False):
+            out, _, _ = torch.native_batch_norm(
+                x,
+                weight,
+                bias,
+                running_mean,
+                running_var,
+                training,
+                momentum,
+                eps,
+            )
+        return out
+
+    if training:
+        with torch.amp.autocast("cuda", enabled=False):
+            out, save_mean, save_invstd = torch.native_batch_norm(
+                x, weight, bias, None, None, True, momentum, eps
+            )
+            # Mirror native_batch_norm's own update (see the reference
+            # implementation in torch._decomp.decompositions):
+            #   running_mean = (1 - m) * running_mean + m * batch_mean
+            #   running_var  = (1 - m) * running_var  + m * unbiased_batch_var
+            # save_invstd is 1/sqrt(biased_var + eps), so the biased variance
+            # is its inverse square minus eps; Bessel's correction n/(n-1)
+            # then gives the unbiased variance the buffer expects.  On CUDA
+            # save_* already come back fp32 (the accumulation dtype); .float()
+            # is a no-op there and a safety net elsewhere — it also keeps the
+            # inverse square out of fp16, where 1/invstd**2 can overflow.
+            n = x.numel() // x.shape[1]
+            with torch.no_grad():
+                unbiased_var = (
+                    save_invstd.detach().float().pow(-2).sub_(eps).mul_(n / (n - 1))
+                )
+                running_mean.mul_(1.0 - momentum).add_(
+                    save_mean.detach().float(), alpha=momentum
+                )
+                running_var.mul_(1.0 - momentum).add_(unbiased_var, alpha=momentum)
+        # No-op when weight/bias were already in the activation dtype (the
+        # case under AMP, where MultiModel pre-casts the stacked params).
+        return out.to(x.dtype)
+
     dt = x.dtype
     with torch.amp.autocast("cuda", enabled=False):
         out, _, _ = torch.native_batch_norm(
@@ -153,7 +221,7 @@ def _native_bn(
             bias.float() if bias is not None else None,
             running_mean,
             running_var,
-            training,
+            False,
             momentum,
             eps,
         )
