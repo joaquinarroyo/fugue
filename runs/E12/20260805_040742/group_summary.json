@@ -1,0 +1,32 @@
+{
+  "group_id": "ray_1e5b3226",
+  "exp_id": "E12",
+  "executor": "ray",
+  "mode": "hpo",
+  "size": "medium",
+  "K": 6,
+  "max_parallel": 6,
+  "scheduler": "hyperband",
+  "T_group": 200.19287760500447,
+  "total_samples": 800000,
+  "throughput_group": 3996.1461644927244,
+  "energy_group": 10857.366763671405,
+  "timestamp": "20260805_040742",
+  "job_ids": [
+    "E12_t0",
+    "E12_t1",
+    "E12_t2",
+    "E12_t3",
+    "E12_t4",
+    "E12_t5"
+  ],
+  "env": {
+    "torch_version": "2.11.0+cu130",
+    "cuda_version": "13.0",
+    "cpu_cores": 8,
+    "cpu_model": "Intel(R) Xeon(R) CPU @ 2.00GHz",
+    "gpu_name": "Tesla T4",
+    "nv_driver_version": "610.57.04",
+    "gpu_vram_total_mb": 15360.0
+  }
+}

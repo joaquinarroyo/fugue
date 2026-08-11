@@ -1,0 +1,31 @@
+{
+  "group_id": "mp_2f6f1183",
+  "exp_id": "E10",
+  "executor": "mp",
+  "mode": "cv",
+  "size": "medium",
+  "K": 5,
+  "max_parallel": 5,
+  "scheduler": null,
+  "T_group": 420.921021123002,
+  "total_samples": 1600000,
+  "throughput_group": 3801.188155752493,
+  "energy_group": 27395.305905272922,
+  "timestamp": "20260804_085904",
+  "job_ids": [
+    "E10_fold1",
+    "E10_fold3",
+    "E10_fold4",
+    "E10_fold2",
+    "E10_fold0"
+  ],
+  "env": {
+    "torch_version": "2.11.0+cu130",
+    "cuda_version": "13.0",
+    "cpu_cores": 8,
+    "cpu_model": "Intel(R) Xeon(R) CPU @ 2.00GHz",
+    "gpu_name": "Tesla T4",
+    "nv_driver_version": "610.57.04",
+    "gpu_vram_total_mb": 15360.0
+  }
+}
