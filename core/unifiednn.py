@@ -130,27 +130,34 @@ def _native_bn(
     momentum: float,
     eps: float,
 ) -> torch.Tensor:
-    # native_batch_norm requires all tensors to share dtype. Cast buffers +
-    # affine to x.dtype; autograd inserts the inverse cast on backward so
-    # the original fp32 buffers accumulate correctly. Casts on 1-D tensors
-    # of size C are cheap.
+    # native_batch_norm requires all tensors to share dtype AND updates
+    # running_mean/running_var **in place**.  Casting the buffers to x.dtype
+    # (the previous approach) produced temporaries whenever x was fp16: the
+    # kernel updated the copy, the copy was discarded, and the module's
+    # running stats stayed frozen at their init values (0, 1) for the whole
+    # run.  Training was unaffected — BN uses batch statistics in train mode —
+    # but every eval-mode forward then normalised with (0, 1) and collapsed
+    # to chance accuracy.  The old comment claimed autograd wrote the values
+    # back on the backward pass; it does not: running stats are buffers, not
+    # gradients.
+    #
+    # Instead, promote the *input* to fp32 and hand the kernel the real fp32
+    # buffers, so the in-place update lands on them.  When x is already fp32
+    # every cast below is a no-op returning the same tensor, so the non-AMP
+    # path is byte-for-byte unchanged.
     dt = x.dtype
-    w = weight.to(dt) if weight is not None else None
-    b = bias.to(dt) if bias is not None else None
-    rm = running_mean.to(dt) if running_mean is not None else None
-    rv = running_var.to(dt) if running_var is not None else None
     with torch.amp.autocast("cuda", enabled=False):
         out, _, _ = torch.native_batch_norm(
-            x,
-            w,
-            b,
-            rm,
-            rv,
+            x.float(),
+            weight.float() if weight is not None else None,
+            bias.float() if bias is not None else None,
+            running_mean,
+            running_var,
             training,
             momentum,
             eps,
         )
-    return out
+    return out.to(dt)
 
 
 class _Float32BatchNormMixin(nn.modules.batchnorm._BatchNorm):
