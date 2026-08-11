@@ -41,7 +41,16 @@
 # executor='unifiednn'.  Read ``unn_features`` + ``compile`` columns to
 # identify each config.
 #
+# Passes: PASSES=N repite la sweep completa N veces con la MISMA semilla, igual
+# que la campaña base (`run_rerun_cu130.sh`). Las repeticiones son idénticas a
+# propósito: la varianza que interesa es la del sistema, no la de la
+# inicialización. Con N>1 la ablación deja de ser n=1 y admite media ± desvío,
+# que es lo que hace falta para sostener afirmaciones como el aporte de streams.
+# Al final de cada pasada se commitean y pushean los artefactos (ver
+# scripts/sync_runs.sh).
+#
 # Usage:
+#   PASSES=3 ./run_ablation.sh         # sweep completa, 3 pasadas (108 runs)
 #   ./run_ablation.sh                  # all 6 groups (36 runs)
 #   ./run_ablation.sh A                # E16 only (6 runs)
 #   ./run_ablation.sh B                # E17 only (6 runs)
@@ -56,7 +65,12 @@
 set -euo pipefail
 
 ABLATION_GROUPS="${1:-A,B,C,D,E,F}"
-SEED=42
+SEED="${SEED:-42}"
+PASSES="${PASSES:-1}"
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=/dev/null
+source "$REPO_ROOT/scripts/sync_runs.sh"
 
 run_ablation() {
     local exp=$1
@@ -90,36 +104,46 @@ run_ablation() {
 }
 
 echo "======================================================================"
-echo "UnifiedNN ablation — groups: [${ABLATION_GROUPS}]"
+echo "UnifiedNN ablation — groups: [${ABLATION_GROUPS}] passes: ${PASSES}"
 echo "======================================================================"
 
-if [[ "$ABLATION_GROUPS" == *"A"* ]]; then
-    run_ablation E16
-fi
+for (( PASS=1; PASS<=PASSES; PASS++ )); do
+    echo ""
+    echo "###################### PASADA $PASS / $PASSES ######################"
 
-if [[ "$ABLATION_GROUPS" == *"B"* ]]; then
-    run_ablation E17
-fi
+    if [[ "$ABLATION_GROUPS" == *"A"* ]]; then
+        run_ablation E16
+    fi
 
-if [[ "$ABLATION_GROUPS" == *"C"* ]]; then
-    run_ablation E06
-fi
+    if [[ "$ABLATION_GROUPS" == *"B"* ]]; then
+        run_ablation E17
+    fi
 
-if [[ "$ABLATION_GROUPS" == *"D"* ]]; then
-    run_ablation E01
-fi
+    if [[ "$ABLATION_GROUPS" == *"C"* ]]; then
+        run_ablation E06
+    fi
 
-if [[ "$ABLATION_GROUPS" == *"E"* ]]; then
-    run_ablation E12
-fi
+    if [[ "$ABLATION_GROUPS" == *"D"* ]]; then
+        run_ablation E01
+    fi
 
-if [[ "$ABLATION_GROUPS" == *"F"* ]]; then
-    run_ablation E15
-fi
+    if [[ "$ABLATION_GROUPS" == *"E"* ]]; then
+        run_ablation E12
+    fi
+
+    if [[ "$ABLATION_GROUPS" == *"F"* ]]; then
+        run_ablation E15
+    fi
+
+    # Subir los artefactos apenas termina la pasada: si la VM muere o se borra,
+    # lo ya corrido no se pierde.
+    sync_runs "ablacion pasada ${PASS}/${PASSES} (grupos ${ABLATION_GROUPS})" || \
+        echo "AVISO: la sincronizacion de la pasada ${PASS} fallo; revisar antes de seguir" >&2
+done
 
 echo ""
 echo "======================================================================"
-echo "Ablation complete (36 runs). Results in runs/master_groups.csv."
+echo "Ablation complete ($((36 * PASSES)) runs). Results in runs/master_groups.csv."
 echo "Filter rows: exp_id IN ('E01','E06','E12','E15','E16','E17') AND executor='unifiednn'."
 echo "Read ``unn_features`` + ``compile`` columns to identify each config."
 echo "======================================================================"

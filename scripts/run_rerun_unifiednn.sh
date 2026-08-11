@@ -77,6 +77,11 @@ for (( PASS=1; PASS<=PASSES; PASS++ )); do
         run_unit "$exp" "True" "vf:1,s:0,fl:1" \
             --enable-vectorized-fwd --no-enable-streams --enable-fused-loss --compile
     done
+
+    # Subir los artefactos apenas termina la pasada: si la VM muere o se borra,
+    # lo ya corrido no se pierde. Ver scripts/sync_runs.sh.
+    sync_runs "unifiednn rerun pasada ${PASS}/${PASSES}" || \
+        log "AVISO: la sincronizacion de la pasada ${PASS} fallo; revisar antes de seguir"
 done
 
 log "=== DONE: total=$TOTAL ok=$OK fail=$FAIL skip=$SKIP ==="
