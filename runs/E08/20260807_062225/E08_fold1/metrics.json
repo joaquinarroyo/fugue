@@ -1,0 +1,17 @@
+{
+  "compile": true,
+  "num_workers": 8,
+  "total_time_s": 69.8411180973053,
+  "total_samples": 166665,
+  "throughput_sps": 2386.3449575334116,
+  "gpu_util_mean": null,
+  "gpu_util_max": null,
+  "vram_peak_mb": null,
+  "energy_j": null,
+  "early_stopped": false,
+  "epochs_run": 5,
+  "final_train_loss": 5369.968389423077,
+  "final_train_acc": 0.009945913461538461,
+  "final_val_loss": 5418.3068434725055,
+  "final_val_acc": 0.01007979840403192
+}

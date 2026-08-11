@@ -1,0 +1,29 @@
+{
+  "group_id": "seq_fba14508",
+  "exp_id": "E08",
+  "executor": "seq",
+  "mode": "cv",
+  "size": "medium",
+  "K": 3,
+  "max_parallel": null,
+  "scheduler": null,
+  "T_group": 86.53421833500033,
+  "total_samples": 500000,
+  "throughput_group": 5778.061090981923,
+  "energy_group": 4897.036997288793,
+  "timestamp": "20260804_035249",
+  "job_ids": [
+    "E08_fold0",
+    "E08_fold1",
+    "E08_fold2"
+  ],
+  "env": {
+    "torch_version": "2.11.0+cu130",
+    "cuda_version": "13.0",
+    "cpu_cores": 8,
+    "cpu_model": "Intel(R) Xeon(R) CPU @ 2.00GHz",
+    "gpu_name": "Tesla T4",
+    "nv_driver_version": "610.57.04",
+    "gpu_vram_total_mb": 15360.0
+  }
+}
