@@ -1335,6 +1335,39 @@ def _multi_loss(yp: torch.Tensor, y: torch.Tensor, task: str) -> torch.Tensor:
     return per_sample.reshape(n, b).mean(dim=-1).sum()
 
 
+def _hand_off_to_stream(
+    s: _BucketState,
+    device: torch.device,
+    single_bucket: bool,
+    *tensors: torch.Tensor,
+) -> None:
+    """Ordena el paso de los tensores de entrada al ambient stream del bucket.
+
+    Las copias host->device se emiten en el stream por defecto (``.to(device,
+    non_blocking=True)``) pero se consumen en ``s.ambient_stream``.  Sin esto
+    hay dos carreras, ambas silenciosas:
+
+    * **Orden.** El ambient stream puede empezar el forward antes de que la
+      copia asincrónica haya terminado, leyendo memoria a medio escribir.
+    * **Vida útil.** El caching allocator asocia cada bloque al stream donde
+      se reservó.  Al liberarse en el stream por defecto puede reutilizarlo
+      para el batch siguiente mientras el ambient stream todavía lo está
+      leyendo.
+
+    El daño crece con la cantidad de trabajo concurrente, que es exactamente
+    el patrón observado: LeNet intacto, ResNet-50 destruido.
+
+    El ``wait_stream`` ordena además la escritura de ``epoch_mask`` que hace
+    ``_finish_sub`` en el stream por defecto durante el fetch.
+    """
+    st = s.ambient_stream
+    if st is None or single_bucket:
+        return
+    st.wait_stream(torch.cuda.current_stream(device))
+    for t in tensors:
+        t.record_stream(st)
+
+
 def _step_bucket(
     s: _BucketState, device: torch.device, t0: float, single_bucket: bool
 ) -> None:
@@ -1385,6 +1418,7 @@ def _step_bucket(
         y = y.to(device, non_blocking=True)
         if s.channels_last and x.dim() == 4:
             x = x.contiguous(memory_format=torch.channels_last)
+        _hand_off_to_stream(s, device, single_bucket, x, y)
 
         def _loss_fn(yp: torch.Tensor) -> torch.Tensor:
             # Pass y directly: the loss functions detect shared targets by
@@ -1433,6 +1467,7 @@ def _step_bucket(
 
         X = torch.stack(xs, dim=0)
         Y = torch.stack(ys, dim=0)
+        _hand_off_to_stream(s, device, single_bucket, X, Y)
 
         def _loss_fn(yp: torch.Tensor) -> torch.Tensor:
             mask = None if s.active_count == K else s.epoch_mask
