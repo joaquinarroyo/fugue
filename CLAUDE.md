@@ -196,6 +196,7 @@ Use `/skill-name` or describe the task — Claude will invoke the right skill au
 | `scientific-writing` ★ | Drafting/auditing thesis sections with evidence provenance and consistency checks |
 | `research` ★ | Finding papers, related work, state of the art (dispatches the `researcher` agent) |
 | `peer-review` ★ | Structured self-review of a draft (methods/stats/reproducibility/figures) before advisor submission |
+| `pdf-annotations` ★ | Reading highlights/notes annotated in `thesis/doc/main.pdf` (or a paper) and applying them to the LaTeX sources |
 | `experimental-design` ★ | Benchmark methodology — controlling confounds, run assignment, blocking |
 | `pandas-pro` ★ | DataFrame manipulation, joins, groupby, time series, performance |
 | `git-commit` | Committing changes (Conventional Commits) |

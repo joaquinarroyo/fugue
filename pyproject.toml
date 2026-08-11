@@ -26,6 +26,7 @@ dependencies = [
     "tokenizers>=0.20.0",
     "datasets>=3.1.0",
     "sentencepiece>=0.2.0",
+    "pymupdf>=1.28.0",
     "ruff",
     "mypy",
     "pre-commit",
@@ -121,6 +122,7 @@ module = [
     "datasets", "datasets.*",
     "adjustText", "adjustText.*",
     "nvidia_ml_py", "nvidia_ml_py.*",
+    "pymupdf", "pymupdf.*",
 ]
 ignore_missing_imports = true
 
