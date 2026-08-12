@@ -1,0 +1,11 @@
+{
+  "dataset": "imagenette",
+  "model": "vgg16_cbam",
+  "batch_size": 64,
+  "epochs": 10,
+  "lr": 0.002,
+  "amp": true,
+  "job_id": "E17_m2_vgg16_cbam",
+  "exp_id": "E17",
+  "seed": 44
+}
