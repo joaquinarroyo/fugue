@@ -131,6 +131,12 @@ run_ablation() {
 
     run_cell 6 "$exp" "D+FL: +compile +fused_loss (terminal: compile branch)" \
         "vf:1,s:0,fl:1" True --enable-vectorized-fwd --enable-fused-loss --compile
+
+    # Sincronizar por grupo y no por pasada: E16 y E17 solos son 10 h de las 13.5
+    # que dura una pasada, y esa es la ventana en la que un fallo de la VM se
+    # llevaría trabajo ya medido.
+    sync_runs "ablacion ${exp} (pasada ${PASS}/${PASSES})" || \
+        echo "AVISO: falló la sincronización de ${exp}; revisar antes de seguir" >&2
 }
 
 echo "======================================================================"
@@ -165,10 +171,6 @@ for (( PASS=1; PASS<=PASSES; PASS++ )); do
         run_ablation E15
     fi
 
-    # Subir los artefactos apenas termina la pasada: si la VM muere o se borra,
-    # lo ya corrido no se pierde.
-    sync_runs "ablacion pasada ${PASS}/${PASSES} (grupos ${ABLATION_GROUPS})" || \
-        echo "AVISO: la sincronizacion de la pasada ${PASS} fallo; revisar antes de seguir" >&2
 done
 
 echo ""
