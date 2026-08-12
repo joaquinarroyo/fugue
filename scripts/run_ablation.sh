@@ -70,10 +70,15 @@ ABLATION_GROUPS="${1:-A,B,C,D,E,F}"
 SEED="${SEED:-42}"
 PASSES="${PASSES:-1}"
 RESUME="${RESUME:-1}"
-# Deja fuera la ablación de mayo de 2026: se corrió antes de los arreglos de
-# BatchNorm bajo vmap y de sincronización de streams, que afectan justo a las
-# ramas que este estudio mide. Sus filas no cuentan como trabajo ya hecho.
-ABLATION_CUTOFF="${ABLATION_CUTOFF:-20260812_000000}"
+# Qué filas del CSV maestro cuentan como trabajo ya hecho de ESTA campaña.
+# Tiene que dejar fuera dos cosas:
+#   1. La ablación de mayo de 2026, corrida antes de los arreglos de BatchNorm
+#      bajo vmap y de sincronización de streams — justo las ramas que se miden.
+#   2. El rerun de UnifiedNN en T4 (terminó el 12/08/2026 08:05 UTC). Comparte
+#      exp_id con los grupos C-F y usa las mismas firmas que los configs C+FL
+#      (vf:1,s:1,fl:1) y D+FL (vf:1,s:0,fl:1), así que sin este corte el resume
+#      los daría por hechos y saltearía dos de los seis configs.
+ABLATION_CUTOFF="${ABLATION_CUTOFF:-20260812_120000}"
 MASTER="runs/master_groups.csv"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
