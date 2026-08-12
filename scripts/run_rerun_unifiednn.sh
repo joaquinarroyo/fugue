@@ -11,6 +11,10 @@
 
 set -euo pipefail
 
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=/dev/null
+source "$REPO_ROOT/scripts/sync_runs.sh"
+
 PASSES="${PASSES:-3}"
 RESUME="${RESUME:-1}"
 CAMPAIGN_CUTOFF="${CAMPAIGN_CUTOFF:-20260804_005658}"
