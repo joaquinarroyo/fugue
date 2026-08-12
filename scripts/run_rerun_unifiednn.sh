@@ -14,6 +14,8 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/sync_runs.sh"
+# shellcheck source=/dev/null
+source "$REPO_ROOT/scripts/campaign_lib.sh"
 
 PASSES="${PASSES:-3}"
 RESUME="${RESUME:-1}"
@@ -29,9 +31,7 @@ log() { echo "[$(date '+%H:%M:%S')] $*" | tee -a "$OLOG"; }
 
 # Count campaign rows for a cell (exp / executor=unifiednn / compile / unn_features)
 _cell_done_count() {  # $1=exp $2=compile(True/False) $3=unn_features
-    awk -F, -v e="$1" -v c="$2" -v f="$3" -v cut="$CAMPAIGN_CUTOFF" \
-        'NR>1 && $2==e && $3=="unifiednn" && $4==c && $19==f && $18>=cut {n++}
-         END {print n+0}' "$MASTER" 2>/dev/null || echo 0
+    cell_done_count "$1" "$2" "$3" "$CAMPAIGN_CUTOFF" "$MASTER"
 }
 
 run_unit() {  # exp compile(True/False) unn_features_str extra_cli_flags...

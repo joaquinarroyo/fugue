@@ -51,6 +51,8 @@
 #
 # Usage:
 #   PASSES=3 ./run_ablation.sh         # sweep completa, 3 pasadas (108 runs)
+#   RESUME=0 ./run_ablation.sh         # rehace todo, aunque ya haya filas
+#   ABLATION_CUTOFF=... ./run_ablation.sh   # qué campaña cuenta como "ya hecho"
 #   ./run_ablation.sh                  # all 6 groups (36 runs)
 #   ./run_ablation.sh A                # E16 only (6 runs)
 #   ./run_ablation.sh B                # E17 only (6 runs)
@@ -67,40 +69,63 @@ set -euo pipefail
 ABLATION_GROUPS="${1:-A,B,C,D,E,F}"
 SEED="${SEED:-42}"
 PASSES="${PASSES:-1}"
+RESUME="${RESUME:-1}"
+# Deja fuera la ablación de mayo de 2026: se corrió antes de los arreglos de
+# BatchNorm bajo vmap y de sincronización de streams, que afectan justo a las
+# ramas que este estudio mide. Sus filas no cuentan como trabajo ya hecho.
+ABLATION_CUTOFF="${ABLATION_CUTOFF:-20260812_000000}"
+MASTER="runs/master_groups.csv"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/sync_runs.sh"
+# shellcheck source=/dev/null
+source "$REPO_ROOT/scripts/campaign_lib.sh"
+
+# Corre una celda de la ablación, salvo que la pasada actual ya esté registrada.
+# El resume permite retomar una campaña interrumpida (spot desalojada, VM caída)
+# sin repetir lo ya medido ni duplicar filas en el CSV maestro.
+run_cell() {  # $1=idx $2=exp $3=desc $4=unn_features $5=compile(True/False) resto=flags CLI
+    local idx="$1" exp="$2" desc="$3" feat="$4" comp="$5"
+    shift 5
+
+    if [[ "$RESUME" == "1" ]]; then
+        local have
+        have="$(cell_done_count "$exp" "$comp" "$feat" "$ABLATION_CUTOFF" "$MASTER")"
+        if [[ "${have:-0}" -ge "$PASS" ]]; then
+            echo -e "\n[$idx/6] $exp  $desc — ya hay ${have} corrida(s) >= pasada ${PASS}, se omite"
+            return
+        fi
+    fi
+
+    echo -e "\n[$idx/6] $exp  $desc"
+    python -m core.cli --exp "$exp" --exec unifiednn --unifiednn-baseline --seed "$SEED" "$@"
+}
 
 run_ablation() {
     local exp=$1
     echo ""
     echo "======================================================================"
-    echo "Ablation: $exp (UnifiedNN, 6 configs)"
+    echo "Ablation: $exp (UnifiedNN, 6 configs) — pasada $PASS/$PASSES"
     echo "======================================================================"
 
-    echo -e "\n[1/6] $exp  A: baseline (paper-equivalent, all extensions OFF)"
-    python -m core.cli --exp $exp --exec unifiednn --unifiednn-baseline --seed $SEED
+    run_cell 1 "$exp" "A: baseline (paper-equivalent, all extensions OFF)" \
+        "vf:0,s:0,fl:0" False
 
-    echo -e "\n[2/6] $exp  B: +vmap (vectorized forward, single batched kernel)"
-    python -m core.cli --exp $exp --exec unifiednn --unifiednn-baseline \
-        --enable-vectorized-fwd --seed $SEED
+    run_cell 2 "$exp" "B: +vmap (vectorized forward, single batched kernel)" \
+        "vf:1,s:0,fl:0" False --enable-vectorized-fwd
 
-    echo -e "\n[3/6] $exp  C: +streams"
-    python -m core.cli --exp $exp --exec unifiednn --unifiednn-baseline \
-        --enable-vectorized-fwd --enable-streams --seed $SEED
+    run_cell 3 "$exp" "C: +streams" \
+        "vf:1,s:1,fl:0" False --enable-vectorized-fwd --enable-streams
 
-    echo -e "\n[4/6] $exp  C+FL: +streams +fused_loss (terminal: streams branch)"
-    python -m core.cli --exp $exp --exec unifiednn --unifiednn-baseline \
-        --enable-vectorized-fwd --enable-streams --enable-fused-loss --seed $SEED
+    run_cell 4 "$exp" "C+FL: +streams +fused_loss (terminal: streams branch)" \
+        "vf:1,s:1,fl:1" False --enable-vectorized-fwd --enable-streams --enable-fused-loss
 
-    echo -e "\n[5/6] $exp  D: +compile (no fused_loss; isolates compile vs FL)"
-    python -m core.cli --exp $exp --exec unifiednn --unifiednn-baseline \
-        --enable-vectorized-fwd --compile --seed $SEED
+    run_cell 5 "$exp" "D: +compile (no fused_loss; isolates compile vs FL)" \
+        "vf:1,s:0,fl:0" True --enable-vectorized-fwd --compile
 
-    echo -e "\n[6/6] $exp  D+FL: +compile +fused_loss (terminal: compile branch)"
-    python -m core.cli --exp $exp --exec unifiednn --unifiednn-baseline \
-        --enable-vectorized-fwd --enable-fused-loss --compile --seed $SEED
+    run_cell 6 "$exp" "D+FL: +compile +fused_loss (terminal: compile branch)" \
+        "vf:1,s:0,fl:1" True --enable-vectorized-fwd --enable-fused-loss --compile
 }
 
 echo "======================================================================"
