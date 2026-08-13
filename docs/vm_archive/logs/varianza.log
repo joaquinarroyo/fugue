@@ -1,0 +1,16 @@
+=== 6 corridas de E01 (unifiednn, sin compile) ===
+  corrida 1/6 ... T_group=206.58s
+  corrida 2/6 ... T_group=199.92s
+  corrida 3/6 ... T_group=205.34s
+  corrida 4/6 ... T_group=202.79s
+  corrida 5/6 ... T_group=202.25s
+  corrida 6/6 ... T_group=204.17s
+
+=== resumen ===
+  n=6  media=203.5s  desvio=2.4s (1.2%)
+  min=199.9  max=206.6  rango=3.3%
+  valores: 206.6, 199.9, 205.3, 202.8, 202.2, 204.2
+
+  referencia agosto (on-demand, n=3): media=173.6s desvio=1.4%
+
+master restaurado, corridas de prueba descartadas
