@@ -1,0 +1,11 @@
+{
+  "dataset": "wikitext",
+  "model": "transformer",
+  "batch_size": 10,
+  "epochs": 10,
+  "lr": 5.0,
+  "amp": true,
+  "job_id": "E17_m0_transformer",
+  "exp_id": "E17",
+  "seed": 42
+}
