@@ -68,6 +68,7 @@ class _SlicedStacked(Optimizer):
         # be set on leaves. The detached view shares storage, so the update
         # still lands on the original tensor.
         self._views = [[p.detach()[i] for p in self._stacked] for i in range(k)]
+        self._bound: list[torch.Tensor | None] = []
         self._inner = self._make_inner()
 
     def _make_inner(self) -> Optimizer:
@@ -77,12 +78,42 @@ class _SlicedStacked(Optimizer):
         """Fused kernels are CUDA-only; elsewhere PyTorch picks foreach."""
         return bool(self._stacked) and self._stacked[0].is_cuda
 
+    def zero_grad(self, set_to_none: bool = True) -> None:
+        """Zero the stacked gradients in place, never freeing them.
+
+        Deliberately ignores ``set_to_none``. Releasing the gradient makes
+        autograd allocate a fresh tensor on the next backward, which would
+        invalidate every view binding and force a rebind of K x n_tensors
+        slices on every step -- the bulk of this optimizer's overhead.
+        """
+        for p in self._stacked:
+            if p.grad is not None:
+                p.grad.zero_()
+
+    def _bind_grads(self) -> None:
+        """Point each view's ``.grad`` at its slice, if that is not already so.
+
+        The bindings survive as long as autograd keeps accumulating into the
+        same gradient tensors, which ``zero_grad`` above guarantees. The
+        identity check costs one comparison per stacked tensor instead of one
+        rebind per view, and still catches anything that replaced or dropped a
+        gradient behind our back -- a stale binding would silently update with
+        last step's gradients.
+        """
+        grads = [p.grad for p in self._stacked]
+        if len(grads) == len(self._bound) and all(
+            a is b for a, b in zip(grads, self._bound)
+        ):
+            return
+        for i, views in enumerate(self._views):
+            for view, grad in zip(views, grads):
+                view.grad = None if grad is None else grad[i]
+        self._bound = grads
+
     @torch.no_grad()
     def step(self, closure: Any = None) -> Any:  # noqa: D102
         loss = closure() if closure is not None else None
-        for i, views in enumerate(self._views):
-            for view, p in zip(views, self._stacked):
-                view.grad = None if p.grad is None else p.grad[i]
+        self._bind_grads()
         self._inner.step()
         return loss
 
