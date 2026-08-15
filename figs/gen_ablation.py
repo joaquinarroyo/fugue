@@ -44,7 +44,7 @@ from figs.gen_tables import (
     fmt_vram as _fmt_vram,
 )
 from figs.i18n import pt, set_lang, tt
-from figs.plotter import _save, extract_gpu_name, load_data
+from figs.plotter import _save, extract_gpu_name, filter_by_gpu, load_data
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -141,8 +141,7 @@ def load_ablation(
             df["unn_features"].astype(str).str.replace(r",br:[01]", "", regex=True)
         )
 
-    if gpu_filter is not None and "gpu_name" in df.columns:
-        df = df[df["gpu_name"] == gpu_filter]
+    df = filter_by_gpu(df, gpu_filter)
 
     return df.reset_index(drop=True)
 

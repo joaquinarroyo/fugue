@@ -777,12 +777,23 @@ def plot_speedup(
         print("  Skipping speedup plot: speedup could not be computed")
         return
     series_col = "series_key" if "series_key" in df.columns else "executor"
+    # La barra es el cociente de medias (T_seq medio / T_grupo medio), igual que
+    # las tablas. Promediar los cocientes de cada corrida da otro número en
+    # cuanto hay dispersión --en E05 daba 2.46x contra 2.43x de la tabla-- y
+    # además sesga hacia arriba por la desigualdad de Jensen. El desvío se
+    # calcula sobre los cocientes por corrida: describe la variabilidad
+    # observada entre repeticiones.
     agg = (
-        df.groupby(["exp_id", series_col])["speedup"]
-        .agg(mean="mean", std="std")
+        df.groupby(["exp_id", series_col])
+        .agg(
+            T_group_mean=("T_group", "mean"),
+            T_seq_mean=("T_seq", "mean"),
+            std=("speedup", "std"),
+        )
         .reset_index()
         .rename(columns={series_col: "series_key"})
     )
+    agg["mean"] = agg["T_seq_mean"] / agg["T_group_mean"]
     fig, ax = plt.subplots(figsize=(max(8, len(experiments) * 1.4), 5))
     _bar_plot(
         ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".2f"
@@ -1431,7 +1442,8 @@ def print_summary(
                 if has_meta:
                     print(f"{'':>{meta_w}}", end="")
             elif "speedup" in sub.columns:
-                spd = sub["speedup"].mean()
+                # Cociente de medias, como en plot_speedup y en las tablas.
+                spd = sub["T_seq"].mean() / sub["T_group"].mean()
                 print(f"{f'{spd:.2f}×':>{col_w}}{'':>{col_w}}{'':>{col_w}}", end="")
                 if has_meta:
                     print(f"{'':>{meta_w}}", end="")
