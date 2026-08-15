@@ -1,5 +1,5 @@
 {
-  "group_id": "unn_975c7bbd",
+  "group_id": "unn_d7218027",
   "exp_id": "E12",
   "executor": "unifiednn",
   "mode": "hpo",
@@ -7,11 +7,11 @@
   "K": 6,
   "max_parallel": 6,
   "scheduler": null,
-  "T_group": 313.821263499,
+  "T_group": 252.82293751400005,
   "total_samples": 1200000,
-  "throughput_group": 3823.8326702926674,
-  "energy_group": 17498.608758083185,
-  "timestamp": "20260815_153424",
+  "throughput_group": 4746.40478351989,
+  "energy_group": 15244.861706831933,
+  "timestamp": "20260815_204840",
   "job_ids": [
     "E12_t0",
     "E12_t2",
