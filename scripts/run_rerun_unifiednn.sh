@@ -67,7 +67,9 @@ python -c 'import torch; print("torch", torch.__version__)' \
 
 log "=== UnifiedNN rerun: PASSES=$PASSES RESUME=$RESUME CUTOFF=$CAMPAIGN_CUTOFF ==="
 
-EXPERIMENTS=(E01 E02 E03 E04 E05 E06 E07 E08 E09 E10 E11 E12 E13 E14 E15)
+# Override with EXPS to re-run only part of the suite, e.g. after a fix that
+# touches one workload type:  EXPS="E12 E13 E14 E15" ./run_rerun_unifiednn.sh
+read -r -a EXPERIMENTS <<< "${EXPS:-E01 E02 E03 E04 E05 E06 E07 E08 E09 E10 E11 E12 E13 E14 E15}"
 
 for (( PASS=1; PASS<=PASSES; PASS++ )); do
     log "====== PASS $PASS / $PASSES ======"
