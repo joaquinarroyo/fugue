@@ -74,10 +74,27 @@ def extract_gpu_name(df: pd.DataFrame) -> str | None:
 
 
 def filter_by_gpu(df: pd.DataFrame, gpu_filter: str | None) -> pd.DataFrame:
-    """Return df filtered to gpu_name == gpu_filter, or df unchanged if filter is None."""
-    if gpu_filter is None or "gpu_name" not in df.columns:
+    """Return df filtered to gpu_name == gpu_filter, or df unchanged if filter is None.
+
+    Falla si se pide un filtro y la columna no está. Antes devolvía el
+    DataFrame entero en ese caso, así que ``--gpu "Tesla T4"`` mezclaba en
+    silencio las corridas de T4 con las de L4.
+    """
+    if gpu_filter is None:
         return df
-    return df[df["gpu_name"] == gpu_filter].copy()
+    if "gpu_name" not in df.columns:
+        raise ValueError(
+            f"Se pidió filtrar por GPU ({gpu_filter!r}) pero los datos no tienen "
+            "columna 'gpu_name'. Regenerar los CSV maestros con "
+            "scripts/backfill_gpu_name.py."
+        )
+    out = df[df["gpu_name"] == gpu_filter].copy()
+    if out.empty:
+        disponibles = sorted(df["gpu_name"].dropna().unique())
+        raise ValueError(
+            f"Ninguna fila con gpu_name == {gpu_filter!r}. Disponibles: {disponibles}"
+        )
+    return out
 
 
 def slice_by_compile(

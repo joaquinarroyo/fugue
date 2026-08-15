@@ -215,7 +215,7 @@ class ExperimentRunner:
         # Save group-level metrics and master CSVs
         if save_results:
             ArtifactManager.save_group(group_dir, group_id, group_metrics, results)
-            ArtifactManager.append_group(group_metrics)
+            ArtifactManager.append_group(group_metrics, results)
             print(f"Group: {group_id}")
             print(f"Output: {group_dir}")
             print("Master CSVs: runs/master_individual.csv, runs/master_groups.csv")

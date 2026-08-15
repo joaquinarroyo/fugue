@@ -28,6 +28,7 @@ INDIVIDUAL_COLUMNS = [
     "energy_j",
     "early_stopped",
     "epochs_run",
+    "gpu_name",
 ]
 
 GROUP_COLUMNS = [
@@ -50,6 +51,12 @@ GROUP_COLUMNS = [
     "vram_peak_mb",
     "timestamp",
     "unn_features",
+    # La GPU en la que corrió el grupo. Vivía sólo en el `env` de
+    # group_summary.json, así que los CSV maestros no permitían separar las
+    # campañas de T4 de las de L4 y `figs.plotter.filter_by_gpu` no tenía por
+    # dónde filtrar: encontraba la columna ausente y devolvía el DataFrame
+    # entero sin avisar.
+    "gpu_name",
 ]
 
 
@@ -190,6 +197,7 @@ class ArtifactManager:
             "energy_j": result.get("energy_j"),
             "early_stopped": result.get("early_stopped", False),
             "epochs_run": result.get("epochs_run"),
+            "gpu_name": result.get("env", {}).get("gpu_name", ""),
         }
 
         file_exists = master_path.exists()
@@ -200,12 +208,17 @@ class ArtifactManager:
             writer.writerow(row)
 
     @staticmethod
-    def append_group(group_metrics: dict[str, Any]) -> None:
+    def append_group(
+        group_metrics: dict[str, Any],
+        individual_results: list[dict[str, Any]] | None = None,
+    ) -> None:
         """
         Append a row to runs/master_groups.csv master tracking file.
 
         Args:
             group_metrics: Dictionary containing group-level metrics
+            individual_results: Per-job results, used only to read the ``env``
+                of the run (the GPU name lives there, not in group_metrics)
         """
         master_path = Path("runs") / "master_groups.csv"
         Utils.safe_mkdir(master_path.parent)
@@ -232,6 +245,11 @@ class ArtifactManager:
             # Only populated for unifiednn runs; empty string for other executors
             # so the column stays human-readable in spreadsheets.
             "unn_features": group_metrics.get("unn_features", ""),
+            "gpu_name": (
+                individual_results[0].get("env", {}).get("gpu_name", "")
+                if individual_results
+                else ""
+            ),
         }
 
         file_exists = master_path.exists()
