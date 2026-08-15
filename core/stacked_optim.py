@@ -41,6 +41,10 @@ from torch.optim import Optimizer
 # Flags that cannot be vectorised: they change the shape of the update.
 NON_VECTORISABLE_FLAGS = ("nesterov", "amsgrad")
 
+# Only present once torch.compile exists; guarded so the module keeps working
+# on builds without it.
+_MARK_STEP = getattr(torch.compiler, "cudagraph_mark_step_begin", None)
+
 
 def per_submodel_tensor(
     values: list[float], device: torch.device, dtype: torch.dtype
@@ -115,6 +119,16 @@ class _SlicedStacked(Optimizer):
         loss = closure() if closure is not None else None
         self._bind_grads()
         self._inner.step()
+        # Under torch.compile, Inductor may capture the forward in a CUDA
+        # graph whose memory pool it owns. Writing the update through the
+        # slice views -- distinct tensor objects aliasing the stacked
+        # storage -- is invisible to that bookkeeping, and the next backward
+        # aborts with "accessing tensor output of CUDAGraphs that has been
+        # overwritten by a subsequent run". Marking the step boundary tells
+        # it a new iteration began, so it stops treating last iteration's
+        # outputs as live.
+        if _MARK_STEP is not None:
+            _MARK_STEP()
         return loss
 
 
