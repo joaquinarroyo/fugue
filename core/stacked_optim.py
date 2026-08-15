@@ -168,13 +168,22 @@ class StackedAdam(Optimizer):
                 elif has_wd:
                     grad = grad.add(p * wd_b)
 
-                exp_avg.mul_(beta1_b).add_(grad * (1 - beta1_b))
-                exp_avg_sq.mul_(beta2_b).add_(grad * grad * (1 - beta2_b))
-
                 # Bias correction: the betas are per-sub-model, so the
-                # correction factors are too.
+                # correction factors are too. These stay tiny ([K, 1, ...]).
                 bias_c1 = 1 - beta1_b**t
                 bias_c2 = 1 - beta2_b**t
-                denom = (exp_avg_sq / bias_c2).sqrt_().add_(eps_b)
-                p.add_(-lr_b * (exp_avg / bias_c1) / denom)
+                step_size = lr_b / bias_c1
+
+                # ``lerp_`` computes b*x + (1-b)*y in one pass and accepts a
+                # tensor weight, so the moments update without temporaries.
+                exp_avg.lerp_(grad, 1 - beta1_b)
+                # One scratch buffer, reused three times: g^2, then the
+                # denominator, then the update. Allocating per operation is
+                # what made the first version ~2x the cost of the fused kernel.
+                scratch = grad * grad
+                exp_avg_sq.lerp_(scratch, 1 - beta2_b)
+                torch.div(exp_avg_sq, bias_c2, out=scratch)
+                scratch.sqrt_().add_(eps_b)
+                torch.div(exp_avg, scratch, out=scratch)
+                p.sub_(scratch.mul_(step_size))
         return loss
