@@ -38,6 +38,12 @@ from torch.func import (  # type: ignore[attr-defined]
 from torch.utils.data import DataLoader
 
 from core.executors.base import ExecutionStrategy
+from core.stacked_optim import (
+    NON_VECTORISABLE_FLAGS,
+    StackedAdam,
+    StackedSGD,
+    per_submodel_tensor,
+)
 from helpers.hardware import HardwareInfo, optimize_cluster_layout
 from helpers.registries import Registries
 from helpers.splitting import Splitter
@@ -621,6 +627,70 @@ def _setup_device(gpu_index: int) -> tuple[torch.device, str]:
     return device, device_type
 
 
+def _build_stacked_optimizer(
+    jobs: list[JobSpec],
+    multi: MultiModel,
+    name: str,
+) -> torch.optim.Optimizer:
+    """Optimizer over stacked params when the bucket's hyperparameters differ.
+
+    Only reached from the vmap path when the jobs do not agree on ``lr`` or
+    ``optimizer_kwargs`` -- in practice, HPO sweeping a numeric hyperparameter.
+    Each such value becomes a length-K vector broadcast over the stacking
+    dimension; see ``core.stacked_optim``.
+
+    Flags that change the update rule rather than scale it cannot be
+    vectorised, so a bucket whose jobs disagree on them is rejected outright
+    rather than silently resolved to the first job's value -- which is the bug
+    this whole path exists to fix.
+    """
+    params = list(multi.parameters())
+    device, dtype = params[0].device, params[0].dtype
+    kwargs_per_job = [dict(j.optimizer_kwargs) for j in jobs]
+
+    for flag in NON_VECTORISABLE_FLAGS:
+        values = {bool(kw.get(flag, False)) for kw in kwargs_per_job}
+        if len(values) > 1:
+            raise ValueError(
+                f"Jobs in one bucket disagree on {flag!r}, which changes the "
+                "update rule and cannot be vectorised. Split the bucket by "
+                f"{flag!r} (as is already done for batch_size and optimizer)."
+            )
+
+    def vec(key: str, default: float) -> torch.Tensor:
+        return per_submodel_tensor(
+            [float(kw.get(key, default)) for kw in kwargs_per_job], device, dtype
+        )
+
+    lr = per_submodel_tensor([float(j.lr) for j in jobs], device, dtype)
+
+    match name:
+        case "sgd":
+            return StackedSGD(
+                params,
+                lr=lr,
+                momentum=vec("momentum", 0.0),
+                weight_decay=vec("weight_decay", 0.0),
+                dampening=float(kwargs_per_job[0].get("dampening", 0.0)),
+                nesterov=bool(kwargs_per_job[0].get("nesterov", False)),
+            )
+        case "adam" | "adamw":
+            # torch defaults: Adam decays nothing, AdamW decays 1e-2.
+            decoupled = name == "adamw"
+            betas = [kw.get("betas", (0.9, 0.999)) for kw in kwargs_per_job]
+            return StackedAdam(
+                params,
+                lr=lr,
+                beta1=per_submodel_tensor([float(b[0]) for b in betas], device, dtype),
+                beta2=per_submodel_tensor([float(b[1]) for b in betas], device, dtype),
+                eps=vec("eps", 1e-8),
+                weight_decay=vec("weight_decay", 1e-2 if decoupled else 0.0),
+                decoupled=decoupled,
+            )
+        case _:
+            raise ValueError(f"Unsupported optimizer: {name}")
+
+
 def _build_bucket_optimizer(
     jobs: list[JobSpec],
     multi: MultiModel,
@@ -657,9 +727,18 @@ def _build_bucket_optimizer(
     use_fused = device.type == "cuda" and use_fused_kernel
 
     if multi._use_vmap:
-        # Stacked params: single param_group over multi.parameters().
-        # epoch_mask in the loss handles freeze-on-finish; no per-sub-model
-        # lr manipulation needed.
+        # Stacked params leave no way to give each sub-model its own
+        # param_group: every tensor covers all K at once. As long as the jobs
+        # in the bucket share their hyperparameters -- ensemble and CV -- a
+        # single param_group with PyTorch's fused kernels is enough. When they
+        # differ -- HPO sweeping lr -- they must be vectorised, or the sweep
+        # silently collapses onto the first job's values.
+        uniform_hparams = all(
+            j.lr == first_lr and dict(j.optimizer_kwargs) == first_kwargs for j in jobs
+        )
+        if not uniform_hparams:
+            return _build_stacked_optimizer(jobs, multi, name)
+
         vmap_params: list[dict[str, Any]] = [
             {"params": list(multi.parameters()), "lr": first_lr, **first_kwargs}
         ]
