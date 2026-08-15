@@ -83,15 +83,22 @@ class _SlicedStacked(Optimizer):
         return bool(self._stacked) and self._stacked[0].is_cuda
 
     def zero_grad(self, set_to_none: bool = True) -> None:
-        """Zero the stacked gradients in place, never freeing them.
+        """Release or zero the stacked gradients, honouring ``set_to_none``.
 
-        Deliberately ignores ``set_to_none``. Releasing the gradient makes
-        autograd allocate a fresh tensor on the next backward, which would
-        invalidate every view binding and force a rebind of K x n_tensors
-        slices on every step -- the bulk of this optimizer's overhead.
+        Keeping the gradients alive would let the view bindings survive between
+        steps and save a rebind of K x n_tensors slices per step. It is not
+        worth it: gradients are outputs of the compiled backward graph, and
+        CUDA Graphs requires the previous iteration's outputs to be released
+        before the next run. Holding them raised "accessing tensor output of
+        CUDAGraphs that has been overwritten by a subsequent run" on every
+        ``--compile`` cell.
         """
         for p in self._stacked:
-            if p.grad is not None:
+            if p.grad is None:
+                continue
+            if set_to_none:
+                p.grad = None
+            else:
                 p.grad.zero_()
 
     def _bind_grads(self) -> None:
