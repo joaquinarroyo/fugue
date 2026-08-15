@@ -10,15 +10,24 @@ For ensembles and CV that is harmless -- every job shares the same ``lr`` --
 but for HPO it is fatal: a learning-rate sweep stops sweeping. Measured on E14
 (4-value lr sweep), the 8 trials landed in an accuracy range of 0.034 against
 0.155 for the sequential executor, all of them training at the first trial's
-lr.
+lr, and the best trial lost 12.3 points of accuracy.
 
-WHAT CAN BE VECTORISED. Hyperparameters that act as scalars inside the update
-rule (``lr``, ``weight_decay``, ``momentum``, ``betas``, ``eps``) become
-``[K, 1, 1, ...]`` tensors broadcast over the stacking dimension. Fusion is
-preserved: the K sub-models still update in a single set of kernels.
+HOW IT WORKS. A stacked parameter is contiguous with K leading, so ``p[i]`` is
+a contiguous view of sub-model i. Exposing those views as K param_groups -- one
+per sub-model, each carrying its own hyperparameters -- lets PyTorch's own
+fused kernels do the update. Nothing here reimplements Adam or SGD.
 
-What cannot: flags that change *what* is computed rather than *how much*
-(``nesterov``, ``amsgrad``, the optimizer family itself). Those force a
+That matters for cost. An earlier version recomposed the update out of ~8
+elementwise passes; on a T4 it ran 3.8x-27x the fused step depending on how
+many parameter tensors the model has, and cost E12 +30% end to end. Slicing
+brings it to 1.12x-1.15x on ResNet-18.
+
+The outer optimizer holds the *stacked* parameters so that ``GradScaler``
+unscales the real gradients under AMP; the inner one holds the views, whose
+``.grad`` is rebound to the matching slice on every step.
+
+WHAT CANNOT BE VECTORISED. Flags that change *what* is computed rather than
+*how much* (``nesterov``, ``amsgrad``, the optimizer family itself) force a
 separate bucket, exactly like ``batch_size`` or the architecture.
 """
 
@@ -40,17 +49,50 @@ def per_submodel_tensor(
     return torch.tensor(values, device=device, dtype=dtype)
 
 
-def _broadcast(vec: torch.Tensor, param: torch.Tensor) -> torch.Tensor:
-    """Reshape ``[K]`` to ``[K, 1, 1, ...]`` to broadcast over a stacked param."""
-    return vec.view(-1, *([1] * (param.dim() - 1)))
+class _SlicedStacked(Optimizer):
+    """Drives one ``torch.optim`` per sub-model over slices of stacked params.
+
+    Subclasses only supply ``_make_inner``: the param_group layout differs
+    between optimizer families, the plumbing does not.
+    """
+
+    def __init__(
+        self, params: list[torch.Tensor], defaults: dict[str, Any], k: int
+    ) -> None:
+        # The outer optimizer owns the stacked tensors. AMP's GradScaler walks
+        # ``param_groups`` to unscale gradients, and those live on the stacked
+        # tensors -- the views do not carry their own storage.
+        super().__init__(params, defaults)
+        self._stacked = list(params)
+        # detach(): a slice of a Parameter is not a leaf, and ``.grad`` may only
+        # be set on leaves. The detached view shares storage, so the update
+        # still lands on the original tensor.
+        self._views = [[p.detach()[i] for p in self._stacked] for i in range(k)]
+        self._inner = self._make_inner()
+
+    def _make_inner(self) -> Optimizer:
+        raise NotImplementedError
+
+    def _fused_ok(self) -> bool:
+        """Fused kernels are CUDA-only; elsewhere PyTorch picks foreach."""
+        return bool(self._stacked) and self._stacked[0].is_cuda
+
+    @torch.no_grad()
+    def step(self, closure: Any = None) -> Any:  # noqa: D102
+        loss = closure() if closure is not None else None
+        for i, views in enumerate(self._views):
+            for view, p in zip(views, self._stacked):
+                view.grad = None if p.grad is None else p.grad[i]
+        self._inner.step()
+        return loss
 
 
-class StackedSGD(Optimizer):
+class StackedSGD(_SlicedStacked):
     """SGD over stacked parameters, with per-sub-model hyperparameters.
 
-    ``lr``, ``momentum`` and ``weight_decay`` are length-K vectors. ``nesterov``
-    and ``dampening`` stay bucket-wide: the first changes the formula, the
-    second is essentially never swept.
+    ``lr``, ``momentum`` and ``weight_decay`` are length-K vectors.
+    ``nesterov`` and ``dampening`` stay bucket-wide: the first changes the
+    formula, the second is essentially never swept.
     """
 
     def __init__(
@@ -63,47 +105,32 @@ class StackedSGD(Optimizer):
         dampening: float = 0.0,
         nesterov: bool = False,
     ) -> None:
-        defaults: dict[str, Any] = {
+        self._hp = {
             "lr": lr,
             "momentum": momentum,
             "weight_decay": weight_decay,
             "dampening": dampening,
             "nesterov": nesterov,
         }
-        super().__init__(params, defaults)
+        super().__init__(list(params), dict(self._hp), len(lr))
 
-    @torch.no_grad()
-    def step(self, closure: Any = None) -> Any:  # noqa: D102
-        loss = closure() if closure is not None else None
-        for group in self.param_groups:
-            lr = group["lr"]
-            momentum = group["momentum"]
-            weight_decay = group["weight_decay"]
-            dampening = group["dampening"]
-            nesterov = group["nesterov"]
-            has_wd = bool((weight_decay != 0).any())
-            has_momentum = bool((momentum != 0).any())
-            for p in group["params"]:
-                if p.grad is None:
-                    continue
-                grad = p.grad
-                if has_wd:
-                    grad = grad.add(p * _broadcast(weight_decay, p))
-                if has_momentum:
-                    momentum_b = _broadcast(momentum, p)
-                    state = self.state[p]
-                    buf = state.get("momentum_buffer")
-                    if buf is None:
-                        buf = grad.clone().detach()
-                        state["momentum_buffer"] = buf
-                    else:
-                        buf.mul_(momentum_b).add_(grad, alpha=1 - dampening)
-                    grad = grad.add(buf * momentum_b) if nesterov else buf
-                p.add_(-_broadcast(lr, p) * grad)
-        return loss
+    def _make_inner(self) -> Optimizer:
+        hp = self._hp
+        groups = [
+            {
+                "params": views,
+                "lr": float(hp["lr"][i]),
+                "momentum": float(hp["momentum"][i]),
+                "weight_decay": float(hp["weight_decay"][i]),
+                "dampening": hp["dampening"],
+                "nesterov": hp["nesterov"],
+            }
+            for i, views in enumerate(self._views)
+        ]
+        return torch.optim.SGD(groups, lr=float(hp["lr"][0]), foreach=self._fused_ok())
 
 
-class StackedAdam(Optimizer):
+class StackedAdam(_SlicedStacked):
     """Adam / AdamW over stacked parameters, with per-sub-model hyperparameters.
 
     ``lr``, ``beta1``, ``beta2``, ``eps`` and ``weight_decay`` are length-K
@@ -122,7 +149,7 @@ class StackedAdam(Optimizer):
         *,
         decoupled: bool = True,
     ) -> None:
-        defaults: dict[str, Any] = {
+        self._hp = {
             "lr": lr,
             "beta1": beta1,
             "beta2": beta2,
@@ -130,60 +157,19 @@ class StackedAdam(Optimizer):
             "weight_decay": weight_decay,
             "decoupled": decoupled,
         }
-        super().__init__(params, defaults)
+        super().__init__(list(params), dict(self._hp), len(lr))
 
-    @torch.no_grad()
-    def step(self, closure: Any = None) -> Any:  # noqa: D102
-        loss = closure() if closure is not None else None
-        for group in self.param_groups:
-            lr = group["lr"]
-            beta1 = group["beta1"]
-            beta2 = group["beta2"]
-            eps = group["eps"]
-            weight_decay = group["weight_decay"]
-            decoupled = group["decoupled"]
-            has_wd = bool((weight_decay != 0).any())
-            for p in group["params"]:
-                if p.grad is None:
-                    continue
-                grad = p.grad
-                state = self.state[p]
-                if not state:
-                    state["step"] = 0
-                    state["exp_avg"] = torch.zeros_like(p)
-                    state["exp_avg_sq"] = torch.zeros_like(p)
-                state["step"] += 1
-                t = state["step"]
-                exp_avg, exp_avg_sq = state["exp_avg"], state["exp_avg_sq"]
-
-                lr_b = _broadcast(lr, p)
-                beta1_b = _broadcast(beta1, p)
-                beta2_b = _broadcast(beta2, p)
-                eps_b = _broadcast(eps, p)
-                wd_b = _broadcast(weight_decay, p)
-
-                if decoupled:
-                    # AdamW: decay applies to the parameter, not to the gradient.
-                    p.mul_(1 - lr_b * wd_b)
-                elif has_wd:
-                    grad = grad.add(p * wd_b)
-
-                # Bias correction: the betas are per-sub-model, so the
-                # correction factors are too. These stay tiny ([K, 1, ...]).
-                bias_c1 = 1 - beta1_b**t
-                bias_c2 = 1 - beta2_b**t
-                step_size = lr_b / bias_c1
-
-                # ``lerp_`` computes b*x + (1-b)*y in one pass and accepts a
-                # tensor weight, so the moments update without temporaries.
-                exp_avg.lerp_(grad, 1 - beta1_b)
-                # One scratch buffer, reused three times: g^2, then the
-                # denominator, then the update. Allocating per operation is
-                # what made the first version ~2x the cost of the fused kernel.
-                scratch = grad * grad
-                exp_avg_sq.lerp_(scratch, 1 - beta2_b)
-                torch.div(exp_avg_sq, bias_c2, out=scratch)
-                scratch.sqrt_().add_(eps_b)
-                torch.div(exp_avg, scratch, out=scratch)
-                p.sub_(scratch.mul_(step_size))
-        return loss
+    def _make_inner(self) -> Optimizer:
+        hp = self._hp
+        groups = [
+            {
+                "params": views,
+                "lr": float(hp["lr"][i]),
+                "betas": (float(hp["beta1"][i]), float(hp["beta2"][i])),
+                "eps": float(hp["eps"][i]),
+                "weight_decay": float(hp["weight_decay"][i]),
+            }
+            for i, views in enumerate(self._views)
+        ]
+        cls = torch.optim.AdamW if hp["decoupled"] else torch.optim.Adam
+        return cls(groups, lr=float(hp["lr"][0]), fused=self._fused_ok())

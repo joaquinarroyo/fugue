@@ -140,6 +140,110 @@ def compare(name: str, lrs: list[float], hp: dict, family: str) -> bool:
     return ok
 
 
+def amp_case() -> bool:
+    """Same comparison under autocast + GradScaler, on the GPU.
+
+    This is the risky part of the sliced design. ``GradScaler.unscale_`` walks
+    ``optimizer.param_groups`` to divide the gradients back down, so the outer
+    optimizer has to expose the *stacked* tensors -- the views own no storage
+    of their own. If it exposed the views instead, their ``.grad`` would still
+    be unset at unscale time, the gradients would stay multiplied by the scale
+    factor, and training would silently diverge.
+    """
+    torch.set_default_dtype(torch.float32)
+    dev = torch.device("cuda")
+    lrs = [1e-3, 5e-3, 1e-2, 3e-2]
+    hp = {
+        "beta1": [0.9] * K,
+        "beta2": [0.999] * K,
+        "eps": [1e-8] * K,
+        "weight_decay": [1e-2] * K,
+    }
+
+    def run_reference() -> list[list[torch.Tensor]]:
+        models = [m.to(dev) for m in _models(0)]
+        opts = [
+            torch.optim.AdamW(
+                m.parameters(),
+                lr=lrs[i],
+                betas=(hp["beta1"][i], hp["beta2"][i]),
+                eps=hp["eps"][i],
+                weight_decay=hp["weight_decay"][i],
+            )
+            for i, m in enumerate(models)
+        ]
+        scalers = [torch.amp.GradScaler("cuda") for _ in models]
+        for x, y in _batches(1):
+            x, y = x.to(dev), y.to(dev)
+            for i, (m, opt, sc) in enumerate(zip(models, opts, scalers)):
+                opt.zero_grad(set_to_none=True)
+                with torch.autocast("cuda", dtype=torch.float16):
+                    loss = torch.nn.functional.mse_loss(m(x[i]), y[i])
+                sc.scale(loss).backward()
+                sc.step(opt)
+                sc.update()
+        return [[p.detach().float().clone() for p in m.parameters()] for m in models]
+
+    def run_stacked() -> list[list[torch.Tensor]]:
+        models = [m.to(dev) for m in _models(0)]
+        n_params = len(list(models[0].parameters()))
+        stacked = [
+            torch.nn.Parameter(
+                torch.stack([list(m.parameters())[j] for m in models]).contiguous()
+            )
+            for j in range(n_params)
+        ]
+        dtype = stacked[0].dtype
+
+        def vec(values: list[float]) -> torch.Tensor:
+            return per_submodel_tensor(values, dev, dtype)
+
+        opt = StackedAdam(
+            stacked,
+            lr=vec(lrs),
+            beta1=vec(hp["beta1"]),
+            beta2=vec(hp["beta2"]),
+            eps=vec(hp["eps"]),
+            weight_decay=vec(hp["weight_decay"]),
+            decoupled=True,
+        )
+        scaler = torch.amp.GradScaler("cuda")
+        for x, y in _batches(1):
+            x, y = x.to(dev), y.to(dev)
+            opt.zero_grad(set_to_none=True)
+            with torch.autocast("cuda", dtype=torch.float16):
+                hidden = torch.baddbmm(
+                    stacked[1].unsqueeze(1), x, stacked[0].transpose(1, 2)
+                )
+                hidden = torch.tanh(hidden)
+                out = torch.baddbmm(
+                    stacked[3].unsqueeze(1), hidden, stacked[2].transpose(1, 2)
+                )
+                loss = torch.stack(
+                    [torch.nn.functional.mse_loss(out[i], y[i]) for i in range(K)]
+                ).sum()
+            scaler.scale(loss).backward()
+            scaler.step(opt)
+            scaler.update()
+        return [
+            [stacked[j][i].detach().float().clone() for j in range(n_params)]
+            for i in range(K)
+        ]
+
+    reference, stacked_out = run_reference(), run_stacked()
+    worst = 0.0
+    for i in range(K):
+        for a, b in zip(reference[i], stacked_out[i]):
+            worst = max(worst, (a - b).abs().max().item())
+    # fp16 forward, so the bar is looser than the float64 cases. A missing
+    # unscale would show up as a gap of order the scale factor, not 1e-3.
+    ok = worst < 1e-2
+    print(
+        f"  {'AMP + GradScaler (cuda)':44s} max|diff| = {worst:.3e}  {'ok' if ok else '<<< FAILS'}"
+    )
+    return ok
+
+
 def main() -> int:
     # float64 isolates numerical error from algorithmic error.
     torch.set_default_dtype(torch.float64)
@@ -177,6 +281,12 @@ def main() -> int:
     results.append(
         compare("every hyperparameter varied", lrs_varied, adam_varied, "adamw")
     )
+
+    if torch.cuda.is_available():
+        print("AMP")
+        results.append(amp_case())
+    else:
+        print("AMP: skipped (no GPU) -- run this on the VM before a campaign")
 
     print()
     if all(results):
