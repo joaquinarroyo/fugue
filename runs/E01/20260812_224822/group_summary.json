@@ -1,0 +1,29 @@
+{
+  "group_id": "unn_f50caeaa",
+  "exp_id": "E01",
+  "executor": "unifiednn",
+  "mode": "ensemble",
+  "size": "medium",
+  "K": 3,
+  "max_parallel": 3,
+  "scheduler": null,
+  "T_group": 180.01978181899904,
+  "total_samples": 1500000,
+  "throughput_group": 8332.417609016857,
+  "energy_group": 10135.562919370599,
+  "timestamp": "20260812_224822",
+  "job_ids": [
+    "E01_ens_s0",
+    "E01_ens_s1",
+    "E01_ens_s2"
+  ],
+  "env": {
+    "torch_version": "2.11.0+cu130",
+    "cuda_version": "13.0",
+    "cpu_cores": 8,
+    "cpu_model": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+    "gpu_name": "NVIDIA L4",
+    "nv_driver_version": "610.57.04",
+    "gpu_vram_total_mb": 23034.0
+  }
+}
