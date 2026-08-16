@@ -1,0 +1,29 @@
+{
+  "group_id": "unn_c2b76d4f",
+  "exp_id": "E17",
+  "executor": "unifiednn",
+  "mode": "multi_model",
+  "size": "mixed",
+  "K": 3,
+  "max_parallel": 3,
+  "scheduler": null,
+  "T_group": 3133.5774014329945,
+  "total_samples": 591735,
+  "throughput_group": 188.83688647020423,
+  "energy_group": 217888.59167464462,
+  "timestamp": "20260812_224229",
+  "job_ids": [
+    "E17_m0_transformer",
+    "E17_m1_xlm_roberta",
+    "E17_m2_vgg16_cbam"
+  ],
+  "env": {
+    "torch_version": "2.11.0+cu130",
+    "cuda_version": "13.0",
+    "cpu_cores": 8,
+    "cpu_model": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+    "gpu_name": "NVIDIA L4",
+    "nv_driver_version": "610.57.04",
+    "gpu_vram_total_mb": 23034.0
+  }
+}

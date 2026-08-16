@@ -1,0 +1,11 @@
+{
+  "dataset": "sst2",
+  "model": "xlm_roberta",
+  "batch_size": 16,
+  "epochs": 5,
+  "lr": 1e-05,
+  "amp": true,
+  "job_id": "E17_m1_xlm_roberta",
+  "exp_id": "E17",
+  "seed": 43
+}
