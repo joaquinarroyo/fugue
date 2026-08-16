@@ -116,8 +116,13 @@ run_cell() {  # $1=idx $2=exp $3=desc $4=unn_features $5=compile(True/False) res
         local pid=$!
         _watchdog "$pid" &
         local wd=$!
-        wait "$pid"; local rc=$?
-        kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null
+        local rc=0
+        wait "$pid" || rc=$?
+        # El watchdog sale solo cuando muere el proceso que vigila, así que
+        # estos dos suelen fallar. Sin `|| true` el `set -e` del script lo
+        # aborta en silencio apenas termina la primera celda.
+        kill "$wd" 2>/dev/null || true
+        wait "$wd" 2>/dev/null || true
 
         if [[ $rc -eq 0 ]]; then return; fi
         echo "  intento ${intento}/${RETRIES} terminó con código ${rc}" >&2
