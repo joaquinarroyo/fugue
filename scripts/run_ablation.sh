@@ -80,6 +80,11 @@ RESUME="${RESUME:-1}"
 #      los daría por hechos y saltearía dos de los seis configs.
 ABLATION_CUTOFF="${ABLATION_CUTOFF:-20260812_120000}"
 MASTER="runs/master_groups.csv"
+# Watchdog: cuántas veces reintentar una celda, cada cuánto mirarla, y cuántas
+# observaciones seguidas sin CPU ni GPU hacen falta para declararla colgada.
+RETRIES="${RETRIES:-2}"
+WATCHDOG_INTERVAL="${WATCHDOG_INTERVAL:-120}"
+WATCHDOG_STRIKES="${WATCHDOG_STRIKES:-3}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=/dev/null
@@ -104,7 +109,52 @@ run_cell() {  # $1=idx $2=exp $3=desc $4=unn_features $5=compile(True/False) res
     fi
 
     echo -e "\n[$idx/6] $exp  $desc"
-    python -m core.cli --exp "$exp" --exec unifiednn --unifiednn-baseline --seed "$SEED" "$@"
+    local intento
+    for (( intento=1; intento<=RETRIES; intento++ )); do
+        python -m core.cli --exp "$exp" --exec unifiednn --unifiednn-baseline \
+            --seed "$SEED" "$@" &
+        local pid=$!
+        _watchdog "$pid" &
+        local wd=$!
+        wait "$pid"; local rc=$?
+        kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null
+
+        if [[ $rc -eq 0 ]]; then return; fi
+        echo "  intento ${intento}/${RETRIES} terminó con código ${rc}" >&2
+        sleep 20
+    done
+    echo "AVISO: ${exp} ${desc} falló ${RETRIES} veces; se sigue con la próxima celda" >&2
+}
+
+# Mata la celda si se cuelga. El 13/08/2026 una de E15 quedó 2 h 18 sin
+# consumir CPU: UnifiedNN crea un DataLoader por bucket en el mismo proceso, y
+# al forkear los workers del siguiente el hijo puede heredar tomados los locks
+# de los hilos del anterior (pin_memory, QueueFeeder). El padre espera datos y
+# los workers esperan índices.
+#
+# Cuelgue = tiempo de CPU congelado Y GPU sin actividad. Exigir ambas cosas
+# importa: sólo la CPU da falsos positivos mientras torch.compile compila, y
+# sólo la GPU los daría en cada fase de carga de datos.
+_watchdog() {
+    local pid=$1 cpu_prev="" quietas=0
+    while kill -0 "$pid" 2>/dev/null; do
+        sleep "$WATCHDOG_INTERVAL"
+        local cpu gpu
+        cpu=$(ps -o time= -p "$pid" 2>/dev/null | tr -d ' ')
+        gpu=$(nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>/dev/null | head -1)
+        if [[ -n "$cpu" && "$cpu" == "$cpu_prev" && "${gpu:-1}" -eq 0 ]]; then
+            quietas=$((quietas + 1))
+            if (( quietas >= WATCHDOG_STRIKES )); then
+                echo "WATCHDOG: proceso $pid colgado (cpu=$cpu gpu=${gpu}%), lo mato" >&2
+                pkill -9 -P "$pid" 2>/dev/null
+                kill -9 "$pid" 2>/dev/null
+                return
+            fi
+        else
+            quietas=0
+        fi
+        cpu_prev="$cpu"
+    done
 }
 
 run_ablation() {
