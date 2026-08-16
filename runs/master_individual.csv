@@ -3242,3 +3242,12 @@ unn_59feab42,E15_t7,E15,cifar100,mobilenet_v3_small,unifiednn,True,8,702.3392987
 unn_59feab42,E15_t2,E15,cifar100,mobilenet_v3_small,unifiednn,True,8,710.2562057971954,400000,563.1770574268166,,,,,False,10,NVIDIA L4
 unn_59feab42,E15_t5,E15,cifar100,mobilenet_v3_small,unifiednn,True,8,710.294352054596,400000,563.146812082851,,,,,False,10,NVIDIA L4
 unn_59feab42,E15_t8,E15,cifar100,mobilenet_v3_small,unifiednn,True,8,710.331954240799,400000,563.1170013004962,,,,,False,10,NVIDIA L4
+unn_0aef0de4,E15_t0,E15,cifar100,mobilenet_v3_small,unifiednn,False,8,1611.4434170722961,400000,248.2246635297492,,,,,False,10,NVIDIA L4
+unn_0aef0de4,E15_t3,E15,cifar100,mobilenet_v3_small,unifiednn,False,8,1611.4575443267822,400000,248.22248740478472,,,,,False,10,NVIDIA L4
+unn_0aef0de4,E15_t6,E15,cifar100,mobilenet_v3_small,unifiednn,False,8,1611.4711487293243,400000,248.22039185461534,,,,,False,10,NVIDIA L4
+unn_0aef0de4,E15_t1,E15,cifar100,mobilenet_v3_small,unifiednn,False,8,1659.642616033554,400000,241.0157440738512,,,,,False,10,NVIDIA L4
+unn_0aef0de4,E15_t4,E15,cifar100,mobilenet_v3_small,unifiednn,False,8,1659.6663672924042,400000,241.01229493043465,,,,,False,10,NVIDIA L4
+unn_0aef0de4,E15_t7,E15,cifar100,mobilenet_v3_small,unifiednn,False,8,1659.6885588169098,400000,241.00907237990208,,,,,False,10,NVIDIA L4
+unn_0aef0de4,E15_t2,E15,cifar100,mobilenet_v3_small,unifiednn,False,8,1684.103492975235,400000,237.51509433267475,,,,,False,10,NVIDIA L4
+unn_0aef0de4,E15_t5,E15,cifar100,mobilenet_v3_small,unifiednn,False,8,1684.1420786380768,400000,237.5096525843413,,,,,False,10,NVIDIA L4
+unn_0aef0de4,E15_t8,E15,cifar100,mobilenet_v3_small,unifiednn,False,8,1684.1815693378448,400000,237.5040834565507,,,,,False,10,NVIDIA L4
