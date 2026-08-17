@@ -3,7 +3,7 @@ Orchestrator: runs base, HPO, and ablation generators in one pass.
 
 Usage:
     python -m figs.gen_all_plots
-    python -m figs.gen_all_plots --comparison base hpo
+    python -m figs.gen_all_plots --comparison base hpo quality
     python -m figs.gen_all_plots --comparison ablation --ablation-gpu "Tesla L4"
     python -m figs.gen_all_plots --base-gpu "Tesla T4" --ablation-gpu "Tesla L4"
     python -m figs.gen_all_plots --lang en --no-summary
@@ -19,6 +19,7 @@ import pandas as pd
 import figs.gen_ablation as gen_ablation
 import figs.gen_base as gen_base
 import figs.gen_hpo as gen_hpo
+import figs.gen_quality as gen_quality
 from figs.i18n import set_lang
 from figs.plotter import load_data
 
@@ -33,7 +34,7 @@ def main() -> None:
         nargs="+",
         default=["all"],
         metavar="GROUP",
-        help="base, hpo, ablation, all (default: all)",
+        help="base, hpo, ablation, quality, all (default: all)",
     )
     parser.add_argument(
         "--runs-dir",
@@ -109,7 +110,7 @@ def main() -> None:
     requested: set[str] = set()
     for c in args.comparison:
         if c == "all":
-            requested.update({"base", "hpo", "ablation"})
+            requested.update({"base", "hpo", "ablation", "quality"})
         else:
             requested.add(c)
 
@@ -141,6 +142,9 @@ def main() -> None:
             executors=args.hpo_executors,
             no_summary=args.no_summary,
         )
+
+    if "quality" in requested:
+        gen_quality.generate(groups_raw, root_dir, gpu_filter=args.base_gpu)
 
     if "ablation" in requested:
         gen_ablation.generate(
