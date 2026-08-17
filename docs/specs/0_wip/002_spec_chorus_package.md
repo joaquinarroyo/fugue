@@ -90,8 +90,8 @@ documentarlo así porque determina qué esperar:
 
 | Régimen | Mecanismo | Medido en la tesina |
 |---|---|---|
-| **Heterogéneo** (buckets unitarios) | un stream CUDA por bucket | **1.44×** y **−32 % de energía** en E17 |
-| **Homogéneo** (buckets de tamaño K) | `vmap` + pérdida fusionada | **1.67×** (vmap) en E06; fused loss ~20 % en E06 |
+| **Heterogéneo** (buckets unitarios) | un stream CUDA por bucket | **1.47×** y **−33 % de energía** en E17 |
+| **Homogéneo** (buckets de tamaño K) | `vmap` + `torch.compile` | **1.58×** (vmap) en E06, **2.25×** (compile) en E15; fused loss sin efecto medible |
 
 Consecuencia importante para el pitch: **apilar modelos completamente distintos ya vale
 la pena por sí solo**, sin que ningún bucket se vectorice. Y las cargas mixtas —p. ej.
@@ -100,8 +100,8 @@ un bucket de 3 vectorizado más uno de 1 en su propio stream. Es la configuraci�
 `vf:1,s:1` de `figs/gen_ablation.py`.
 
 Matiz medido que conviene no olvidar: los streams rinden en E17 (utilización temporal
-87 %, ocupación espacial baja por batches de 10–16) y **no** en E16 (utilización temporal
-29 %, cuello de botella en la carga de datos). Solapar kernels no arregla un cuello de
+88 %, ocupación espacial baja por batches de 10–16) y **no** en E16 (utilización temporal
+30 %, cuello de botella en la carga de datos). Solapar kernels no arregla un cuello de
 botella fuera de la GPU.
 
 ## Transparencia en vez de degradación silenciosa
@@ -137,8 +137,8 @@ general que vectorice cualquier cosa.
 4. **Schedulers adicionales**: la tesina implementa solo round-robin; el paper original
    define cuatro (FCFS, Prioridad, Shortest Job First, Round Robin).
 5. **Poda de trials para HPO** (ASHA, Hyperband, median stopping). Es la brecha más
-   grande que dejó la evaluación: Ray gana los cuatro experimentos de HPO —1.5× a 2.7×
-   sobre secuencial contra 1.1× a 2.3× de UnifiedNN— y no por ejecutar más rápido sino
+   grande que dejó la evaluación: Ray gana los cuatro experimentos de HPO —1.51× a 2.83×
+   sobre secuencial contra 1.06× a 1.23× de UnifiedNN, sin compilación— y no por ejecutar más rápido sino
    por **ejecutar menos**. Dentro del propio Ray, en E12, ASHA tarda 134 s contra 190 s
    de FIFO: la poda vale un 30 %, más que toda la diferencia entre estrategias.
 
