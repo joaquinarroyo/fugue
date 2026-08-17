@@ -14,16 +14,22 @@ numbers cannot be read:
   best configuration found, not the average over configurations -- averaging
   would reward a search that never explores. In ensembles and CV every member
   is part of the answer, so the mean is what matters.
-* **Regression apart.** E05 and E06 predict a continuous target and their
-  "accuracy" is R². Mixing them into a panel labelled accuracy would be wrong,
-  so they get their own figure.
-* **Loss in relative terms.** Absolute loss ranges from ~0.3 (E05) to ~2.5
-  (E03, 100 classes); a shared axis in absolute units would show nothing.
+* **Ray under FIFO in HPO.** Ray runs four schedulers there, but only FIFO
+  trains every trial to the end, which is what the other three executors do.
+  Comparing against a pruning scheduler would be comparing different amounts
+  of work. What pruning costs and buys belongs with the HPO timing results.
+* **Regression reported, not plotted.** In E05 and E06 the training is bit-for-bit
+  deterministic: sequential, MPS and Ray return the identical R² to ten decimal
+  places, and UnifiedNN sits +0.08 pp away because vmap reorders the reductions.
+  Drawn, that is a row of invisible bars; the numbers are printed to stdout and
+  belong in a sentence.
 
 Outputs in out_dir/:
-  quality_accuracy.png  -- Δ accuracy (clasificación) y Δ R² (regresión)
-
-  quality_loss.png      -- Δ relativo de la pérdida, ambos regímenes
+  quality_accuracy.png  -- Δ accuracy vs. secuencial, con la banda del baseline
+  quality_loss.png      -- lo mismo para la pérdida, en cambio relativo. La
+                           pérdida es más sensible que la accuracy --marca 7
+                           celdas contra 5-- porque no necesita que una
+                           predicción cambie de lado para moverse.
 
 Standalone usage:
     python -m figs.gen_quality
@@ -100,53 +106,64 @@ def collect(groups: pd.DataFrame) -> pd.DataFrame:
 
 
 def deltas(df: pd.DataFrame, column: str, relative: bool) -> pd.DataFrame:
-    """Δ of each executor against sequential, plus sequential's own spread."""
+    """One row per (experiment, executor) with every run's Δ against sequential.
+
+    Keeps the individual runs, not just their mean: the baseline's own three
+    points are what make the claim legible without asking the reader to trust
+    an abstract band. ``vals`` holds one Δ per repetition -- per run, not per
+    job, because in HPO the jobs differ enormously by design (that is the
+    sweep) and their spread would say nothing about degradation.
+    """
     out = []
     for exp_id, sub in df.groupby("exp_id"):
         seq = sub[sub.executor == "seq"][column].tolist()
         if len(seq) < 2:
             continue
-        base, spread = mean(seq), BAND_SIGMAS * stdev(seq)
-        row: dict[str, float | str] = {"exp_id": exp_id}
-        # The band is the baseline's own run-to-run variation, in the same
-        # units as the deltas -- that is what makes "inside the band" mean
-        # "indistinguishable from noise".
-        row["band"] = 100 * spread / abs(base) if relative else 100 * spread
-        for ex in COMPARED:
+        base = mean(seq)
+        for ex in ("seq", *COMPARED):
             vals = sub[sub.executor == ex][column].tolist()
             if not vals:
                 continue
-            d = mean(vals) - base
-            row[ex] = 100 * d / abs(base) if relative else 100 * d
-        out.append(row)
-    return pd.DataFrame(out).set_index("exp_id").sort_index()
+            deltas_pp = [
+                (100 * (v - base) / abs(base) if relative else 100 * (v - base))
+                for v in vals
+            ]
+            out.append({"exp_id": exp_id, "executor": ex, "vals": deltas_pp})
+    return pd.DataFrame(out)
 
 
-def _draw(ax: plt.Axes, table: pd.DataFrame, subtitle: str) -> None:
-    """Bars per executor over the baseline's own run-to-run band."""
-    exps = list(table.index)
+def _draw(ax: plt.Axes, table: pd.DataFrame) -> None:
+    """One bar per executor over the baseline's own run-to-run band.
+
+    Bars rather than one dot per repetition: with nine experiments and four
+    executors the dot version drew 108 marks and stopped being readable. The
+    spread it showed is already summarised by the band, which is what the
+    reader has to compare against anyway.
+    """
+    exps = sorted(table.exp_id.unique())
     x = list(range(len(exps)))
+    by = {(r.exp_id, r.executor): r.vals for r in table.itertuples()}
 
-    # The band is drawn per experiment rather than as one width, because the
-    # baseline is far steadier in some than in others: 0.0 pp in the regression
-    # pair against 3.3 pp in E13.
-    band = table["band"].tolist()
+    band = [BAND_SIGMAS * stdev(by[(e, "seq")]) for e in exps]
+    # Pad both ends by half a step: with ``step="mid"`` the first and last
+    # steps start *at* their point, so without this the leftmost and rightmost
+    # experiments end up with the band covering only half their slot.
+    xs = [x[0] - 0.5, *x, x[-1] + 0.5]
+    bs = [band[0], *band, band[-1]]
     ax.fill_between(
-        x,
-        band,
-        [-b for b in band],
+        xs,
+        bs,
+        [-b for b in bs],
         step="mid",
         color="0.85",
         zorder=0,
-        label="±2 sd del Baseline",
+        label=f"±{BAND_SIGMAS:.0f} sd del Baseline",
     )
     ax.axhline(0, color="0.4", lw=1, zorder=1)
 
     width = 0.26
     for i, ex in enumerate(COMPARED):
-        if ex not in table.columns:
-            continue
-        vals = table[ex].tolist()
+        vals = [mean(by[(e, ex)]) if (e, ex) in by else float("nan") for e in exps]
         pos = [xi + (i - 1) * width for xi in x]
         ax.bar(
             pos,
@@ -156,15 +173,9 @@ def _draw(ax: plt.Axes, table: pd.DataFrame, subtitle: str) -> None:
             color=EXECUTOR_COLORS.get(ex),
             zorder=2,
         )
-        # Star whatever leaves the baseline's own band: those are the only
-        # differences the data can tell apart from noise, so they are the only
-        # ones worth arguing about in the text.
-        #
-        # A zero-width band means the baseline repeated bit for bit, which
-        # happens in the regression pair. The criterion degenerates there --
-        # every non-zero difference "leaves" a band of width zero -- so those
-        # go unmarked rather than starring a gap of eight hundredths of a point
-        # next to one of three points.
+        # Star whatever leaves the band: those are the only differences the
+        # data can tell apart from noise, so they are the only ones the text
+        # has to account for.
         for xi, v, b in zip(pos, vals, band):
             if pd.notna(v) and b > 0 and abs(v) > b:
                 ax.annotate(
@@ -180,42 +191,31 @@ def _draw(ax: plt.Axes, table: pd.DataFrame, subtitle: str) -> None:
     ax.set_xticks(x)
     ax.set_xticklabels(exps)
     ax.set_xlim(-0.6, len(exps) - 0.4)
-    ax.set_title(subtitle, fontsize=10)
     ax.grid(axis="y", alpha=0.3, zorder=0)
 
 
 def _figure(
-    clf: pd.DataFrame,
-    reg: pd.DataFrame,
+    table: pd.DataFrame,
     ylabel: str,
     title: str,
     out_dir: Path,
     fname: str,
 ) -> None:
-    """Classification and regression side by side, sharing the y axis.
+    """Single panel: classification only.
 
-    Sharing the axis is the point of putting them together: on its own scale a
-    regression panel would blow up differences of eight hundredths of a point
-    into full-height bars. Against the classification scale they read as what
-    they are -- flat.
+    The regression pair (E05, E06) is left out on purpose. Its baseline repeats
+    bit for bit --- deviation of exactly zero across the three passes --- and
+    the strategies land within 0.1 pp, so the panel was a row of invisible
+    marks. That is better stated in one sentence of the text than drawn.
     """
-    fig, (ax1, ax2) = plt.subplots(
-        1,
-        2,
-        figsize=(max(8, len(clf) * 0.85) + 2, 4.4),
-        sharey=True,
-        gridspec_kw={"width_ratios": [len(clf), max(len(reg), 1)]},
-    )
-    _draw(ax1, clf, "Clasificación")
-    _draw(ax2, reg, "Regresión (R²)")
-    ax1.set_ylabel(ylabel)
-    for ax in (ax1, ax2):
-        ax.set_xlabel("Experimento")
-    handles, labels = ax1.get_legend_handles_labels()
+    n = len(table.exp_id.unique())
+    fig, ax = plt.subplots(figsize=(max(8, n * 0.9), 4.4))
+    _draw(ax, table)
+    ax.set_ylabel(ylabel)
+    ax.set_xlabel("Experimento")
+    handles, labels = ax.get_legend_handles_labels()
     fig.legend(handles, labels, loc="lower center", ncol=4, fontsize=8, frameon=False)
     fig.suptitle(title)
-    # El asterisco de las barras que se salen de la banda se explica en el
-    # \caption del documento, no acá: la figura no debe traer texto quemado.
     _save(fig, out_dir, fname, tight_rect=(0, 0.06, 1, 1))
 
 
@@ -226,23 +226,34 @@ def generate(groups_raw: pd.DataFrame, out_dir: Path, gpu_filter: str | None) ->
     # torch.compile changes the numerics slightly; keeping one setting makes
     # the comparison about the strategy and nothing else.
     df = df[df["compile"] == False]  # noqa: E712
+    # In HPO, Ray runs under four schedulers. Only FIFO trains every trial to
+    # the end, which is what the other three executors do, so it is the entry
+    # that makes this an equal-work comparison. The pruning schedulers trade
+    # accuracy for time on purpose; that belongs with the HPO timing results,
+    # not in a figure asking whether concurrency degrades what is learnt.
+    df = df[(df.executor != "ray") | df.scheduler.isna() | (df.scheduler == "fifo")]
     scores = collect(df)
 
     clf = scores[~scores.exp_id.isin(REGRESSION_EXPS)]
-    reg = scores[scores.exp_id.isin(REGRESSION_EXPS)]
+
+    # Reported in the text rather than plotted: with a bit-reproducible
+    # baseline these are a row of invisible marks.
+    reg = deltas(scores[scores.exp_id.isin(REGRESSION_EXPS)], "acc", relative=False)
+    for r in reg.itertuples():
+        print(
+            f"    [regresión] {r.exp_id} {r.executor:10s} Δ R² = {mean(r.vals):+.3f} pp"
+        )
 
     out_dir.mkdir(parents=True, exist_ok=True)
     _figure(
         deltas(clf, "acc", relative=False),
-        deltas(reg, "acc", relative=False),
-        "Δ accuracy / R² vs. Baseline (pp)",
-        "Invariancia de la calidad: mejor trial en HPO, media en ensamble y CV",
+        "Δ accuracy vs. Baseline (pp)",
+        "Invariancia de la calidad frente a la ejecución secuencial",
         out_dir,
         "quality_accuracy.png",
     )
     _figure(
         deltas(clf, "loss", relative=True),
-        deltas(reg, "loss", relative=True),
         "Δ pérdida vs. Baseline (%)",
         "Invariancia de la pérdida de validación (cambio relativo)",
         out_dir,
