@@ -136,8 +136,19 @@ general que vectorice cualquier cosa.
    admite trabajos entrantes.
 4. **Schedulers adicionales**: la tesina implementa solo round-robin; el paper original
    define cuatro (FCFS, Prioridad, Shortest Job First, Round Robin).
-5. **Reporte de bucketing** (sección anterior).
-6. **Empaquetado**: versionado, interfaz estable, documentación, y que no arrastre el
+5. **Poda de trials para HPO** (ASHA, Hyperband, median stopping). Es la brecha más
+   grande que dejó la evaluación: Ray gana los cuatro experimentos de HPO —1.5× a 2.7×
+   sobre secuencial contra 1.1× a 2.3× de UnifiedNN— y no por ejecutar más rápido sino
+   por **ejecutar menos**. Dentro del propio Ray, en E12, ASHA tarda 134 s contra 190 s
+   de FIFO: la poda vale un 30 %, más que toda la diferencia entre estrategias.
+
+   Es ortogonal a la fusión y se combinaría bien con ella: el `epoch_mask` ya existe
+   para congelar sub-modelos que terminaron antes, así que podar un trial es marcarlo
+   como terminado en el paso que decida el scheduler. El bucket sigue corriendo
+   vectorizado con los que quedan vivos. La ganancia esperada es multiplicativa, no
+   aditiva: fusión sobre los trials que sobreviven a la poda.
+6. **Reporte de bucketing** (sección anterior).
+7. **Empaquetado**: versionado, interfaz estable, documentación, y que no arrastre el
    banco de experimentos.
 
 ## Preguntas abiertas
