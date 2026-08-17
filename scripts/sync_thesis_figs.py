@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-"""Copy a generated figure set into the thesis image directory.
+"""Copy a generated figure set into the thesis, wholesale.
 
-WHY THIS EXISTS. ``figs/gen_all_plots.py`` writes to a timestamped directory
-with names that describe the comparison (``base_nocompile/speedup.png``), while
-the document includes flat names (``img/figs/base_nc_speedup.png``). Until now
-the bridge was manual copying, which is how the thesis ended up carrying
-figures generated before the data fixes of August 2026 while the text quoted
-the corrected numbers.
+WHY THIS EXISTS. ``figs/gen_all_plots.py`` writes to a timestamped directory;
+the document reads images from ``thesis/doc/img/figs`` and ``\\input``s the
+generated tables from ``thesis/doc/src``. Until this script the bridge was
+manual copying, which is how the thesis ended up carrying figures generated
+before the data fixes of August 2026 while the text already quoted the
+corrected numbers.
 
-Run it after ``python -m figs.gen_all_plots``; with no argument it picks the
-newest directory under ``figs/``.
+Everything in the set is copied, preserving the subdirectory layout, rather
+than a curated list: a mapping has to be kept in step with the generator, and
+a new figure missing from it would silently never reach the document. Images
+keep their generated path, so ``base_nocompile/speedup.png`` is included as
+``img/figs/base_nocompile/speedup.png``.
+
+Run it after ``python -m figs.gen_all_plots``; with no argument it takes the
+newest set under ``figs/``.
 
 Usage:
     python scripts/sync_thesis_figs.py
@@ -22,26 +28,8 @@ import argparse
 import shutil
 from pathlib import Path
 
-DEST = Path("thesis/doc/img/figs")
-
-# source path inside the generated set -> name the document includes
-MAPPING = {
-    "base_nocompile/speedup.png": "base_nc_speedup.png",
-    "base_nocompile/throughput.png": "base_nc_throughput.png",
-    "base_nocompile/wallclock.png": "base_nc_wallclock.png",
-    "base_nocompile/energy.png": "base_nc_energy.png",
-    "base_nocompile/energy_efficiency.png": "base_nc_energy_eff.png",
-    "base_nocompile/gpu_util.png": "base_nc_gpu_util.png",
-    "base_nocompile/scatter_util_vs_time.png": "base_nc_scatter.png",
-    "base_compile/speedup.png": "base_c_speedup.png",
-    "base_compile/energy_efficiency.png": "base_c_energy_eff.png",
-    "hpo_nocompile/speedup.png": "hpo_nc_speedup.png",
-    "hpo_nocompile/energy_efficiency.png": "hpo_nc_energy_eff.png",
-    "ablation/ablation_speedup.png": "ablation_speedup.png",
-    "ablation/ablation_throughput.png": "ablation_throughput.png",
-    "quality_accuracy.png": "quality_accuracy.png",
-    "quality_loss.png": "quality_loss.png",
-}
+IMG_DEST = Path("thesis/doc/img/figs")
+TEX_DEST = Path("thesis/doc/src")
 
 
 def newest_set() -> Path:
@@ -58,28 +46,50 @@ def main() -> int:
     args = ap.parse_args()
 
     src = Path(args.source) if args.source else newest_set()
-    print(f"desde {src}\nhacia {DEST}\n")
-    DEST.mkdir(parents=True, exist_ok=True)
+    if not src.is_dir():
+        raise SystemExit(f"{src} is not a directory")
+    print(f"desde {src}\n")
+    dry = "(dry) " if args.dry_run else ""
 
-    copiadas = faltantes = 0
-    for rel, name in MAPPING.items():
-        origen = src / rel
-        if not origen.exists():
-            print(f"  FALTA  {rel}")
-            faltantes += 1
-            continue
+    # Images: wipe first, so a figure dropped from the generator also
+    # disappears from the thesis instead of lingering as a stale include.
+    if IMG_DEST.exists() and not args.dry_run:
+        shutil.rmtree(IMG_DEST)
+    imgs = sorted(src.rglob("*.png"))
+    for path in imgs:
+        rel = path.relative_to(src)
+        dst = IMG_DEST / rel
         if not args.dry_run:
-            shutil.copy2(origen, DEST / name)
-        print(f"  {'(dry) ' if args.dry_run else ''}{rel:44s} -> {name}")
-        copiadas += 1
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, dst)
+        print(f"  {dry}img  {rel}")
 
-    huerfanas = sorted(
-        p.name for p in DEST.glob("*.png") if p.name not in MAPPING.values()
-    )
-    print(f"\ncopiadas: {copiadas} | ausentes en el origen: {faltantes}")
-    if huerfanas:
-        print(f"en destino y fuera del mapeo: {', '.join(huerfanas)}")
-    return 1 if faltantes else 0
+    # Generated tables are \input from src/, next to the hand-written chapters.
+    tables = sorted(src.glob("table_*.tex"))
+    for path in tables:
+        if not args.dry_run:
+            shutil.copy2(path, TEX_DEST / path.name)
+        print(f"  {dry}tex  {path.name}")
+
+    print(f"\nimágenes: {len(imgs)} | tablas: {len(tables)}")
+    if args.dry_run:
+        print("(dry-run: no se escribió nada)")
+        return 0
+
+    # The document has to reference what was copied; anything it includes and
+    # the set does not provide would only fail at compile time.
+    incluidas = set()
+    for tex in TEX_DEST.glob("*.tex"):
+        for line in tex.read_text().splitlines():
+            if "includegraphics" in line and "img/figs/" in line:
+                incluidas.add(line.split("img/figs/")[1].split("}")[0])
+    presentes = {str(p.relative_to(src)) for p in imgs}
+    rotas = sorted(incluidas - presentes)
+    sueltas = sorted(presentes - incluidas)
+    if rotas:
+        print(f"REFERENCIAS ROTAS: {', '.join(rotas)}")
+    print(f"generadas y no referenciadas: {len(sueltas)}")
+    return 1 if rotas else 0
 
 
 if __name__ == "__main__":
