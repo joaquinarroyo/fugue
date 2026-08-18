@@ -77,9 +77,6 @@ ABLATION_CONFIGS: list[tuple[bool, str]] = [
 
 ABLATION_CONFIG_LABELS = ["Baseline", "Vmap", "Streams", "fl", "Compile", "fl"]
 
-# Branch index of each config: 0=trunk, 1=streams, 2=compile
-_CONFIG_BRANCH = [0, 0, 1, 1, 2, 2]
-
 # Semantic colors per config: trunk=grays, streams=green, compile=oranges
 _BRANCH_COLORS = [
     "#AAAAAA",  # A — Baseline (light gray)

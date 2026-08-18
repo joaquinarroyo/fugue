@@ -50,10 +50,7 @@ TEXT_MARKUP = {
 def _covered_text(page: pymupdf.Page, annot: pymupdf.Annot) -> str:
     """Return the page text under a text-markup annotation's quad points."""
     vertices = annot.vertices or []
-    quads = [
-        pymupdf.Quad(vertices[i : i + 4])
-        for i in range(0, len(vertices) - 3, 4)
-    ]
+    quads = [pymupdf.Quad(vertices[i : i + 4]) for i in range(0, len(vertices) - 3, 4)]
     # Annotations drawn without quad points (some editors omit them) still
     # carry a bounding rect; Rect.quad is the documented conversion — the Quad
     # constructor does not accept a Rect.

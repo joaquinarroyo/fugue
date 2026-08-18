@@ -42,7 +42,7 @@
 # identify each config.
 #
 # Passes: PASSES=N repite la sweep completa N veces con la MISMA semilla, igual
-# que la campaña base (`run_rerun_cu130.sh`). Las repeticiones son idénticas a
+# que la campaña base. Las repeticiones son idénticas a
 # propósito: la varianza que interesa es la del sistema, no la de la
 # inicialización. Con N>1 la ablación deja de ser n=1 y admite media ± desvío,
 # que es lo que hace falta para sostener afirmaciones como el aporte de streams.
