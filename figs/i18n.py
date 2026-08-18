@@ -201,10 +201,9 @@ _PLOT: dict[str, dict[str, str]] = {
         "scatter_xlabel": "Utilización Media de GPU (%)",
         "scatter_ylabel": "Tiempo relativo al Baseline secuencial",
         "scatter_title": (
-            "Utilización de GPU vs. tiempo, relativo al Baseline\n"
-            "Ideal: abajo-derecha  (alta util. GPU + bajo tiempo total)"
+            "Tiempo obtenido vs. ocupación temporal de la GPU\n"
+            "El eje vertical es el resultado; el horizontal, lo que costó en ocupación"
         ),
-        "scatter_ideal": "Zona ideal \u2193\u2192",
         # Energy vs VRAM
         "evram_xlabel": "Pico de VRAM, relativo al Baseline",
         "evram_ylabel": "Energía consumida, relativa al Baseline",
@@ -268,10 +267,9 @@ _PLOT: dict[str, dict[str, str]] = {
         "scatter_xlabel": "Mean GPU Utilization (%)",
         "scatter_ylabel": "Time relative to the sequential Baseline",
         "scatter_title": (
-            "GPU Utilization vs. time, relative to the Baseline\n"
-            "Ideal: bottom-right  (high GPU util + low total time)"
+            "Time achieved vs. temporal occupancy of the GPU\n"
+            "The vertical axis is the result; the horizontal, what it cost in occupancy"
         ),
-        "scatter_ideal": "Ideal zone \u2193\u2192",
         # Energy vs VRAM
         "evram_xlabel": "Peak VRAM, relative to the Baseline",
         "evram_ylabel": "Energy consumed, relative to the Baseline",

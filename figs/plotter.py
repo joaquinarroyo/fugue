@@ -1423,20 +1423,6 @@ def plot_scatter_util_vs_time(
         if handle in (_exec_header, _size_header):
             text.set_fontweight("bold")
 
-    # ── "Ideal" annotation ────────────────────────────────────────────────
-    ax.text(
-        0.97,
-        0.04,
-        pt("scatter_ideal"),
-        transform=ax.transAxes,
-        ha="right",
-        va="bottom",
-        fontsize=9,
-        style="italic",
-        color="#2ca02c",
-        alpha=0.8,
-    )
-
     ax.set_xlabel(pt("scatter_xlabel"), fontsize=11)
     ax.set_ylabel(pt("scatter_ylabel"), fontsize=11)
     ax.set_title(pt("scatter_title"), fontsize=11)
