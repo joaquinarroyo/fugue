@@ -29,6 +29,7 @@ import pandas as pd
 
 from figs.i18n import set_lang, tt  # noqa: F401  (set_lang re-exported for callers)
 from figs.plotter import EXECUTOR_LABELS
+from helpers import paths
 
 # ── Experiment ordering ───────────────────────────────────────────────────────
 
@@ -785,7 +786,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--runs-dir",
-        default="runs",
+        default=str(paths.runs_dir()),
         help="Directory containing master_groups.csv (default: runs)",
     )
     parser.add_argument(

@@ -2,7 +2,12 @@
 name = "tesina"
 version = "0.1.0"
 description = "Tesina — GPU concurrency benchmarks for neural network training (T4)."
-requires-python = ">=3.13.3"
+# 3.12 is the floor everything actually agrees on: CI, the dev boxes and mypy
+# all run it, and nothing in the codebase needs a newer syntax. It used to say
+# >=3.13.3 while CI and mypy ran 3.12 and setup.sh installed 3.13, so no
+# environment satisfied every declaration at once and `pip install -e .` would
+# have failed in CI the first time anyone tried it.
+requires-python = ">=3.12"
 # Single dependency list — research project, no runtime/dev split.
 # torch+torchvision: CUDA variant chosen at install time by setup.sh.
 # setup.sh detects the driver CUDA version and selects the right wheel URL.
@@ -33,6 +38,16 @@ dependencies = [
     "pytest",
     "types-PyYAML",
 ]
+
+[project.scripts]
+tesina = "core.cli:main"
+tesina-profile = "registry.profile_resources:main"
+tesina-plots = "figs.gen_all_plots:main"
+
+# Plugins register extra models/datasets by declaring this entry point group.
+# See helpers/extensions.py; $TESINA_PLUGINS does the same without installing.
+# [project.entry-points."tesina.plugins"]
+# my_models = "my_package.tesina_models"
 
 [build-system]
 requires = ["setuptools>=68"]

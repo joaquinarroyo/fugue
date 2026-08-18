@@ -37,6 +37,8 @@ import numpy as np
 import pandas as pd
 from adjustText import adjust_text
 
+from helpers import paths
+
 matplotlib.use("Agg")
 
 # ── Visual config ────────────────────────────────────────────────────────────
@@ -94,6 +96,40 @@ def filter_by_gpu(df: pd.DataFrame, gpu_filter: str | None) -> pd.DataFrame:
             f"Ninguna fila con gpu_name == {gpu_filter!r}. Disponibles: {disponibles}"
         )
     return out
+
+
+def resolve_gpu_filter(
+    groups_df: pd.DataFrame,
+    requested: str | None,
+    subset: pd.Series | None = None,
+    label: str = "",
+) -> str | None:
+    """Turn a ``--gpu`` argument into a concrete GPU name.
+
+    ``""`` or None disables filtering. ``"auto"`` picks the GPU that most of
+    the relevant rows ran on. Anything else is used verbatim.
+
+    WHY ``auto`` IS THE DEFAULT.  Wall-clock is not comparable across different
+    GPUs, so a comparison does need to pin one — but *which* card a study ran
+    on is a property of the data, not of the framework.  The defaults used to
+    be the literal strings "Tesla T4" and "NVIDIA L4", which made every figure
+    script silently specific to this project's two rented machines.
+    """
+    if not requested:
+        return None
+    if requested != "auto":
+        return requested
+    rows = groups_df if subset is None else groups_df[subset]
+    counts = rows["gpu_name"].value_counts()
+    if counts.empty:
+        return None
+    choice = str(counts.index[0])
+    if len(counts) > 1:
+        print(
+            f"[plotter] {label or 'gpu filter'}: auto -> {choice!r} "
+            f"(rows per GPU: {counts.to_dict()})"
+        )
+    return choice
 
 
 def slice_by_compile(
@@ -161,14 +197,24 @@ def load_data(runs_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
         raise FileNotFoundError(f"Not found: {groups_path}")
 
     groups_df = pd.read_csv(groups_path)
-    gpu_map = _load_gpu_names(runs_dir)
-    groups_df["gpu_name"] = groups_df["group_id"].map(gpu_map)
-    # Fallback for rows without a local group_summary.json (e.g. CSVs copied
-    # without per-run dirs): seq/mp/ray always ran on T4. For unifiednn: old
-    # L4 ablation rows always have their JSON locally (synced with the repo),
-    # so any unifiednn row still missing gpu_name here must be a new T4 run.
-    missing = groups_df["gpu_name"].isna()
-    groups_df.loc[missing, "gpu_name"] = "Tesla T4"
+    # Resolution order: the CSV's own column first (written at run time, so it
+    # is authoritative), then the per-run group_summary.json for rows that
+    # predate the column.  Anything still unresolved is left as NaN and
+    # reported — it used to be filled in as "Tesla T4", which was true of this
+    # project's campaign but silently mislabels anyone else's runs, and quietly
+    # overwrote the CSV column with the JSON map even when the CSV had it.
+    from_json = groups_df["group_id"].map(_load_gpu_names(runs_dir))
+    if "gpu_name" in groups_df.columns:
+        groups_df["gpu_name"] = groups_df["gpu_name"].fillna(from_json)
+    else:
+        groups_df["gpu_name"] = from_json
+    unresolved = int(groups_df["gpu_name"].isna().sum())
+    if unresolved:
+        print(
+            f"[plotter] {unresolved}/{len(groups_df)} group rows have no gpu_name "
+            f"(missing from the CSV and from group_summary.json). They will be "
+            f"dropped by any --gpu filter."
+        )
 
     individual_df = (
         pd.read_csv(individual_path) if individual_path.exists() else pd.DataFrame()
@@ -1658,7 +1704,7 @@ def main() -> None:
     parser.add_argument(
         "--runs-dir",
         type=str,
-        default="runs",
+        default=str(paths.runs_dir()),
         help="Directory containing master_groups.csv and master_individual.csv (default: runs)",
     )
     parser.add_argument(

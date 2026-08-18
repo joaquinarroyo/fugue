@@ -207,6 +207,65 @@ python -m registry.sim_layouts
 
 `sim_layouts.py` aplica `optimize_cluster_layout` a perfiles current vs future y muestra diff de `(jobs, workers)` por (executor, modelo, compile). Útil para detectar regresiones de capacidad antes de commitear nuevos perfiles.
 
+## Configuración por entorno
+
+Todo tiene default funcional; estas variables existen para correr el framework
+fuera de la VM original sin tocar código.
+
+| Variable | Default | Para qué |
+|----------|---------|----------|
+| `TESINA_DATA_DIR` | `<repo>/data` | Reusar datasets ya descargados |
+| `TESINA_RUNS_DIR` | `<repo>/runs` | Dónde se escriben resultados y CSV maestros |
+| `TESINA_OFFLINE` | sin definir | Si es truthy no se descarga nada; cada loader falla nombrando la ruta que esperaba |
+| `TESINA_PLUGINS` | sin definir | Módulos o archivos `.py` que registran modelos/datasets extra |
+
+```bash
+# Apuntar a una copia existente de los datasets, sin red
+TESINA_DATA_DIR=/mnt/datasets TESINA_OFFLINE=1 tesina --exp E01 --exec mp
+```
+
+## Extender: modelos y datasets propios
+
+Modelos y datasets son tablas nombre → factory (`helpers/extensions.py`). Los
+built-in se registran en `helpers/models.py` y `helpers/datasets.py`; el código
+externo usa los mismos decoradores y nunca importa el core.
+
+```python
+# my_lab/extras.py
+from helpers.extensions import DatasetBundle, register_model, register_dataset
+
+@register_model("my_net")
+def build(n_classes, in_shape):
+    ...                                   # -> nn.Module
+
+@register_dataset("my_data")
+def load(root, download):
+    ...                                   # -> DatasetBundle(train, test, n_classes, in_shape)
+```
+
+```bash
+TESINA_PLUGINS=my_lab.extras tesina --validate
+TESINA_PLUGINS=/ruta/a/extras.py tesina --list
+```
+
+Un paquete instalado puede declarar un entry point `tesina.plugins` en lugar de
+usar la variable. Todo par (modelo, dataset) nuevo necesita un perfil antes de
+poder agendarse:
+
+```bash
+python -m registry.profile_resources --filter my_net__my_data
+```
+
+### Validar antes de quemar GPU
+
+```bash
+tesina --validate
+```
+
+Recorre los experimentos y verifica que modelo, dataset y perfil RAM/VRAM
+resuelven. No toca la GPU ni carga datos. Un typo en `experiments.json` se veía
+antes recién a mitad de la generación de jobs, con la GPU ya reservada.
+
 ## Experimentos
 
 ### Taxonomía de Tipos
@@ -476,8 +535,15 @@ figs/                              # Plots y tablas generados (per-render)
 | energy_j       | Energía consumida (Joules)                                                       |
 | early_stopped  | Si el trial fue interrumpido por el scheduler (`True`/`False`)                   |
 | epochs_run     | Epochs efectivamente ejecutados (< epochs configurados si early_stopped)         |
+| gpu_name       | GPU en la que corrió el job                                                      |
+| final_train_loss | Loss de entrenamiento final ²                                                  |
+| final_train_acc | Accuracy de entrenamiento final (R² en workloads de regresión) ²                |
+| final_val_loss | Loss de validación final ²                                                       |
+| final_val_acc  | Accuracy de validación final (R² en workloads de regresión) ²                    |
 
 > ¹ En executors paralelos el monitoreo GPU se realiza a nivel de grupo (dispositivo completo), no por job individual. Ver `gpu_util_mean/max` y `vram_peak_mb` en `master_groups.csv`.
+>
+> ² Estas cuatro vivían sólo en el `metrics.json` de cada job. Al borrar la VM de la campaña se fueron con ella y hubo que recuperarlas de blobs colgados de `.git/objects`; ahora el CSV se basta solo y el árbol de JSON queda como archivo. Un CSV escrito antes de que existieran estas columnas se migra solo (con backup `.pre-schema-upgrade.bak`) la próxima vez que se le agrega una fila.
 
 ### Campos en master_groups.csv
 

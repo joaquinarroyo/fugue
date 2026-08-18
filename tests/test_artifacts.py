@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import csv
 import json
-import os
 from pathlib import Path
 
 import pytest
 
+from helpers import paths
 from helpers.artifacts import (
     GROUP_COLUMNS,
     INDIVIDUAL_COLUMNS,
@@ -17,12 +17,16 @@ from helpers.artifacts import (
 
 
 @pytest.fixture
-def chdir_tmp(tmp_path: Path):
-    """Run each test in its own cwd so master CSVs land in tmp."""
-    prev = os.getcwd()
-    os.chdir(tmp_path)
-    yield tmp_path
-    os.chdir(prev)
+def runs_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Point ``$TESINA_RUNS_DIR`` at a temp dir so tests never touch real runs.
+
+    This used to chdir instead, because ``artifacts.py`` wrote to a
+    CWD-relative ``Path("runs")``.  That relative path was itself the bug it
+    was compensating for: a Ray Tune trial chdirs into a per-trial directory,
+    so results scattered across the filesystem instead of accumulating.
+    """
+    monkeypatch.setenv(paths.RUNS_DIR_ENV, str(tmp_path))
+    return tmp_path
 
 
 def _individual_result(job_id: str = "j1") -> dict:
@@ -105,11 +109,11 @@ def test_save_group_summary(tmp_path: Path) -> None:
     assert summary["job_ids"] == ["j1", "j2"]
 
 
-def test_append_individual_creates_with_header(chdir_tmp: Path) -> None:
+def test_append_individual_creates_with_header(runs_tmp: Path) -> None:
     ArtifactManager.append_individual(
         _individual_result(), group_id="g1", executor="seq", num_workers=2
     )
-    path = chdir_tmp / "runs" / "master_individual.csv"
+    path = runs_tmp / "master_individual.csv"
     assert path.exists()
     with path.open() as f:
         reader = csv.DictReader(f)
@@ -119,19 +123,40 @@ def test_append_individual_creates_with_header(chdir_tmp: Path) -> None:
     assert rows[0]["job_id"] == "j1"
 
 
-def test_append_individual_appends_without_duplicate_header(chdir_tmp: Path) -> None:
+def test_append_individual_appends_without_duplicate_header(runs_tmp: Path) -> None:
     ArtifactManager.append_individual(_individual_result("a"), "g", "seq", 0)
     ArtifactManager.append_individual(_individual_result("b"), "g", "seq", 0)
-    path = chdir_tmp / "runs" / "master_individual.csv"
+    path = runs_tmp / "master_individual.csv"
     lines = path.read_text().splitlines()
     # header + 2 data rows
     assert len(lines) == 3
     assert lines[0].startswith("group_id")
 
 
-def test_append_group_creates_with_header(chdir_tmp: Path) -> None:
+def test_append_individual_records_accuracy(runs_tmp: Path) -> None:
+    """Validation metrics must reach the CSV, not only each job's metrics.json.
+
+    Losing them is not hypothetical: when the campaign VM was deleted, the
+    per-run directories went with it and accuracy had to be recovered from
+    dangling git blobs.
+    """
+    result = _individual_result()
+    result |= {
+        "final_train_loss": 0.11,
+        "final_train_acc": 0.97,
+        "final_val_loss": 0.31,
+        "final_val_acc": 0.88,
+    }
+    ArtifactManager.append_individual(result, "g1", "seq", 2)
+    with (runs_tmp / "master_individual.csv").open() as f:
+        row = next(csv.DictReader(f))
+    assert row["final_val_acc"] == "0.88"
+    assert row["final_train_acc"] == "0.97"
+
+
+def test_append_group_creates_with_header(runs_tmp: Path) -> None:
     ArtifactManager.append_group(_group_metrics())
-    path = chdir_tmp / "runs" / "master_groups.csv"
+    path = runs_tmp / "master_groups.csv"
     assert path.exists()
     with path.open() as f:
         reader = csv.DictReader(f)
@@ -141,8 +166,36 @@ def test_append_group_creates_with_header(chdir_tmp: Path) -> None:
     assert rows[0]["group_id"] == "g1"
 
 
-def test_append_group_default_unn_features_blank(chdir_tmp: Path) -> None:
+def test_append_group_default_unn_features_blank(runs_tmp: Path) -> None:
     ArtifactManager.append_group(_group_metrics())
-    with (chdir_tmp / "runs" / "master_groups.csv").open() as f:
+    with (runs_tmp / "master_groups.csv").open() as f:
         rows = list(csv.DictReader(f))
     assert rows[0]["unn_features"] == ""
+
+
+def test_append_upgrades_an_older_header_instead_of_misaligning(
+    runs_tmp: Path,
+) -> None:
+    """A CSV written before a column was added must be migrated, not appended to.
+
+    DictWriter writes positionally: appending a longer row onto a shorter
+    header silently shifts every trailing value in every reader afterwards.
+    """
+    path = runs_tmp / "master_individual.csv"
+    old_columns = [c for c in INDIVIDUAL_COLUMNS if not c.startswith("final_")]
+    with path.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=old_columns)
+        writer.writeheader()
+        writer.writerow(dict.fromkeys(old_columns, "x") | {"job_id": "old"})
+
+    ArtifactManager.append_individual(_individual_result("new"), "g", "seq", 0)
+
+    with path.open() as f:
+        reader = csv.DictReader(f)
+        assert reader.fieldnames == INDIVIDUAL_COLUMNS
+        rows = list(reader)
+    assert [r["job_id"] for r in rows] == ["old", "new"]
+    # The pre-existing row keeps its values and gains blanks, not shifted ones.
+    assert rows[0]["gpu_name"] == "x"
+    assert rows[0]["final_val_acc"] == ""
+    assert path.with_suffix(".csv.pre-schema-upgrade.bak").exists()

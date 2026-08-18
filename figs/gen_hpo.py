@@ -44,6 +44,7 @@ from figs.plotter import (
     series_order,
     slice_by_compile,
 )
+from helpers import paths
 
 HPO_EXPS = ["E12", "E13", "E14", "E15"]
 
@@ -218,7 +219,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--runs-dir",
-        default="runs",
+        default=str(paths.runs_dir()),
         help="Directory with master CSVs (default: runs).",
     )
     parser.add_argument(

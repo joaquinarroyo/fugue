@@ -105,8 +105,12 @@ core/unifiednn.py            # UnifiedNN backend: MultiModel + UnifiedTrainer{En
 
 helpers/training.py          # JobSpec (frozen dataclass) + TrainingManager.train_one()
 helpers/hardware.py          # GPUMonitor, estimate_max_parallel(), optimize_cluster_layout()
-helpers/artifacts.py         # ArtifactManager: CSV/JSON persistence
-helpers/registries.py        # ModelSpec, model/dataset registry
+helpers/artifacts.py         # ArtifactManager: CSV/JSON persistence (+ CSV schema migration)
+helpers/registries.py        # ModelSpec + Registries (experiments, profiles, lookups)
+helpers/extensions.py        # @register_model / @register_dataset + external plugin loading
+helpers/models.py            # Architectures + their registrations
+helpers/datasets.py          # Dataset loaders + their registrations (offline-aware)
+helpers/paths.py             # data/runs dirs + offline flag, all env-overridable
 helpers/splitting.py         # SplitSpec + make_split()
 helpers/utils.py             # Shared utilities
 
@@ -121,6 +125,46 @@ figs/gen_ablation.py         # Ablation (D vs D+FL) plots + table
 figs/gen_all_plots.py        # Master script: plots + tables → figs/{timestamp}/{approach}/
 figs/i18n.py                 # String registry: pt(key) for plots, tt(key) for LaTeX; set_lang("es"|"en")
 ```
+
+## Configuration (environment)
+
+Nothing below is required; each has a working default. They exist so a clone
+runs somewhere other than the original GCP VM without editing code.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `TESINA_DATA_DIR` | `<repo>/data` | Reuse datasets already on disk |
+| `TESINA_RUNS_DIR` | `<repo>/runs` | Where results and master CSVs are written |
+| `TESINA_OFFLINE` | unset | Truthy: never download; loaders fail naming the path expected |
+| `TESINA_PLUGINS` | unset | Comma-separated modules or `.py` files registering extra models/datasets |
+
+## Extending: models and datasets
+
+Both are name → factory tables (`helpers/extensions.py`). Built-ins register
+themselves in `helpers/models.py` and `helpers/datasets.py`; external code uses
+the same decorators and never imports the core.
+
+```python
+# my_lab/extras.py
+from helpers.extensions import DatasetBundle, register_model, register_dataset
+
+@register_model("my_net")
+def build(n_classes, in_shape): ...          # -> nn.Module
+
+@register_dataset("my_data")
+def load(root, download): ...                 # -> DatasetBundle(train, test, n_classes, in_shape)
+```
+
+```bash
+TESINA_PLUGINS=my_lab.extras tesina --validate
+```
+
+Installed packages can declare a `tesina.plugins` entry point instead.
+A new (model, dataset) pair needs a profile before it can be scheduled:
+`python -m registry.profile_resources --filter my_net__my_data`.
+
+Always run `tesina --validate` after editing `registry/experiments.json`: it
+checks every experiment's model, dataset and profile without touching the GPU.
 
 ## Code conventions
 
