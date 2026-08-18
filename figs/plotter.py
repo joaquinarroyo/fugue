@@ -85,8 +85,7 @@ def filter_by_gpu(df: pd.DataFrame, gpu_filter: str | None) -> pd.DataFrame:
     if "gpu_name" not in df.columns:
         raise ValueError(
             f"Se pidió filtrar por GPU ({gpu_filter!r}) pero los datos no tienen "
-            "columna 'gpu_name'. Regenerar los CSV maestros con "
-            "scripts/backfill_gpu_name.py."
+            "columna 'gpu_name'."
         )
     out = df[df["gpu_name"] == gpu_filter].copy()
     if out.empty:
