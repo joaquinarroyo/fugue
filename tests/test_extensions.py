@@ -9,6 +9,10 @@ import pytest
 import torch
 import torch.nn as nn
 
+# Importing helpers.registries is what registers the built-ins. At module level,
+# not inside one test: several tests below assert the built-ins are present, and
+# they would fail when run in isolation, reordered, or split across xdist workers.
+import helpers.registries  # noqa: F401
 from helpers import extensions
 from helpers.extensions import (
     DatasetBundle,
@@ -33,12 +37,10 @@ def isolated_registry() -> Iterator[None]:
     extensions._DATASETS.clear()
     extensions._DATASETS.update(datasets)
     extensions._plugins_loaded = loaded
+    extensions._plugins_loading = False
 
 
 def test_builtin_models_and_datasets_are_registered() -> None:
-    # Importing helpers.registries is what pulls in the built-ins.
-    import helpers.registries  # noqa: F401
-
     assert {"resnet18", "simplecnn", "mlp"} <= set(available_models())
     assert {"cifar10", "mnist", "wikitext"} <= set(available_datasets())
 
@@ -79,13 +81,13 @@ def test_registering_twice_overrides(isolated_registry: None) -> None:
 def test_unknown_model_error_lists_alternatives() -> None:
     with pytest.raises(ValueError, match="not supported") as exc:
         get_model_builder("no_such_model")
-    assert "TESINA_PLUGINS" in str(exc.value)
+    assert "FUGUE_PLUGINS" in str(exc.value)
 
 
 def test_unknown_dataset_error_lists_alternatives() -> None:
     with pytest.raises(ValueError) as exc:
         get_dataset_loader("no_such_dataset")
-    assert "TESINA_PLUGINS" in str(exc.value)
+    assert "FUGUE_PLUGINS" in str(exc.value)
 
 
 def test_dataset_bundle_unpacks_as_a_plain_tuple(isolated_registry: None) -> None:
@@ -131,6 +133,27 @@ def test_missing_plugin_file_raises(
     extensions._plugins_loaded = False
     with pytest.raises(FileNotFoundError):
         available_models()
+
+
+def test_a_failed_plugin_load_is_not_memoised_as_success(
+    monkeypatch: pytest.MonkeyPatch, isolated_registry: None
+) -> None:
+    """A broken plugin must keep raising, not vanish into a "loaded" flag.
+
+    Marking the load complete before running it turned the second call into a
+    clean return with the plugin's models silently absent — surfacing much
+    later as an unrelated-looking "Model not supported".
+    """
+    monkeypatch.setenv(extensions.PLUGINS_ENV, "/definitely/not/here.py")
+    extensions._plugins_loaded = False
+
+    with pytest.raises(FileNotFoundError):
+        available_models()
+    with pytest.raises(FileNotFoundError):
+        available_models()  # still raises; the failure was not cached
+
+    assert extensions._plugins_loaded is False
+    assert extensions._plugins_loading is False  # guard released
 
 
 def test_empty_plugins_env_is_ignored(

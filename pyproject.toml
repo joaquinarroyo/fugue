@@ -1,5 +1,5 @@
 [project]
-name = "tesina"
+name = "fugue"
 version = "0.1.0"
 description = "Tesina — GPU concurrency benchmarks for neural network training (T4)."
 # 3.12 is the floor everything actually agrees on: CI, the dev boxes and mypy
@@ -40,14 +40,14 @@ dependencies = [
 ]
 
 [project.scripts]
-tesina = "core.cli:main"
-tesina-profile = "registry.profile_resources:main"
-tesina-plots = "figs.gen_all_plots:main"
+fugue = "core.cli:main"
+fugue-profile = "registry.profile_resources:main"
+fugue-plots = "figs.gen_all_plots:main"
 
 # Plugins register extra models/datasets by declaring this entry point group.
-# See helpers/extensions.py; $TESINA_PLUGINS does the same without installing.
-# [project.entry-points."tesina.plugins"]
-# my_models = "my_package.tesina_models"
+# See helpers/extensions.py; $FUGUE_PLUGINS does the same without installing.
+# [project.entry-points."fugue.plugins"]
+# my_models = "my_package.fugue_models"
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -56,6 +56,13 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 include = ["helpers*", "core*", "registry*", "figs*"]
 exclude = ["tests*", "docs*", "runs*", "data*", "scripts*", "venv*"]
+
+# experiments.json and ram_profiles.json are read at import time by
+# helpers.registries. Without this, a non-editable `pip install .` ships the
+# registry package's .py files but not its JSON, so importing anything raises
+# FileNotFoundError and all three console scripts are dead on arrival.
+[tool.setuptools.package-data]
+registry = ["*.json"]
 
 [tool.ruff]
 line-length = 88

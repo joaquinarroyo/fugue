@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 # pulls in torch, and inductor resolves/memoizes its cache dir at import time).
 # ExperimentRunner.run wipes this dir before each compiled run so torch.compile
 # warmup is measured cold and repeated runs stay comparable.
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", "/tmp/tesina_inductor")
+os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", "/tmp/fugue_inductor")
 
 from helpers import paths
 from helpers.registries import Registries
@@ -219,7 +219,11 @@ class ExperimentRunner:
             ArtifactManager.append_group(group_metrics, results)
             print(f"Group: {group_id}")
             print(f"Output: {group_dir}")
-            print("Master CSVs: runs/master_individual.csv, runs/master_groups.csv")
+            master = paths.runs_dir()
+            print(
+                f"Master CSVs: {master / 'master_individual.csv'}, "
+                f"{master / 'master_groups.csv'}"
+            )
 
         return group_id, group_dir
 
@@ -303,7 +307,7 @@ class ExperimentRunner:
         # still warms WITHIN a run (shared across the group's jobs / actors);
         # only cross-invocation reuse is eliminated.
         cache_dir = os.environ.setdefault(
-            "TORCHINDUCTOR_CACHE_DIR", "/tmp/tesina_inductor"
+            "TORCHINDUCTOR_CACHE_DIR", "/tmp/fugue_inductor"
         )
         if compile:
             shutil.rmtree(cache_dir, ignore_errors=True)
@@ -356,8 +360,14 @@ class ExperimentRunner:
         a dataset that was never registered, a missing ``epochs`` — used to
         surface halfway through job generation, i.e. after the GPU had already
         been reserved and, on the multi-hour campaigns, after other experiments
-        had run. This walks the whole registry up front, touching no GPU and
-        loading no data, and reports every problem at once.
+        had run. This walks the whole registry up front and reports every
+        problem at once.
+
+        It trains nothing and loads no dataset, but it is not GPU-free: it
+        reads the profile bucket for the active card, which queries NVML for
+        the device name. That is a device *identification*, not an allocation,
+        so it is safe to run alongside a campaign — but it does initialise
+        NVML, which is worth knowing before running it on a busy host.
 
         Checks per experiment: required keys, known workload type, model and
         dataset registered (plugins included), and a RAM/VRAM profile present

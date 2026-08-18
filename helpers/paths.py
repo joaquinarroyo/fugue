@@ -12,9 +12,10 @@ fresh clone can be aimed at existing datasets and a scratch results directory
 without editing any code.
 
 Environment variables:
-    TESINA_DATA_DIR   Where datasets are read from / downloaded to.
-    TESINA_RUNS_DIR   Where run artifacts and the master CSVs are written.
-    TESINA_OFFLINE    Truthy disables every dataset download.
+    FUGUE_DATA_DIR      Where datasets are read from / downloaded to.
+    FUGUE_RUNS_DIR      Where run artifacts and the master CSVs are written.
+    FUGUE_REGISTRY_DIR  Where experiments.json / ram_profiles.json live.
+    FUGUE_OFFLINE       Truthy disables every dataset download.
 """
 
 from __future__ import annotations
@@ -24,9 +25,10 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-DATA_DIR_ENV = "TESINA_DATA_DIR"
-RUNS_DIR_ENV = "TESINA_RUNS_DIR"
-OFFLINE_ENV = "TESINA_OFFLINE"
+DATA_DIR_ENV = "FUGUE_DATA_DIR"
+RUNS_DIR_ENV = "FUGUE_RUNS_DIR"
+REGISTRY_DIR_ENV = "FUGUE_REGISTRY_DIR"
+OFFLINE_ENV = "FUGUE_OFFLINE"
 
 _TRUTHY = {"1", "true", "yes", "on"}
 
@@ -44,22 +46,30 @@ def _from_env(var: str, default: Path) -> Path:
 
 
 def data_dir() -> Path:
-    """Dataset storage root. Override with ``$TESINA_DATA_DIR``."""
+    """Dataset storage root. Override with ``$FUGUE_DATA_DIR``."""
     return _from_env(DATA_DIR_ENV, REPO_ROOT / "data")
 
 
 def runs_dir() -> Path:
-    """Run artifacts + master CSV root. Override with ``$TESINA_RUNS_DIR``."""
+    """Run artifacts + master CSV root. Override with ``$FUGUE_RUNS_DIR``."""
     return _from_env(RUNS_DIR_ENV, REPO_ROOT / "runs")
 
 
 def registry_dir() -> Path:
-    """Directory holding ``experiments.json`` and ``ram_profiles.json``."""
-    return REPO_ROOT / "registry"
+    """Directory holding ``experiments.json`` and ``ram_profiles.json``.
+
+    Override with ``$FUGUE_REGISTRY_DIR`` to keep your own experiment
+    definitions and measured profiles outside the checkout — otherwise adding
+    an experiment for a plugin model means editing a file inside an installed
+    package.
+    """
+    return _from_env(
+        REGISTRY_DIR_ENV, Path(__file__).resolve().parent.parent / "registry"
+    )
 
 
 def offline() -> bool:
-    """True when downloads are disabled via ``$TESINA_OFFLINE``.
+    """True when downloads are disabled via ``$FUGUE_OFFLINE``.
 
     Offline mode makes every dataset loader require the data to be present
     already, and fail loudly naming the expected location if it is not.

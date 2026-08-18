@@ -214,14 +214,15 @@ fuera de la VM original sin tocar código.
 
 | Variable | Default | Para qué |
 |----------|---------|----------|
-| `TESINA_DATA_DIR` | `<repo>/data` | Reusar datasets ya descargados |
-| `TESINA_RUNS_DIR` | `<repo>/runs` | Dónde se escriben resultados y CSV maestros |
-| `TESINA_OFFLINE` | sin definir | Si es truthy no se descarga nada; cada loader falla nombrando la ruta que esperaba |
-| `TESINA_PLUGINS` | sin definir | Módulos o archivos `.py` que registran modelos/datasets extra |
+| `FUGUE_DATA_DIR` | `<repo>/data` | Reusar datasets ya descargados |
+| `FUGUE_RUNS_DIR` | `<repo>/runs` | Dónde se escriben resultados y CSV maestros |
+| `FUGUE_REGISTRY_DIR` | `<repo>/registry` | Dónde viven `experiments.json` y `ram_profiles.json` — permite definir experimentos propios sin editar el checkout |
+| `FUGUE_OFFLINE` | sin definir | Si es truthy no se descarga nada; cada loader falla nombrando la ruta que esperaba |
+| `FUGUE_PLUGINS` | sin definir | Módulos o archivos `.py` que registran modelos/datasets extra |
 
 ```bash
 # Apuntar a una copia existente de los datasets, sin red
-TESINA_DATA_DIR=/mnt/datasets TESINA_OFFLINE=1 tesina --exp E01 --exec mp
+FUGUE_DATA_DIR=/mnt/datasets FUGUE_OFFLINE=1 fugue --exp E01 --exec mp
 ```
 
 ## Extender: modelos y datasets propios
@@ -244,11 +245,11 @@ def load(root, download):
 ```
 
 ```bash
-TESINA_PLUGINS=my_lab.extras tesina --validate
-TESINA_PLUGINS=/ruta/a/extras.py tesina --list
+FUGUE_PLUGINS=my_lab.extras fugue --validate
+FUGUE_PLUGINS=/ruta/a/extras.py fugue --list
 ```
 
-Un paquete instalado puede declarar un entry point `tesina.plugins` en lugar de
+Un paquete instalado puede declarar un entry point `fugue.plugins` en lugar de
 usar la variable. Todo par (modelo, dataset) nuevo necesita un perfil antes de
 poder agendarse:
 
@@ -259,12 +260,14 @@ python -m registry.profile_resources --filter my_net__my_data
 ### Validar antes de quemar GPU
 
 ```bash
-tesina --validate
+fugue --validate
 ```
 
 Recorre los experimentos y verifica que modelo, dataset y perfil RAM/VRAM
-resuelven. No toca la GPU ni carga datos. Un typo en `experiments.json` se veía
-antes recién a mitad de la generación de jobs, con la GPU ya reservada.
+resuelven. No entrena ni carga datasets; sí consulta NVML para identificar la
+placa activa y elegir el bucket de perfiles, así que es seguro correrlo con una
+campaña en curso pero no es literalmente GPU-free. Un typo en `experiments.json`
+se veía antes recién a mitad de la generación de jobs, con la GPU ya reservada.
 
 ## Experimentos
 

@@ -7,10 +7,10 @@ WHY ``download`` IS A PARAMETER.  Loaders used to hardcode ``download=True``,
 so pointing the framework at a machine that already had the data still meant a
 round trip to verify (and, on an air-gapped or rate-limited host, a hard
 failure with an unhelpful message).  Passing ``download=False`` — which is what
-``$TESINA_OFFLINE`` does — makes every loader use only what is on disk and
+``$FUGUE_OFFLINE`` does — makes every loader use only what is on disk and
 fail naming the path it expected.
 
-The storage root comes from ``$TESINA_DATA_DIR`` (see :mod:`helpers.paths`), so
+The storage root comes from ``$FUGUE_DATA_DIR`` (see :mod:`helpers.paths`), so
 an existing dataset collection can be reused as-is.
 """
 
@@ -179,10 +179,16 @@ def _torchvision_split(factory: Any, name: str, root: Path, download: bool, **kw
     torchvision's own message ("You can use download=True to download it")
     points at an argument the caller cannot reach from the CLI; this names the
     environment variables that actually control it.
+
+    Only rewritten when downloads are off. With them on, a RuntimeError means a
+    checksum mismatch or a network failure, and telling the user to "re-enable
+    downloads" would be wrong in every clause.
     """
     try:
         return factory(str(root), download=download, **kwargs)
     except RuntimeError as exc:
+        if download:
+            raise
         raise _missing(name, root) from exc
 
 
@@ -300,7 +306,7 @@ def _load_cal_housing(root: Path, download: bool) -> DatasetBundle:
     from sklearn.datasets import fetch_california_housing
 
     # Cache under the framework's data root rather than scikit-learn's global
-    # home, so $TESINA_DATA_DIR governs this dataset like every other one.
+    # home, so $FUGUE_DATA_DIR governs this dataset like every other one.
     try:
         data = fetch_california_housing(
             data_home=str(root / "sklearn"), download_if_missing=download

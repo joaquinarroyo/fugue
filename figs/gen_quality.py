@@ -51,6 +51,7 @@ from figs.plotter import (
     EXECUTOR_LABELS,
     _save,
     filter_by_gpu,
+    load_data,
     resolve_gpu_filter,
 )
 from helpers import paths
@@ -69,11 +70,13 @@ COMPARED = ("mp", "ray", "unifiednn")
 BAND_SIGMAS = 2.0
 
 
-def _job_metrics(exp_id: str, timestamp: str) -> tuple[list[float], list[float]]:
-    """Per-job validation accuracy and loss of one group run."""
+def _job_metrics(
+    exp_id: str, timestamp: str, runs_dir: Path
+) -> tuple[list[float], list[float]]:
+    """Per-job validation accuracy and loss of one group run, from the JSON tree."""
     accs: list[float] = []
     losses: list[float] = []
-    for path in sorted((RUNS / exp_id / timestamp).glob("*/metrics.json")):
+    for path in sorted((runs_dir / exp_id / timestamp).glob("*/metrics.json")):
         with open(path) as fh:
             m = json.load(fh)
         acc, loss = m.get("final_val_acc"), m.get("final_val_loss")
@@ -84,15 +87,45 @@ def _job_metrics(exp_id: str, timestamp: str) -> tuple[list[float], list[float]]
     return accs, losses
 
 
-def collect(groups: pd.DataFrame) -> pd.DataFrame:
+def _csv_metrics(
+    individual: pd.DataFrame, group_id: str
+) -> tuple[list[float], list[float]]:
+    """Per-job validation accuracy and loss of one group, from master_individual.
+
+    Preferred over the JSON tree: the CSV survives the per-run directories.
+    Recovering this project's accuracies from dangling git blobs after a VM was
+    deleted is the reason the columns exist at all, so reading them here is
+    what makes that migration worth its cost.
+    """
+    if individual.empty or "final_val_acc" not in individual.columns:
+        return [], []
+    rows = individual[individual["group_id"] == group_id]
+    accs = rows["final_val_acc"].dropna().astype(float).tolist()
+    losses = (
+        rows["final_val_loss"].dropna().astype(float).tolist()
+        if "final_val_loss" in rows.columns
+        else []
+    )
+    return accs, losses
+
+
+def collect(
+    groups: pd.DataFrame,
+    individual: pd.DataFrame | None = None,
+    runs_dir: Path | None = None,
+) -> pd.DataFrame:
     """One row per (experiment, executor, run) with the run's quality score.
 
     HPO keeps the best trial; everything else averages its jobs. See module
     docstring for why.
     """
+    individual = pd.DataFrame() if individual is None else individual
+    runs_dir = RUNS if runs_dir is None else runs_dir
     rows = []
     for r in groups.itertuples():
-        accs, losses = _job_metrics(r.exp_id, str(r.timestamp))
+        accs, losses = _csv_metrics(individual, r.group_id)
+        if not accs:
+            accs, losses = _job_metrics(r.exp_id, str(r.timestamp), runs_dir)
         if not accs:
             continue
         pick = max if r.mode == "hpo" else mean
@@ -226,7 +259,13 @@ def _figure(
     _save(fig, out_dir, fname, tight_rect=(0, 0.06, 1, 1))
 
 
-def generate(groups_raw: pd.DataFrame, out_dir: Path, gpu_filter: str | None) -> None:
+def generate(
+    groups_raw: pd.DataFrame,
+    out_dir: Path,
+    gpu_filter: str | None,
+    individual_raw: pd.DataFrame | None = None,
+    runs_dir: Path | None = None,
+) -> None:
     print(f"\n{'=' * 60}")
     print(f"  [quality] invariancia de accuracy y loss ({gpu_filter})")
     df = filter_by_gpu(groups_raw, gpu_filter)
@@ -239,7 +278,7 @@ def generate(groups_raw: pd.DataFrame, out_dir: Path, gpu_filter: str | None) ->
     # accuracy for time on purpose; that belongs with the HPO timing results,
     # not in a figure asking whether concurrency degrades what is learnt.
     df = df[(df.executor != "ray") | df.scheduler.isna() | (df.scheduler == "fifo")]
-    scores = collect(df)
+    scores = collect(df, individual_raw, runs_dir)
 
     clf = scores[~scores.exp_id.isin(REGRESSION_EXPS)]
 
@@ -277,16 +316,30 @@ def main() -> None:
     )
     ap.add_argument("--lang", default="es", choices=["es", "en"])
     ap.add_argument("--out", default=None)
+    ap.add_argument(
+        "--runs-dir",
+        default=str(paths.runs_dir()),
+        help="Directory with the master CSVs and per-run artifacts.",
+    )
     args = ap.parse_args()
     set_lang(args.lang)
 
-    groups = pd.read_csv(RUNS / "master_groups.csv")
+    # load_data, not a bare read_csv: it resolves gpu_name from the CSV column
+    # and backfills the rest from group_summary.json, which a raw read misses.
+    runs_dir = Path(args.runs_dir)
+    groups, individual = load_data(runs_dir)
     out = (
         Path(args.out)
         if args.out
         else Path("figs") / pd.Timestamp.now().strftime("%Y-%m-%d_%H-%M-%S")
     )
-    generate(groups, out, resolve_gpu_filter(groups, args.gpu, label="quality"))
+    generate(
+        groups,
+        out,
+        resolve_gpu_filter(groups, args.gpu, label="quality"),
+        individual_raw=individual,
+        runs_dir=runs_dir,
+    )
     print(f"Done -> {out}")
 
 

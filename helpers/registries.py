@@ -22,7 +22,7 @@ import torch.nn as nn
 
 # Importing ``datasets`` and ``models`` is what registers every built-in.  Kept
 # as explicit imports (rather than a plugin scan) so the built-ins are always
-# present even when $TESINA_PLUGINS is unset.
+# present even when $FUGUE_PLUGINS is unset.
 from helpers import datasets as _builtin_datasets  # noqa: F401
 from helpers import models as _builtin_models  # noqa: F401
 from helpers import paths
@@ -266,12 +266,12 @@ class Registries(metaclass=_RegistriesMeta):
         Args:
             name: Registered dataset name. ``Registries.available_datasets()``
                 lists them, plugins included.
-            root: Storage dir. Defaults to ``$TESINA_DATA_DIR`` and, failing
+            root: Storage dir. Defaults to ``$FUGUE_DATA_DIR`` and, failing
                 that, the repo-level ``data/`` dir — always as an ABSOLUTE
                 path, so Ray Tune trials (which chdir to a per-trial working
                 directory) find the cached dataset instead of re-downloading it.
             download: Whether the loader may fetch missing data. Defaults to
-                the inverse of ``$TESINA_OFFLINE``. When False, a loader that
+                the inverse of ``$FUGUE_OFFLINE``. When False, a loader that
                 cannot find its data raises naming the path it expected.
 
         Returns:

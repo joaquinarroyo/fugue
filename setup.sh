@@ -51,12 +51,23 @@ echo "🐍 Using $($PYTHON --version) at $PYTHON"
 
 # ── venv ─────────────────────────────────────────────────────────────────────
 VENV_PYTHON="$VENV_DIR/bin/python"
-if [ ! -x "$VENV_PYTHON" ]; then
-    echo "📦 Creating venv at $VENV_DIR ..."
-    "$PYTHON" -m venv "$VENV_DIR"
-    echo "✅ venv created"
-else
+# Recreate when the existing venv is too old: reusing one built on 3.11 would
+# get as far as `pip install -e .` and then fail on requires-python, after this
+# script had already located a suitable interpreter and declined to use it.
+venv_is_current() {
+    [ -x "$VENV_PYTHON" ] && "$VENV_PYTHON" -c \
+        "import sys; sys.exit(0 if sys.version_info >= (3, $MIN_PY_MINOR) else 1)" 2>/dev/null
+}
+if venv_is_current; then
     echo "✅ Reusing existing venv ($("$VENV_PYTHON" --version))"
+else
+    if [ -e "$VENV_DIR" ]; then
+        echo "📦 Existing venv is older than 3.$MIN_PY_MINOR — recreating ..."
+    else
+        echo "📦 Creating venv at $VENV_DIR ..."
+    fi
+    "$PYTHON" -m venv "$VENV_DIR" --clear
+    echo "✅ venv ready"
 fi
 
 # ── Optional system packages (Debian/Ubuntu only) ────────────────────────────
@@ -166,13 +177,13 @@ echo ""
 echo "🎉 Setup complete."
 echo ""
 echo "   source venv/bin/activate"
-echo "   tesina --list                 # experiments"
-echo "   tesina --validate             # check every experiment resolves"
-echo "   tesina --exp E01 --exec mp    # run one"
+echo "   fugue --list                 # experiments"
+echo "   fugue --validate             # check every experiment resolves"
+echo "   fugue --exp E01 --exec mp    # run one"
 echo ""
 echo "   Optional overrides:"
-echo "     TESINA_DATA_DIR   reuse datasets already on disk (default: ./data)"
-echo "     TESINA_RUNS_DIR   where results are written      (default: ./runs)"
-echo "     TESINA_OFFLINE=1  never download a dataset"
-echo "     TESINA_PLUGINS    modules registering extra models/datasets"
+echo "     FUGUE_DATA_DIR   reuse datasets already on disk (default: ./data)"
+echo "     FUGUE_RUNS_DIR   where results are written      (default: ./runs)"
+echo "     FUGUE_OFFLINE=1  never download a dataset"
+echo "     FUGUE_PLUGINS    modules registering extra models/datasets"
 echo ""
