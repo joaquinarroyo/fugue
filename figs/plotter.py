@@ -119,6 +119,11 @@ def resolve_gpu_filter(
         return None
     if requested != "auto":
         return requested
+    if "gpu_name" not in groups_df.columns:
+        # A CSV written before the column existed. Filtering is impossible, but
+        # so is a meaningful error at this point — leave it unfiltered and let
+        # the caller decide, rather than dying with a KeyError.
+        return None
     rows = groups_df if subset is None else groups_df[subset]
     counts = rows["gpu_name"].value_counts()
     if counts.empty:

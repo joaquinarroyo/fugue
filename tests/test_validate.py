@@ -1,4 +1,4 @@
-"""Tests for `tesina --validate` — the pre-flight check over experiments.json.
+"""Tests for `fugue --validate` — the pre-flight check over experiments.json.
 
 The point of the command is to surface a typo before any GPU time is spent,
 so these assert both that the shipped registry passes and that each class of
@@ -135,8 +135,13 @@ def test_missing_profile_is_a_warning_not_an_error(
     it is fixed by running the profiler, so it must not fail the whole check."""
     cfg = _valid_ensemble() | {"model": "vgg16_cbam", "dataset": "imagenette"}
     monkeypatch.setattr(Registries, "RUNS", {"X01": cfg})
+    # Patch on Registries, NOT on type(Registries): the metaclass property does
+    # `cls._profiles = ...` with cls=Registries, so after the first read the
+    # class carries its own attribute and it shadows the metaclass one forever.
+    # Patching the metaclass here silently did nothing, and the assertion below
+    # passed only because this host's fallback bucket happens to lack the key.
     monkeypatch.setattr(
-        type(Registries), "_profiles", {"resnet18__cifar10": {"vram_mb": 1.0}}
+        Registries, "_profiles", {"resnet18__cifar10": {"vram_mb": 1.0}}, raising=False
     )
     assert ExperimentRunner.validate_experiments() == 0
     assert "no RAM/VRAM profile" in capsys.readouterr().out

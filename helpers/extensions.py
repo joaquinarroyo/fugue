@@ -15,10 +15,10 @@ Registering from inside the repo::
 Registering from outside it — write a module that calls the same decorators and
 point the framework at it::
 
-    TESINA_PLUGINS=my_lab.models,/abs/path/to/extra_models.py
+    FUGUE_PLUGINS=my_lab.models,/abs/path/to/extra_models.py
 
 Installed packages can register themselves instead by declaring a
-``tesina.plugins`` entry point; its value is imported at the same moment.
+``fugue.plugins`` entry point; its value is imported at the same moment.
 Either way the plugin module only needs ``helpers.extensions`` — it never
 imports the core.
 
@@ -38,8 +38,8 @@ from typing import Any, NamedTuple
 
 import torch.nn as nn
 
-PLUGINS_ENV = "TESINA_PLUGINS"
-ENTRY_POINT_GROUP = "tesina.plugins"
+PLUGINS_ENV = "FUGUE_PLUGINS"
+ENTRY_POINT_GROUP = "fugue.plugins"
 
 
 class DatasetBundle(NamedTuple):
@@ -71,6 +71,7 @@ DatasetLoader = Callable[[Path, bool], DatasetBundle]
 _MODELS: dict[str, ModelBuilder] = {}
 _DATASETS: dict[str, DatasetLoader] = {}
 _plugins_loaded = False
+_plugins_loading = False
 
 
 def register_model(name: str) -> Callable[[ModelBuilder], ModelBuilder]:
@@ -124,30 +125,36 @@ def _import_plugin(spec: str) -> None:
 def load_plugins(force: bool = False) -> None:
     """Import every external plugin, once per process.
 
-    Sources, in order: the ``TESINA_PLUGINS`` environment variable (comma
+    Sources, in order: the ``FUGUE_PLUGINS`` environment variable (comma
     separated module paths or ``.py`` files), then any installed distribution
-    declaring a ``tesina.plugins`` entry point.  Later registrations win, so a
+    declaring a ``fugue.plugins`` entry point.  Later registrations win, so a
     plugin can deliberately shadow a built-in name.
     """
-    global _plugins_loaded
-    if _plugins_loaded and not force:
+    global _plugins_loaded, _plugins_loading
+    if (_plugins_loaded and not force) or _plugins_loading:
+        # ``_plugins_loading`` guards re-entry: a plugin that looks up a model
+        # while being imported would otherwise recurse. It is deliberately NOT
+        # the same flag as ``_plugins_loaded`` — marking the load complete
+        # before it runs would memoise a *failed* import as a success, and the
+        # missing model would resurface much later as "Model not supported".
         return
-    # Set before importing: a plugin that itself looks up a model would
-    # otherwise recurse back into this function.
-    _plugins_loaded = True
-
-    for spec in os.environ.get(PLUGINS_ENV, "").split(","):
-        _import_plugin(spec)
-
+    _plugins_loading = True
     try:
-        from importlib.metadata import entry_points
+        for spec in os.environ.get(PLUGINS_ENV, "").split(","):
+            _import_plugin(spec)
 
-        for ep in entry_points(group=ENTRY_POINT_GROUP):
-            ep.load()
-    except Exception as exc:  # pragma: no cover - depends on installed dists
-        raise ImportError(
-            f"Failed loading {ENTRY_POINT_GROUP} entry points: {exc}"
-        ) from exc
+        try:
+            from importlib.metadata import entry_points
+
+            for ep in entry_points(group=ENTRY_POINT_GROUP):
+                ep.load()
+        except Exception as exc:  # pragma: no cover - depends on installed dists
+            raise ImportError(
+                f"Failed loading {ENTRY_POINT_GROUP} entry points: {exc}"
+            ) from exc
+    finally:
+        _plugins_loading = False
+    _plugins_loaded = True
 
 
 def available_models() -> list[str]:

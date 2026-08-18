@@ -36,6 +36,7 @@ from torch.utils.data import DataLoader
 logging.getLogger("torch._inductor").setLevel(logging.ERROR)
 
 from core.executors import MPSExecutor, RayExecutor
+from helpers import paths
 from helpers.hardware import HardwareInfo
 from helpers.registries import Registries
 
@@ -816,7 +817,13 @@ def main():
     processes).  The estimator uses N = 1 + floor((RAM - first) / marginal).
     """
     parser = argparse.ArgumentParser()
-    parser.add_argument("--output", type=str, default="registry/ram_profiles.json")
+    # Must land where Registries reads from. A CWD-relative default meant that
+    # running the installed `fugue-profile` from a work directory wrote a
+    # profile nobody would ever load, and the next run still reported the
+    # profile as missing — pointing at the command that had just succeeded.
+    parser.add_argument(
+        "--output", type=str, default=str(paths.registry_dir() / "ram_profiles.json")
+    )
     parser.add_argument(
         "--margin",
         type=float,

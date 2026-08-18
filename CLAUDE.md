@@ -133,10 +133,11 @@ runs somewhere other than the original GCP VM without editing code.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `TESINA_DATA_DIR` | `<repo>/data` | Reuse datasets already on disk |
-| `TESINA_RUNS_DIR` | `<repo>/runs` | Where results and master CSVs are written |
-| `TESINA_OFFLINE` | unset | Truthy: never download; loaders fail naming the path expected |
-| `TESINA_PLUGINS` | unset | Comma-separated modules or `.py` files registering extra models/datasets |
+| `FUGUE_DATA_DIR` | `<repo>/data` | Reuse datasets already on disk |
+| `FUGUE_RUNS_DIR` | `<repo>/runs` | Where results and master CSVs are written |
+| `FUGUE_REGISTRY_DIR` | `<repo>/registry` | Where `experiments.json` / `ram_profiles.json` live |
+| `FUGUE_OFFLINE` | unset | Truthy: never download; loaders fail naming the path expected |
+| `FUGUE_PLUGINS` | unset | Comma-separated modules or `.py` files registering extra models/datasets |
 
 ## Extending: models and datasets
 
@@ -156,14 +157,14 @@ def load(root, download): ...                 # -> DatasetBundle(train, test, n_
 ```
 
 ```bash
-TESINA_PLUGINS=my_lab.extras tesina --validate
+FUGUE_PLUGINS=my_lab.extras fugue --validate
 ```
 
-Installed packages can declare a `tesina.plugins` entry point instead.
+Installed packages can declare a `fugue.plugins` entry point instead.
 A new (model, dataset) pair needs a profile before it can be scheduled:
 `python -m registry.profile_resources --filter my_net__my_data`.
 
-Always run `tesina --validate` after editing `registry/experiments.json`: it
+Always run `fugue --validate` after editing `registry/experiments.json`: it
 checks every experiment's model, dataset and profile without touching the GPU.
 
 ## Code conventions

@@ -31,6 +31,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from helpers import paths
 from helpers.registries import Registries
 
 DATASETS_BASE = ["mnist", "cifar10", "cifar100", "cal_housing"]
@@ -113,7 +114,14 @@ def main() -> None:
         action="store_true",
         help="Incluir además los opcionales (flowers102).",
     )
-    parser.add_argument("--root", default="./data", help="Directorio de datasets.")
+    # Debe coincidir con lo que resuelven los loaders: si acá se usa un
+    # './data' relativo al CWD y get_dataset resuelve $FUGUE_DATA_DIR, el
+    # prefetch descarga a un lugar donde después nadie busca.
+    parser.add_argument(
+        "--root",
+        default=str(paths.data_dir()),
+        help="Directorio de datasets (default: $FUGUE_DATA_DIR o <repo>/data).",
+    )
     args = parser.parse_args()
 
     root = Path(args.root)

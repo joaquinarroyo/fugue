@@ -122,9 +122,14 @@ def main() -> None:
 
     # Resolve "auto" against the rows each comparison actually draws from, so
     # the choice reflects where that study ran instead of a hardcoded card.
-    has_unn = groups_raw["unn_features"].notna() & (
-        groups_raw["unn_features"].astype(str).str.strip() != ""
-    )
+    if "unn_features" in groups_raw.columns:
+        has_unn = groups_raw["unn_features"].notna() & (
+            groups_raw["unn_features"].astype(str).str.strip() != ""
+        )
+    else:
+        # Predates the column (or a trimmed schema): no ablation rows to find,
+        # and base/hpo must still resolve rather than dying on a KeyError here.
+        has_unn = pd.Series(False, index=groups_raw.index)
     args.base_gpu = resolve_gpu_filter(
         groups_raw,
         args.base_gpu,
@@ -170,7 +175,13 @@ def main() -> None:
         )
 
     if "quality" in requested:
-        gen_quality.generate(groups_raw, root_dir, gpu_filter=args.base_gpu)
+        gen_quality.generate(
+            groups_raw,
+            root_dir,
+            gpu_filter=args.base_gpu,
+            individual_raw=individual_raw,
+            runs_dir=runs_dir,
+        )
 
     if "ablation" in requested:
         gen_ablation.generate(

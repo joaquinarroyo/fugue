@@ -4,7 +4,7 @@ Every architecture the benchmark can train lives here, together with the
 ``@register_model`` factory that builds it from ``(n_classes, in_shape)``.
 Adding a model to *this* repository means appending a class and a factory;
 adding one from outside means writing the same factory in your own module and
-pointing ``$TESINA_PLUGINS`` at it — see :mod:`helpers.extensions`.
+pointing ``$FUGUE_PLUGINS`` at it — see :mod:`helpers.extensions`.
 
 A newly registered model still needs a RAM/VRAM profile before the concurrency
 estimator will schedule it: ``python -m registry.profile_resources --filter
@@ -20,6 +20,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torchvision
 
+from helpers import paths
 from helpers.extensions import register_model
 
 
@@ -217,9 +218,15 @@ class XLMRobertaWrapper(nn.Module):
         # Lazy import: transformers is a heavy dep only required for E17.
         from transformers import XLMRobertaForSequenceClassification
 
-        self.model = XLMRobertaForSequenceClassification.from_pretrained(
-            model_name, num_labels=num_labels
-        )
+        # Pretrained weights are a download too. Offline mode has to cover them
+        # or `FUGUE_OFFLINE=1` is only half true: the dataset would come
+        # from disk and the checkpoint would still go to the network.
+        from helpers.datasets import _hf_offline
+
+        with _hf_offline(paths.offline()):
+            self.model = XLMRobertaForSequenceClassification.from_pretrained(
+                model_name, num_labels=num_labels
+            )
 
     def forward(self, x):  # x: tuple/list (ids, mask) or tensor (B, 2, S)
         if isinstance(x, (tuple, list)):
@@ -274,19 +281,33 @@ class VGG16CBAM(nn.Module):
     classifier is replaced to map to ``n_classes`` (Imagenette: 10).
     Parameter count: ~138M (VGG16) + ~0.3M (CBAM modules).
 
-    Pretrained ImageNet weights are loaded when available; on environments
-    without internet (sandbox), construction silently falls back to random
-    initialization — the paper's wall-clock benchmarks do not depend on
-    convergence quality, only on per-step compute cost.
+    Pretrained ImageNet weights are loaded when available; when the download
+    fails, construction falls back to random initialization — the paper's
+    wall-clock benchmarks do not depend on convergence quality, only on
+    per-step compute cost.  The fallback is announced rather than silent: two
+    runs of the "same" experiment that differ in initialisation would otherwise
+    be indistinguishable in the results.  Under ``$FUGUE_OFFLINE`` the
+    random path is taken deliberately, with no download attempted.
     """
 
     def __init__(self, n_classes: int):
         super().__init__()
-        try:
-            weights = torchvision.models.VGG16_Weights.IMAGENET1K_V1
-            base = torchvision.models.vgg16(weights=weights)
-        except Exception:
+        if paths.offline():
+            print(
+                "[vgg16_cbam] offline: using random initialisation "
+                "(no pretrained ImageNet weights)."
+            )
             base = torchvision.models.vgg16(weights=None)
+        else:
+            try:
+                weights = torchvision.models.VGG16_Weights.IMAGENET1K_V1
+                base = torchvision.models.vgg16(weights=weights)
+            except Exception as exc:
+                print(
+                    f"[vgg16_cbam] pretrained weights unavailable ({exc}); "
+                    f"falling back to random initialisation."
+                )
+                base = torchvision.models.vgg16(weights=None)
 
         # VGG16 features: split at each MaxPool2d so we can interleave CBAM blocks
         feats = list(base.features)

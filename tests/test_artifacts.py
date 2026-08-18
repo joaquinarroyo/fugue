@@ -18,7 +18,7 @@ from helpers.artifacts import (
 
 @pytest.fixture
 def runs_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Point ``$TESINA_RUNS_DIR`` at a temp dir so tests never touch real runs.
+    """Point ``$FUGUE_RUNS_DIR`` at a temp dir so tests never touch real runs.
 
     This used to chdir instead, because ``artifacts.py`` wrote to a
     CWD-relative ``Path("runs")``.  That relative path was itself the bug it
