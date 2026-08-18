@@ -1,8 +1,10 @@
 # Gap: la máscara de época no tiene cobertura experimental
 
-> **Estado:** pendiente de revisar. Detectado el 18/08/2026 revisando el
-> capítulo 4 con el PDF anotado. No afecta a ningún resultado publicado en la
-> tesina, porque el mecanismo nunca llega a ejecutarse en las 504 corridas.
+> **Estado:** no se va a resolver experimentalmente ---la VM de GCP no se
+> vuelve a encender---. Queda documentado como acción futura para quien retome
+> el trabajo. Detectado el 18/08/2026 revisando el capítulo 4 con el PDF
+> anotado. No afecta a ningún resultado publicado en la tesina, porque el
+> mecanismo nunca llega a ejecutarse en las 504 corridas.
 
 ## Qué es la máscara de época
 
