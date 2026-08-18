@@ -199,12 +199,20 @@ _PLOT: dict[str, dict[str, str]] = {
         ),
         # Scatter
         "scatter_xlabel": "Utilización Media de GPU (%)",
-        "scatter_ylabel": "Tiempo de Ejecución (s)",
+        "scatter_ylabel": "Tiempo relativo al Baseline secuencial",
         "scatter_title": (
-            "Utilización de GPU vs. Tiempo de Ejecución\n"
+            "Utilización de GPU vs. tiempo, relativo al Baseline\n"
             "Ideal: abajo-derecha  (alta util. GPU + bajo tiempo total)"
         ),
         "scatter_ideal": "Zona ideal \u2193\u2192",
+        # Energy vs VRAM
+        "evram_xlabel": "Pico de VRAM, relativo al Baseline",
+        "evram_ylabel": "Energía consumida, relativa al Baseline",
+        "evram_title": (
+            "Costo en memoria vs. costo en energía\n"
+            "Ideal: abajo-izquierda  (menos VRAM + menos energía que el Baseline)"
+        ),
+        "evram_baseline": "Baseline secuencial",
         # Ablation plots
         "ablation_throughput_ylabel": "Rendimiento (muestras/s)",
         "ablation_throughput_title": "Rendimiento por Configuraci\u00f3n UnifiedNN",
@@ -258,12 +266,20 @@ _PLOT: dict[str, dict[str, str]] = {
         ),
         # Scatter
         "scatter_xlabel": "Mean GPU Utilization (%)",
-        "scatter_ylabel": "Wall-clock Time (s)",
+        "scatter_ylabel": "Time relative to the sequential Baseline",
         "scatter_title": (
-            "GPU Utilization vs. Wall-clock Time\n"
+            "GPU Utilization vs. time, relative to the Baseline\n"
             "Ideal: bottom-right  (high GPU util + low total time)"
         ),
         "scatter_ideal": "Ideal zone \u2193\u2192",
+        # Energy vs VRAM
+        "evram_xlabel": "Peak VRAM, relative to the Baseline",
+        "evram_ylabel": "Energy consumed, relative to the Baseline",
+        "evram_title": (
+            "Memory cost vs. energy cost\n"
+            "Ideal: bottom-left  (less VRAM + less energy than the Baseline)"
+        ),
+        "evram_baseline": "Sequential baseline",
         # Ablation plots
         "ablation_throughput_ylabel": "Throughput (samples/s)",
         "ablation_throughput_title": "Throughput by UnifiedNN Configuration",

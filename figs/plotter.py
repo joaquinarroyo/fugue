@@ -992,6 +992,24 @@ def _best_ray_scheduler(df: pd.DataFrame) -> pd.DataFrame:
 
 SIZE_MARKERS = {"small": "o", "medium": "s", "large": "^"}
 
+# Experiments drawn in the utilisation-vs-time scatter, chosen by hand.
+#
+# Every experiment at once produced 40-odd arrows that could not be read. These
+# four carry the whole argument between them: one per size category showing the
+# clean move down and to the right (less time, more utilisation), plus E09,
+# where UnifiedNN moves down and to the *left* -- faster while the GPU reports
+# less activity. That counterexample is the reason the figure exists, so it is
+# selected on purpose and not by any "clearest descent" rule.
+SCATTER_FOCUS = [
+    "E06",  # small,  ensemble K=15 -- the largest drop in the campaign
+    "E09",  # small,  CV K=5        -- counterexample: down and to the left
+    "E01",  # medium, ensemble K=3
+    "E11",  # large,  CV K=5
+]
+# E10 would serve as well as E01 for the medium slot, but its baseline sits at
+# 59.7 % utilisation against E11's 58.5 %: the two start on top of each other
+# and their six arrows become impossible to tell apart. E01 starts at 50 %.
+
 
 def _size_labels() -> dict[str, str]:
     from figs.i18n import pt
@@ -1011,6 +1029,163 @@ def _exp_size_map() -> dict[str, str]:
 
 def _get_exp_size(exp_id: str) -> str:
     return _exp_size_map().get(exp_id, "?")
+
+
+def plot_energy_vs_vram(
+    groups_df: pd.DataFrame,
+    individual_df: pd.DataFrame,
+    experiments: list[str],
+    executors: list[str],
+    output_dir: Path,
+    gpu_name: str | None = None,
+) -> None:
+    """Scatter: peak VRAM against energy, both relative to the baseline.
+
+    The two costs of concurrency that are not time. Absolute values cannot
+    share a pair of axes -- across the suite memory spans 600 MB to 8 GB and
+    energy 400 J to 114 kJ -- so each point is divided by its own experiment's
+    sequential baseline. That puts the baseline at (1, 1) and makes the
+    quadrants meaningful: bottom-left is cheaper than running the jobs one at
+    a time on both counts, top-right is more expensive on both.
+    """
+    from figs.i18n import pt
+
+    grp = _best_ray_scheduler(groups_df.drop(columns=["series_key"], errors="ignore"))
+    ind = individual_df.drop(columns=["series_key"], errors="ignore")
+
+    vram = build_vram_df(grp, ind, executors)
+    if vram.empty:
+        print("  Skipping energy-vs-VRAM plot: no VRAM data")
+        return
+    col = "series_key" if "series_key" in vram.columns else "executor"
+    vram = (
+        vram.groupby(["exp_id", col])["vram_peak_mb"]
+        .mean()
+        .reset_index()
+        .rename(columns={col: "executor"})
+    )
+    energy = grp.groupby(["exp_id", "executor"])["energy_group"].mean().reset_index()
+    df = vram.merge(energy, on=["exp_id", "executor"], how="inner")
+    df = df[df["exp_id"].isin(experiments) & df["executor"].isin(executors)]
+    df = df.dropna(subset=["vram_peak_mb", "energy_group"])
+
+    base = df[df["executor"] == "seq"].set_index("exp_id")
+    if base.empty:
+        print("  Skipping energy-vs-VRAM plot: no sequential baseline")
+        return
+    df = df[df["exp_id"].isin(base.index) & (df["executor"] != "seq")].copy()
+    df["x"] = [
+        v / base.loc[e, "vram_peak_mb"]
+        for e, v in zip(df["exp_id"], df["vram_peak_mb"])
+    ]
+    df["y"] = [
+        j / base.loc[e, "energy_group"]
+        for e, j in zip(df["exp_id"], df["energy_group"])
+    ]
+    if df.empty:
+        print("  Skipping energy-vs-VRAM plot: nothing left after normalising")
+        return
+
+    fig, ax = plt.subplots(figsize=(8.4, 6.2), layout="constrained")
+    ax.axhline(1.0, color="0.6", lw=1, ls="--", zorder=1)
+    ax.axvline(1.0, color="0.6", lw=1, ls="--", zorder=1)
+    ax.scatter([1.0], [1.0], marker="*", s=220, color="#444444", zorder=4)
+    ax.annotate(
+        pt("evram_baseline"),
+        (1.0, 1.0),
+        textcoords="offset points",
+        xytext=(10, 8),
+        fontsize=8,
+        color="#444444",
+        zorder=6,
+    )
+
+    labels: list = []
+    for _, r in df.iterrows():
+        ax.scatter(
+            r["x"],
+            r["y"],
+            color=EXECUTOR_COLORS.get(r["executor"], "#999999"),
+            marker=SIZE_MARKERS.get(_get_exp_size(r["exp_id"]), "D"),
+            s=110,
+            alpha=0.85,
+            edgecolors="white",
+            linewidths=0.6,
+            zorder=3,
+        )
+        # Only the outliers get a name. Labelling all 33 points buried the
+        # figure's actual message, which is where each executor *clusters*:
+        # naming the bulk adds nothing, naming what escapes it adds the cases
+        # the text has to account for.
+        if r["y"] > 1.0 or r["y"] < 0.45 or r["x"] > 2.5 or r["x"] < 0.9:
+            labels.append(
+                ax.text(
+                    r["x"],
+                    r["y"],
+                    r["exp_id"],
+                    fontsize=8,
+                    color="#333333",
+                    zorder=5,
+                    bbox=dict(
+                        boxstyle="round,pad=0.12",
+                        facecolor="white",
+                        edgecolor="none",
+                        alpha=0.8,
+                    ),
+                )
+            )
+    if labels:
+        adjust_text(
+            labels,
+            ax=ax,
+            expand=(1.3, 1.5),
+            arrowprops=dict(arrowstyle="-", color="#bbbbbb", lw=0.5),
+        )
+
+    present = [e for e in executors if e in df["executor"].unique()]
+    handles = [
+        plt.Line2D(
+            [0],
+            [0],
+            marker="o",
+            linestyle="none",
+            markerfacecolor=EXECUTOR_COLORS.get(e, "#999"),
+            markeredgecolor="white",
+            markersize=9,
+            label=EXECUTOR_LABELS.get(e, e),
+        )
+        for e in present
+    ]
+    size_labels = _size_labels()
+    handles += [plt.Line2D([0], [0], linestyle="none", label=" ")] + [
+        plt.Line2D(
+            [0],
+            [0],
+            marker=SIZE_MARKERS[s],
+            linestyle="none",
+            markerfacecolor="#666666",
+            markeredgecolor="white",
+            markersize=9,
+            label=size_labels[s],
+        )
+        for s in ("small", "medium", "large")
+        if s in df["exp_id"].apply(_get_exp_size).unique()
+    ]
+    ax.legend(
+        handles=handles,
+        loc="upper left",
+        bbox_to_anchor=(1.01, 1),
+        borderaxespad=0,
+        fontsize=8,
+        handlelength=1.5,
+        labelspacing=0.3,
+    )
+
+    ax.set_xlabel(pt("evram_xlabel"), fontsize=11)
+    ax.set_ylabel(pt("evram_ylabel"), fontsize=11)
+    ax.set_title(pt("evram_title"), fontsize=11)
+    ax.grid(alpha=0.3)
+    _save(fig, output_dir, "energy_vs_vram.png", gpu_name=gpu_name)
 
 
 def plot_scatter_util_vs_time(
@@ -1082,72 +1257,61 @@ def plot_scatter_util_vs_time(
     if "scheduler" not in scatter_df.columns:
         scatter_df["scheduler"] = pd.NA
 
-    # Only show experiments with clear parallel improvement
-    _SCATTER_FOCUS = [
-        "E01",
-        "E02",
-        "E03",
-        "E04",
-        "E09",
-        "E10",
-        "E11",
-        "E12",
-        "E13",
-        "E15",
-    ]
-    focus = [e for e in _SCATTER_FOCUS if e in scatter_df["exp_id"].unique()]
+    focus = [e for e in SCATTER_FOCUS if e in scatter_df["exp_id"].unique()]
     scatter_df = scatter_df[scatter_df["exp_id"].isin(focus)]
+    if scatter_df.empty:
+        print("  Skipping scatter plot: none of SCATTER_FOCUS present")
+        return
+
+    # Time relative to each experiment's own sequential baseline. Absolute
+    # seconds cannot share an axis here: the selected experiments span 14 s to
+    # 1900 s, so on a linear scale the short ones collapse onto zero and the
+    # descent this figure is about stops being visible. Normalised, every
+    # baseline sits at 1.0 and each arrow's drop is directly comparable.
+    base_t = (
+        scatter_df[scatter_df["executor"] == "seq"]
+        .set_index("exp_id")["T_group"]
+        .to_dict()
+    )
+    scatter_df = scatter_df[scatter_df["exp_id"].isin(base_t)].copy()
+    scatter_df["T_group"] = [
+        t / base_t[e] for e, t in zip(scatter_df["exp_id"], scatter_df["T_group"])
+    ]
 
     # Best (lowest T_group) executor index per experiment — used for labels + highlight
     best_idx = scatter_df.groupby("exp_id")["T_group"].idxmin()
     best_index_set = set(best_idx.values)
 
-    # Normalisation factors for distance threshold (data coords)
-    x_span = scatter_df["gpu_util_mean"].max() - scatter_df["gpu_util_mean"].min() or 1
-    y_span = scatter_df["T_group"].max() - scatter_df["T_group"].min() or 1
-
     fig, ax = plt.subplots(figsize=(9, 7), layout="constrained")
 
-    # ── Path: worst → intermediate → best, one arrow per segment ────────────
+    # ── One arrow per strategy, all leaving the experiment's baseline ───────
+    #
+    # Chaining the points worst → best instead drew paths that wandered across
+    # the whole plot and made it impossible to tell which points belonged to
+    # which experiment. Every arrow starting at the baseline answers the only
+    # question the figure asks: where does this strategy move the experiment.
     for _exp_id, grp in scatter_df.groupby("exp_id"):
-        if len(grp) < 2:
+        base = grp[grp["executor"] == "seq"]
+        if base.empty:
             continue
-        # Sort descending by T_group so path goes worst → best
-        path = grp.sort_values("T_group", ascending=False)
-        xs = path["gpu_util_mean"].values
-        ys = path["T_group"].values
-
-        for i in range(len(xs) - 1):
-            dx = (xs[i + 1] - xs[i]) / x_span
-            dy = (ys[i + 1] - ys[i]) / y_span
-            dist = (dx**2 + dy**2) ** 0.5
-
-            if dist < 0.03:
-                # Points too close: plain thin line, no arrowhead
-                ax.plot(
-                    [xs[i], xs[i + 1]],
-                    [ys[i], ys[i + 1]],
-                    color="#aaaaaa",
-                    linewidth=0.7,
-                    alpha=0.4,
-                    zorder=1,
-                )
-            else:
-                ax.annotate(
-                    "",
-                    xy=(xs[i + 1], ys[i + 1]),
-                    xytext=(xs[i], ys[i]),
-                    arrowprops=dict(
-                        arrowstyle="-|>",
-                        color="#888888",
-                        lw=0.9,
-                        mutation_scale=7,
-                        alpha=0.6,
-                        shrinkA=5,
-                        shrinkB=5,
-                    ),
-                    zorder=2,
-                )
+        bx = float(base["gpu_util_mean"].iloc[0])
+        by = float(base["T_group"].iloc[0])
+        for _, row in grp[grp["executor"] != "seq"].iterrows():
+            ax.annotate(
+                "",
+                xy=(row["gpu_util_mean"], row["T_group"]),
+                xytext=(bx, by),
+                arrowprops=dict(
+                    arrowstyle="-|>",
+                    color="#888888",
+                    lw=0.9,
+                    mutation_scale=7,
+                    alpha=0.55,
+                    shrinkA=6,
+                    shrinkB=6,
+                ),
+                zorder=2,
+            )
 
     # ── Scatter points ────────────────────────────────────────────────────────
     _label_texts: list = []
@@ -1331,6 +1495,7 @@ def run_all_plots(
     plot_scatter_util_vs_time(
         gdf, idf, experiments, executors, out_dir, gpu_name=gpu_name
     )
+    plot_energy_vs_vram(gdf, idf, experiments, executors, out_dir, gpu_name=gpu_name)
 
 
 # ── Summary table ────────────────────────────────────────────────────────────
@@ -1683,6 +1848,7 @@ def main() -> None:
     plot_scatter_util_vs_time(
         groups_f, individual_f, experiments, executors, output_dir
     )
+    plot_energy_vs_vram(groups_f, individual_f, experiments, executors, output_dir)
     if args.ratio_base:
         plot_ratio(
             groups_f,
