@@ -1423,6 +1423,33 @@ def plot_scatter_util_vs_time(
         if handle in (_exec_header, _size_header):
             text.set_fontweight("bold")
 
+    # ── Dirección de mejora ───────────────────────────────────────────────
+    #
+    # No hay una "zona ideal" en el sentido habitual: la utilización no es un
+    # objetivo, es lo que costó en ocupación llegar al tiempo obtenido. Por eso
+    # se marca abajo-izquierda y no abajo-derecha — a igual tiempo, la
+    # estrategia que ocupa menos el dispositivo deja lugar para más trabajo.
+    ax.annotate(
+        "",
+        xy=(0.06, 0.06),
+        xytext=(0.28, 0.20),
+        xycoords="axes fraction",
+        textcoords="axes fraction",
+        arrowprops=dict(arrowstyle="-|>", color="#2ca02c", lw=1.6, alpha=0.75),
+    )
+    ax.text(
+        0.30,
+        0.20,
+        pt("scatter_ideal"),
+        transform=ax.transAxes,
+        ha="left",
+        va="center",
+        fontsize=8.5,
+        style="italic",
+        color="#2ca02c",
+        alpha=0.9,
+    )
+
     ax.set_xlabel(pt("scatter_xlabel"), fontsize=11)
     ax.set_ylabel(pt("scatter_ylabel"), fontsize=11)
     ax.set_title(pt("scatter_title"), fontsize=11)

@@ -204,6 +204,7 @@ _PLOT: dict[str, dict[str, str]] = {
             "Tiempo obtenido vs. ocupación temporal de la GPU\n"
             "El eje vertical es el resultado; el horizontal, lo que costó en ocupación"
         ),
+        "scatter_ideal": "Mejor: abajo\ny, a igual altura, a la izquierda",
         # Energy vs VRAM
         "evram_xlabel": "Pico de VRAM, relativo al Baseline",
         "evram_ylabel": "Energía consumida, relativa al Baseline",
@@ -270,6 +271,7 @@ _PLOT: dict[str, dict[str, str]] = {
             "Time achieved vs. temporal occupancy of the GPU\n"
             "The vertical axis is the result; the horizontal, what it cost in occupancy"
         ),
+        "scatter_ideal": "Better: lower\nand, at equal height, further left",
         # Energy vs VRAM
         "evram_xlabel": "Peak VRAM, relative to the Baseline",
         "evram_ylabel": "Energy consumed, relative to the Baseline",
