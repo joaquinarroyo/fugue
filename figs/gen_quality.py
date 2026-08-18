@@ -46,9 +46,16 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 from figs.i18n import set_lang
-from figs.plotter import EXECUTOR_COLORS, EXECUTOR_LABELS, _save, filter_by_gpu
+from figs.plotter import (
+    EXECUTOR_COLORS,
+    EXECUTOR_LABELS,
+    _save,
+    filter_by_gpu,
+    resolve_gpu_filter,
+)
+from helpers import paths
 
-RUNS = Path("runs")
+RUNS = paths.runs_dir()
 # Regression workloads: 'accuracy' is R² there, not a hit rate.
 REGRESSION_EXPS = ("E05", "E06")
 COMPARED = ("mp", "ray", "unifiednn")
@@ -263,7 +270,11 @@ def generate(groups_raw: pd.DataFrame, out_dir: Path, gpu_filter: str | None) ->
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--gpu", default="Tesla T4")
+    ap.add_argument(
+        "--gpu",
+        default="auto",
+        help="GPU filter: 'auto', '' for none, or an exact gpu_name.",
+    )
     ap.add_argument("--lang", default="es", choices=["es", "en"])
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
@@ -275,7 +286,7 @@ def main() -> None:
         if args.out
         else Path("figs") / pd.Timestamp.now().strftime("%Y-%m-%d_%H-%M-%S")
     )
-    generate(groups, out, args.gpu)
+    generate(groups, out, resolve_gpu_filter(groups, args.gpu, label="quality"))
     print(f"Done -> {out}")
 
 

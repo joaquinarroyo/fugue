@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 # warmup is measured cold and repeated runs stay comparable.
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", "/tmp/tesina_inductor")
 
+from helpers import paths
 from helpers.registries import Registries
 
 if TYPE_CHECKING:
@@ -182,8 +183,8 @@ class ExperimentRunner:
         group_metrics["timestamp"] = timestamp
         group_id = group_metrics["group_id"]
 
-        # Create output directory: runs/{exp_id}/{timestamp}/
-        group_dir = Path("runs") / exp_id / timestamp
+        # Create output directory: {runs_dir}/{exp_id}/{timestamp}/
+        group_dir = paths.runs_dir() / exp_id / timestamp
 
         # Save individual run artifacts
         for result in results:
@@ -347,6 +348,128 @@ class ExperimentRunner:
                     f"   batch_size={v['batch_size']}, epochs={v['epochs']}, lr={v['lr']}"
                 )
 
+    @staticmethod
+    def validate_experiments() -> int:
+        """Check every experiment resolves. Returns a process exit code.
+
+        WHY THIS EXISTS.  A typo in ``experiments.json`` — a misspelled model,
+        a dataset that was never registered, a missing ``epochs`` — used to
+        surface halfway through job generation, i.e. after the GPU had already
+        been reserved and, on the multi-hour campaigns, after other experiments
+        had run. This walks the whole registry up front, touching no GPU and
+        loading no data, and reports every problem at once.
+
+        Checks per experiment: required keys, known workload type, model and
+        dataset registered (plugins included), and a RAM/VRAM profile present
+        for each (model, dataset) pair on this machine's GPU.
+        """
+        known_types = {"ensemble", "cv", "hpo", "multi_model"}
+        # Mirrors what the workload strategies actually demand at job-generation
+        # time (core/workloads.py): the training triple, plus the one key that
+        # decides how many jobs a workload expands into.
+        per_type_extra = {
+            "ensemble": ("committee_size",),
+            "cv": ("folds",),
+            "hpo": ("search_space",),
+            "multi_model": (),
+        }
+
+        models = set(Registries.available_models())
+        datasets = set(Registries.available_datasets())
+
+        # Profiles are per-GPU. On a host whose GPU has no bucket this raises;
+        # that is a real finding, but it must not stop the rest of the checks.
+        profiles: dict[str, dict[str, float]] | None = None
+        profile_note = ""
+        try:
+            profiles = Registries.PROFILES
+        except KeyError as exc:
+            profile_note = str(exc).strip('"')
+
+        errors: list[str] = []
+        warnings_: list[str] = []
+
+        for exp_id, cfg in Registries.RUNS.items():
+            exp_type = cfg.get("type")
+            if exp_type not in known_types:
+                errors.append(
+                    f"{exp_id}: unknown type {exp_type!r} (expected {sorted(known_types)})"
+                )
+                continue
+
+            if exp_type == "multi_model":
+                entries = cfg.get("models") or []
+                if not entries:
+                    errors.append(f"{exp_id}: type 'multi_model' but no 'models' list")
+                    continue
+                pairs = [(e.get("name"), e.get("dataset")) for e in entries]
+                for i, entry in enumerate(entries):
+                    for key in ("name", "dataset", "batch_size", "epochs", "lr"):
+                        if key not in entry:
+                            errors.append(f"{exp_id}: models[{i}] missing {key!r}")
+            else:
+                missing = [k for k in ("dataset", "model") if k not in cfg]
+                missing += [k for k in per_type_extra[exp_type] if not cfg.get(k)]
+                # batch_size/epochs/lr may come from the top level or, for HPO,
+                # from the search space that overrides them per trial.
+                space = cfg.get("search_space") or {}
+                for key in ("batch_size", "epochs", "lr"):
+                    if not cfg.get(key) and not space.get(key):
+                        missing.append(key)
+                if missing:
+                    errors.append(f"{exp_id}: missing {sorted(set(missing))}")
+                pairs = [(cfg.get("model"), cfg.get("dataset"))]
+
+            for model, dataset in pairs:
+                if not model or not dataset:
+                    continue
+                if model.lower() not in models:
+                    errors.append(f"{exp_id}: model {model!r} is not registered")
+                if dataset.lower() not in datasets:
+                    errors.append(f"{exp_id}: dataset {dataset!r} is not registered")
+                if profiles is not None:
+                    key = f"{model.lower()}__{dataset.lower()}"
+                    if key not in profiles:
+                        warnings_.append(
+                            f"{exp_id}: no RAM/VRAM profile for {key!r} — run "
+                            f"`python -m registry.profile_resources --filter {key}`"
+                        )
+
+        total = len(Registries.RUNS)
+        print(f"\nValidating {total} experiments ...")
+        print(f"  models registered   : {len(models)}")
+        print(f"  datasets registered : {len(datasets)}")
+        if profiles is None:
+            print(f"  profiles            : UNAVAILABLE — {profile_note}")
+        else:
+            # On a host with no CUDA the GPU key is a fallback to the first
+            # bucket, so profile warnings below say more about this machine
+            # than about the registry. Make that explicit.
+            from helpers.hardware import HardwareInfo
+
+            try:
+                HardwareInfo.get_gpu_key()
+                origin = ""
+            except Exception:
+                origin = " (no CUDA here — fallback bucket; check on the GPU host)"
+            print(f"  profiles for {Registries.GPU_KEY}: {len(profiles)}{origin}")
+
+        for w in warnings_:
+            print(f"  ⚠️  {w}")
+        for e in errors:
+            print(f"  ❌ {e}")
+
+        if errors:
+            print(f"\n{len(errors)} error(s), {len(warnings_)} warning(s).")
+            return 1
+        if warnings_:
+            print(
+                f"\nOK with {len(warnings_)} warning(s) — experiments above cannot run yet."
+            )
+            return 0
+        print("\n✅ All experiments resolve.")
+        return 0
+
 
 def build_parser() -> argparse.ArgumentParser:
     """Construct the CLI argument parser.
@@ -356,6 +479,11 @@ def build_parser() -> argparse.ArgumentParser:
     """
     p = argparse.ArgumentParser(description="GPU Concurrency Benchmark CLI")
     p.add_argument("--list", action="store_true", help="List available experiments")
+    p.add_argument(
+        "--validate",
+        action="store_true",
+        help="Check every experiment resolves (models, datasets, profiles) and exit",
+    )
     p.add_argument("--exp", type=str, help="Experiment ID to run (e.g., E01)")
     p.add_argument(
         "--exec",
@@ -424,6 +552,9 @@ def main() -> None:
     if args.list:
         ExperimentRunner.list_experiments()
         return
+
+    if args.validate:
+        raise SystemExit(ExperimentRunner.validate_experiments())
 
     if not args.exp:
         raise SystemExit("Missing --exp (use --list to see options)")

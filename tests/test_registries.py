@@ -9,7 +9,8 @@ from __future__ import annotations
 import pytest
 import torch
 
-from helpers.registries import MLP, ModelSpec, Registries, SimpleCNN
+from helpers.models import MLP, SimpleCNN
+from helpers.registries import ModelSpec, Registries
 
 
 def test_runs_dict_contains_known_experiments() -> None:

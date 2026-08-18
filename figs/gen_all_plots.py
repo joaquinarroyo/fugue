@@ -21,7 +21,8 @@ import figs.gen_base as gen_base
 import figs.gen_hpo as gen_hpo
 import figs.gen_quality as gen_quality
 from figs.i18n import set_lang
-from figs.plotter import load_data
+from figs.plotter import load_data, resolve_gpu_filter
+from helpers import paths
 
 
 def main() -> None:
@@ -38,7 +39,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--runs-dir",
-        default="runs",
+        default=str(paths.runs_dir()),
         help="Directory with master CSVs (default: runs).",
     )
     parser.add_argument(
@@ -52,26 +53,27 @@ def main() -> None:
         default="es",
         help="Output language: es (default) or en.",
     )
-    # Per-group GPU filters — defaults match the GPU each study was designed for.
-    # base/hpo were run on T4 (E01–E15); ablation is L4-only (E01,E06,E12,E15,E16,E17).
-    # Pass --base-gpu "" / --ablation-gpu "" to disable filtering.
+    # Per-group GPU filters. 'auto' picks the GPU most of that comparison's
+    # rows ran on — comparing wall-clock across cards is meaningless, but which
+    # card a study used belongs to the data, not to this script.
+    # Pass --base-gpu "" / --ablation-gpu "" to disable filtering entirely.
     parser.add_argument(
         "--base-gpu",
-        default="Tesla T4",
+        default="auto",
         metavar="GPU_NAME",
-        help="GPU filter for base comparisons (default: 'Tesla T4').",
+        help="GPU filter for base comparisons ('auto', '' for none, or a name).",
     )
     parser.add_argument(
         "--hpo-gpu",
-        default="Tesla T4",
+        default="auto",
         metavar="GPU_NAME",
-        help="GPU filter for HPO comparisons (default: 'Tesla T4').",
+        help="GPU filter for HPO comparisons ('auto', '' for none, or a name).",
     )
     parser.add_argument(
         "--ablation-gpu",
-        default="NVIDIA L4",
+        default="auto",
         metavar="GPU_NAME",
-        help="GPU filter for ablation comparisons (default: 'NVIDIA L4').",
+        help="GPU filter for ablation comparisons ('auto', '' for none, or a name).",
     )
     # Per-group executor filters
     parser.add_argument(
@@ -117,6 +119,30 @@ def main() -> None:
     runs_dir = Path(args.runs_dir)
     print("Loading data ...")
     groups_raw, individual_raw = load_data(runs_dir)
+
+    # Resolve "auto" against the rows each comparison actually draws from, so
+    # the choice reflects where that study ran instead of a hardcoded card.
+    has_unn = groups_raw["unn_features"].notna() & (
+        groups_raw["unn_features"].astype(str).str.strip() != ""
+    )
+    args.base_gpu = resolve_gpu_filter(
+        groups_raw,
+        args.base_gpu,
+        groups_raw["exp_id"].isin(gen_base.BASE_EXPS),
+        label="base",
+    )
+    args.hpo_gpu = resolve_gpu_filter(
+        groups_raw,
+        args.hpo_gpu,
+        groups_raw["exp_id"].isin(gen_hpo.HPO_EXPS),
+        label="hpo",
+    )
+    args.ablation_gpu = resolve_gpu_filter(
+        groups_raw,
+        args.ablation_gpu,
+        groups_raw["exp_id"].isin(gen_ablation.ABLATION_EXPS) & has_unn,
+        label="ablation",
+    )
 
     timestamp = pd.Timestamp.now().strftime("%Y-%m-%d_%H-%M-%S")
     root_dir = Path("figs") / timestamp

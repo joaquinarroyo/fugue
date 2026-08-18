@@ -45,6 +45,7 @@ from figs.gen_tables import (
 )
 from figs.i18n import pt, set_lang, tt
 from figs.plotter import _save, extract_gpu_name, filter_by_gpu, load_data
+from helpers import paths
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -797,7 +798,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--runs-dir",
-        default="runs",
+        default=str(paths.runs_dir()),
         help="Directory with master CSVs (default: runs).",
     )
     parser.add_argument(

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import csv
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
+from helpers import paths
 from helpers.utils import Utils
 
 # CSV column definitions aligned with benchmark methodology
@@ -29,6 +31,15 @@ INDIVIDUAL_COLUMNS = [
     "early_stopped",
     "epochs_run",
     "gpu_name",
+    # Validation metrics. These used to live ONLY in each job's metrics.json,
+    # which made the master CSV insufficient on its own: when the August 2026
+    # VM was torn down, the per-run directories went with it and the accuracy
+    # of every job had to be recovered from dangling git blobs. Recording them
+    # here makes the CSV self-sufficient and the JSON tree a pure archive.
+    "final_train_loss",
+    "final_train_acc",
+    "final_val_loss",
+    "final_val_acc",
 ]
 
 GROUP_COLUMNS = [
@@ -58,6 +69,68 @@ GROUP_COLUMNS = [
     # entero sin avisar.
     "gpu_name",
 ]
+
+
+def _sync_header(path: Path, columns: list[str]) -> list[str]:
+    """Return the field order to append with, upgrading the file if needed.
+
+    WHY THIS EXISTS.  ``csv.DictWriter`` writes values positionally against the
+    ``fieldnames`` it is given.  Appending rows built from a newer, longer
+    column list onto a CSV whose header is the older, shorter one produces rows
+    with more fields than the header — every reader then mis-assigns the tail
+    columns, silently, with no error anywhere.  A campaign's results would be
+    corrupted by the mere act of adding a metric.
+
+    Three cases:
+
+    - No file yet: the caller writes the current schema.
+    - Header already matches (any order): reuse the file's own order.
+    - Header is an older subset: back the file up, rewrite it with the new
+      columns (blank for the rows that predate them), then append normally.
+
+    A header carrying columns this code does not know about is left alone and
+    appended to as-is, so an externally extended CSV is never truncated.
+    """
+    if not path.exists():
+        return list(columns)
+
+    with path.open("r", newline="") as fh:
+        existing = next(csv.reader(fh), [])
+
+    if not existing:
+        return list(columns)
+    if set(existing) == set(columns):
+        return existing
+    if not set(existing).issubset(columns):
+        # Unknown columns present — respect the file, drop what does not fit.
+        return existing
+
+    backup = path.with_suffix(path.suffix + ".pre-schema-upgrade.bak")
+    shutil.copy2(path, backup)
+    with path.open("r", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    with path.open("w", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=columns)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({col: row.get(col, "") for col in columns})
+    print(
+        f"[artifacts] {path.name}: schema upgraded "
+        f"({len(existing)} -> {len(columns)} columns). Backup: {backup.name}"
+    )
+    return list(columns)
+
+
+def _append_row(path: Path, columns: list[str], row: dict[str, Any]) -> None:
+    """Append one row, creating the file with a header when it is new."""
+    Utils.safe_mkdir(path.parent)
+    fieldnames = _sync_header(path, columns)
+    write_header = not path.exists()
+    with path.open("a", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=fieldnames, extrasaction="ignore")
+        if write_header:
+            writer.writeheader()
+        writer.writerow(row)
 
 
 class ArtifactManager:
@@ -175,8 +248,7 @@ class ArtifactManager:
             executor: Name of the executor used for this run
             num_workers: Number of DataLoader workers used for this job
         """
-        master_path = Path("runs") / "master_individual.csv"
-        Utils.safe_mkdir(master_path.parent)
+        master_path = paths.runs_dir() / "master_individual.csv"
 
         config = result.get("config", {})
         row = {
@@ -198,14 +270,13 @@ class ArtifactManager:
             "early_stopped": result.get("early_stopped", False),
             "epochs_run": result.get("epochs_run"),
             "gpu_name": result.get("env", {}).get("gpu_name", ""),
+            "final_train_loss": result.get("final_train_loss"),
+            "final_train_acc": result.get("final_train_acc"),
+            "final_val_loss": result.get("final_val_loss"),
+            "final_val_acc": result.get("final_val_acc"),
         }
 
-        file_exists = master_path.exists()
-        with open(master_path, "a", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=INDIVIDUAL_COLUMNS)
-            if not file_exists:
-                writer.writeheader()
-            writer.writerow(row)
+        _append_row(master_path, INDIVIDUAL_COLUMNS, row)
 
     @staticmethod
     def append_group(
@@ -220,8 +291,7 @@ class ArtifactManager:
             individual_results: Per-job results, used only to read the ``env``
                 of the run (the GPU name lives there, not in group_metrics)
         """
-        master_path = Path("runs") / "master_groups.csv"
-        Utils.safe_mkdir(master_path.parent)
+        master_path = paths.runs_dir() / "master_groups.csv"
 
         row = {
             "group_id": group_metrics.get("group_id"),
@@ -252,9 +322,4 @@ class ArtifactManager:
             ),
         }
 
-        file_exists = master_path.exists()
-        with open(master_path, "a", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=GROUP_COLUMNS)
-            if not file_exists:
-                writer.writeheader()
-            writer.writerow(row)
+        _append_row(master_path, GROUP_COLUMNS, row)
