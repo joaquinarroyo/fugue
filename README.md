@@ -10,6 +10,9 @@ validación cruzada, una búsqueda de hiperparámetros, un conjunto heterogéneo
 modelos—, se elige una estrategia de concurrencia, y deja en un CSV el tiempo,
 la energía, la utilización de GPU y el pico de memoria de esa corrida.
 
+_El nombre viene de la fuga musical: varias voces independientes entran con el
+mismo tema y suenan a la vez, cada una completa, sobre un único instrumento._
+
 ## Marco
 
 fugue es la herramienta experimental de la **Tesina de Grado** _Desarrollo de
