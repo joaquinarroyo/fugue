@@ -96,5 +96,7 @@ used via `pt("key")`) and `_TABLE` (for LaTeX, used via `tt("key")`).
 python -m figs.plotter
 ```
 
-Reads `runs/master_groups.csv` directly and drops PNGs in the current directory.
-Useful for quick one-off checks without the full 4-comparison structure.
+Reads the master CSVs directly. Useful for quick one-off checks without the full
+4-comparison structure. Both the input and the output roots are overridable —
+`--runs-dir` / `$FUGUE_RUNS_DIR` and `--out-dir` / `$FUGUE_FIGS_DIR` — so this
+works from any directory, not just the repo root.

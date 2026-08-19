@@ -57,22 +57,27 @@ If no args given to baseline/parallel/ray scripts, they run all E01–E15.
 
 ## What Gets Generated
 
-Each run creates a timestamped folder under `runs/E{ID}/`:
+A run appends rows. It does not create directories.
 
 ```
 runs/
-  E01/
-    20240315_143022_123456/       # group_id (timestamp)
-      group_summary.json          # group-level metadata + job_ids
-      E01_ens_s0/                 # job folder
-        config.json               # JobSpec params
-        metrics.json              # timing, throughput, accuracy, GPU stats
-        gpu_samples.csv           # GPU util time series (seq only)
-      E01_ens_s1/
-      E01_ens_s2/
-  master_individual.csv           # Appended: one row per job
-  master_groups.csv               # Appended: one row per group run
+  master_groups.csv               # + one row per group run
+  master_individual.csv           # + one row per job
+  samples/                        # only when GPU sampling produced a series
+    <group_id>__<job_id>.csv
 ```
+
+Every field lives in those two files: timings, throughput, energy, the execution
+environment (`gpu_name`, `torch_version`, `cuda_version`, …), each job's
+validation metrics and its hyperparameters. Syncing the two CSVs preserves the
+run completely.
+
+There used to be a `runs/<exp>/<timestamp>/<job>/` tree with a `config.json` and
+`metrics.json` per job — 4573 files for the 504-run campaign, all of it
+redundant except the environment. It is also how the accuracies were nearly
+lost: when the campaign VM was deleted, only the CSVs had been pushed.
+
+The root is overridable with `$FUGUE_RUNS_DIR`.
 
 ## GPU Monitoring During Runs
 

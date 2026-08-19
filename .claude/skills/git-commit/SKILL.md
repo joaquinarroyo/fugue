@@ -55,10 +55,10 @@ chore: Add Black; centralize logging; replace prints; unify HPO
 1. **See what changed**: `git status` and `git diff --stat`
 2. **Stage selectively** if changes span multiple concerns:
    ```bash
-   git add experiments/executors.py helpers/hardware.py
+   git add core/executors/ray.py helpers/hardware.py
    git commit -m "feat(ray): ..."
 
-   git add runs/ plots/
+   git add runs/ figs/
    git commit -m "add(results): ..."
    ```
 3. **Write the message**: short imperative description (<72 chars for the subject). Add a body after a blank line for non-obvious rationale.

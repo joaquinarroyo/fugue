@@ -16,7 +16,7 @@
 - Python 3.12 (requerido por `pyproject.toml`)
 - NVIDIA Drivers ≥ 550.0
 
-> **CUDA Toolkit no es necesario.** Las wheels de PyTorch (`torch==2.10.0+cu126`) bundlean su propio runtime CUDA (`libcudart`, `cuBLAS`, `cuDNN`, `cuFFT`, `NCCL`). Solo hace falta el driver NVIDIA. El toolkit completo solo se requiere si compilás kernels CUDA propios o extensiones C++/CUDA from-source (no es el caso de este proyecto).
+> **CUDA Toolkit no es necesario.** Las wheels de PyTorch (`torch==2.11.0`) bundlean su propio runtime CUDA (`libcudart`, `cuBLAS`, `cuDNN`, `cuFFT`, `NCCL`). Solo hace falta el driver NVIDIA. El toolkit completo solo se requiere si compilás kernels CUDA propios o extensiones C++/CUDA from-source (no es el caso de este proyecto).
 
 ## Instalación
 
@@ -38,10 +38,23 @@ chmod +x setup.sh
 
 El script instalará automáticamente:
 - Dependencias del sistema (git, openssh-client, nvtop) listadas inline en `setup.sh`
-- Dependencias de Python desde `pyproject.toml` (modo editable, `pip install -e .`) — incluye PyTorch 2.10.0 con wheels CUDA 12.6, torchvision, nvidia-ml-py, pandas, ruff, mypy, pytest, etc.
+- Dependencias de Python desde `pyproject.toml` (modo editable, `pip install -e .`) — incluye PyTorch 2.11.0 con la wheel CUDA que corresponda al driver, torchvision, nvidia-ml-py, pandas, ruff, mypy, pytest, etc.
 - Verificación de NVIDIA drivers y CUDA toolkit (deben estar preinstalados)
 
-> El `--extra-index-url https://download.pytorch.org/whl/cu126` no se puede expresar en `pyproject.toml` (limitación de PEP 621), por eso lo agrega `setup.sh` al invocar pip.
+> El `--extra-index-url https://download.pytorch.org/whl/cuXXX` no se puede expresar en `pyproject.toml` (limitación de PEP 621), y esa es la única razón por la que `setup.sh` existe: detecta la versión de CUDA que reporta el driver y elige la wheel (cu118 … cu130). Sin GPU instala las wheels de CPU. La campaña de agosto corrió sobre `2.11.0+cu130`.
+
+Después de instalar quedan tres comandos disponibles:
+
+```bash
+fugue --list                     # experimentos disponibles
+fugue --validate                 # verifica que cada experimento resuelva, antes de gastar GPU
+fugue --exp E01 --exec mp        # correr uno
+fugue-profile --filter resnet18__cifar10
+fugue-plots                      # todas las figuras y tablas
+```
+
+Las formas `python -m core.cli`, `python -m registry.profile_resources` y
+`python -m figs.gen_all_plots` siguen funcionando igual.
 
 ### 2. Instalar NVIDIA Drivers (si no están instalados)
 
@@ -82,7 +95,7 @@ python3 -c "import torch; print(f'PyTorch: {torch.__version__}'); print(f'CUDA d
 
 **Salida esperada:**
 ```
-PyTorch: 2.10.0+cu126
+PyTorch: 2.11.0+cu130
 CUDA disponible: True
 GPU: Tesla T4 (o tu GPU)
 ```
@@ -95,18 +108,23 @@ Si todo muestra correctamente, la instalación está completa y lista para ejecu
 
 ```
 helpers/
-├── registries.py    # Registro de experimentos, modelos y datasets (ModelSpec)
+├── registries.py    # ModelSpec + Registries (experimentos, perfiles, lookups)
+├── extensions.py    # @register_model / @register_dataset + carga de plugins externos
+├── models.py        # Arquitecturas y sus registros
+├── datasets.py      # Loaders de datasets y sus registros (con soporte offline)
+├── paths.py         # Directorios data/runs/registry/figs, todos overrideables por entorno
 ├── hardware.py      # Monitoreo GPU (GPUMonitor) y estimador de concurrencia
 ├── training.py      # Lógica de entrenamiento (JobSpec, train_one)
-├── artifacts.py     # Persistencia de resultados (JSON, CSV)
+├── artifacts.py     # Persistencia de resultados (CSV, con migración de esquema)
 ├── splitting.py     # Estrategias de partición (CV folds, holdout)
 └── utils.py         # Utilidades (seeds, device, mkdir)
 
 core/
-├── cli.py           # Interfaz de línea de comandos (--compile, --scheduler, --features)
+├── cli.py           # Interfaz de línea de comandos (--compile, --scheduler, --validate)
 ├── executors/       # SequentialExecutor, MPSExecutor (+MPSManager), RayExecutor (+TrainActor, HpoTrainable), UnifiedNNExecutor
 ├── workloads.py     # EnsembleWorkload, CVWorkload, HPOWorkload, MultiModelWorkload
-└── unifiednn.py     # Backend de UnifiedNN: MultiModel + UnifiedTrainer
+├── unifiednn.py     # Backend de UnifiedNN: MultiModel + UnifiedTrainer
+└── stacked_optim.py # Optimizadores sobre params apilados, con hiperparámetros por sub-modelo
 
 registry/
 ├── experiments.json       # Definiciones E01–E17 (dataset, model, type, size, ...)
@@ -281,7 +299,7 @@ se veía antes recién a mitad de la generación de jobs, con la GPU ya reservad
 | `hpo` | Trials independientes de búsqueda de hiperparámetros | $\prod_i \|H_i\|$ | small–large | E12-E15 |
 | `multi_model` | Workload heterogéneo (modelos/datasets/epochs distintos) — replica grupos del paper UnifiedNN | `len(models)` | mixed | E16-E17 |
 
-### Catálogo (E01-E15)
+### Catálogo (E01–E17)
 
 #### Ensemble (E01-E06)
 
@@ -534,7 +552,7 @@ métrica no llegó al CSV.
 |----------------|----------------------------------------------------------------------------------|
 | group_id       | ID único del grupo de ejecución                                                  |
 | job_id         | ID del job individual                                                            |
-| exp_id         | Experimento (E01-E15)                                                            |
+| exp_id         | Experimento (E01-E17)                                                            |
 | dataset        | Dataset usado                                                                    |
 | model          | Modelo entrenado                                                                 |
 | executor       | `seq`, `mp`, `ray`, `unifiednn`                                                  |
@@ -564,7 +582,7 @@ métrica no llegó al CSV.
 | Campo            | Descripción                                                                  |
 |------------------|------------------------------------------------------------------------------|
 | group_id         | ID único del grupo de ejecución                                              |
-| exp_id           | Experimento (E01-E15)                                                        |
+| exp_id           | Experimento (E01-E17)                                                        |
 | executor         | `seq`, `mp`, `ray`, `unifiednn`                                              |
 | compile          | Si se usó `torch.compile` (`True`/`False`)                                   |
 | mode             | `ensemble`, `cv`, `hpo`, `multi_model`                                       |
@@ -582,12 +600,21 @@ métrica no llegó al CSV.
 | vram_peak_mb     | Pico de VRAM del dispositivo durante el grupo (MB) — vacío en `seq` ²        |
 | timestamp        | Fecha/hora de ejecución                                                      |
 | unn_features     | Feature flags activos en UnifiedNN (`vf:1,s:1,fl:1`); vacío para otros executors |
+| gpu_name         | GPU en la que corrió el grupo                                                |
+| torch_version    | Versión de torch, con el tag de CUDA (`2.11.0+cu130`) ³                      |
+| cuda_version     | Versión de CUDA del runtime ³                                                |
+| nv_driver_version | Versión del driver NVIDIA ³                                                 |
+| gpu_vram_total_mb | VRAM total de la placa (MB)                                                 |
+| cpu_model        | Modelo de CPU del host                                                       |
+| cpu_cores        | Núcleos del host                                                             |
 
 > ² En `seq` el monitoreo GPU se realiza por job individual (ver `master_individual.csv`). No hay monitor de grupo porque los jobs corren uno a la vez.
+>
+> ³ El entorno de ejecución vivía sólo dentro del `env` de `group_summary.json`. Es la procedencia que cita la tesis —qué stack de CUDA, qué driver—, así que ahora acompaña a los números que califica en vez de vivir en un archivo que puede separarse de ellos. Está desnormalizado a propósito: una sola lectura, sin join, y `groupby("torch_version")` funciona directo sobre el archivo de resultados.
 
 ### Métricas Derivadas (post-proceso)
 
-- **Speedup** = T_group_seq / T_group_X — calculado en `plots/compare.py` usando `seq` como baseline
+- **Speedup** = T_group_seq / T_group_X — calculado en `figs/plotter.py` usando `seq` como baseline
 - **Eficiencia de paralelismo** = Speedup / K — fracción del speedup ideal logrado
 
 ## Desarrollo
@@ -715,7 +742,7 @@ Si el paquete no está instalado: `sudo apt-get install -y nvidia-cuda-mps`.
 ### `torch.compile` falla
 
 - **Error de `nvcc`/`cpp_extension`** → instalar el CUDA Toolkit (ver sección abajo).
-- **Error de Triton (`ptxas` no encontrado)** → reinstalar torch con su wheel oficial: `pip install --force-reinstall --extra-index-url https://download.pytorch.org/whl/cu126 torch==2.10.0`. El wheel trae su propio `ptxas`.
+- **Error de Triton (`ptxas` no encontrado)** → reinstalar torch con su wheel oficial: `pip install --force-reinstall --extra-index-url https://download.pytorch.org/whl/cu126 torch==2.11.0`. El wheel trae su propio `ptxas`.
 - **Spike de RAM durante `compile`** → `ram_mb_compiled` debería estar populado en `ram_profiles.json`. Si no, re-perfilar con `--compile` activo.
 
 ### CUDA Toolkit (instalar solo si lo necesitás)

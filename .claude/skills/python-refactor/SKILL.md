@@ -71,31 +71,41 @@ def estimate_max_parallel(
 
 | Module | Owns |
 |--------|------|
-| `experiments/cli.py` | CLI parsing, `ExperimentRunner` orchestration |
-| `experiments/executors.py` | `SequentialExecutor`, `MPSExecutor`, `RayExecutor` |
-| `experiments/workloads.py` | `EnsembleWorkload`, `CVWorkload`, `HPOWorkload` |
+| `core/cli.py` | CLI parsing, `ExperimentRunner` orchestration |
+| `core/executors/` | `SequentialExecutor`, `MPSExecutor` (+`MPSManager`), `RayExecutor`, `UnifiedNNExecutor` |
+| `core/workloads.py` | `EnsembleWorkload`, `CVWorkload`, `HPOWorkload`, `MultiModelWorkload` |
+| `core/unifiednn.py` | `MultiModel` + the unified trainers |
+| `core/stacked_optim.py` | Optimizers over stacked params, per-sub-model hyperparameters |
 | `helpers/training.py` | `JobSpec`, `train_one()` — the actual training loop |
-| `helpers/artifacts.py` | CSV/JSON persistence (`ArtifactManager`) |
+| `helpers/artifacts.py` | CSV persistence (`ArtifactManager`) |
 | `helpers/hardware.py` | `GPUMonitor`, `estimate_max_parallel()` |
-| `helpers/registries.py` | `ModelSpec`, model/dataset factory |
+| `helpers/registries.py` | `ModelSpec` + `Registries` (experiments, profiles, lookups) |
+| `helpers/extensions.py` | `@register_model` / `@register_dataset`, external plugin loading |
+| `helpers/models.py` | Architectures and their registrations |
+| `helpers/datasets.py` | Dataset loaders and their registrations |
+| `helpers/paths.py` | data/runs/registry/figs dirs, all env-overridable |
 | `helpers/splitting.py` | `SplitSpec`, `make_split()` |
-| `helpers/mps.py` | `MPSManager` (start/stop CUDA MPS daemon) |
 | `helpers/utils.py` | Seeds, timestamps, `mkdir`, misc |
-| `plots/plotter.py` | All visualization — reads master CSVs |
-| `registry/experiments.json` | Experiment definitions (E01–E15) |
+| `figs/plotter.py` | All visualization — reads master CSVs |
+| `registry/experiments.json` | Experiment definitions (E01–E17) |
 
 **Rule of thumb**: if logic touches GPU hardware → `helpers/hardware.py`; if it transforms training data splits → `helpers/splitting.py`; if it defines what to train → `registry/` or `workloads.py`.
 
 ## Formatting
 
-This project uses **black** (line length 88) and **isort**:
+This project uses **ruff** for both linting and formatting (line length 88); it
+replaced black + isort. Config in `pyproject.toml`, version pinned so the verdict
+does not change with the calendar.
 
 ```bash
-black experiments/ helpers/ plots/ registry/
-isort experiments/ helpers/ plots/ registry/
+ruff check .          # lint
+ruff format .         # format
+mypy                  # types
+pytest tests/ --cov   # tests, 40% coverage floor
 ```
 
-Run both before committing. Black is non-negotiable — don't manually reformat.
+Run them before committing — CI enforces the same four. The formatter is
+non-negotiable: don't hand-reformat.
 
 ## Common Refactors
 

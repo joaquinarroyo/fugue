@@ -14,7 +14,11 @@ All results accumulate in two master CSV files under `runs/`:
 | `runs/master_groups.csv` | One row per executor run of an experiment | Wall-clock time, group throughput, energy, GPU utilization |
 | `runs/master_individual.csv` | One row per training job | Per-job throughput, per-job GPU stats, energy |
 
-`gpu_name` is NOT stored in the CSVs — it is read at load time from `runs/{exp_id}/{timestamp}/group_summary.json` and added as a virtual column to the groups DataFrame by `load_data()`.
+Those two files are the whole of `runs/` — there is no per-run directory tree any
+more. Every field a run produces is a column, including the execution environment
+(`gpu_name`, `torch_version`, `cuda_version`, …) and each job's validation metrics
+and hyperparameters. The only thing written outside them is `runs/samples/`, the
+optional GPU time series, which is the one artifact with more than one row per job.
 
 ## Column Reference
 
@@ -41,7 +45,9 @@ All results accumulate in two master CSV files under `runs/`:
 | `vram_peak_mb` | Peak VRAM usage (MB) |
 | `timestamp` | ISO datetime of the run |
 | `unn_features` | UnifiedNN ablation config flags (e.g. `vf:1,s:1,fl:0`); legacy rows may include a trailing `,br:0`/`,br:1` token, stripped automatically by `figs.gen_ablation.load_ablation`; empty for non-ablation rows |
-| `gpu_name` | Virtual column added by `load_data()` from `group_summary.json` (e.g. `"Tesla T4"`, `"NVIDIA L4"`) |
+| `gpu_name` | GPU the group ran on (e.g. `"Tesla T4"`, `"NVIDIA L4"`) |
+| `torch_version`, `cuda_version`, `nv_driver_version` | Stack the run used — the provenance the thesis cites |
+| `gpu_vram_total_mb`, `cpu_model`, `cpu_cores` | Rest of the execution environment |
 
 > **`seq` GPU util quirk**: Sequential executor monitors per-job (stored in `master_individual.csv`), not at group level. `plotter.py` handles this automatically by averaging individual rows.
 
@@ -181,7 +187,10 @@ C vs C+FL and D vs D+FL each isolate the contribution of fused_loss within their
 
 ## GPU Filtering
 
-`load_data()` adds `gpu_name` from `group_summary.json` to every row. To filter in code:
+`gpu_name` is a column of `master_groups.csv`. The figure scripts default to
+`--gpu auto`, which picks the GPU most of that comparison's rows ran on — mixing
+GPUs in one figure makes wall-clock incomparable. Pass `""` to disable filtering
+or an exact name to pin one. To filter in code:
 
 ```python
 from figs.plotter import load_data, filter_by_gpu
