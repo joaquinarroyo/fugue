@@ -49,6 +49,7 @@ ruff check .                     # lint only
 ruff format .                    # auto-format
 mypy                             # type check (paths from pyproject.toml)
 pytest tests/                    # unit tests
+pytest tests/ --cov              # + coverage (floor: 40%, see pyproject)
 
 # Compile the thesis (tectonic is installed at /opt/homebrew/bin/tectonic)
 # Tables are generated into figs/<timestamp>/table_*.tex, then copied into thesis/src/src/

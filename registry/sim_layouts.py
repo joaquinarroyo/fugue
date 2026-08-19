@@ -359,76 +359,90 @@ def _layout_future_mps(profile, K, compiled):
 
 
 # ---------------------------------------------------------------------------
-# Print comparison table
+# Report
 # ---------------------------------------------------------------------------
-any_future = any(
-    v is not None
-    for p in future_profiles.values()
-    for k, v in p.items()
-    if k != "vram_mb"
-)
+# Wrapped in main() rather than run at module scope: importing this module
+# used to execute the whole simulation and print 60 lines, which made it
+# unusable as a library and impossible to unit-test its helpers quietly.
 
-if not any_future:
-    print(
-        "NOTE: future_profiles not yet measured — run `python -m registry.profile_resources --n 3`"
+
+def main() -> None:
+    """Print the current-vs-future layout comparison for every experiment."""
+    # ---------------------------------------------------------------------------
+    # Print comparison table
+    # ---------------------------------------------------------------------------
+    any_future = any(
+        v is not None
+        for p in future_profiles.values()
+        for k, v in p.items()
+        if k != "vram_mb"
     )
-    print(
-        "      Fill in the _marginal fields and re-run to see projected layout changes.\n"
+
+    if not any_future:
+        print(
+            "NOTE: future_profiles not yet measured — run `python -m registry.profile_resources --n 3`"
+        )
+        print(
+            "      Fill in the _marginal fields and re-run to see projected layout changes.\n"
+        )
+
+    header = "{:<5} {:<4} {:<6} {:>3}  {:>6} {:>6}  {:>6} {:>6}  {:>4}".format(
+        "Exp", "Exec", "Comp", "K", "Cur_J", "Cur_W", "Fut_J", "Fut_W", "dJ"
     )
+    print(header)
+    print("-" * len(header))
 
-header = "{:<5} {:<4} {:<6} {:>3}  {:>6} {:>6}  {:>6} {:>6}  {:>4}".format(
-    "Exp", "Exec", "Comp", "K", "Cur_J", "Cur_W", "Fut_J", "Fut_W", "dJ"
-)
-print(header)
-print("-" * len(header))
+    changed = []
+    for exp_id, profile_key, K in experiments:
+        cp = current_profiles[profile_key]
+        fp = future_profiles[profile_key]
+        for executor in ["mps", "ray"]:
+            for compiled in [False, True]:
+                if executor == "ray":
+                    cur = _layout_current_ray(cp, K, compiled)
+                    fut = _layout_future_ray(fp, K, compiled)
+                else:
+                    cur = _layout_current_mps(cp, K, compiled)
+                    fut = _layout_future_mps(fp, K, compiled)
 
-changed = []
-for exp_id, profile_key, K in experiments:
-    cp = current_profiles[profile_key]
-    fp = future_profiles[profile_key]
-    for executor in ["mps", "ray"]:
-        for compiled in [False, True]:
-            if executor == "ray":
-                cur = _layout_current_ray(cp, K, compiled)
-                fut = _layout_future_ray(fp, K, compiled)
-            else:
-                cur = _layout_current_mps(cp, K, compiled)
-                fut = _layout_future_mps(fp, K, compiled)
+                if fut is None:
+                    fut_j, fut_w, dj, flag, wflag = "TBD", "TBD", "?", "", ""
+                else:
+                    dj = fut["jobs"] - cur["jobs"]
+                    dw = fut["workers"] - cur["workers"]
+                    fut_j = fut["jobs"]
+                    fut_w = fut["workers"]
+                    flag = " <--" if dj != 0 else ""
+                    wflag = f" (w{dw:+d})" if dw != 0 and dj == 0 else ""
+                    if dj != 0:
+                        changed.append(
+                            (exp_id, executor, compiled, cur["jobs"], fut["jobs"], dj)
+                        )
 
-            if fut is None:
-                fut_j, fut_w, dj, flag, wflag = "TBD", "TBD", "?", "", ""
-            else:
-                dj = fut["jobs"] - cur["jobs"]
-                dw = fut["workers"] - cur["workers"]
-                fut_j = fut["jobs"]
-                fut_w = fut["workers"]
-                flag = " <--" if dj != 0 else ""
-                wflag = f" (w{dw:+d})" if dw != 0 and dj == 0 else ""
-                if dj != 0:
-                    changed.append(
-                        (exp_id, executor, compiled, cur["jobs"], fut["jobs"], dj)
+                print(
+                    "{:<5} {:<4} {:<6} {:>3}  {:>6} {:>6}  {:>6} {:>6}  {:>4}{}{}".format(
+                        exp_id,
+                        executor,
+                        str(compiled),
+                        K,
+                        cur["jobs"],
+                        cur["workers"],
+                        fut_j,
+                        fut_w,
+                        dj,
+                        flag,
+                        wflag,
                     )
-
-            print(
-                "{:<5} {:<4} {:<6} {:>3}  {:>6} {:>6}  {:>6} {:>6}  {:>4}{}{}".format(
-                    exp_id,
-                    executor,
-                    str(compiled),
-                    K,
-                    cur["jobs"],
-                    cur["workers"],
-                    fut_j,
-                    fut_w,
-                    dj,
-                    flag,
-                    wflag,
                 )
-            )
 
-print()
-if changed:
-    print("CHANGED layouts (current → future):")
-    for e, ex, c, cj, fj, dj in changed:
-        print(f"  {e} {ex} compiled={c}: {cj} -> {fj} (dJ={dj:+d})")
-elif any_future:
-    print("NO layouts changed.")
+    print()
+    if changed:
+        print("CHANGED layouts (current → future):")
+        for e, ex, c, cj, fj, dj in changed:
+            print(f"  {e} {ex} compiled={c}: {cj} -> {fj} (dJ={dj:+d})")
+    elif any_future:
+        print("NO layouts changed.")
+
+
+if __name__ == "__main__":
+    main()

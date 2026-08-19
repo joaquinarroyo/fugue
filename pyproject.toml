@@ -36,6 +36,7 @@ dependencies = [
     "mypy",
     "pre-commit",
     "pytest",
+    "pytest-cov",
     "types-PyYAML",
 ]
 
@@ -63,6 +64,26 @@ exclude = ["tests*", "docs*", "runs*", "data*", "scripts*", "venv*"]
 # FileNotFoundError and all three console scripts are dead on arrival.
 [tool.setuptools.package-data]
 registry = ["*.json"]
+
+[tool.coverage.run]
+source = ["core", "helpers", "figs", "registry"]
+omit = ["*/__init__.py"]
+
+[tool.coverage.report]
+skip_empty = true
+# A ratchet, not a target. Large parts of the codebase cannot run without a
+# GPU (vmap kernels, Ray actors, the profiler's real training loops) or are
+# matplotlib drawing, which is not worth asserting per unit — so the ceiling
+# is well under 100% by construction. The floor sits just below the current
+# figure so a change that deletes coverage fails the build, while adding
+# untested GPU-only code does not.
+fail_under = 40
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+    "@(abc\\.)?abstractmethod",
+]
 
 [tool.ruff]
 line-length = 88

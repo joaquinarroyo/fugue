@@ -616,7 +616,19 @@ pytest tests/                    # tests unitarios
 |-------------|--------------------------------------------|----------------------------------------|
 | `ruff`      | `ruff check .` + `ruff format --check .`   | Lint + format                          |
 | `typecheck` | `mypy`                                     | Caché entre runs                       |
-| `tests`     | `pytest tests/`                            | Torch CPU (no GPU disponible en CI)    |
+| `tests`     | `pytest tests/ --cov`                      | Torch CPU (no GPU disponible en CI)    |
+
+**Cobertura.** El job de tests falla si baja del 40 % (`[tool.coverage.report]`
+en `pyproject.toml`), y publica el detalle en el resumen del run. Es un
+**ratchet, no un objetivo**: buena parte del código no puede ejecutarse sin GPU
+—kernels vmap, actores de Ray, los entrenamientos reales del profiler— y otra
+parte es dibujo de matplotlib, que no se testea por unidad. El techo está muy
+por debajo del 100 % por construcción; el piso existe para que un cambio que
+borre tests falle el build, no para empujar el número hacia arriba.
+
+CI instala a propósito un subconjunto mínimo: sin `ray`, `sklearn`,
+`transformers` ni `datasets`. Todos los módulos que los usan los importan
+dentro de la función que los necesita, así que la suite corre igual.
 
 CI saltea cambios solo de docs (`docs/`, `*.md`, `*.pdf`, `*.png`, `*.tex`, `figs/2026-*`, `runs/`) y cancela runs en curso cuando llega un commit nuevo al mismo ref.
 

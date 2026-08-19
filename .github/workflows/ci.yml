@@ -96,10 +96,25 @@ jobs:
         # Use CPU torch wheels in CI (no GPU); skip the cu126 index from setup.sh.
         # Install minimal subset needed by tests rather than the full pyproject:
         # matplotlib + adjustText come via figs.plotter import in test_plotter_filters.
+        # ray / sklearn / transformers / datasets are deliberately absent — every
+        # module that needs them imports them inside the function that uses one,
+        # so the suite runs without them. Verified by importing each test module
+        # and checking nothing from that set lands in sys.modules.
         run: |
           pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
-          pip install numpy scipy pandas matplotlib adjustText pytest
+          pip install numpy scipy pandas matplotlib adjustText pytest pytest-cov
 
       - name: Run pytest
-        run: pytest tests/ -v
+        # Thresholds live in [tool.coverage.report] in pyproject.toml.
+        run: pytest tests/ -v --cov --cov-report=term-missing:skip-covered
+
+      - name: Coverage summary
+        if: always()
+        run: |
+          {
+            echo '### Coverage'
+            echo '```'
+            coverage report --skip-empty --sort=-miss | head -20
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
