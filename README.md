@@ -542,9 +542,9 @@ conversión se verificó lossless antes de borrarlo:
 El árbol no sólo costaba caro: cuando se destruyó la VM de la campaña se llevó
 las accuracies, de las que era el único portador. Ahora viven en el CSV.
 
-Para migrar un `runs/` con el layout viejo: `python -m scripts.migrate_runs_layout`
-(dry run) y luego `--apply`. El script se niega a borrar el árbol si alguna
-métrica no llegó al CSV.
+La conversión de los datos existentes se hizo una sola vez, con un script que ya
+no está en el repo; sigue en el historial de git por si hiciera falta rehacerla
+sobre otra copia con el layout viejo.
 
 ### Campos en master_individual.csv
 
