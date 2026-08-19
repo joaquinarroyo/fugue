@@ -136,6 +136,7 @@ runs somewhere other than the original GCP VM without editing code.
 | `FUGUE_DATA_DIR` | `<repo>/data` | Reuse datasets already on disk |
 | `FUGUE_RUNS_DIR` | `<repo>/runs` | Where results and master CSVs are written |
 | `FUGUE_REGISTRY_DIR` | `<repo>/registry` | Where `experiments.json` / `ram_profiles.json` live |
+| `FUGUE_FIGS_DIR` | `<repo>/figs` | Root for each render's timestamped output directory |
 | `FUGUE_OFFLINE` | unset | Truthy: never download; loaders fail naming the path expected |
 | `FUGUE_PLUGINS` | unset | Comma-separated modules or `.py` files registering extra models/datasets |
 

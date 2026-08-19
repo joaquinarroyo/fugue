@@ -38,6 +38,11 @@ def main() -> None:
         help="base, hpo, ablation, quality, all (default: all)",
     )
     parser.add_argument(
+        "--out-dir",
+        default=str(paths.figs_dir()),
+        help="Where the timestamped render directory is created.",
+    )
+    parser.add_argument(
         "--runs-dir",
         default=str(paths.runs_dir()),
         help="Directory with master CSVs (default: runs).",
@@ -150,7 +155,7 @@ def main() -> None:
     )
 
     timestamp = pd.Timestamp.now().strftime("%Y-%m-%d_%H-%M-%S")
-    root_dir = Path("figs") / timestamp
+    root_dir = Path(args.out_dir) / timestamp
     root_dir.mkdir(parents=True, exist_ok=True)
     print(f"Output -> {root_dir}\n")
 

@@ -228,8 +228,19 @@ def fmt_vram(val_mb: float) -> str:
 
 
 @lru_cache(maxsize=1)
-def load_registry(path: str = "registry/experiments.json") -> dict:
-    with open(path) as f:
+def load_registry(path: str | None = None) -> dict:
+    """Experiment definitions, used for display names (model, dataset, type).
+
+    Resolved through ``helpers.paths`` rather than a CWD-relative literal, so
+    the installed ``fugue-plots`` works from any directory.
+
+    Only *labels* come from here. Anything that describes what a run actually
+    did — K, size, mode — is read from the results file instead: taking those
+    from the registry would relabel historical runs with today's config the
+    moment an experiment is edited.
+    """
+    target = Path(path) if path else paths.registry_dir() / "experiments.json"
+    with open(target) as f:
         return json.load(f)
 
 

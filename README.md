@@ -217,6 +217,7 @@ fuera de la VM original sin tocar código.
 | `FUGUE_DATA_DIR` | `<repo>/data` | Reusar datasets ya descargados |
 | `FUGUE_RUNS_DIR` | `<repo>/runs` | Dónde se escriben resultados y CSV maestros |
 | `FUGUE_REGISTRY_DIR` | `<repo>/registry` | Dónde viven `experiments.json` y `ram_profiles.json` — permite definir experimentos propios sin editar el checkout |
+| `FUGUE_FIGS_DIR` | `<repo>/figs` | Raíz donde se crea el directorio timestamped de cada render |
 | `FUGUE_OFFLINE` | sin definir | Si es truthy no se descarga nada; cada loader falla nombrando la ruta que esperaba |
 | `FUGUE_PLUGINS` | sin definir | Módulos o archivos `.py` que registran modelos/datasets extra |
 

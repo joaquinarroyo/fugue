@@ -797,6 +797,11 @@ def main() -> None:
         help="Filter ablation runs by GPU name (e.g. 'Tesla L4'). Default: no filter.",
     )
     parser.add_argument(
+        "--out-dir",
+        default=str(paths.figs_dir()),
+        help="Where the timestamped render directory is created.",
+    )
+    parser.add_argument(
         "--runs-dir",
         default=str(paths.runs_dir()),
         help="Directory with master CSVs (default: runs).",
@@ -820,7 +825,7 @@ def main() -> None:
     groups_raw, individual_raw = load_data(runs_dir)
 
     timestamp = pd.Timestamp.now().strftime("%Y-%m-%d_%H-%M-%S")
-    out_dir = Path("figs") / timestamp
+    out_dir = Path(args.out_dir) / timestamp
     out_dir.mkdir(parents=True, exist_ok=True)
     print(f"Output -> {out_dir}\n")
 
