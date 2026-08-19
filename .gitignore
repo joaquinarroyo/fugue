@@ -224,9 +224,5 @@ data/
 # Logs de BibTeX (se regeneran en cada compilacion)
 *.blg
 
-# Copias del PDF para anotar (tectonic pisa main.pdf en cada compilacion)
-thesis/src/*-review.pdf
-thesis/src/main2.pdf
-
 # Backups de migración de esquema (los originales viven en el historial de git)
 runs/*.bak
