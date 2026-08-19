@@ -32,8 +32,12 @@ dependencies = [
     "datasets>=3.1.0",
     "sentencepiece>=0.2.0",
     "pymupdf>=1.28.0",
-    "ruff",
-    "mypy",
+    # Pinned on purpose: CI installed these unpinned, so a new release could
+    # turn a green PR red without anyone touching the code — which is exactly
+    # what ruff 0.16 did by starting to format Python blocks inside Markdown.
+    # A formatter's output has to be reproducible to be a gate at all.
+    "ruff==0.16.3",
+    "mypy==1.19.1",
     "pre-commit",
     "pytest",
     "pytest-cov",
@@ -96,6 +100,11 @@ extend-exclude = [
     "figs/2026-*",
     "docs",
     ".claude",
+    # ruff 0.16 formats Python blocks inside Markdown. The snippets in the
+    # README and CLAUDE.md align trailing comments into a column on purpose,
+    # and the formatter collapses that — it makes the prose worse, and not
+    # every fenced block is valid Python to begin with.
+    "*.md",
 ]
 
 [tool.ruff.lint]
