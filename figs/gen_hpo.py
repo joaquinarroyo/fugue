@@ -10,16 +10,13 @@ Outputs in out_dir/:
   hpo_compile/     -> 8 plots
   table_hpo.tex, table_hpo.pdf
 
-Standalone usage:
-    python -m figs.gen_hpo
-    python -m figs.gen_hpo --comparison nocompile
-    python -m figs.gen_hpo --gpu "Tesla T4"
-    python -m figs.gen_hpo --lang en
+Called by ``fugue plots``; not a command of its own:
+    fugue plots --comparison hpo
+    fugue plots --comparison hpo --hpo-gpu "Tesla T4" --lang en
 """
 
 from __future__ import annotations
 
-import argparse
 from pathlib import Path
 
 import pandas as pd
@@ -32,19 +29,16 @@ from figs.gen_tables import (
     load_hpo,
     load_registry,
 )
-from figs.i18n import set_lang
 from figs.plotter import (
     add_series_key,
     extract_gpu_name,
     filter_by_gpu,
-    load_data,
     make_series_palette,
     print_summary,
     run_all_plots,
     series_order,
     slice_by_compile,
 )
-from helpers import paths
 
 HPO_EXPS = ["E12", "E13", "E14", "E15"]
 
@@ -196,78 +190,3 @@ def generate(
     else:
         print("  No HPO data for table — skipping.")
     print()
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(
-        description=__doc__,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    parser.add_argument(
-        "--comparison",
-        nargs="+",
-        default=["nocompile", "compile"],
-        metavar="KEY",
-        help="nocompile compile (or numeric aliases 3 4). Default: both.",
-    )
-    parser.add_argument(
-        "--executors",
-        nargs="+",
-        default=None,
-        metavar="EXECUTOR",
-        help="Executors to include (default: seq mp ray unified_model).",
-    )
-    parser.add_argument(
-        "--runs-dir",
-        default=str(paths.runs_dir()),
-        help="Directory with master CSVs (default: runs).",
-    )
-    parser.add_argument(
-        "--out-dir",
-        default=str(paths.figs_dir()),
-        help="Where the timestamped render directory is created.",
-    )
-    parser.add_argument(
-        "--no-summary",
-        action="store_true",
-        help="Skip printing the summary table.",
-    )
-    parser.add_argument(
-        "--lang",
-        choices=["es", "en"],
-        default="es",
-        help="Output language: es (default) or en.",
-    )
-    parser.add_argument(
-        "--gpu",
-        default=None,
-        metavar="GPU_NAME",
-        help="Filter runs by GPU name (e.g. 'Tesla T4'). Default: no filter.",
-    )
-    args = parser.parse_args()
-    set_lang(args.lang)
-
-    runs_dir = Path(args.runs_dir)
-    print("Loading data ...")
-    groups_raw, individual_raw = load_data(runs_dir)
-
-    timestamp = pd.Timestamp.now().strftime("%Y-%m-%d_%H-%M-%S")
-    out_dir = Path(args.out_dir) / timestamp
-    out_dir.mkdir(parents=True, exist_ok=True)
-    print(f"Output -> {out_dir}\n")
-
-    generate(
-        groups_raw,
-        individual_raw,
-        out_dir,
-        gpu_filter=args.gpu,
-        executors=args.executors,
-        comparisons=args.comparison,
-        no_summary=args.no_summary,
-    )
-
-    print(f"Done -> {out_dir}")
-
-
-if __name__ == "__main__":
-    main()

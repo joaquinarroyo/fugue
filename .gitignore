@@ -228,7 +228,7 @@ data/
 runs/*.bak
 
 # Renders de figuras: derivados de los CSV maestros y regenerables con
-# `fugue-plots`. Las figuras que la tesis usa viven en thesis/src/img/, que es
+# `fugue plots`. Las figuras que la tesis usa viven en thesis/src/img/, que es
 # lo versionado; commitear además cada render dejaba 865 archivos y 66 MB de
 # copias intermedias.
 figs/20*/

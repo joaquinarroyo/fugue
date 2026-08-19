@@ -205,7 +205,7 @@ class Registries(metaclass=_RegistriesMeta):
             available = list(all_profiles)
             raise KeyError(
                 f"No RAM/VRAM profiles for GPU {gpu_key!r}. Profiled GPUs: {available}. "
-                f"Generate them with: python -m registry.profile_resources"
+                f"Generate them with: fugue profile"
             )
         return gpu_key
 
@@ -247,7 +247,7 @@ class Registries(metaclass=_RegistriesMeta):
         if profile is None:
             raise ValueError(
                 f"No RAM/VRAM profile for '{profile_key}' on GPU '{Registries.GPU_KEY}'. "
-                f"Run: python -m registry.profile_resources --filter {profile_key}\n"
+                f"Run: fugue profile --filter {profile_key}\n"
                 f"Profiled on this GPU: {list(Registries.PROFILES.keys())}"
             )
         module = Registries.build_module(name, n_classes, in_shape)

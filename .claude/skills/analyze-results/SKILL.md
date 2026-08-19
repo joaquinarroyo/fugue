@@ -63,21 +63,21 @@ Generates all comparison sets + PDF tables into `figs/{timestamp}/`:
 source venv/bin/activate
 
 # All groups (base + hpo + ablation)
-python -m figs.gen_all_plots \
+fugue plots \
   --base-gpu "Tesla T4" \
   --hpo-gpu "Tesla T4" \
   --ablation-gpu "NVIDIA L4"
 
 # Subset
-python -m figs.gen_all_plots --comparison base
-python -m figs.gen_all_plots --comparison hpo
-python -m figs.gen_all_plots --comparison ablation --ablation-gpu "NVIDIA L4"
+fugue plots --comparison base
+fugue plots --comparison hpo
+fugue plots --comparison ablation --ablation-gpu "NVIDIA L4"
 
 # Per-group executor filter
-python -m figs.gen_all_plots --base-executors seq mp ray
+fugue plots --base-executors seq mp ray
 
 # English labels
-python -m figs.gen_all_plots --lang en --no-summary
+fugue plots --lang en --no-summary
 ```
 
 **Per-group CLI flags:**
@@ -106,31 +106,31 @@ figs/{timestamp}/
     table_ablation.{tex,pdf} → ablation T/U/Spd by config and experiment
 ```
 
-### Standalone generators
+### One comparison at a time
 
-Each generator can run independently:
+`figs/gen_{base,hpo,ablation,quality}.py` are libraries, not commands: pick the
+comparison through `fugue plots` instead.
 
 ```bash
 # Base comparisons only (E01–E11)
-python -m figs.gen_base --gpu "Tesla T4"
-python -m figs.gen_base --comparison nocompile --gpu "Tesla T4"
+fugue plots --comparison base --base-gpu "Tesla T4"
 
 # HPO only (E12–E15)
-python -m figs.gen_hpo --gpu "Tesla T4"
+fugue plots --comparison hpo --hpo-gpu "Tesla T4"
 
 # Ablation only (E16, E17, E15, E12, E06, E01 with unn_features set)
-python -m figs.gen_ablation --gpu "NVIDIA L4"
-python -m figs.gen_ablation --lang en
+fugue plots --comparison ablation --ablation-gpu "NVIDIA L4"
+fugue plots --comparison ablation --lang en
 ```
 
 ### Manual plotter (flexible, any subset)
 
 ```bash
-python -m figs.plotter
-python -m figs.plotter --executors seq mp --experiments E01 E02 E03
-python -m figs.plotter -e ray --group-by executor scheduler
-python -m figs.plotter --filter compile=False
-python -m figs.plotter --filter scheduler=asha --group-by executor scheduler
+fugue plotter
+fugue plotter --executors seq mp --experiments E01 E02 E03
+fugue plotter -e ray --group-by executor scheduler
+fugue plotter --filter compile=False
+fugue plotter --filter scheduler=asha --group-by executor scheduler
 ```
 
 ## Output: Plots

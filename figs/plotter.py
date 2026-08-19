@@ -16,18 +16,19 @@ GPU util data sources (by design):
   - unified_model: groups CSV
 
 Usage:
-    python -m figs.plotter --executors seq mp --experiments E01 E02 E03
-    python -m figs.plotter -e seq mp ray -x E01 E03 E05 E07
-    python -m figs.plotter --group-by executor compile
-    python -m figs.plotter -e ray --group-by executor scheduler
-    python -m figs.plotter --filter compile=True
-    python -m figs.plotter --filter scheduler=asha --group-by executor scheduler
+    fugue plotter --executors seq mp --experiments E01 E02 E03
+    fugue plotter -e seq mp ray -x E01 E03 E05 E07
+    fugue plotter --group-by executor compile
+    fugue plotter -e ray --group-by executor scheduler
+    fugue plotter --filter compile=True
+    fugue plotter --filter scheduler=asha --group-by executor scheduler
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
 
@@ -62,19 +63,6 @@ _GROUP_GPU_EXECUTORS = {"mp", "ray", "unified_model"}
 
 
 # ── Data loading ─────────────────────────────────────────────────────────────
-
-# The unified-model executor was called ``unifiednn`` until the rename, and
-# that string is a *value* in every CSV written before it. A CSV from an older
-# checkout would otherwise contribute zero rows to every figure and table —
-# silently, since nothing filters on an id that no longer exists.
-LEGACY_EXECUTOR_IDS = {"unifiednn": "unified_model"}
-
-
-def normalize_executor_ids(df: pd.DataFrame) -> pd.DataFrame:
-    """Rewrite legacy executor ids in-place and return the same DataFrame."""
-    if "executor" in df.columns:
-        df["executor"] = df["executor"].replace(LEGACY_EXECUTOR_IDS)
-    return df
 
 
 def extract_gpu_name(df: pd.DataFrame) -> str | None:
@@ -199,7 +187,7 @@ def load_data(runs_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
     if not groups_path.exists():
         raise FileNotFoundError(f"Not found: {groups_path}")
 
-    groups_df = normalize_executor_ids(pd.read_csv(groups_path))
+    groups_df = pd.read_csv(groups_path)
     # ``gpu_name`` is a column of the results file. It used to be reconstructed
     # by walking per-run group_summary.json files, and rows that resolved to
     # nothing were filled in as "Tesla T4" — true of this project's campaign,
@@ -216,9 +204,7 @@ def load_data(runs_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
         )
 
     individual_df = (
-        normalize_executor_ids(pd.read_csv(individual_path))
-        if individual_path.exists()
-        else pd.DataFrame()
+        pd.read_csv(individual_path) if individual_path.exists() else pd.DataFrame()
     )
     return groups_df, individual_df
 
@@ -1698,7 +1684,7 @@ def print_summary(
 # ── Main ─────────────────────────────────────────────────────────────────────
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Generate comparison plots from benchmark results",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1787,7 +1773,7 @@ def main() -> None:
         ),
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     runs_dir = Path(args.runs_dir)
     now = pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S")
     tag = f"_{args.output_tag}" if args.output_tag else ""
@@ -1938,7 +1924,3 @@ def main() -> None:
         )
 
     print("\nDone!")
-
-
-if __name__ == "__main__":
-    main()

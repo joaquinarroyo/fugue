@@ -75,7 +75,7 @@ def test_reading_profiles_on_an_unprofiled_gpu_raises_with_guidance() -> None:
     assert result.returncode == 0, result.stderr
     assert "RAISED" in result.stdout
     assert "nvidia-a100" in result.stdout
-    assert "profile_resources" in result.stdout
+    assert "fugue profile" in result.stdout
 
 
 def test_profiles_are_memoised() -> None:

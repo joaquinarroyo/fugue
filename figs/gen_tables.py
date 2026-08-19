@@ -10,9 +10,9 @@ Extension points (module-level constants):
   HPO_SERIES         — append ("executor_key", "Display") to add HPO rows
 
 Usage:
-    python -m figs.gen_tables
-    python -m figs.gen_tables --table base
-    python -m figs.gen_tables --table hpo
+    fugue tables
+    fugue tables --table base
+    fugue tables --table hpo
 """
 
 from __future__ import annotations
@@ -22,13 +22,14 @@ import json
 import math
 import shutil
 import subprocess
+from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
 
 import pandas as pd
 
 from figs.i18n import set_lang, tt  # noqa: F401  (set_lang re-exported for callers)
-from figs.plotter import EXECUTOR_LABELS, normalize_executor_ids
+from figs.plotter import EXECUTOR_LABELS
 from helpers import paths
 
 # ── Experiment ordering ───────────────────────────────────────────────────────
@@ -232,7 +233,7 @@ def load_registry(path: str | None = None) -> dict:
     """Experiment definitions, used for display names (model, dataset, type).
 
     Resolved through ``helpers.paths`` rather than a CWD-relative literal, so
-    the installed ``fugue-plots`` works from any directory.
+    the installed ``fugue plots`` works from any directory.
 
     Only *labels* come from here. Anything that describes what a run actually
     did — K, size, mode — is read from the results file instead: taking those
@@ -306,7 +307,7 @@ def load_base(
     df = (
         groups_path
         if isinstance(groups_path, pd.DataFrame)
-        else normalize_executor_ids(pd.read_csv(groups_path))
+        else pd.read_csv(groups_path)
     )
     sub = df[
         df["executor"].isin(all_execs) & df["mode"].isin(["ensemble", "cv"])
@@ -342,7 +343,7 @@ def load_hpo(
     df = (
         groups_path
         if isinstance(groups_path, pd.DataFrame)
-        else normalize_executor_ids(pd.read_csv(groups_path))
+        else pd.read_csv(groups_path)
     )
     sub = df[df["executor"].isin(all_execs) & (df["mode"] == "hpo")].copy()
 
@@ -784,7 +785,7 @@ def emit_table(
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -806,7 +807,7 @@ def main() -> None:
         default="es",
         help="Output language: es (default) or en",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     set_lang(args.lang)
 
     groups_path = Path(args.runs_dir) / "master_groups.csv"
@@ -817,11 +818,7 @@ def main() -> None:
     print(f"Output → {out_dir}")
 
     reg = load_registry()
-    individual = (
-        normalize_executor_ids(pd.read_csv(individual_path))
-        if individual_path.exists()
-        else None
-    )
+    individual = pd.read_csv(individual_path) if individual_path.exists() else None
 
     if args.table in ("base", "all"):
         agg = load_base(groups_path, individual)
@@ -841,7 +838,3 @@ def main() -> None:
         )
 
     print("Done.")
-
-
-if __name__ == "__main__":
-    main()

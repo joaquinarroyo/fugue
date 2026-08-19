@@ -1,4 +1,4 @@
-"""Tests for `fugue --validate` — the pre-flight check over experiments.json.
+"""Tests for `fugue validate` — the pre-flight check over experiments.json.
 
 The point of the command is to surface a typo before any GPU time is spent,
 so these assert both that the shipped registry passes and that each class of

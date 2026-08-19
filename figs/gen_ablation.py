@@ -11,15 +11,13 @@ Output (placed in out_dir passed by caller):
   table_ablation.tex   (fragment for \\input{})
   table_ablation.pdf   (standalone compiled by tectonic)
 
-Standalone usage:
-    python -m figs.gen_ablation
-    python -m figs.gen_ablation --gpu "Tesla L4"
-    python -m figs.gen_ablation --lang en
+Called by ``fugue plots``; not a command of its own:
+    fugue plots --comparison ablation
+    fugue plots --comparison ablation --ablation-gpu "NVIDIA L4" --lang en
 """
 
 from __future__ import annotations
 
-import argparse
 import math
 from pathlib import Path
 from typing import NamedTuple
@@ -43,9 +41,8 @@ from figs.gen_tables import (
 from figs.gen_tables import (
     fmt_vram as _fmt_vram,
 )
-from figs.i18n import pt, set_lang, tt
-from figs.plotter import _save, extract_gpu_name, filter_by_gpu, load_data
-from helpers import paths
+from figs.i18n import pt, tt
+from figs.plotter import _save, extract_gpu_name, filter_by_gpu
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -780,64 +777,3 @@ def generate(
         gen_ablation_table(abl_df, out_format="pdf", _agg=agg),
     )
     print()
-
-
-# ── Main ──────────────────────────────────────────────────────────────────────
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(
-        description=__doc__,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    parser.add_argument(
-        "--gpu",
-        default=None,
-        metavar="GPU_NAME",
-        help="Filter ablation runs by GPU name (e.g. 'Tesla L4'). Default: no filter.",
-    )
-    parser.add_argument(
-        "--out-dir",
-        default=str(paths.figs_dir()),
-        help="Where the timestamped render directory is created.",
-    )
-    parser.add_argument(
-        "--runs-dir",
-        default=str(paths.runs_dir()),
-        help="Directory with master CSVs (default: runs).",
-    )
-    parser.add_argument(
-        "--no-summary",
-        action="store_true",
-        help="Ignored — present for CLI uniformity.",
-    )
-    parser.add_argument(
-        "--lang",
-        choices=["es", "en"],
-        default="es",
-        help="Output language: es (default) or en.",
-    )
-    args = parser.parse_args()
-    set_lang(args.lang)
-
-    runs_dir = Path(args.runs_dir)
-    print("Loading data ...")
-    groups_raw, individual_raw = load_data(runs_dir)
-
-    timestamp = pd.Timestamp.now().strftime("%Y-%m-%d_%H-%M-%S")
-    out_dir = Path(args.out_dir) / timestamp
-    out_dir.mkdir(parents=True, exist_ok=True)
-    print(f"Output -> {out_dir}\n")
-
-    generate(
-        groups_raw,
-        individual_raw,
-        out_dir,
-        gpu_filter=args.gpu,
-    )
-
-    print(f"Done -> {out_dir}")
-
-
-if __name__ == "__main__":
-    main()

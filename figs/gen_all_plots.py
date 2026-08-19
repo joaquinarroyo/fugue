@@ -2,16 +2,17 @@
 Orchestrator: runs base, HPO, and ablation generators in one pass.
 
 Usage:
-    python -m figs.gen_all_plots
-    python -m figs.gen_all_plots --comparison base hpo quality
-    python -m figs.gen_all_plots --comparison ablation --ablation-gpu "Tesla L4"
-    python -m figs.gen_all_plots --base-gpu "Tesla T4" --ablation-gpu "Tesla L4"
-    python -m figs.gen_all_plots --lang en --no-summary
+    fugue plots
+    fugue plots --comparison base hpo quality
+    fugue plots --comparison ablation --ablation-gpu "Tesla L4"
+    fugue plots --base-gpu "Tesla T4" --ablation-gpu "Tesla L4"
+    fugue plots --lang en --no-summary
 """
 
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
 from pathlib import Path
 
 import pandas as pd
@@ -25,7 +26,7 @@ from figs.plotter import load_data, resolve_gpu_filter
 from helpers import paths
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -102,7 +103,7 @@ def main() -> None:
         metavar="EXECUTOR",
         help="Executors for ablation (unused, kept for CLI uniformity).",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     set_lang(args.lang)
 
     # Empty string disables the per-group GPU filter.
@@ -196,7 +197,3 @@ def main() -> None:
         )
 
     print(f"Done -> {root_dir}")
-
-
-if __name__ == "__main__":
-    main()

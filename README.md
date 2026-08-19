@@ -81,52 +81,58 @@ Verificar que quedó todo:
 ```bash
 nvidia-smi                                                    # driver vivo
 python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
-fugue --validate                                              # cada experimento resuelve
+fugue validate                                                # cada experimento resuelve
 ```
 
 ## Uso
 
-La instalación deja tres comandos (`python -m core.cli`,
-`python -m registry.profile_resources` y `python -m figs.gen_all_plots` siguen
-funcionando igual):
+La instalación deja **un solo comando**, `fugue`, y todo lo demás cuelga de él
+como subcomando. `fugue --help` los lista; `fugue <subcomando> --help` muestra
+las opciones de cada uno.
 
-| Comando | Para qué |
-|---------|----------|
-| `fugue` | Correr experimentos |
-| `fugue-profile` | Medir VRAM/RAM por par (modelo, dataset) — una vez por GPU nueva |
-| `fugue-plots` | Generar figuras y tablas LaTeX desde los CSV |
+| Subcomando | Para qué |
+|------------|----------|
+| `fugue run` | Correr un experimento |
+| `fugue list` | Listar los experimentos disponibles |
+| `fugue validate` | Chequear que cada experimento resuelva, sin entrenar |
+| `fugue campaign` | Correr una campaña entera (ver más abajo) |
+| `fugue profile` | Medir VRAM/RAM por par (modelo, dataset) — una vez por GPU nueva |
+| `fugue simulate` | Ver cómo moverían la concurrencia unos perfiles nuevos |
+| `fugue prefetch` | Descargar los datasets antes de medir |
+| `fugue plots` | Generar todas las figuras y tablas LaTeX |
+| `fugue plotter` | Graficar a mano: elegir ejecutores, experimentos, agrupación |
+| `fugue tables` | Generar sólo las tablas LaTeX |
 
 Flujo típico:
 
 ```bash
-fugue --list                        # qué experimentos hay
-fugue --validate                    # que resuelvan modelos, datasets y perfiles
-fugue-profile                       # perfilar la GPU actual (~30-60 min, una sola vez)
+fugue list                         # qué experimentos hay
+fugue validate                     # que resuelvan modelos, datasets y perfiles
+fugue profile                      # perfilar la GPU actual (~30-60 min, una sola vez)
 
-fugue --exp E01 --exec seq          # baseline
-fugue --exp E01 --exec mp           # MPS
-fugue --exp E01 --exec ray --scheduler asha
-fugue --exp E01 --exec unified_model --compile
+fugue run --exp E01 --exec seq     # baseline
+fugue run --exp E01 --exec mp      # MPS
+fugue run --exp E01 --exec ray --scheduler asha
+fugue run --exp E01 --exec unified_model --compile
 
-fugue-plots                         # figuras + tablas de todo lo corrido
+fugue plots                        # figuras + tablas de todo lo corrido
 ```
 
-Flags principales:
+Flags principales de `fugue run`:
 
 | Flag | Default | Qué hace |
 |------|---------|----------|
-| `--exp E01` | — | Experimento a correr |
+| `--exp E01` | obligatorio | Experimento a correr |
 | `--exec` | `seq` | Estrategia: `seq`, `mp`, `ray`, `unified_model` |
 | `--compile` | off | Envuelve los modelos en `torch.compile` |
 | `--scheduler` | `fifo` | Scheduler de Ray Tune (sólo aplica a HPO con `--exec ray`) |
 | `--seed` / `--split-seed` | 42 / 0 | Semilla de entrenamiento y de partición |
 | `--gpu` | 0 | Índice de GPU |
-| `--list` / `--validate` | — | Listar experimentos / chequear que resuelvan, sin entrenar |
 
 La concurrencia —cuántos jobs simultáneos y cuántos workers de DataLoader— no se
 configura a mano: se estima a partir de los perfiles de VRAM/RAM y de los cores
 del host, y queda registrada en la columna `max_parallel` del CSV de grupos. Por
-eso `fugue-profile` es obligatorio en una GPU nueva: sin perfiles no hay
+eso `fugue profile` es obligatorio en una GPU nueva: sin perfiles no hay
 estimación.
 
 ### Modelo Unificado
@@ -148,20 +154,22 @@ queda persistida en la columna `unn_features` (p. ej. `vf:1,s:1,fl:0`).
 
 ### Campañas completas
 
-Los scripts de `scripts/` corren familias enteras de experimentos, con logging y
-reintentos, en vez de invocar `fugue` a mano:
+`fugue campaign` corre una familia entera de experimentos, con logging y
+reintentos, en vez de invocar `fugue run` a mano:
 
 ```bash
-./scripts/run_baseline.sh          # E01–E15 en secuencial
-./scripts/run_parallel.sh 8 10     # sólo E08–E10, con MPS
-./scripts/run_ray.sh               # E01–E15 con Ray
-./scripts/run_hpo_ray.sh           # HPO barriendo schedulers y compile
-./scripts/run_unified_model.sh     # E01–E15 con el Modelo Unificado
-./scripts/run_ablation.sh          # ablación de extensiones (6 experimentos × 6 configs)
+fugue campaign baseline           # E01–E15 en secuencial
+fugue campaign parallel 8:10      # sólo E08–E10, con MPS
+fugue campaign ray                # E01–E15 con Ray
+fugue campaign hpo-ray            # HPO barriendo schedulers y compile
+fugue campaign unified-model      # E01–E15 con el Modelo Unificado
+fugue campaign ablation           # ablación de extensiones (6 experimentos × 6 configs)
 ```
 
-Casi todos aceptan un rango: sin argumentos corren todo, con `8` arrancan en
-E08, con `8 10` corren E08–E10.
+Casi todas aceptan una selección de experimentos: sin argumentos corren todo,
+`8:` arranca en E08, `8:10` es el rango inclusivo y `1,4,5` una lista suelta.
+Todo lo que va después del nombre de la campaña pasa tal cual al script de
+`scripts/`, que es donde vive la lógica de reintentos y de pasadas.
 
 ### Configuración por entorno
 
@@ -178,7 +186,7 @@ la máquina original sin tocar código.
 | `FUGUE_PLUGINS` | sin definir | Módulos o archivos `.py` que registran modelos/datasets extra |
 
 ```bash
-FUGUE_DATA_DIR=/mnt/datasets FUGUE_OFFLINE=1 fugue --exp E01 --exec mp
+FUGUE_DATA_DIR=/mnt/datasets FUGUE_OFFLINE=1 fugue run --exp E01 --exec mp
 ```
 
 ## Qué produce
@@ -218,14 +226,14 @@ Van de cargas mínimas —un MLP sobre CalHousing, donde manda el overhead de
 scheduling— a cargas que saturan la placa: E16 y E17 replican los grupos del
 paper UnifiedNN, y E17 necesita ≥ 24 GB de VRAM (no entra en una T4).
 
-`fugue --list` los imprime con sus hiperparámetros. Para agregar uno propio
+`fugue list` los imprime con sus hiperparámetros. Para agregar uno propio
 alcanza con editar `experiments.json` —o apuntar `FUGUE_REGISTRY_DIR` a una
 copia— y perfilar el par (modelo, dataset) nuevo.
 
 Antes de una corrida larga conviene precargar los datasets:
 
 ```bash
-python -m scripts.prefetch_datasets   # mnist + cifar10 + cifar100 + cal_housing (~350 MB)
+fugue prefetch   # mnist + cifar10 + cifar100 + cal_housing (~350 MB)
 ```
 
 ## Extender: modelos y datasets propios
@@ -247,8 +255,8 @@ def load(root, download):
 ```
 
 ```bash
-FUGUE_PLUGINS=my_lab.extras fugue --validate
-python -m registry.profile_resources --filter my_net__my_data   # perfil obligatorio
+FUGUE_PLUGINS=my_lab.extras fugue validate
+fugue profile --filter my_net__my_data   # perfil obligatorio
 ```
 
 Un paquete instalado puede declarar un entry point `fugue.plugins` en lugar de
@@ -283,8 +291,8 @@ sudo modprobe nvidia
 ```
 
 **Ray mata workers por memoria.** Los perfiles de RAM quedaron desactualizados,
-o la GPU actual nunca se perfiló. Comparar con `python -m registry.sim_layouts`
-y re-perfilar con `fugue-profile`.
+o la GPU actual nunca se perfiló. Comparar con `fugue simulate`
+y re-perfilar con `fugue profile`.
 
 **MPS no arranca o quedó zombie.** Un run anterior dejó el daemon colgado:
 

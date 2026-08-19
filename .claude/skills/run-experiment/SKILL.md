@@ -11,32 +11,33 @@ description: How to run, monitor, and troubleshoot experiments in the Tesina GPU
 # Activate environment first
 source venv/bin/activate
 
-# Sanity check (fast, 1 epoch)
-./scripts/run_sanity_check.sh
+# Everything resolves before burning GPU
+fugue validate
 
 # Sequential baseline (all experiments)
-./scripts/run_baseline.sh
+fugue campaign baseline
 
 # Specific experiments with MPS (e.g., E01 and E03)
-./scripts/run_parallel.sh 1 3
+fugue campaign parallel 1 3
 
 # Ray executor
-./scripts/run_ray.sh 1
+fugue campaign ray 1
 ```
 
 ## CLI Interface
 
-The underlying entry point is `experiments/cli.py`:
+Every command is a sub-command of `fugue` (see `core/commands.py`):
 
 ```bash
-python -m experiments.cli --exp E01 --exec seq
-python -m experiments.cli --exp E01 --exec mp
-python -m experiments.cli --exp E01 --exec ray
+fugue run --exp E01 --exec seq
+fugue run --exp E01 --exec mp
+fugue run --exp E01 --exec ray
+fugue run --exp E01 --exec unified_model
 ```
 
 Flags:
-- `--exp` — experiment ID (E01–E15)
-- `--exec` — executor: `seq`, `mp`, `ray`
+- `--exp` — experiment ID (E01–E17)
+- `--exec` — executor: `seq`, `mp`, `ray`, `unified_model`
 - `--seed` — random seed (default: 42)
 - `--gpu` — GPU index (default: 0)
 - `--split-seed` — seed for data splitting (default: 0)
@@ -44,16 +45,22 @@ Flags:
 - `--scheduler` — Ray Tune trial scheduler for HPO+ray runs: `fifo` (default), `asha`, `median`, `hyperband`
 - `--no-save-results` — run without writing to disk
 
-## Shell Scripts
+## Campaigns
 
-| Script | Executor | Usage |
-|--------|----------|-------|
-| `run_baseline.sh` | `seq` | `./scripts/run_baseline.sh [start] [end]` — runs E{start}–E{end} |
-| `run_parallel.sh` | `mp` | `./scripts/run_parallel.sh [start] [end]` |
-| `run_ray.sh` | `ray` | `./scripts/run_ray.sh [start] [end]` |
-| `run_sanity_check.sh` | `seq` | Quick 1-epoch validation, no args |
+`fugue campaign <name>` runs a whole family of experiments through the bash
+script of the same name in `scripts/`.
 
-If no args given to baseline/parallel/ray scripts, they run all E01–E15.
+| Campaign | Executor | Usage |
+|----------|----------|-------|
+| `baseline` | `seq` | `fugue campaign baseline [selection] [--compile]` |
+| `parallel` | `mp` | `fugue campaign parallel [selection] [--compile]` |
+| `ray` | `ray` | `fugue campaign ray [selection] [--compile]` |
+| `hpo-ray` | `ray` | `fugue campaign hpo-ray [--schedulers …] [--compile-modes …]` |
+| `unified-model` | `unified_model` | `fugue campaign unified-model [selection]` |
+| `ablation` | `unified_model` | `fugue campaign ablation [A,B,C,D,E,F]` |
+
+Selection is `8:` (E08 onwards), `8:10` (inclusive range) or `1,4,5` (a list);
+with no selection they run all of E01–E15.
 
 ## What Gets Generated
 
@@ -124,5 +131,5 @@ tail -5 runs/master_groups.csv
 tail -20 runs/master_individual.csv
 
 # Generate comparison plots
-python -m plots.plotter
+fugue plotter
 ```

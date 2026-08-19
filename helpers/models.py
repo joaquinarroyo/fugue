@@ -7,7 +7,7 @@ adding one from outside means writing the same factory in your own module and
 pointing ``$FUGUE_PLUGINS`` at it — see :mod:`helpers.extensions`.
 
 A newly registered model still needs a RAM/VRAM profile before the concurrency
-estimator will schedule it: ``python -m registry.profile_resources --filter
+estimator will schedule it: ``fugue profile --filter
 <model>__<dataset>``.
 """
 

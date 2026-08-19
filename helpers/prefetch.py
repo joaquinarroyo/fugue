@@ -3,8 +3,8 @@ descarga caiga dentro de una medición.
 
 Uso típico en una VM recién creada:
 
-    python -m scripts.prefetch_datasets            # E01-E15 (campaña base)
-    python -m scripts.prefetch_datasets --full     # + E16/E17 (ablación)
+    fugue prefetch          # E01-E15 (campaña base)
+    fugue prefetch --full   # + E16/E17 (ablación)
 
 Los datasets van a ``./data/`` y se reusan vía ``Registries.get_dataset()``.
 
@@ -29,6 +29,7 @@ import hashlib
 import shutil
 import subprocess
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 from helpers import paths
@@ -102,7 +103,7 @@ def _fetch_cifar_tarballs(root: Path) -> None:
         print(f"OK {tam:.0f} MB en {dt:.0f}s ({tam * 1e3 / dt:.0f} kB/s)")
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--full",
@@ -122,7 +123,7 @@ def main() -> None:
         default=str(paths.data_dir()),
         help="Directorio de datasets (default: $FUGUE_DATA_DIR o <repo>/data).",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     root = Path(args.root)
     targets = list(DATASETS_BASE)
@@ -153,7 +154,3 @@ def main() -> None:
 
     print("-" * 60)
     print(f"Listo. Datasets bajo {root}/")
-
-
-if __name__ == "__main__":
-    main()

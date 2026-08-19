@@ -75,14 +75,14 @@ All fields are loaded via `ModelSpec._KNOWN_FIELDS` filter. Executors read direc
 
 ```bash
 # Full re-profile (all 8 model-dataset combos)
-sudo venv/bin/python -m registry.profile_resources --gpu 0 --n 3
+sudo venv/bin/fugue profile --gpu 0 --n 3
 
 # Single config (fast validation)
-sudo venv/bin/python -m registry.profile_resources --gpu 0 --n 3 \
+sudo venv/bin/fugue profile --gpu 0 --n 3 \
   --filter mobilenet_v3_small__cifar100
 
 # For Ray compiled, use N matching the real experiment K
-sudo venv/bin/python -m registry.profile_resources --gpu 0 --n 9 \
+sudo venv/bin/fugue profile --gpu 0 --n 9 \
   --filter mobilenet_v3_small__cifar100
 ```
 
@@ -111,7 +111,7 @@ Compares `current_profiles` (single-process, uniform model) vs `future_profiles`
 ### Workflow: re-profile → simulate → commit
 
 ```
-1. sudo venv/bin/python -m registry.profile_resources [--filter KEY] [--n N]
+1. sudo venv/bin/fugue profile [--filter KEY] [--n N]
 2. Update future_profiles in registry/sim_layouts.py with new values
 3. python registry/sim_layouts.py   # review dJ
 4. Commit ram_profiles.json + sim_layouts.py
