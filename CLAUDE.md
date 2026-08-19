@@ -9,7 +9,7 @@ Results accumulate in `runs/master_groups.csv` and `runs/master_individual.csv`.
 ## Current stage (as of 2026-08): results analysis + thesis writing
 
 The benchmark campaigns are essentially complete. The active work is **analysing the
-accumulated results and writing the thesis document** (`thesis/doc/`), not launching new
+accumulated results and writing the thesis document** (`thesis/src/`), not launching new
 experiments. Orient help accordingly:
 
 - **Reach for** the ★ skills in the *Available skills* table below: `analyze-results`,
@@ -51,8 +51,8 @@ mypy                             # type check (paths from pyproject.toml)
 pytest tests/                    # unit tests
 
 # Compile the thesis (tectonic is installed at /opt/homebrew/bin/tectonic)
-# Tables are generated into figs/<timestamp>/table_*.tex, then copied into thesis/doc/src/
-cd thesis/doc && tectonic -X compile main.tex   # -> thesis/doc/main.pdf
+# Tables are generated into figs/<timestamp>/table_*.tex, then copied into thesis/src/src/
+cd thesis/src && tectonic -X compile main.tex   # -> thesis/src/main.pdf
 
 # Run a single experiment (example: E01 with MPS, optional torch.compile)
 python -m core.cli --exp E01 --exec mp --compile
@@ -196,7 +196,7 @@ Use `/skill-name` or describe the task — Claude will invoke the right skill au
 | `scientific-writing` ★ | Drafting/auditing thesis sections with evidence provenance and consistency checks |
 | `research` ★ | Finding papers, related work, state of the art (dispatches the `researcher` agent) |
 | `peer-review` ★ | Structured self-review of a draft (methods/stats/reproducibility/figures) before advisor submission |
-| `pdf-annotations` ★ | Reading highlights/notes annotated in `thesis/doc/main.pdf` (or a paper) and applying them to the LaTeX sources |
+| `pdf-annotations` ★ | Reading highlights/notes annotated in `thesis/src/main.pdf` (or a paper) and applying them to the LaTeX sources |
 | `experimental-design` ★ | Benchmark methodology — controlling confounds, run assignment, blocking |
 | `pandas-pro` ★ | DataFrame manipulation, joins, groupby, time series, performance |
 | `git-commit` | Committing changes (Conventional Commits) |
