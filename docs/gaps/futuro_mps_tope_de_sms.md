@@ -1,8 +1,11 @@
-# Gap: el tope de SMs por cliente MPS nunca se midió contra la configuración por omisión
+# Análisis futuro: el tope de SMs por cliente MPS contra la configuración por omisión
 
-> **Estado:** no se va a resolver experimentalmente ---la VM de GCP no se
-> vuelve a encender---. Queda documentado como acción futura para quien
-> retome el trabajo. Detectado el 18/08/2026 revisando el capítulo 4.
+> **Estado:** análisis futuro, no una tarea pendiente. Requiere GPU y la VM de
+> GCP no se vuelve a encender, así que no bloquea nada. La limitación ya está
+> declarada en la tesina ---`method.tex` y las limitaciones de
+> `conclusions.tex`---, de modo que este documento existe para que quien
+> retome el trabajo sepa exactamente qué correr y qué esperar, no como deuda
+> abierta. Detectado el 18/08/2026 revisando el capítulo 4.
 
 ## Qué hace la implementación
 

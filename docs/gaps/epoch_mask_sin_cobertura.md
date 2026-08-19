@@ -1,10 +1,11 @@
 # Gap: la máscara de época no tiene cobertura experimental
 
-> **Estado:** no se va a resolver experimentalmente ---la VM de GCP no se
-> vuelve a encender---. Queda documentado como acción futura para quien retome
-> el trabajo. Detectado el 18/08/2026 revisando el capítulo 4 con el PDF
-> anotado. No afecta a ningún resultado publicado en la tesina, porque el
-> mecanismo nunca llega a ejecutarse en las 504 corridas.
+> **Estado:** el arreglo de código está en curso (sesión aparte). Lo que no se
+> va a hacer es la verificación experimental, porque requiere GPU y la VM de
+> GCP no se vuelve a encender. Borrar este documento una vez aplicado el
+> arreglo. Detectado el 18/08/2026 revisando el capítulo 4 con el PDF anotado.
+> No afecta a ningún resultado publicado en la tesina, porque el mecanismo
+> nunca llega a ejecutarse en las 504 corridas.
 
 ## Qué es la máscara de época
 
@@ -65,6 +66,9 @@ Es una sospecha derivada de leer el código, no un defecto observado: en el
 banco actual no puede manifestarse porque la máscara nunca dispara.
 
 ## Cómo cerrarlo
+
+El punto 3 es el que se está aplicando; los otros dos quedan como
+verificación futura si alguna vez hay GPU disponible.
 
 1. **Ejercitarlo.** Cambiar `"epochs": [5]` por `"epochs": [5, 10]` en E12
    (`registry/experiments.json`) da 12 trials en 2 buckets de 6, con miembros
