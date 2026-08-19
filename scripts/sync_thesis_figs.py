@@ -2,8 +2,8 @@
 """Copy a generated figure set into the thesis, wholesale.
 
 WHY THIS EXISTS. ``figs/gen_all_plots.py`` writes to a timestamped directory;
-the document reads images from ``thesis/doc/img/figs`` and ``\\input``s the
-generated tables from ``thesis/doc/src``. Until this script the bridge was
+the document reads images from ``thesis/src/img/figs`` and ``\\input``s the
+generated tables from ``thesis/src/src``. Until this script the bridge was
 manual copying, which is how the thesis ended up carrying figures generated
 before the data fixes of August 2026 while the text already quoted the
 corrected numbers.
@@ -28,8 +28,8 @@ import argparse
 import shutil
 from pathlib import Path
 
-IMG_DEST = Path("thesis/doc/img/figs")
-TEX_DEST = Path("thesis/doc/src")
+IMG_DEST = Path("thesis/src/img/figs")
+TEX_DEST = Path("thesis/src/src")
 
 
 def newest_set() -> Path:

@@ -1,11 +1,11 @@
 ---
 name: pdf-annotations
-description: Read PDF annotations (highlights, sticky notes, strikeouts) written by Preview.app, Skim, PDF Expert or Acrobat, and turn them into an actionable revision list. Use this skill when the user says they annotated / marked up / commented a PDF (typically thesis/doc/main.pdf or a paper in docs/papers/) and wants those comments read, listed, or applied to the LaTeX sources.
+description: Read PDF annotations (highlights, sticky notes, strikeouts) written by Preview.app, Skim, PDF Expert or Acrobat, and turn them into an actionable revision list. Use this skill when the user says they annotated / marked up / commented a PDF (typically thesis/src/main.pdf or a paper in docs/papers/) and wants those comments read, listed, or applied to the LaTeX sources.
 ---
 
 # Reading PDF Annotations
 
-The user reviews the compiled thesis (`thesis/doc/main.pdf`) or a paper in a Mac PDF
+The user reviews the compiled thesis (`thesis/src/main.pdf`) or a paper in a Mac PDF
 editor and leaves highlights and notes **inside the PDF file**. This skill extracts them
 so the feedback can be worked through comment by comment.
 
@@ -15,13 +15,13 @@ so the feedback can be worked through comment by comment.
 source venv/bin/activate
 
 # Markdown grouped by page (default)
-python scripts/read_pdf_annots.py thesis/doc/main.pdf
+python scripts/read_pdf_annots.py thesis/src/main.pdf
 
 # JSON, for programmatic filtering
-python scripts/read_pdf_annots.py thesis/doc/main.pdf --json
+python scripts/read_pdf_annots.py thesis/src/main.pdf --json
 
 # Write to a file instead of stdout (useful for long review passes)
-python scripts/read_pdf_annots.py thesis/doc/main.pdf -o /tmp/annots.md
+python scripts/read_pdf_annots.py thesis/src/main.pdf -o /tmp/annots.md
 ```
 
 Output per annotation: page number, kind, the **highlighted text** (`>` quote) and the
@@ -43,7 +43,7 @@ comment and a position; for those, the page number is the locator.
 - **Skim** stores notes in a sidecar/extended attributes by default. The user must export
   via *File → Export → PDF With Embedded Notes*, or the annotations never reach the file.
 - The user annotated a **different copy** (e.g. a download in `~/Downloads`) rather than
-  `thesis/doc/main.pdf`.
+  `thesis/src/main.pdf`.
 - The PDF was **recompiled** after annotating — `tectonic` overwrites `main.pdf` and the
   annotations are lost. Tell the user to annotate a copy, e.g. `main-review.pdf`.
 
@@ -59,14 +59,14 @@ which copy they marked up.
 
 ## Mapping a page back to the LaTeX source
 
-Page numbers refer to the compiled PDF; edits go in `thesis/doc/src/*.tex`. To locate the
+Page numbers refer to the compiled PDF; edits go in `thesis/src/src/*.tex`. To locate the
 source for an annotation, grep a distinctive fragment of the quoted text:
 
 ```bash
-grep -rn "fragmento del texto resaltado" thesis/doc/src/
+grep -rn "fragmento del texto resaltado" thesis/src/src/
 ```
 
-Chapter order in `thesis/doc/main.tex`: `abstract` → `acknowledgment` → `introduction` →
+Chapter order in `thesis/src/main.tex`: `abstract` → `acknowledgment` → `introduction` →
 `motivation` → `objective` → `struture` → `related` → `prev_concepts` → `method` →
 `experiments` → `conclusions` → `appendix`. Use it to narrow the search when the quoted
 text is reworded, mathematical, or lives inside a table (`table_base.tex`,
@@ -81,5 +81,5 @@ copied in — fix them in `figs/gen_tables.py`, not by hand).
 4. Annotations that request new analysis (missing CI, extra experiment, a claim needing
    evidence) are *not* text edits — flag them separately, they may need `analyze-results`
    or a rerun on the VM.
-5. Recompile only once at the end: `cd thesis/doc && tectonic -X compile main.tex`.
+5. Recompile only once at the end: `cd thesis/src && tectonic -X compile main.tex`.
    Warn the user first if they are still annotating `main.pdf` — the compile overwrites it.

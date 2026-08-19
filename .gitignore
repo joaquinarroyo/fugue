@@ -225,5 +225,5 @@ data/
 *.blg
 
 # Copias del PDF para anotar (tectonic pisa main.pdf en cada compilacion)
-thesis/doc/*-review.pdf
-thesis/doc/main2.pdf
+thesis/src/*-review.pdf
+thesis/src/main2.pdf

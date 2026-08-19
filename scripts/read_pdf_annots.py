@@ -5,9 +5,9 @@ other standard PDF editor write *into the PDF file itself*, and prints them
 grouped by page so they can be pasted into a conversation or read by an agent.
 
 Usage:
-    python scripts/read_pdf_annots.py thesis/doc/main.pdf
-    python scripts/read_pdf_annots.py thesis/doc/main.pdf --json
-    python scripts/read_pdf_annots.py thesis/doc/main.pdf -o /tmp/annots.md
+    python scripts/read_pdf_annots.py thesis/src/main.pdf
+    python scripts/read_pdf_annots.py thesis/src/main.pdf --json
+    python scripts/read_pdf_annots.py thesis/src/main.pdf -o /tmp/annots.md
 """
 
 from __future__ import annotations
