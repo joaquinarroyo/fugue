@@ -1,0 +1,247 @@
+"""Tests for helpers.TrainingManager on CPU.
+
+The training loop needs a GPU to be worth timing, but not to be worth checking:
+the optimizer/scaler/criterion wiring, the compile gate, the DataLoader
+construction and the Ray round-trip are all ordinary code that decides what
+the GPU will then execute.
+
+The opt-in kwargs matter especially. These helpers are shared by seq, MPS and
+Ray, so a default flipped here changes the historical baselines those runs are
+compared against — the reason the project's rule is that any non-neutral change
+arrives as an opt-in argument.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+import torch
+import torch.nn as nn
+from torch.utils.data import TensorDataset
+
+from helpers.splitting import SplitSpec
+from helpers.training import JobSpec, TrainingManager
+
+
+def _job(**over: Any) -> JobSpec:
+    base: dict[str, Any] = dict(
+        job_id="j1",
+        exp_id="E01",
+        dataset="cifar10",
+        model="simplecnn",
+        batch_size=4,
+        epochs=1,
+        lr=0.05,
+        amp=False,
+        split=SplitSpec(kind="fixed"),
+    )
+    base.update(over)
+    return JobSpec(**base)
+
+
+CPU = torch.device("cpu")
+
+
+# ── Optimizer / scaler / criterion ───────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("name", "cls"),
+    [
+        ("sgd", torch.optim.SGD),
+        ("adam", torch.optim.Adam),
+        ("adamw", torch.optim.AdamW),
+    ],
+)
+def test_each_supported_optimizer_is_built(name: str, cls: type) -> None:
+    model = nn.Linear(3, 2)
+    opt, _, _ = TrainingManager._make_optimizer_scaler_crit(
+        _job(optimizer=name), model, CPU
+    )
+    assert isinstance(opt, cls)
+
+
+def test_optimizer_name_is_case_insensitive() -> None:
+    opt, _, _ = TrainingManager._make_optimizer_scaler_crit(
+        _job(optimizer="AdamW"), nn.Linear(2, 2), CPU
+    )
+    assert isinstance(opt, torch.optim.AdamW)
+
+
+def test_an_unknown_optimizer_fails_loudly() -> None:
+    """Silently falling back would make an HPO sweep report results for an
+    optimizer it never used."""
+    with pytest.raises(ValueError, match="Unsupported optimizer"):
+        TrainingManager._make_optimizer_scaler_crit(
+            _job(optimizer="lion"), nn.Linear(2, 2), CPU
+        )
+
+
+def test_the_learning_rate_reaches_the_optimizer() -> None:
+    opt, _, _ = TrainingManager._make_optimizer_scaler_crit(
+        _job(lr=0.123), nn.Linear(2, 2), CPU
+    )
+    assert opt.param_groups[0]["lr"] == pytest.approx(0.123)
+
+
+def test_optimizer_kwargs_are_forwarded() -> None:
+    opt, _, _ = TrainingManager._make_optimizer_scaler_crit(
+        _job(optimizer="sgd", optimizer_kwargs=(("momentum", 0.9),)),
+        nn.Linear(2, 2),
+        CPU,
+    )
+    assert opt.param_groups[0]["momentum"] == pytest.approx(0.9)
+
+
+def test_regression_uses_mse_and_classification_cross_entropy() -> None:
+    _, _, crit = TrainingManager._make_optimizer_scaler_crit(
+        _job(task="regression"), nn.Linear(2, 2), CPU
+    )
+    assert isinstance(crit, nn.MSELoss)
+    _, _, crit = TrainingManager._make_optimizer_scaler_crit(
+        _job(task="classification"), nn.Linear(2, 2), CPU
+    )
+    assert isinstance(crit, nn.CrossEntropyLoss)
+
+
+def test_language_modeling_shares_the_cross_entropy_criterion() -> None:
+    _, _, crit = TrainingManager._make_optimizer_scaler_crit(
+        _job(task="language_modeling"), nn.Linear(2, 2), CPU
+    )
+    assert isinstance(crit, nn.CrossEntropyLoss)
+
+
+def test_there_is_no_amp_scaler_without_cuda() -> None:
+    """A scaler on CPU would scale gradients nothing ever unscales."""
+    _, scaler, _ = TrainingManager._make_optimizer_scaler_crit(
+        _job(amp=True), nn.Linear(2, 2), CPU
+    )
+    assert scaler is None
+
+
+# ── Compile gate ─────────────────────────────────────────────────────────────
+
+
+def test_compile_is_skipped_on_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Inductor needs CUDA here; compiling on CPU would measure a different
+    thing under the same label."""
+    called = False
+
+    def spy(*a: Any, **k: Any) -> nn.Module:
+        nonlocal called
+        called = True
+        return a[0]
+
+    monkeypatch.setattr(torch, "compile", spy)
+    model = nn.Linear(2, 2)
+    out = TrainingManager.maybe_compile(model, _job(compile=True), CPU)
+    assert out is model
+    assert not called
+
+
+def test_compile_is_skipped_when_not_requested(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(torch, "compile", lambda *a, **k: "compiled")
+    model = nn.Linear(2, 2)
+    assert TrainingManager.maybe_compile(model, _job(compile=False), CPU) is model
+
+
+def test_compile_forwards_the_requested_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """UnifiedNN asks for reduce-overhead to get CUDA Graphs; seq/MPS/Ray must
+    keep the default or their numbers stop being comparable."""
+    seen: dict[str, Any] = {}
+
+    def spy(model: nn.Module, mode: str = "default") -> nn.Module:
+        seen["mode"] = mode
+        return model
+
+    monkeypatch.setattr(torch, "compile", spy)
+    cuda = torch.device("cuda")
+    TrainingManager.maybe_compile(
+        nn.Linear(2, 2), _job(compile=True), cuda, mode="reduce-overhead"
+    )
+    assert seen["mode"] == "reduce-overhead"
+
+    TrainingManager.maybe_compile(nn.Linear(2, 2), _job(compile=True), cuda)
+    assert seen["mode"] == "default"
+
+
+def test_a_compile_failure_returns_the_eager_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A campaign must not die because Inductor choked on one architecture."""
+
+    def boom(*a: Any, **k: Any) -> nn.Module:
+        raise RuntimeError("inductor exploded")
+
+    monkeypatch.setattr(torch, "compile", boom)
+    model = nn.Linear(2, 2)
+    out = TrainingManager.maybe_compile(model, _job(compile=True), torch.device("cuda"))
+    assert out is model
+
+
+# ── DataLoaders ──────────────────────────────────────────────────────────────
+
+
+def _dataset(n: int = 16) -> TensorDataset:
+    return TensorDataset(torch.randn(n, 3), torch.randint(0, 2, (n,)))
+
+
+def _loaders(n_train: int, n_val: int, **kw: Any):
+    return TrainingManager.make_dataloaders(
+        _dataset(n_train), _dataset(n_val), 4, 0, CPU, 42, **kw
+    )
+
+
+def test_dataloaders_use_the_requested_batch_size() -> None:
+    train, _ = _loaders(16, 8)
+    x, _ = next(iter(train))
+    assert x.shape[0] == 4
+
+
+def test_drop_last_is_off_by_default() -> None:
+    """An opt-in: turning it on for everyone would change the sample count of
+    every historical seq/MPS/Ray run."""
+    train, _ = _loaders(10, 4)
+    assert len(list(train)) == 3  # 4 + 4 + 2, the tail is kept
+
+
+def test_drop_last_can_be_requested() -> None:
+    """UnifiedNN asks for it so the fused forward sees a constant shape."""
+    train, _ = _loaders(10, 4, drop_last_train=True)
+    assert len(list(train)) == 2  # the 2-sample tail is dropped
+
+
+def test_the_evaluation_loader_never_drops_its_tail() -> None:
+    """Dropping eval samples would change the accuracy that gets reported."""
+    _, val = _loaders(8, 10, drop_last_train=True)
+    assert sum(len(x) for x, _ in val) == 10
+
+
+# ── Ray round-trip ───────────────────────────────────────────────────────────
+
+
+def test_a_job_survives_the_ray_round_trip() -> None:
+    """Ray hands trials across processes as plain dicts; anything lost here is
+    a hyperparameter the trial silently stops using."""
+    job = _job(
+        lr=0.007, batch_size=32, optimizer="sgd", optimizer_kwargs=(("momentum", 0.9),)
+    )
+    restored, seed, gpu = TrainingManager.ray_dict_to_job(
+        TrainingManager.job_to_ray_dict(job, seed=7, gpu_index=1)
+    )
+    assert restored == job
+    assert (seed, gpu) == (7, 1)
+
+
+def test_the_round_trip_keeps_optimizer_kwargs_hashable() -> None:
+    """JobSpec is a frozen dataclass; a dict here would make it unhashable and
+    break the bucketing that groups identical jobs."""
+    job = _job(optimizer_kwargs=(("momentum", 0.9),))
+    restored, _, _ = TrainingManager.ray_dict_to_job(
+        TrainingManager.job_to_ray_dict(job, seed=0, gpu_index=0)
+    )
+    assert isinstance(restored.optimizer_kwargs, tuple)
+    assert hash(restored) == hash(job)
