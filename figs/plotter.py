@@ -178,21 +178,6 @@ def slice_by_compile(
     return gdf, idf
 
 
-def _load_gpu_names(runs_dir: Path) -> dict[str, str]:
-    """Build {group_id: gpu_name} from per-run group_summary.json files."""
-    result: dict[str, str] = {}
-    for summary_path in runs_dir.glob("*/*/group_summary.json"):
-        try:
-            with summary_path.open() as f:
-                data = json.load(f)
-            group_id = data["group_id"]
-            gpu_name = data["env"]["gpu_name"]
-            result[group_id] = gpu_name
-        except Exception:
-            continue
-    return result
-
-
 def load_data(runs_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Load and return (groups_df, individual_df)."""
     groups_path = runs_dir / "master_groups.csv"
@@ -202,17 +187,13 @@ def load_data(runs_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
         raise FileNotFoundError(f"Not found: {groups_path}")
 
     groups_df = pd.read_csv(groups_path)
-    # Resolution order: the CSV's own column first (written at run time, so it
-    # is authoritative), then the per-run group_summary.json for rows that
-    # predate the column.  Anything still unresolved is left as NaN and
-    # reported — it used to be filled in as "Tesla T4", which was true of this
-    # project's campaign but silently mislabels anyone else's runs, and quietly
-    # overwrote the CSV column with the JSON map even when the CSV had it.
-    from_json = groups_df["group_id"].map(_load_gpu_names(runs_dir))
-    if "gpu_name" in groups_df.columns:
-        groups_df["gpu_name"] = groups_df["gpu_name"].fillna(from_json)
-    else:
-        groups_df["gpu_name"] = from_json
+    # ``gpu_name`` is a column of the results file. It used to be reconstructed
+    # by walking per-run group_summary.json files, and rows that resolved to
+    # nothing were filled in as "Tesla T4" — true of this project's campaign,
+    # silently wrong for anyone else's. Unresolved rows are now left as NaN and
+    # reported.
+    if "gpu_name" not in groups_df.columns:
+        groups_df["gpu_name"] = pd.NA
     unresolved = int(groups_df["gpu_name"].isna().sum())
     if unresolved:
         print(

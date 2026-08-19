@@ -493,29 +493,39 @@ Output en `figs/{YYYY-MM-DD_HH-MM-SS}/{approach}/`:
 
 ### Directorios
 
+Un resultado es **una fila**, no un directorio.
+
 ```
-runs/                              # Resultados de experimentos (per-run)
-├── master_individual.csv          # Métricas de cada job individual
-├── master_groups.csv              # Métricas agregadas por grupo
-├── E01/
-│   └── 20260207_203110/           # Timestamp de ejecución
-│       ├── group_summary.json     # Resumen del grupo
-│       ├── E01_al_s0/             # Job individual (committee member 0)
-│       │   ├── config.json        # Configuración del job
-│       │   ├── metrics.json       # Métricas de benchmark y validación
-│       │   └── gpu_samples.csv    # Serie temporal GPU
-│       ├── E01_al_s1/
-│       └── E01_al_s2/
-├── E02/
-│   └── ...
+runs/
+├── master_individual.csv          # Una fila por job    (27 columnas)
+├── master_groups.csv              # Una fila por grupo  (26 columnas)
+└── samples/                       # Opcional: sólo si hubo muestreo de GPU
+    └── <group_id>__<job_id>.csv   # Serie temporal (el único dato multi-fila)
 
 figs/                              # Plots y tablas generados (per-render)
 └── 2026-05-09_15-40-21/
     ├── base_compile/              # Comparación: ejecutores con compile
     ├── base_nocompile/            # Comparación: ejecutores sin compile
     ├── hpo_compile/               # HPO con compile + sweep de schedulers
-    └── hpo_nocompile/             # HPO sin compile
+    ├── hpo_nocompile/             # HPO sin compile
+    └── ablation/                  # Ablación UnifiedNN
 ```
+
+Antes existía además un árbol `<exp>/<timestamp>/<job>/` con un `config.json` y
+un `metrics.json` por job y un `group_summary.json` por grupo: **4573 archivos**
+para la campaña de 504 corridas. Todos sus campos son hoy columnas, y la
+conversión se verificó lossless antes de borrarlo:
+
+- `metrics.json` era 100 % redundante con `master_individual.csv`
+- `group_summary.json` lo era salvo su `env`, que pasó a seis columnas de `master_groups.csv`
+- `config.json` guardaba hiperparámetros reconstruibles desde `experiments.json` y el `job_id` — verificado contra los 990 archivos supervivientes, 990/990
+
+El árbol no sólo costaba caro: cuando se destruyó la VM de la campaña se llevó
+las accuracies, de las que era el único portador. Ahora viven en el CSV.
+
+Para migrar un `runs/` con el layout viejo: `python -m scripts.migrate_runs_layout`
+(dry run) y luego `--apply`. El script se niega a borrar el árbol si alguna
+métrica no llegó al CSV.
 
 ### Campos en master_individual.csv
 

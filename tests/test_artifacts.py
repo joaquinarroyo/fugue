@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import json
 from pathlib import Path
 
 import pytest
@@ -70,43 +69,31 @@ def _group_metrics(group_id: str = "g1") -> dict:
     }
 
 
-def test_save_run_writes_config_and_metrics(tmp_path: Path) -> None:
-    run_dir = tmp_path / "run1"
-    ArtifactManager.save_run(run_dir, _individual_result(), num_workers=2)
-
-    config = json.loads((run_dir / "config.json").read_text())
-    assert config["job_id"] == "j1"
-    assert config["exp_id"] == "E01"
-
-    metrics = json.loads((run_dir / "metrics.json").read_text())
-    assert metrics["total_time_s"] == 1.23
-    assert metrics["num_workers"] == 2
-
-
-def test_save_run_writes_gpu_samples_when_present(tmp_path: Path) -> None:
+def test_gpu_samples_are_written_when_present(runs_tmp: Path) -> None:
+    """The time series is the only per-job artifact left outside the CSVs."""
     res = _individual_result()
     res["gpu_samples"] = [
         {"t": 0.0, "gpu_util_pct": 10, "vram_mb": 100, "power_w": 50.0},
     ]
-    ArtifactManager.save_run(tmp_path / "r", res, num_workers=0)
-    assert (tmp_path / "r" / "gpu_samples.csv").exists()
+    ArtifactManager.save_gpu_samples(res, group_id="g1")
+    assert (runs_tmp / "samples" / "g1__j1.csv").exists()
 
 
-def test_save_run_skips_gpu_samples_when_empty(tmp_path: Path) -> None:
-    ArtifactManager.save_run(tmp_path / "r", _individual_result(), num_workers=0)
-    assert not (tmp_path / "r" / "gpu_samples.csv").exists()
+def test_no_samples_file_when_there_are_no_samples(runs_tmp: Path) -> None:
+    ArtifactManager.save_gpu_samples(_individual_result(), group_id="g1")
+    assert not (runs_tmp / "samples").exists()
 
 
-def test_save_group_summary(tmp_path: Path) -> None:
-    ArtifactManager.save_group(
-        tmp_path / "g",
-        group_id="g1",
-        group_metrics=_group_metrics(),
-        individual_results=[_individual_result(), _individual_result("j2")],
-    )
-    summary = json.loads((tmp_path / "g" / "group_summary.json").read_text())
-    assert summary["group_id"] == "g1"
-    assert summary["job_ids"] == ["j1", "j2"]
+def test_append_individual_writes_no_per_run_tree(runs_tmp: Path) -> None:
+    """Results are rows, not directories.
+
+    The per-run ``<exp>/<timestamp>/<job>/`` tree held 4573 files for the
+    504-run campaign and every field in it is now a column.
+    """
+    ArtifactManager.append_individual(_individual_result(), "g1", "seq", 2)
+    ArtifactManager.append_group(_group_metrics(), [_individual_result()])
+    written = sorted(p.name for p in runs_tmp.iterdir())
+    assert written == ["master_groups.csv", "master_individual.csv"]
 
 
 def test_append_individual_creates_with_header(runs_tmp: Path) -> None:

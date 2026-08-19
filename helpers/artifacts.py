@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import json
 import shutil
 from pathlib import Path
 from typing import Any
@@ -34,12 +33,19 @@ INDIVIDUAL_COLUMNS = [
     # Validation metrics. These used to live ONLY in each job's metrics.json,
     # which made the master CSV insufficient on its own: when the August 2026
     # VM was torn down, the per-run directories went with it and the accuracy
-    # of every job had to be recovered from dangling git blobs. Recording them
-    # here makes the CSV self-sufficient and the JSON tree a pure archive.
+    # of every job had to be recovered from dangling git blobs.
     "final_train_loss",
     "final_train_acc",
     "final_val_loss",
     "final_val_acc",
+    # The job's own hyperparameters, previously only in its config.json. They
+    # are constant per experiment except under HPO, where each trial sweeps its
+    # own — which is exactly the case where you need them to read the results.
+    "seed",
+    "batch_size",
+    "epochs",
+    "lr",
+    "amp",
 ]
 
 GROUP_COLUMNS = [
@@ -68,6 +74,17 @@ GROUP_COLUMNS = [
     # dónde filtrar: encontraba la columna ausente y devolvía el DataFrame
     # entero sin avisar.
     "gpu_name",
+    # Execution environment, previously only inside group_summary.json. It is
+    # the provenance the thesis cites (which CUDA stack, which driver), so it
+    # belongs with the numbers it qualifies rather than in a sidecar file that
+    # can be separated from them. Denormalised on purpose: one read, no join,
+    # and `groupby("torch_version")` works straight off the results file.
+    "torch_version",
+    "cuda_version",
+    "nv_driver_version",
+    "gpu_vram_total_mb",
+    "cpu_model",
+    "cpu_cores",
 ]
 
 
@@ -136,104 +153,44 @@ def _append_row(path: Path, columns: list[str], row: dict[str, Any]) -> None:
 class ArtifactManager:
     """
     Handles saving artifacts for benchmark runs.
+
+    LAYOUT.  Everything a run produces lands in the two master CSVs.  The only
+    thing written outside them is the GPU sampling time series, because it is
+    the one artifact with more than one row per job.
+
+        <runs>/master_groups.csv
+        <runs>/master_individual.csv
+        <runs>/samples/<group_id>__<job_id>.csv        (only when sampled)
+
+    Runs used to also write a ``<exp>/<timestamp>/<job>/`` tree holding a
+    ``config.json`` and ``metrics.json`` per job plus a ``group_summary.json``
+    per group — 4573 files for the 504-run campaign.  Every field in them is
+    now a column: ``metrics.json`` was fully redundant, ``group_summary.json``
+    was redundant except its ``env``, and ``config.json`` held hyperparameters
+    that are reconstructible from ``experiments.json`` and the job id.  The
+    tree cost a lot and, when the campaign VM was deleted, still lost the
+    accuracies it was the sole holder of.
     """
 
     @staticmethod
-    def save_run(
-        run_dir: Path, result: dict[str, Any], num_workers: int | None = None
-    ) -> None:
+    def save_gpu_samples(result: dict[str, Any], group_id: str) -> None:
+        """Persist the GPU sampling time series of one job, when there is one.
+
+        The only per-job artifact that is not a single row, so the only one
+        that cannot live in the master CSVs.
         """
-        Save individual run artifacts including config, metrics, and GPU samples.
-
-        Args:
-            run_dir: Directory path where run artifacts will be saved
-            result: Dictionary containing run results and configuration
-            num_workers: Number of DataLoader workers used for this job
-        """
-        run_dir = Path(run_dir)
-        Utils.safe_mkdir(run_dir)
-
-        # Config
-        config = result.get("config", {})
-        config["job_id"] = result.get("job_id")
-        config["exp_id"] = result.get("exp_id")
-        config["seed"] = result.get("seed")
-        with open(run_dir / "config.json", "w") as f:
-            json.dump(config, f, indent=2)
-
-        # Metrics (benchmark + validation)
-        metrics = {
-            # Job configuration
-            "compile": result.get("compile", False),
-            "num_workers": num_workers,
-            # Benchmark metrics
-            "total_time_s": result.get("total_time_s"),
-            "total_samples": result.get("total_samples"),
-            "throughput_sps": result.get("throughput_sps"),
-            "gpu_util_mean": result.get("gpu_util_mean"),
-            "gpu_util_max": result.get("gpu_util_max"),
-            "vram_peak_mb": result.get("vram_peak_mb"),
-            "energy_j": result.get("energy_j"),
-            "early_stopped": result.get("early_stopped", False),
-            "epochs_run": result.get("epochs_run"),
-            # Validation metrics (for CV/HPO realism)
-            "final_train_loss": result.get("final_train_loss"),
-            "final_train_acc": result.get("final_train_acc"),
-            "final_val_loss": result.get("final_val_loss"),
-            "final_val_acc": result.get("final_val_acc"),
-        }
-        with open(run_dir / "metrics.json", "w") as f:
-            json.dump(metrics, f, indent=2)
-
-        # GPU samples time series
         gpu_samples = result.get("gpu_samples", [])
-        if gpu_samples:
-            with open(run_dir / "gpu_samples.csv", "w", newline="") as f:
-                writer = csv.DictWriter(
-                    f, fieldnames=["t", "gpu_util_pct", "vram_mb", "power_w"]
-                )
-                writer.writeheader()
-                writer.writerows(gpu_samples)
-
-    @staticmethod
-    def save_group(
-        group_dir: Path,
-        group_id: str,
-        group_metrics: dict[str, Any],
-        individual_results: list[dict[str, Any]],
-    ) -> None:
-        """
-        Save group-level summary including metrics and job IDs.
-
-        Args:
-            group_dir: Directory path where group summary will be saved
-            group_id: Unique identifier for the group
-            group_metrics: Dictionary containing group-level metrics
-            individual_results: List of individual job results in the group
-        """
-        group_dir = Path(group_dir)
-        Utils.safe_mkdir(group_dir)
-
-        summary: dict[str, Any] = {
-            "group_id": group_id,
-            "exp_id": group_metrics.get("exp_id"),
-            "executor": group_metrics.get("executor"),
-            "mode": group_metrics.get("mode"),
-            "size": group_metrics.get("size"),
-            "K": group_metrics.get("K"),
-            "max_parallel": group_metrics.get("max_parallel"),
-            "scheduler": group_metrics.get("scheduler"),
-            "T_group": group_metrics.get("T_group"),
-            "total_samples": group_metrics.get("total_samples"),
-            "throughput_group": group_metrics.get("throughput_group"),
-            "energy_group": group_metrics.get("energy_group"),
-            "timestamp": group_metrics.get("timestamp"),
-            "job_ids": [r.get("job_id") for r in individual_results],
-            "env": individual_results[0].get("env") if individual_results else {},
-        }
-
-        with open(group_dir / "group_summary.json", "w") as f:
-            json.dump(summary, f, indent=2)
+        if not gpu_samples:
+            return
+        out_dir = paths.runs_dir() / "samples"
+        Utils.safe_mkdir(out_dir)
+        job_id = result.get("job_id", "unknown")
+        with open(out_dir / f"{group_id}__{job_id}.csv", "w", newline="") as f:
+            writer = csv.DictWriter(
+                f, fieldnames=["t", "gpu_util_pct", "vram_mb", "power_w"]
+            )
+            writer.writeheader()
+            writer.writerows(gpu_samples)
 
     @staticmethod
     def append_individual(
@@ -274,9 +231,15 @@ class ArtifactManager:
             "final_train_acc": result.get("final_train_acc"),
             "final_val_loss": result.get("final_val_loss"),
             "final_val_acc": result.get("final_val_acc"),
+            "seed": result.get("seed"),
+            "batch_size": config.get("batch_size"),
+            "epochs": config.get("epochs"),
+            "lr": config.get("lr"),
+            "amp": config.get("amp"),
         }
 
         _append_row(master_path, INDIVIDUAL_COLUMNS, row)
+        ArtifactManager.save_gpu_samples(result, group_id)
 
     @staticmethod
     def append_group(
@@ -315,11 +278,17 @@ class ArtifactManager:
             # Only populated for unifiednn runs; empty string for other executors
             # so the column stays human-readable in spreadsheets.
             "unn_features": group_metrics.get("unn_features", ""),
-            "gpu_name": (
-                individual_results[0].get("env", {}).get("gpu_name", "")
-                if individual_results
-                else ""
-            ),
         }
+        env = individual_results[0].get("env", {}) if individual_results else {}
+        for field in (
+            "gpu_name",
+            "torch_version",
+            "cuda_version",
+            "nv_driver_version",
+            "gpu_vram_total_mb",
+            "cpu_model",
+            "cpu_cores",
+        ):
+            row[field] = env.get(field, "")
 
         _append_row(master_path, GROUP_COLUMNS, row)

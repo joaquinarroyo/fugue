@@ -183,29 +183,23 @@ class ExperimentRunner:
         group_metrics["timestamp"] = timestamp
         group_id = group_metrics["group_id"]
 
-        # Create output directory: {runs_dir}/{exp_id}/{timestamp}/
-        group_dir = paths.runs_dir() / exp_id / timestamp
+        # Results are rows in the master CSVs; there is no per-run directory
+        # tree any more. See ArtifactManager for why it went away.
+        runs_dir = paths.runs_dir()
 
-        # Save individual run artifacts
         for result in results:
             if "error" in result:
                 print(f"  [ERROR] {result.get('job_id')}: {result.get('error')}")
                 continue
 
-            job_id = result.get("job_id", "unknown")
-            run_dir = group_dir / job_id
-
             if save_results:
-                ArtifactManager.save_run(
-                    run_dir, result, num_workers=group_metrics.get("num_workers")
-                )
                 ArtifactManager.append_individual(
                     result,
                     group_id=group_id,
                     executor=executor_name,
                     num_workers=group_metrics.get("num_workers"),
                 )
-                print(f"  Saved: {job_id}")
+                print(f"  Saved: {result.get('job_id', 'unknown')}")
 
         # Print summary
         print(f"\n{'=' * 50}")
@@ -215,17 +209,14 @@ class ExperimentRunner:
 
         # Save group-level metrics and master CSVs
         if save_results:
-            ArtifactManager.save_group(group_dir, group_id, group_metrics, results)
             ArtifactManager.append_group(group_metrics, results)
             print(f"Group: {group_id}")
-            print(f"Output: {group_dir}")
-            master = paths.runs_dir()
             print(
-                f"Master CSVs: {master / 'master_individual.csv'}, "
-                f"{master / 'master_groups.csv'}"
+                f"Master CSVs: {runs_dir / 'master_individual.csv'}, "
+                f"{runs_dir / 'master_groups.csv'}"
             )
 
-        return group_id, group_dir
+        return group_id, runs_dir
 
     def run(
         self,
