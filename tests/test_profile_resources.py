@@ -1,0 +1,199 @@
+"""Tests for the parts of registry.profile_resources that need no GPU.
+
+The module was at 0% coverage because profiling itself runs real training
+loops and reads NVML. But the decisions around that — which (model, dataset)
+pairs to profile, and how a sequence of memory readings becomes the cold and
+warm costs the concurrency estimator consumes — are ordinary functions, and
+they are where a mistake silently changes how many jobs get scheduled.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from helpers.registries import Registries
+from registry.profile_resources import (
+    _compute_marginal_costs,
+    build_profile_configs,
+)
+
+# ── Pair discovery ───────────────────────────────────────────────────────────
+
+
+def test_every_experiment_pair_is_covered(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        Registries,
+        "RUNS",
+        {
+            "E01": {
+                "type": "ensemble",
+                "model": "resnet18",
+                "dataset": "cifar10",
+                "batch_size": 128,
+                "lr": 0.01,
+                "amp": True,
+            },
+            "E02": {
+                "type": "cv",
+                "model": "mlp",
+                "dataset": "cal_housing",
+                "batch_size": 64,
+                "lr": 0.001,
+                "amp": False,
+            },
+        },
+    )
+    configs = build_profile_configs()
+    pairs = {(c["model"], c["dataset"]) for c in configs}
+    assert pairs == {("resnet18", "cifar10"), ("mlp", "cal_housing")}
+
+
+def test_a_repeated_pair_is_profiled_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Profiling is expensive; two experiments on the same pair share a profile."""
+    monkeypatch.setattr(
+        Registries,
+        "RUNS",
+        {
+            "E01": {
+                "type": "ensemble",
+                "model": "resnet18",
+                "dataset": "cifar10",
+                "batch_size": 64,
+                "lr": 0.01,
+                "amp": True,
+            },
+            "E02": {
+                "type": "cv",
+                "model": "resnet18",
+                "dataset": "cifar10",
+                "batch_size": 128,
+                "lr": 0.01,
+                "amp": True,
+            },
+        },
+    )
+    configs = build_profile_configs()
+    assert len(configs) == 1
+
+
+def test_a_repeated_pair_keeps_the_largest_batch_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The profile has to bound the worst case, so the bigger batch wins —
+    profiling at 64 and then running at 128 would understate VRAM."""
+    monkeypatch.setattr(
+        Registries,
+        "RUNS",
+        {
+            "E01": {
+                "type": "ensemble",
+                "model": "resnet18",
+                "dataset": "cifar10",
+                "batch_size": 64,
+                "lr": 0.01,
+                "amp": True,
+            },
+            "E02": {
+                "type": "cv",
+                "model": "resnet18",
+                "dataset": "cifar10",
+                "batch_size": 256,
+                "lr": 0.01,
+                "amp": True,
+            },
+        },
+    )
+    assert build_profile_configs()[0]["batch_size"] == 256
+
+
+def test_multi_model_experiments_expand_to_one_config_per_member(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E16/E17 carry a list of models instead of scalar keys; each needs its
+    own profile or the heterogeneous workloads cannot be scheduled."""
+    monkeypatch.setattr(
+        Registries,
+        "RUNS",
+        {
+            "E16": {
+                "type": "multi_model",
+                "amp": True,
+                "models": [
+                    {
+                        "name": "lenet",
+                        "dataset": "mnist",
+                        "batch_size": 256,
+                        "lr": 0.01,
+                    },
+                    {
+                        "name": "resnet18",
+                        "dataset": "cifar10",
+                        "batch_size": 128,
+                        "lr": 0.001,
+                    },
+                ],
+            }
+        },
+    )
+    pairs = {(c["model"], c["dataset"]) for c in build_profile_configs()}
+    assert pairs == {("lenet", "mnist"), ("resnet18", "cifar10")}
+
+
+def test_configs_carry_what_the_profiler_needs_to_train(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        Registries,
+        "RUNS",
+        {
+            "E01": {
+                "type": "ensemble",
+                "model": "resnet18",
+                "dataset": "cifar10",
+                "batch_size": 128,
+                "lr": 0.01,
+                "amp": True,
+            },
+        },
+    )
+    cfg = build_profile_configs()[0]
+    assert set(cfg) >= {"model", "dataset", "batch_size", "lr", "amp", "task"}
+
+
+def test_the_shipped_registry_produces_the_profiled_pairs() -> None:
+    """Sanity check against the real registry: every pair the experiments use
+    must be discoverable, or `--filter <pair>` would have nothing to match."""
+    pairs = {f"{c['model']}__{c['dataset']}" for c in build_profile_configs()}
+    assert "resnet18__cifar10" in pairs
+    assert "vgg16_cbam__imagenette" in pairs
+
+
+# ── Cold vs warm memory accounting ───────────────────────────────────────────
+
+
+def test_first_cost_is_cold_and_the_rest_are_warm() -> None:
+    """The estimator models N = 1 + floor((RAM - first) / marginal): the first
+    process pays a cold page cache, later ones do not."""
+    costs, marginal = _compute_marginal_costs(1000.0, [900.0, 850.0, 800.0])
+    assert costs == [100.0, 50.0, 50.0]
+    assert marginal == pytest.approx(50.0)
+
+
+def test_marginal_falls_back_to_the_only_cost_when_alone() -> None:
+    costs, marginal = _compute_marginal_costs(1000.0, [880.0])
+    assert costs == [120.0]
+    assert marginal == pytest.approx(120.0)
+
+
+def test_memory_going_up_is_clamped_to_zero() -> None:
+    """MemAvailable can rise between samples when something else exits; a
+    negative cost would inflate the job count the estimator allows."""
+    costs, marginal = _compute_marginal_costs(1000.0, [900.0, 950.0])
+    assert costs == [100.0, 0.0]
+    assert marginal == pytest.approx(0.0)
+
+
+def test_marginal_is_the_mean_of_the_warm_deltas() -> None:
+    _, marginal = _compute_marginal_costs(1000.0, [900.0, 880.0, 820.0])
+    # warm deltas are 20 and 60
+    assert marginal == pytest.approx(40.0)
