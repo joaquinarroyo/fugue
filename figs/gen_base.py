@@ -1,5 +1,5 @@
 """
-Base comparison generator: seq vs MPS vs Ray vs UnifiedNN, ensemble+CV (E01-E11).
+Base comparison generator: seq vs MPS vs Ray vs unified model, ensemble+CV (E01-E11).
 
 Two comparisons:
   nocompile (1): without torch.compile
@@ -59,7 +59,7 @@ BASE_EXPS = [
     "E11",
 ]
 
-DEFAULT_EXECUTORS = ["seq", "mp", "ray", "unifiednn"]
+DEFAULT_EXECUTORS = ["seq", "mp", "ray", "unified_model"]
 
 # Maps alias/number -> (subfolder_name, compile_, group_by)
 _COMPARISON_DEFS: dict[str, tuple[str, bool, list[str]]] = {
@@ -228,7 +228,7 @@ def main() -> None:
         nargs="+",
         default=None,
         metavar="EXECUTOR",
-        help="Executors to include (default: seq mp ray unifiednn).",
+        help="Executors to include (default: seq mp ray unified_model).",
     )
     parser.add_argument(
         "--runs-dir",

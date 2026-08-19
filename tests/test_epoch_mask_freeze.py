@@ -29,7 +29,7 @@ import pytest
 import torch
 
 from core.stacked_optim import StackedAdam, StackedSGD, _SlicedStacked
-from core.unifiednn import MultiModel, _build_bucket_optimizer
+from core.unified_model import MultiModel, _build_bucket_optimizer
 from helpers.splitting import SplitSpec
 from helpers.training import JobSpec
 

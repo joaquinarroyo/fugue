@@ -3,10 +3,10 @@ Generate LaTeX comparison tables from master_groups.csv.
 
 Two merged tables (one row per executor, sin/con torch.compile side by side):
   tabla_base.{tex,pdf}  — Seq + parallel, ensemble+CV (E01–E11)
-  tabla_hpo.{tex,pdf}   — Seq + MPS + Ray schedulers + UnifiedNN, HPO (E12–E15)
+  tabla_hpo.{tex,pdf}   — Seq + MPS + Ray schedulers + Modelo Unificado, HPO (E12–E15)
 
 Extension points (module-level constants):
-  BASE_PARALLEL      — add ("unifiednn", "UnifiedNN") to include it in base tables
+  BASE_PARALLEL      — add ("unified_model", "Modelo Unificado") to include it in base tables
   HPO_SERIES         — append ("executor_key", "Display") to add HPO rows
 
 Usage:
@@ -28,7 +28,7 @@ from pathlib import Path
 import pandas as pd
 
 from figs.i18n import set_lang, tt  # noqa: F401  (set_lang re-exported for callers)
-from figs.plotter import EXECUTOR_LABELS
+from figs.plotter import EXECUTOR_LABELS, normalize_executor_ids
 from helpers import paths
 
 # ── Experiment ordering ───────────────────────────────────────────────────────
@@ -84,7 +84,7 @@ CASE2_SIZE = {"E12": "medium", "E13": "large", "E14": "small", "E15": "small"}
 BASE_PARALLEL: list[tuple[str, str]] = [
     ("mp", "MPS"),
     ("ray", "Ray"),
-    ("unifiednn", "UnifiedNN"),
+    ("unified_model", "Modelo Unificado"),
 ]
 
 HPO_SERIES: list[tuple[str, str]] = [
@@ -93,7 +93,7 @@ HPO_SERIES: list[tuple[str, str]] = [
     ("asha", "ASHA"),
     ("median", "Median"),
     ("hyperband", "HB"),
-    ("unifiednn", "UnifiedNN"),
+    ("unified_model", "Modelo Unificado"),
 ]
 
 # Maps each HPO series key (as stored in agg_hpo["series"]) to the executor
@@ -105,7 +105,7 @@ HPO_SERIES_EXECUTOR: dict[str, str] = {
     "asha": "ray",
     "median": "ray",
     "hyperband": "ray",
-    "unifiednn": "unifiednn",
+    "unified_model": "unified_model",
 }
 
 
@@ -306,7 +306,7 @@ def load_base(
     df = (
         groups_path
         if isinstance(groups_path, pd.DataFrame)
-        else pd.read_csv(groups_path)
+        else normalize_executor_ids(pd.read_csv(groups_path))
     )
     sub = df[
         df["executor"].isin(all_execs) & df["mode"].isin(["ensemble", "cv"])
@@ -342,7 +342,7 @@ def load_hpo(
     df = (
         groups_path
         if isinstance(groups_path, pd.DataFrame)
-        else pd.read_csv(groups_path)
+        else normalize_executor_ids(pd.read_csv(groups_path))
     )
     sub = df[df["executor"].isin(all_execs) & (df["mode"] == "hpo")].copy()
 
@@ -353,7 +353,7 @@ def load_hpo(
             return "mps"
         if row["executor"] == "ray":
             return row["scheduler"]
-        return row["executor"]  # e.g. "unifiednn"
+        return row["executor"]  # e.g. "unified_model"
 
     sub["series"] = sub.apply(_series, axis=1)
     agg = (
@@ -817,7 +817,11 @@ def main() -> None:
     print(f"Output → {out_dir}")
 
     reg = load_registry()
-    individual = pd.read_csv(individual_path) if individual_path.exists() else None
+    individual = (
+        normalize_executor_ids(pd.read_csv(individual_path))
+        if individual_path.exists()
+        else None
+    )
 
     if args.table in ("base", "all"):
         agg = load_base(groups_path, individual)

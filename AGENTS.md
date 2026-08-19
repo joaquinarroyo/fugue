@@ -3,7 +3,7 @@
 ## What this project does
 
 Benchmarks GPU concurrency strategies for neural network training on a single NVIDIA GPU.
-Executors (sequential, MPS multiprocessing, Ray, UnifiedNN) run the same workloads (ensemble, CV, HPO, multi_model) across 17 experiments (E01–E17).
+Executors (sequential, MPS multiprocessing, Ray, unified model) run the same workloads (ensemble, CV, HPO, multi_model) across 17 experiments (E01–E17).
 Results accumulate in `runs/master_groups.csv` and `runs/master_individual.csv`.
 
 ## Current stage (as of 2026-08): results analysis + thesis writing
@@ -78,8 +78,8 @@ bash scripts/run_ray.sh
 # Run HPO experiments only with Ray, sweeping schedulers/compile modes
 bash scripts/run_hpo_ray.sh
 
-# Run all experiments (UnifiedNN — single-process / shared CUDA context)
-bash scripts/run_unifiednn.sh
+# Run all experiments (unified model — single-process / shared CUDA context)
+bash scripts/run_unified_model.sh
 
 # Generate all plots + tables (4 comparisons, structured output)
 python -m figs.gen_all_plots
@@ -96,7 +96,7 @@ Strategy pattern throughout `core/`:
 ```
 ExperimentRunner (cli.py)
   ├── WorkloadStrategy    → EnsembleWorkload | CVWorkload | HPOWorkload
-  └── ExecutionStrategy   → SequentialExecutor | MPSExecutor | RayExecutor | UnifiedNNExecutor
+  └── ExecutionStrategy   → SequentialExecutor | MPSExecutor | RayExecutor | UnifiedModelExecutor
 ```
 
 Key files:
@@ -105,9 +105,9 @@ registry/experiments.json    # E01–E17 definitions (E16–E17 = UnifiedNN pape
 registry/ram_profiles.json   # Empirical VRAM/RAM per (model, dataset) at max batch size
 
 core/cli.py                  # ExperimentRunner + CLI entry point (--compile, --scheduler)
-core/executors/              # SequentialExecutor, MPSExecutor (+MPSManager), RayExecutor (+TrainActor, HpoTrainable), UnifiedNNExecutor
+core/executors/              # SequentialExecutor, MPSExecutor (+MPSManager), RayExecutor (+TrainActor, HpoTrainable), UnifiedModelExecutor
 core/workloads.py            # EnsembleWorkload, CVWorkload, HPOWorkload
-core/unifiednn.py            # UnifiedNN backend: MultiModel + UnifiedTrainer{Ensemble,Homogeneous,PerModel}
+core/unified_model.py        # Unified-model backend: MultiModel + UnifiedTrainer
 
 helpers/training.py          # JobSpec (frozen dataclass) + TrainingManager.train_one()
 helpers/hardware.py          # GPUMonitor, estimate_max_parallel(), optimize_cluster_layout()

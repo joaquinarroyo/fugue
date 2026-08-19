@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Utilidades compartidas por las campañas de UnifiedNN (rerun y ablación).
+# Utilidades compartidas por las campañas del Modelo Unificado (rerun y ablación).
 #
 # POR QUÉ EXISTE cell_done_count. El resume de las campañas contaba filas de
 # `runs/master_groups.csv` con `awk -F,`, pero `unn_features` se escribe
@@ -27,7 +27,7 @@ try:
         for row in csv.DictReader(fh):
             if (
                 row["exp_id"] == exp
-                and row["executor"] == "unifiednn"
+                and row["executor"] == "unified_model"
                 and row["compile"] == comp
                 and row["timestamp"] >= cut
                 and row.get("unn_features", "") == feat

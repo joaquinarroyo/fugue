@@ -1,5 +1,5 @@
 """
-HPO comparison generator: seq vs MPS vs Ray schedulers vs UnifiedNN (E12-E15).
+HPO comparison generator: seq vs MPS vs Ray schedulers vs unified model (E12-E15).
 
 Two comparisons:
   nocompile (3): without torch.compile
@@ -48,7 +48,7 @@ from helpers import paths
 
 HPO_EXPS = ["E12", "E13", "E14", "E15"]
 
-DEFAULT_EXECUTORS = ["seq", "mp", "ray", "unifiednn"]
+DEFAULT_EXECUTORS = ["seq", "mp", "ray", "unified_model"]
 
 # Maps alias/number -> (subfolder_name, compile_, group_by)
 _COMPARISON_DEFS: dict[str, tuple[str, bool, list[str]]] = {
@@ -215,7 +215,7 @@ def main() -> None:
         nargs="+",
         default=None,
         metavar="EXECUTOR",
-        help="Executors to include (default: seq mp ray unifiednn).",
+        help="Executors to include (default: seq mp ray unified_model).",
     )
     parser.add_argument(
         "--runs-dir",

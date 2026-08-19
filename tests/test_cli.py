@@ -22,7 +22,7 @@ def test_minimal_invocation_parses() -> None:
 
 
 def test_executor_choices_accepted() -> None:
-    for exec_name in ("seq", "mp", "ray", "unifiednn"):
+    for exec_name in ("seq", "mp", "ray", "unified_model"):
         args = build_parser().parse_args(["--exp", "E01", "--exec", exec_name])
         assert args.executor == exec_name
 
@@ -50,9 +50,9 @@ def test_compile_is_boolean_flag() -> None:
     assert args.compile is True
 
 
-def test_unifiednn_baseline_flag() -> None:
-    args = build_parser().parse_args(["--exp", "E12", "--unifiednn-baseline"])
-    assert args.unifiednn_baseline is True
+def test_unified_model_baseline_flag() -> None:
+    args = build_parser().parse_args(["--exp", "E12", "--unified-model-baseline"])
+    assert args.unified_model_baseline is True
 
 
 def test_enable_flags_default_to_none_so_master_switch_can_resolve() -> None:
@@ -68,7 +68,7 @@ def test_enable_flag_explicit_overrides() -> None:
         [
             "--exp",
             "E12",
-            "--unifiednn-baseline",
+            "--unified-model-baseline",
             "--enable-streams",
             "--no-enable-fused-loss",
         ]

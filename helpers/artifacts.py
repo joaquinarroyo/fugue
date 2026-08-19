@@ -275,7 +275,7 @@ class ArtifactManager:
             "gpu_util_max": group_metrics.get("gpu_util_max"),
             "vram_peak_mb": group_metrics.get("vram_peak_mb"),
             "timestamp": group_metrics.get("timestamp"),
-            # Only populated for unifiednn runs; empty string for other executors
+            # Only populated for unified_model runs; empty string for other executors
             # so the column stays human-readable in spreadsheets.
             "unn_features": group_metrics.get("unn_features", ""),
         }

@@ -20,7 +20,7 @@ numbers cannot be read:
   of work. What pruning costs and buys belongs with the HPO timing results.
 * **Regression reported, not plotted.** In E05 and E06 the training is bit-for-bit
   deterministic: sequential, MPS and Ray return the identical R² to ten decimal
-  places, and UnifiedNN sits +0.08 pp away because vmap reorders the reductions.
+  places, and the unified model sits +0.08 pp away because vmap reorders the reductions.
   Drawn, that is a row of invisible bars; the numbers are printed to stdout and
   belong in a sentence.
 
@@ -58,7 +58,7 @@ from helpers import paths
 RUNS = paths.runs_dir()
 # Regression workloads: 'accuracy' is R² there, not a hit rate.
 REGRESSION_EXPS = ("E05", "E06")
-COMPARED = ("mp", "ray", "unifiednn")
+COMPARED = ("mp", "ray", "unified_model")
 # Half-width of the baseline band, in standard deviations. Two, not one:
 # under normal noise a ±1σ band leaves about a third of the points outside by
 # construction, so a mark for "outside the band" would carry no information --

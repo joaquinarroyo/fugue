@@ -149,7 +149,7 @@ def test_compile_is_skipped_when_not_requested(
 
 
 def test_compile_forwards_the_requested_mode(monkeypatch: pytest.MonkeyPatch) -> None:
-    """UnifiedNN asks for reduce-overhead to get CUDA Graphs; seq/MPS/Ray must
+    """The unified model asks for reduce-overhead to get CUDA Graphs; seq/MPS/Ray must
     keep the default or their numbers stop being comparable."""
     seen: dict[str, Any] = {}
 
@@ -209,7 +209,7 @@ def test_drop_last_is_off_by_default() -> None:
 
 
 def test_drop_last_can_be_requested() -> None:
-    """UnifiedNN asks for it so the fused forward sees a constant shape."""
+    """The unified model asks for it so the fused forward sees a constant shape."""
     train, _ = _loaders(10, 4, drop_last_train=True)
     assert len(list(train)) == 2  # the 2-sample tail is dropped
 

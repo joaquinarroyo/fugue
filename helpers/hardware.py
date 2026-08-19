@@ -376,7 +376,7 @@ def optimize_cluster_layout(
 
     A "concurrent unit" is whatever the caller treats as one parallel
     consumer of VRAM/RAM/CPU: a process for ``MPSExecutor`` / ``RayExecutor``,
-    or a sub-model living inside the single process for ``UnifiedNNExecutor``.
+    or a sub-model living inside the single process for ``UnifiedModelExecutor``.
     The estimator does not distinguish — it just counts how many such units
     fit under the hardware constraints.
 
