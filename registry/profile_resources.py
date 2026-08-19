@@ -2,7 +2,7 @@
 profile_resources.py — Empirical RAM/VRAM profiling per (model, dataset).
 
 Profiles are executor-specific: MPS jobs run in plain subprocesses, Ray jobs
-run inside real Ray actors, and UnifiedNN has a placeholder for future work.
+run inside real Ray actors, and the unified model has a placeholder for future work.
 MemAvailable deltas from the parent capture the true system-level cost (RSS +
 mmap, page cache, triton .so caches, etc.).
 
@@ -794,11 +794,11 @@ def profile_ray_concurrent(
     }
 
 
-def profile_unifiednn(
+def profile_unified_model(
     cfg: dict[str, Any], gpu: int, compile_: bool = False
 ) -> dict[str, Any]:
-    """Placeholder for UnifiedNN executor profiling (not yet implemented)."""
-    raise NotImplementedError("UnifiedNN profiler not yet implemented")
+    """Placeholder for unified-model executor profiling (not yet implemented)."""
+    raise NotImplementedError("Unified-model profiler not yet implemented")
 
 
 # ============================================================

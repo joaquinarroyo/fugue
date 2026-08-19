@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# UnifiedNN ablation study — 6 experiments × 6 configs = 36 runs total.
+# Ablación del Modelo Unificado — 6 experiments × 6 configs = 36 runs total.
 #
 # Designed to run on an L4 (24 GB) for hardware consistency across all groups.
 # Results from E01-E15 on T4 are the main study; this ablation is independent.
@@ -38,7 +38,7 @@
 # to capture the CUDA Graph.
 #
 # Filter results: exp_id IN ('E01','E06','E12','E15','E16','E17') AND
-# executor='unifiednn'.  Read ``unn_features`` + ``compile`` columns to
+# executor='unified_model'.  Read ``unn_features`` + ``compile`` columns to
 # identify each config.
 #
 # Passes: PASSES=N repite la sweep completa N veces con la MISMA semilla, igual
@@ -74,7 +74,7 @@ RESUME="${RESUME:-1}"
 # Tiene que dejar fuera dos cosas:
 #   1. La ablación de mayo de 2026, corrida antes de los arreglos de BatchNorm
 #      bajo vmap y de sincronización de streams — justo las ramas que se miden.
-#   2. El rerun de UnifiedNN en T4 (terminó el 12/08/2026 08:05 UTC). Comparte
+#   2. El rerun del Modelo Unificado en T4 (terminó el 12/08/2026 08:05 UTC). Comparte
 #      exp_id con los grupos C-F y usa las mismas firmas que los configs C+FL
 #      (vf:1,s:1,fl:1) y D+FL (vf:1,s:0,fl:1), así que sin este corte el resume
 #      los daría por hechos y saltearía dos de los seis configs.
@@ -111,7 +111,7 @@ run_cell() {  # $1=idx $2=exp $3=desc $4=unn_features $5=compile(True/False) res
     echo -e "\n[$idx/6] $exp  $desc"
     local intento
     for (( intento=1; intento<=RETRIES; intento++ )); do
-        python -m core.cli --exp "$exp" --exec unifiednn --unifiednn-baseline \
+        python -m core.cli --exp "$exp" --exec unified_model --unified-model-baseline \
             --seed "$SEED" "$@" &
         local pid=$!
         _watchdog "$pid" &
@@ -132,7 +132,7 @@ run_cell() {  # $1=idx $2=exp $3=desc $4=unn_features $5=compile(True/False) res
 }
 
 # Mata la celda si se cuelga. El 13/08/2026 una de E15 quedó 2 h 18 sin
-# consumir CPU: UnifiedNN crea un DataLoader por bucket en el mismo proceso, y
+# consumir CPU: el Modelo Unificado crea un DataLoader por bucket en el mismo proceso, y
 # al forkear los workers del siguiente el hijo puede heredar tomados los locks
 # de los hilos del anterior (pin_memory, QueueFeeder). El padre espera datos y
 # los workers esperan índices.
@@ -166,7 +166,7 @@ run_ablation() {
     local exp=$1
     echo ""
     echo "======================================================================"
-    echo "Ablation: $exp (UnifiedNN, 6 configs) — pasada $PASS/$PASSES"
+    echo "Ablation: $exp (Modelo Unificado, 6 configs) — pasada $PASS/$PASSES"
     echo "======================================================================"
 
     run_cell 1 "$exp" "A: baseline (paper-equivalent, all extensions OFF)" \
@@ -195,7 +195,7 @@ run_ablation() {
 }
 
 echo "======================================================================"
-echo "UnifiedNN ablation — groups: [${ABLATION_GROUPS}] passes: ${PASSES}"
+echo "Ablación del Modelo Unificado — groups: [${ABLATION_GROUPS}] passes: ${PASSES}"
 echo "======================================================================"
 
 for (( PASS=1; PASS<=PASSES; PASS++ )); do
@@ -231,6 +231,6 @@ done
 echo ""
 echo "======================================================================"
 echo "Ablation complete ($((36 * PASSES)) runs). Results in runs/master_groups.csv."
-echo "Filter rows: exp_id IN ('E01','E06','E12','E15','E16','E17') AND executor='unifiednn'."
+echo "Filter rows: exp_id IN ('E01','E06','E12','E15','E16','E17') AND executor='unified_model'."
 echo "Read ``unn_features`` + ``compile`` columns to identify each config."
 echo "======================================================================"

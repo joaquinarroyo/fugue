@@ -5,16 +5,16 @@ from core.executors.mps import MPSExecutor
 from core.executors.ray import RayExecutor
 from core.executors.seq import SequentialExecutor
 
-# UnifiedNNExecutor lives in core.unifiednn (which imports ExecutionStrategy from
+# UnifiedModelExecutor lives in core.unified_model (which imports ExecutionStrategy from
 # this package). Expose it lazily via __getattr__ to avoid the circular import
-# that an eager `from core.unifiednn import UnifiedNNExecutor` would trigger.
+# that an eager `from core.unified_model import UnifiedModelExecutor` would trigger.
 
 
 def __getattr__(name: str):
-    if name == "UnifiedNNExecutor":
-        from core.unifiednn import UnifiedNNExecutor
+    if name == "UnifiedModelExecutor":
+        from core.unified_model import UnifiedModelExecutor
 
-        return UnifiedNNExecutor
+        return UnifiedModelExecutor
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -31,7 +31,7 @@ __all__ = [
     "SequentialExecutor",
     "MPSExecutor",
     "RayExecutor",
-    "UnifiedNNExecutor",
+    "UnifiedModelExecutor",
     "_vram_fits",
     "_is_heterogeneous",
     "_mps_ram",

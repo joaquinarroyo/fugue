@@ -28,7 +28,7 @@ optional GPU time series, which is the one artifact with more than one row per j
 |--------|-------------|
 | `group_id` | Unique run ID (executor prefix + hash) |
 | `exp_id` | Experiment (E01–E17) |
-| `executor` | `seq`, `mp`, `ray`, `unifiednn` |
+| `executor` | `seq`, `mp`, `ray`, `unified_model` |
 | `compile` | Whether `torch.compile` was used (`True`/`False`) |
 | `mode` | Workload type: `ensemble`, `cv`, `hpo`, `multi_model` |
 | `size` | `small`, `medium`, `large`, `mixed` |
@@ -44,7 +44,7 @@ optional GPU time series, which is the one artifact with more than one row per j
 | `gpu_util_max` | Peak GPU utilization % |
 | `vram_peak_mb` | Peak VRAM usage (MB) |
 | `timestamp` | ISO datetime of the run |
-| `unn_features` | UnifiedNN ablation config flags (e.g. `vf:1,s:1,fl:0`); legacy rows may include a trailing `,br:0`/`,br:1` token, stripped automatically by `figs.gen_ablation.load_ablation`; empty for non-ablation rows |
+| `unn_features` | Unified-model ablation config flags (e.g. `vf:1,s:1,fl:0`); legacy rows may include a trailing `,br:0`/`,br:1` token, stripped automatically by `figs.gen_ablation.load_ablation`; empty for non-ablation rows |
 | `gpu_name` | GPU the group ran on (e.g. `"Tesla T4"`, `"NVIDIA L4"`) |
 | `torch_version`, `cuda_version`, `nv_driver_version` | Stack the run used — the provenance the thesis cites |
 | `gpu_vram_total_mb`, `cpu_model`, `cpu_cores` | Rest of the execution environment |
@@ -167,11 +167,11 @@ Rows = experiments (E16, E17, E15, E12, E06, E01) with config sub-rows (Baseline
 Columns: Exp. | Modelo | Dataset | N | Tipo | Configuración | Tiempo (s) | U (%) | Spd.
 Groups: Heterogéneos (E16, E17) / Homogéneos estructurales (E15, E12) / Homogéneos puros (E06, E01).
 Best config per experiment highlighted in green.
-Spd = T_Baseline / T_config (within UnifiedNN only).
+Spd = T_Baseline / T_config (within the unified model only).
 
 ## Ablation Config Reference
 
-The 5 UnifiedNN ablation configurations (identified by `unn_features` + `compile`).
+The 5 unified-model ablation configurations (identified by `unn_features` + `compile`).
 Layout is a tree: A → B, then two mutually exclusive branches.
 Streams and compile are mutually exclusive (compile auto-disables streams).
 C vs C+FL and D vs D+FL each isolate the contribution of fused_loss within their branch.

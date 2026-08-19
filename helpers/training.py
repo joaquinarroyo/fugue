@@ -291,7 +291,7 @@ class TrainingManager:
         """Create train and val DataLoaders with standard benchmark settings.
 
         ``drop_last_train`` is opt-in for callers that need static train-batch
-        shapes (e.g. UnifiedNN with ``mode='reduce-overhead'`` for CUDA Graph
+        shapes (e.g. the unified model with ``mode='reduce-overhead'`` for CUDA Graph
         capture).  Default preserves seq/MPS/Ray byte-identical behavior.
         """
         use_pin = device.type == "cuda"
@@ -331,7 +331,7 @@ class TrainingManager:
         """Apply torch.compile if requested and device is CUDA, with logging.
 
         ``mode`` is forwarded to ``torch.compile``.  Default ``"default"``
-        preserves seq/MPS/Ray behavior; UnifiedNN passes ``"reduce-overhead"``
+        preserves seq/MPS/Ray behavior; the unified model passes ``"reduce-overhead"``
         to enable CUDA Graphs (collapses K*M kernel launches into a single
         replay per step, eliminating per-launch CPU dispatch cost).
         """

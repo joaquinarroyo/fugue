@@ -15,7 +15,7 @@
 #
 # Uso:
 #   source scripts/sync_runs.sh
-#   sync_runs "unifiednn pasada 2/3"
+#   sync_runs "unified_model pasada 2/3"
 
 sync_runs() {
     local label="${1:-sync}"

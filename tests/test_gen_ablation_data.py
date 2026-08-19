@@ -28,7 +28,7 @@ from figs.gen_ablation import (
 def _rows(**over) -> pd.DataFrame:
     base = {
         "exp_id": ["E16", "E16", "E01", "E02"],
-        "executor": ["unifiednn"] * 3 + ["mp"],
+        "executor": ["unified_model"] * 3 + ["mp"],
         "compile": [False, False, False, False],
         "unn_features": ["vf:0,s:0,fl:0", "vf:1,s:0,fl:0", "vf:1,s:1,fl:0", ""],
         "throughput_group": [100.0, 200.0, 300.0, 400.0],
@@ -44,7 +44,7 @@ def _rows(**over) -> pd.DataFrame:
 # ── Row selection ────────────────────────────────────────────────────────────
 
 
-def test_only_unifiednn_rows_with_features_are_ablation_rows() -> None:
+def test_only_unified_model_rows_with_features_are_ablation_rows() -> None:
     out = load_ablation(_rows())
     assert "" not in set(out["unn_features"])
     assert len(out) == 3

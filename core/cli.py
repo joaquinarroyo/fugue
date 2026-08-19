@@ -235,7 +235,7 @@ class ExperimentRunner:
 
         Args:
             exp_id: Experiment ID (e.g., "E01")
-            executor_name: Name of executor ("seq", "mp", "ray", "unifiednn")
+            executor_name: Name of executor ("seq", "mp", "ray", "unified_model")
             gpu_index: CUDA device index
             seed: Random seed for reproducibility
             split_seed: Seed for data splitting
@@ -249,7 +249,7 @@ class ExperimentRunner:
             MPSExecutor,
             RayExecutor,
             SequentialExecutor,
-            UnifiedNNExecutor,
+            UnifiedModelExecutor,
         )
         from core.workloads import (
             CVWorkload,
@@ -284,8 +284,8 @@ class ExperimentRunner:
                 self.set_executor_strategy(MPSExecutor())
             case "ray":
                 self.set_executor_strategy(RayExecutor(scheduler=scheduler))
-            case "unifiednn":
-                self.set_executor_strategy(UnifiedNNExecutor(features=unn_features))
+            case "unified_model":
+                self.set_executor_strategy(UnifiedModelExecutor(features=unn_features))
             case _:
                 raise ValueError(f"Unknown executor: {executor_name}")
 
@@ -491,7 +491,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="executor",
         type=str,
         default="seq",
-        choices=["seq", "mp", "ray", "unifiednn"],
+        choices=["seq", "mp", "ray", "unified_model"],
         help="Execution strategy",
     )
     p.add_argument(
@@ -515,16 +515,16 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["fifo", "asha", "median", "hyperband"],
         help="Ray Tune trial scheduler for HPO+ray runs (default: fifo)",
     )
-    # UnifiedNN ablation flags.  Master switch flips all enable-* defaults to
+    # Unified-model ablation flags.  Master switch flips all enable-* defaults to
     # False; individual --enable-*/--no-enable-* still override.  Each flag
     # defaults to None so we can detect "user did not pass it" and resolve
     # against the master switch below.
     p.add_argument(
-        "--unifiednn-baseline",
+        "--unified-model-baseline",
         action="store_true",
         default=False,
         help=(
-            "Disable every UnifiedNN extension (paper-equivalent baseline). "
+            "Disable every unified-model extension (paper-equivalent baseline). "
             "Individual --enable-* flags can re-activate features one by one."
         ),
     )
@@ -540,7 +540,7 @@ def build_parser() -> argparse.ArgumentParser:
             f"--enable-{name}",
             action=argparse.BooleanOptionalAction,
             default=None,
-            help=f"Enable UnifiedNN feature: {helptext} (default: on, off in --unifiednn-baseline)",
+            help=f"Enable unified-model feature: {helptext} (default: on, off in --unified-model-baseline)",
         )
     return p
 
@@ -560,15 +560,17 @@ def main() -> None:
     if not args.exp:
         raise SystemExit("Missing --exp (use --list to see options)")
 
-    # Resolve UnifiedNN ablation features. Start from dataclass defaults
-    # (UnifiedNNFeatures()) or baseline (all-off) when --unifiednn-baseline
+    # Resolve unified-model ablation features. Start from dataclass defaults
+    # (UnifiedModelFeatures()) or baseline (all-off) when --unified-model-baseline
     # is set, then override individual flags that were explicitly passed.
     from dataclasses import replace
 
-    from core.unifiednn import UnifiedNNFeatures
+    from core.unified_model import UnifiedModelFeatures
 
     base = (
-        UnifiedNNFeatures.baseline() if args.unifiednn_baseline else UnifiedNNFeatures()
+        UnifiedModelFeatures.baseline()
+        if args.unified_model_baseline
+        else UnifiedModelFeatures()
     )
     overrides: dict[str, bool] = {}
     if args.enable_vectorized_fwd is not None:
@@ -578,8 +580,8 @@ def main() -> None:
     if args.enable_fused_loss is not None:
         overrides["fused_loss"] = args.enable_fused_loss
     unn_features = replace(base, **overrides) if overrides else base
-    if args.executor == "unifiednn":
-        print(f"  [unifiednn/features] {unn_features.to_csv_str()}")
+    if args.executor == "unified_model":
+        print(f"  [unified_model/features] {unn_features.to_csv_str()}")
 
     # Create runner and execute experiment
     runner = ExperimentRunner()

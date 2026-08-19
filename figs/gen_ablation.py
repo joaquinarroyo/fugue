@@ -1,5 +1,5 @@
 """
-UnifiedNN ablation study: plots + LaTeX table.
+Unified-model ablation study: plots + LaTeX table.
 
 Ablation rows are identified by non-empty unn_features column (ablation runs only).
 Optionally filter by GPU name (e.g. "Tesla L4") to isolate runs on a specific device.
@@ -53,7 +53,7 @@ from helpers import paths
 ABLATION_EXPS = ["E16", "E17", "E15", "E12", "E06", "E01"]
 
 # Canonical config order: (compile, unn_features_string).
-# Must match the exact string produced by UnifiedNNFeatures.to_csv_str().
+# Must match the exact string produced by UnifiedModelFeatures.to_csv_str().
 # Topology:
 #         A
 #         │

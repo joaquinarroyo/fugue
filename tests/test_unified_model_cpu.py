@@ -1,4 +1,4 @@
-"""CPU-testable parts of core.unifiednn.
+"""CPU-testable parts of core.unified_model.
 
 The vmap kernels and CUDA graphs need a device, but the decisions around them
 do not: which jobs may share a fused forward, what the ablation flags encode,
@@ -16,11 +16,11 @@ import pytest
 import torch
 import torch.nn as nn
 
-from core.unifiednn import (
+from core.unified_model import (
     Float32BatchNorm1d,
     Float32BatchNorm2d,
     Float32LayerNorm,
-    UnifiedNNFeatures,
+    UnifiedModelFeatures,
     _build_job_result,
     _homogeneity_key,
     _make_vmap_safe_norms,
@@ -51,27 +51,27 @@ def _job(**over) -> JobSpec:
 
 
 def test_full_enables_every_extension() -> None:
-    f = UnifiedNNFeatures.full()
+    f = UnifiedModelFeatures.full()
     assert (f.vectorized_fwd, f.streams, f.fused_loss) == (True, True, True)
 
 
 def test_baseline_is_the_paper_equivalent_with_nothing_on() -> None:
-    f = UnifiedNNFeatures.baseline()
+    f = UnifiedModelFeatures.baseline()
     assert (f.vectorized_fwd, f.streams, f.fused_loss) == (False, False, False)
 
 
 def test_csv_string_is_the_key_the_ablation_matches_on() -> None:
     """figs.gen_ablation selects each rung of the ladder by this exact string;
     changing the format silently empties the figure."""
-    assert UnifiedNNFeatures.baseline().to_csv_str() == "vf:0,s:0,fl:0"
-    assert UnifiedNNFeatures.full().to_csv_str() == "vf:1,s:1,fl:1"
+    assert UnifiedModelFeatures.baseline().to_csv_str() == "vf:0,s:0,fl:0"
+    assert UnifiedModelFeatures.full().to_csv_str() == "vf:1,s:1,fl:1"
 
 
 def test_csv_string_round_trips_through_the_ladder_definition() -> None:
     from figs.gen_ablation import ABLATION_CONFIGS
 
     emitted = {
-        UnifiedNNFeatures(vectorized_fwd=vf, streams=s, fused_loss=fl).to_csv_str()
+        UnifiedModelFeatures(vectorized_fwd=vf, streams=s, fused_loss=fl).to_csv_str()
         for vf in (False, True)
         for s in (False, True)
         for fl in (False, True)

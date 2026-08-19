@@ -63,9 +63,9 @@ def test_best_of_returns_none_when_everything_is_nan() -> None:
 def test_exec_names_phrase_builds_a_readable_list() -> None:
     assert gt._exec_names_phrase(["MPS"]) == "MPS"
     assert "MPS" in gt._exec_names_phrase(["MPS", "Ray"])
-    triple = gt._exec_names_phrase(["MPS", "Ray", "UnifiedNN"])
+    triple = gt._exec_names_phrase(["MPS", "Ray", "Modelo Unificado"])
     assert triple.startswith("MPS, Ray")
-    assert triple.endswith("UnifiedNN")
+    assert triple.endswith("Modelo Unificado")
 
 
 # ── Registry helpers ─────────────────────────────────────────────────────────

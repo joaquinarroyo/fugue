@@ -72,9 +72,9 @@ def estimate_max_parallel(
 | Module | Owns |
 |--------|------|
 | `core/cli.py` | CLI parsing, `ExperimentRunner` orchestration |
-| `core/executors/` | `SequentialExecutor`, `MPSExecutor` (+`MPSManager`), `RayExecutor`, `UnifiedNNExecutor` |
+| `core/executors/` | `SequentialExecutor`, `MPSExecutor` (+`MPSManager`), `RayExecutor`, `UnifiedModelExecutor` |
 | `core/workloads.py` | `EnsembleWorkload`, `CVWorkload`, `HPOWorkload`, `MultiModelWorkload` |
-| `core/unifiednn.py` | `MultiModel` + the unified trainers |
+| `core/unified_model.py` | `MultiModel` + the unified trainers |
 | `core/stacked_optim.py` | Optimizers over stacked params, per-sub-model hyperparameters |
 | `helpers/training.py` | `JobSpec`, `train_one()` — the actual training loop |
 | `helpers/artifacts.py` | CSV persistence (`ArtifactManager`) |

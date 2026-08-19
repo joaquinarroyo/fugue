@@ -13,7 +13,7 @@ GPU util data sources (by design):
   - seq  : individual CSV (each job is monitored; averaged across jobs per group)
   - mp   : groups CSV (device-level monitor across all parallel processes)
   - ray  : groups CSV (device-level monitor, same as mp)
-  - unifiednn: groups CSV
+  - unified_model: groups CSV
 
 Usage:
     python -m figs.plotter --executors seq mp --experiments E01 E02 E03
@@ -47,21 +47,34 @@ EXECUTOR_COLORS = {
     "seq": "#4C72B0",
     "mp": "#55A868",
     "ray": "#C44E52",
-    "unifiednn": "#DD8452",
+    "unified_model": "#DD8452",
 }
 
 EXECUTOR_LABELS = {
     "seq": "Baseline",
     "mp": "MPS",
     "ray": "Ray",
-    "unifiednn": "UnifiedNN",
+    "unified_model": "Modelo Unificado",
 }
 
 # Executors for which GPU util comes from groups CSV (group-level device monitor)
-_GROUP_GPU_EXECUTORS = {"mp", "ray", "unifiednn"}
+_GROUP_GPU_EXECUTORS = {"mp", "ray", "unified_model"}
 
 
 # ── Data loading ─────────────────────────────────────────────────────────────
+
+# The unified-model executor was called ``unifiednn`` until the rename, and
+# that string is a *value* in every CSV written before it. A CSV from an older
+# checkout would otherwise contribute zero rows to every figure and table —
+# silently, since nothing filters on an id that no longer exists.
+LEGACY_EXECUTOR_IDS = {"unifiednn": "unified_model"}
+
+
+def normalize_executor_ids(df: pd.DataFrame) -> pd.DataFrame:
+    """Rewrite legacy executor ids in-place and return the same DataFrame."""
+    if "executor" in df.columns:
+        df["executor"] = df["executor"].replace(LEGACY_EXECUTOR_IDS)
+    return df
 
 
 def extract_gpu_name(df: pd.DataFrame) -> str | None:
@@ -186,7 +199,7 @@ def load_data(runs_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
     if not groups_path.exists():
         raise FileNotFoundError(f"Not found: {groups_path}")
 
-    groups_df = pd.read_csv(groups_path)
+    groups_df = normalize_executor_ids(pd.read_csv(groups_path))
     # ``gpu_name`` is a column of the results file. It used to be reconstructed
     # by walking per-run group_summary.json files, and rows that resolved to
     # nothing were filled in as "Tesla T4" — true of this project's campaign,
@@ -203,7 +216,9 @@ def load_data(runs_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
         )
 
     individual_df = (
-        pd.read_csv(individual_path) if individual_path.exists() else pd.DataFrame()
+        normalize_executor_ids(pd.read_csv(individual_path))
+        if individual_path.exists()
+        else pd.DataFrame()
     )
     return groups_df, individual_df
 
@@ -395,7 +410,7 @@ def build_gpu_util_df(
       - seq (and any executor NOT in _GROUP_GPU_EXECUTORS):
             individual CSV → mean of per-job gpu_util_mean, weighted by total_time_s.
             Peak = mean of per-job gpu_util_max.
-      - mp / ray / unifiednn:
+      - mp / ray / unified_model:
             groups CSV → gpu_util_mean / gpu_util_max already at device level.
 
     Groups by ``series_key`` when present, falls back to ``executor``.
@@ -473,7 +488,7 @@ def build_vram_df(
     """
     Return DataFrame with [exp_id, series_key, vram_peak_mb]:
       - seq : max vram_peak_mb across individual jobs in the group.
-      - mp/ray/unifiednn: vram_peak_mb from groups CSV (device-wide peak).
+      - mp/ray/unified_model: vram_peak_mb from groups CSV (device-wide peak).
 
     Groups by ``series_key`` when present, falls back to ``executor``.
     """
@@ -1028,7 +1043,7 @@ SIZE_MARKERS = {"small": "o", "medium": "s", "large": "^"}
 # Every experiment at once produced 40-odd arrows that could not be read. These
 # four carry the whole argument between them: one per size category showing the
 # clean move down and to the right (less time, more utilisation), plus E09,
-# where UnifiedNN moves down and to the *left* -- faster while the GPU reports
+# where the unified model moves down and to the *left* -- faster while the GPU reports
 # less activity. That counterexample is the reason the figure exists, so it is
 # selected on purpose and not by any "clearest descent" rule.
 SCATTER_FOCUS = [
@@ -1694,9 +1709,9 @@ def main() -> None:
         "--executors",
         nargs="+",
         default=["seq", "mp", "ray"],
-        choices=["seq", "mp", "ray", "unifiednn"],
+        choices=["seq", "mp", "ray", "unified_model"],
         metavar="EXECUTOR",
-        help="Executors to include (default: seq mp ray). Choices: seq mp ray unifiednn",
+        help="Executors to include (default: seq mp ray). Choices: seq mp ray unified_model",
     )
     parser.add_argument(
         "-x",

@@ -1,6 +1,6 @@
 """Framework-level training utilities: run multiple models in a single process / CUDA context.
 
-Backend for ``UnifiedNNExecutor``.  Single execution class:
+Backend for ``UnifiedModelExecutor``.  Single execution class:
 
 * :class:`UnifiedTrainer` — universal path for all workload types (ensemble,
   CV, HPO, multi-model).  Jobs are grouped into buckets by homogeneity key
@@ -14,7 +14,7 @@ Backend for ``UnifiedNNExecutor``.  Single execution class:
   buckets that reference the same dataset.
 
 Performance levers (``mode="reduce-overhead"`` on ``torch.compile``,
-fused/foreach optimizers, vectorised loss) are gated to UnifiedNN call
+fused/foreach optimizers, vectorised loss) are gated to unified-model call
 sites only — seq / MPS / Ray comparability with the existing master CSVs
 is preserved.
 """
@@ -53,8 +53,8 @@ from helpers.utils import Utils
 
 
 @dataclass(frozen=True)
-class UnifiedNNFeatures:
-    """Ablation flags for the UnifiedNN executor.
+class UnifiedModelFeatures:
+    """Ablation flags for the unified-model executor.
 
     Each flag toggles one extension over the paper-equivalent baseline
     (Taki et al. 2024).  ``full()`` enables every extension (current
@@ -81,7 +81,7 @@ class UnifiedNNFeatures:
     ablation sweep and was removed.
 
     Dataset sharing across sub-models is core to the single-process
-    UnifiedNN approach (and to the paper-equivalent baseline), so it is
+    unified-model approach (and to the paper-equivalent baseline), so it is
     not toggleable here — both the full and baseline configurations
     reuse a single dataset instance for sub-models that read the same
     name.
@@ -92,11 +92,11 @@ class UnifiedNNFeatures:
     fused_loss: bool = True
 
     @classmethod
-    def full(cls) -> UnifiedNNFeatures:
+    def full(cls) -> UnifiedModelFeatures:
         return cls()
 
     @classmethod
-    def baseline(cls) -> UnifiedNNFeatures:
+    def baseline(cls) -> UnifiedModelFeatures:
         return cls(
             vectorized_fwd=False,
             streams=False,
@@ -709,7 +709,7 @@ def _build_bucket_optimizer(
 ) -> torch.optim.Optimizer:
     """Build a bucket-wide optimizer with fused/foreach kernels on CUDA.
 
-    UnifiedNN-only helper: avoids touching the shared
+    Unified-model-only helper: avoids touching the shared
     ``TrainingManager._make_optimizer_scaler_crit`` so seq/MPS/Ray
     comparability against existing master CSVs is preserved.
 
@@ -811,7 +811,7 @@ def _unfused_loss(
 ) -> torch.Tensor:
     """Paper-equivalent unfused loss: K independent CE/MSE calls summed.
 
-    Used when ``UnifiedNNFeatures.fused_loss=False``.  ``Y`` shape:
+    Used when ``UnifiedModelFeatures.fused_loss=False``.  ``Y`` shape:
     ``(K, B)`` for the homogeneous trainer (per-sub-model targets),
     ``(B,)`` for the ensemble trainer (shared target).  ``epoch_mask``
     is honoured only when provided and non-trivial (homogeneous path).
@@ -907,7 +907,7 @@ class _BucketState:
         n_classes: int,
         in_shape,
         num_workers: int,
-        features: UnifiedNNFeatures = UnifiedNNFeatures.full(),
+        features: UnifiedModelFeatures = UnifiedModelFeatures.full(),
         *,
         lockstep_path: bool = False,
     ):
@@ -1028,7 +1028,7 @@ class _BucketState:
 
         K = len(jobs)
         print(
-            f"  [unifiednn/bucket] {ref.exp_id} K={K} compile={ref.compile} "
+            f"  [unified_model/bucket] {ref.exp_id} K={K} compile={ref.compile} "
             f"device={device.type} use_streams={multi.use_streams} "
             f"features={features.to_csv_str()}",
             flush=True,
@@ -1191,7 +1191,7 @@ class UnifiedTrainer:
         gpu_index: int,
         seeds: list[int],
         num_workers: int,
-        features: UnifiedNNFeatures = UnifiedNNFeatures.full(),
+        features: UnifiedModelFeatures = UnifiedModelFeatures.full(),
     ) -> tuple[list[dict[str, Any]], float]:
         """Run all ``jobs`` through bucketed multi-model training.
 
@@ -1216,7 +1216,7 @@ class UnifiedTrainer:
         # separate loaders (CV/HPO with varied splits).
 
         # Load each unique dataset once; share the object across all buckets
-        # that reference it (core UnifiedNN memory advantage over MPS/Ray).
+        # that reference it (core unified-model memory advantage over MPS/Ray).
         ds_cache: dict[str, tuple] = {}
         for b in buckets:
             name = b[0].dataset
@@ -1483,7 +1483,7 @@ def _run_lockstep(s: _BucketState, device: torch.device) -> None:
                 opt.step()
         for job in s.jobs:
             print(
-                f"[{job.job_id}/unifiednn] epoch {epoch + 1}/{ref.epochs}",
+                f"[{job.job_id}/unified_model] epoch {epoch + 1}/{ref.epochs}",
                 flush=True,
             )
 
@@ -1587,7 +1587,7 @@ def _step_bucket(
                 if s.epoch_mask[i] > 0:
                     s.epochs_done[i] += 1
                     print(
-                        f"[{s.jobs[i].job_id}/unifiednn] "
+                        f"[{s.jobs[i].job_id}/unified_model] "
                         f"epoch {s.epochs_done[i]}/{s.max_epochs[i]}",
                         flush=True,
                     )
@@ -1635,7 +1635,7 @@ def _step_bucket(
                 if s.epochs_done[i] < s.max_epochs[i]:
                     s.epochs_done[i] += 1
                     print(
-                        f"[{s.jobs[i].job_id}/unifiednn] "
+                        f"[{s.jobs[i].job_id}/unified_model] "
                         f"epoch {s.epochs_done[i]}/{s.max_epochs[i]}",
                         flush=True,
                     )
@@ -1725,7 +1725,7 @@ def _vectorized_loss(
     return loss_per_sub.sum()
 
 
-class UnifiedNNExecutor(ExecutionStrategy):
+class UnifiedModelExecutor(ExecutionStrategy):
     """Framework-level executor: train multiple models in a single process / CUDA context.
 
     All workload types (ensemble, CV, HPO, multi-model) go through
@@ -1741,11 +1741,13 @@ class UnifiedNNExecutor(ExecutionStrategy):
 
     def __init__(self, features=None):
         """Args:
-        features: Ablation flags (``UnifiedNNFeatures``) controlling which
-                  UnifiedNN extensions are enabled.  Defaults to ``full()``
+        features: Ablation flags (``UnifiedModelFeatures``) controlling which
+                  unified-model extensions are enabled.  Defaults to ``full()``
                   i.e. every extension on (current production behaviour).
         """
-        self._features = features if features is not None else UnifiedNNFeatures.full()
+        self._features = (
+            features if features is not None else UnifiedModelFeatures.full()
+        )
 
     def execute(
         self,
@@ -1777,7 +1779,7 @@ class UnifiedNNExecutor(ExecutionStrategy):
 
         buckets = group_by_homogeneity(jobs)
         sizes = [len(b) for b in buckets]
-        print(f"  [unifiednn] {K_total} jobs → {len(buckets)} bucket(s) {sizes}")
+        print(f"  [unified_model] {K_total} jobs → {len(buckets)} bucket(s) {sizes}")
 
         # Per-bucket VRAM: each bucket may reference a different profile.
         bucket_profiles = [
@@ -1803,7 +1805,7 @@ class UnifiedNNExecutor(ExecutionStrategy):
             plan.append((jobs, layout["workers"], UnifiedTrainer.run))
         else:
             print(
-                f"  [unifiednn] all buckets need {total_vram:.0f} MB "
+                f"  [unified_model] all buckets need {total_vram:.0f} MB "
                 f"— falling back to sequential buckets"
             )
             for b, bp in zip(buckets, bucket_profiles):
@@ -1867,7 +1869,7 @@ class UnifiedNNExecutor(ExecutionStrategy):
 
         metrics = self._build_group_metrics(
             group_id,
-            "unifiednn",
+            "unified_model",
             results,
             T_group,
             K_total,

@@ -1,6 +1,6 @@
 """Optimizers over stacked parameters with per-sub-model hyperparameters.
 
-WHY THIS EXISTS. On UnifiedNN's vectorised path, ``stack_module_state`` stacks
+WHY THIS EXISTS. On the unified model's vectorised path, ``stack_module_state`` stacks
 the K sub-models: every parameter becomes shape ``[K, ...]``. A stock
 ``torch.optim`` only accepts one scalar per ``param_group``, and a param_group
 cannot cover a slice of a tensor, so all K sub-models ended up sharing the

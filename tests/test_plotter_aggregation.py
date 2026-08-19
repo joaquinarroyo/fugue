@@ -158,7 +158,7 @@ def test_gpu_util_for_sequential_comes_from_per_job_rows() -> None:
 
 
 def test_gpu_util_for_parallel_executors_uses_the_group_figure() -> None:
-    """mp/ray/unifiednn are monitored at device level, so the group row is it."""
+    """mp/ray/unified_model are monitored at device level, so the group row is it."""
     out = build_gpu_util_df(_groups(), _individual(), ["seq", "mp"])
     mp = out[(out.exp_id == "E01") & (out.series_key == "mp")]
     assert mp["gpu_util_mean"].iloc[0] == pytest.approx(85.0)  # mean of 90 and 80
@@ -204,7 +204,7 @@ def test_series_order_drops_executors_with_no_rows() -> None:
 
 
 def test_palette_gives_every_executor_its_own_colour() -> None:
-    keys = ["Baseline", "MPS", "Ray", "UnifiedNN"]
+    keys = ["Baseline", "MPS", "Ray", "Modelo Unificado"]
     palette = make_series_palette(keys, ["executor"])
     assert set(palette) == set(keys)
     assert len(set(palette.values())) == len(keys)

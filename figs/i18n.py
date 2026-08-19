@@ -78,7 +78,7 @@ _TABLE: dict[str, dict[str, str]] = {
         "branch_trunk": "Tronco",
         "branch_streams": "Streams",
         "branch_compile": "Compile",
-        "caption_ablation": r"Estudio de ablaci\'on de extensiones UnifiedNN en seis experimentos,"
+        "caption_ablation": r"Estudio de ablaci\'on de extensiones del Modelo Unificado en seis experimentos,"
         r" agrupados en heterog\'eneos (E16--E17), homog\'eneos estructurales"
         r" (E15, E12) y homog\'eneos puros (E06, E01)."
         r" Cada nodo del \'arbol activa su extensi\'on sobre las del nodo padre"
@@ -140,7 +140,7 @@ _TABLE: dict[str, dict[str, str]] = {
         "branch_trunk": "Trunk",
         "branch_streams": "Streams",
         "branch_compile": "Compile",
-        "caption_ablation": r"UnifiedNN extension ablation study across six experiments,"
+        "caption_ablation": r"Unified model extension ablation study across six experiments,"
         r" grouped into heterogeneous (E16--E17), structurally homogeneous"
         r" (E15, E12) and purely homogeneous (E06, E01)."
         r" Each tree node activates its extension on top of the parent's"
@@ -215,9 +215,9 @@ _PLOT: dict[str, dict[str, str]] = {
         "evram_baseline": "Baseline secuencial",
         # Ablation plots
         "ablation_throughput_ylabel": "Rendimiento (muestras/s)",
-        "ablation_throughput_title": "Rendimiento por Configuraci\u00f3n UnifiedNN",
-        "ablation_speedup_ylabel": "Speedup (vs. Baseline UnifiedNN)",
-        "ablation_speedup_title": "Ablaci\u00f3n UnifiedNN \u2014 Ramas de extensiones",
+        "ablation_throughput_title": "Rendimiento por Configuraci\u00f3n del Modelo Unificado",
+        "ablation_speedup_ylabel": "Speedup (vs. Baseline del Modelo Unificado)",
+        "ablation_speedup_title": "Ablaci\u00f3n del Modelo Unificado \u2014 Ramas de extensiones",
         "ablation_xlabel": "Configuraci\u00f3n",
         "ablation_heterogeneous": "Heterog\u00e9neos",
         "ablation_struct_homog": "Homog\u00e9neos estructurales",
@@ -282,9 +282,9 @@ _PLOT: dict[str, dict[str, str]] = {
         "evram_baseline": "Sequential baseline",
         # Ablation plots
         "ablation_throughput_ylabel": "Throughput (samples/s)",
-        "ablation_throughput_title": "Throughput by UnifiedNN Configuration",
-        "ablation_speedup_ylabel": "Speedup (vs. UnifiedNN Baseline)",
-        "ablation_speedup_title": "UnifiedNN Ablation — Extension Branches",
+        "ablation_throughput_title": "Throughput by Unified Model Configuration",
+        "ablation_speedup_ylabel": "Speedup (vs. Unified Model Baseline)",
+        "ablation_speedup_title": "Unified Model Ablation — Extension Branches",
         "ablation_xlabel": "Configuration",
         "ablation_heterogeneous": "Heterogeneous",
         "ablation_struct_homog": "Structurally homogeneous",

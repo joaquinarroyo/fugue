@@ -36,8 +36,8 @@ haber capacidad al re-encenderla. Presupuestar el cómputo de corrido.
 Perfil que funcionó: `n1-standard-8` + 1× Tesla T4, Ubuntu 22.04, disco 100 GB,
 STANDARD (no spot), ~USD 0.73/hr.
 
-Para reproducir UnifiedNN hace falta L4: E17 pica ~14 GB de VRAM. E16 entra en
-T4 (pico 1.3 GB).
+Para reproducir los workloads del paper UnifiedNN hace falta L4: E17 pica ~14 GB
+de VRAM. E16 entra en T4 (pico 1.3 GB).
 
 ## 2. Driver NVIDIA
 

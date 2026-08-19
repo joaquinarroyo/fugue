@@ -46,7 +46,7 @@ python -m figs.gen_all_plots --comparison hpo
 |---|---|
 | `--lang es\|en` | Output language for all labels, titles, axis names (default: `es`) |
 | `--comparison N…` | Restrict to one or more comparisons (1–4, or `base`/`hpo`/`all`) |
-| `--executors seq mp ray unifiednn` | Override which executors appear (default: all four) |
+| `--executors seq mp ray unified_model` | Override which executors appear (default: all four) |
 | `--runs-dir PATH` | Path to master CSVs (default: `runs/`) |
 | `--no-summary` | Skip printing the terminal summary table |
 
