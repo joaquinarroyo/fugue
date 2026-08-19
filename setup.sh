@@ -45,22 +45,63 @@ PYEOF
     return 1
 }
 
+# Ubuntu is the platform this actually has to work on — the benchmark VMs run
+# it, macOS is only for development. So on apt systems we install a suitable
+# Python instead of printing instructions: 24.04 has 3.12 in its own repos,
+# 22.04 (the campaign's image, which ships 3.10) needs deadsnakes.
+install_python_apt() {
+    local want="python3.$MIN_PY_MINOR"
+    echo "📦 No suitable Python — installing $want ..."
+    sudo apt-get update -qq || true
+    if sudo apt-get install -y -qq "$want" "$want-venv" "$want-dev" 2>/dev/null; then
+        return 0
+    fi
+    echo "📦 Not in the distro repos — adding the deadsnakes PPA ..."
+    sudo apt-get install -y -qq software-properties-common || true
+    sudo add-apt-repository -y ppa:deadsnakes/ppa >/dev/null 2>&1 || true
+    sudo apt-get update -qq || true
+    sudo apt-get install -y -qq "$want" "$want-venv" "$want-dev" || return 1
+}
+
 if ! PYTHON=$(find_python); then
+    if command -v apt-get &>/dev/null && command -v sudo &>/dev/null; then
+        install_python_apt || true
+        PYTHON=$(find_python) || true
+    fi
+fi
+
+if [ -z "${PYTHON:-}" ]; then
     echo "❌ No Python between 3.$MIN_PY_MINOR and 3.$MAX_PY_MINOR found."
     echo "   Newer versions are rejected on purpose: the pinned dependencies"
     echo "   (ray, torch) do not publish wheels for them yet."
-    if command -v apt-get &>/dev/null; then
-        echo "   Install one with:"
-        echo "     sudo add-apt-repository -y ppa:deadsnakes/ppa"
-        echo "     sudo apt-get update && sudo apt-get install -y python3.13 python3.13-venv python3.13-dev"
-    elif command -v brew &>/dev/null; then
-        echo "   Install one with: brew install python@3.13"
+    if command -v brew &>/dev/null; then
+        echo "   Install one with: brew install python@3.$MIN_PY_MINOR"
     else
         echo "   Install one from your package manager or https://www.python.org/downloads/"
     fi
     exit 1
 fi
 echo "🐍 Using $($PYTHON --version) at $PYTHON"
+
+# ── ensurepip ────────────────────────────────────────────────────────────────
+# Debian and Ubuntu strip ensurepip out of the base interpreter and ship it in a
+# separate `pythonX.Y-venv` package, so `python -m venv` fails there on an
+# otherwise perfectly good Python. It is not a missing interpreter — the error
+# ("ensurepip is not available") names a package, not a version, and appears
+# only after the venv directory has been half-created.
+PY_MINOR=$("$PYTHON" -c "import sys; print(sys.version_info[1])")
+if ! "$PYTHON" -c "import ensurepip" 2>/dev/null; then
+    if command -v apt-get &>/dev/null && command -v sudo &>/dev/null; then
+        echo "📦 ensurepip missing — installing python3.$PY_MINOR-venv ..."
+        sudo apt-get update -qq || true
+        sudo apt-get install -y -qq "python3.$PY_MINOR-venv" || true
+    fi
+fi
+if ! "$PYTHON" -c "import ensurepip" 2>/dev/null; then
+    echo "❌ $PYTHON cannot create virtual environments (no ensurepip)."
+    echo "   On Debian/Ubuntu: sudo apt-get install -y python3.$PY_MINOR-venv"
+    exit 1
+fi
 
 # ── venv ─────────────────────────────────────────────────────────────────────
 VENV_PYTHON="$VENV_DIR/bin/python"
