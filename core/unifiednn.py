@@ -42,6 +42,7 @@ from core.stacked_optim import (
     NON_VECTORISABLE_FLAGS,
     StackedAdam,
     StackedSGD,
+    _SlicedStacked,
     per_submodel_tensor,
 )
 from helpers.hardware import HardwareInfo, optimize_cluster_layout
@@ -644,7 +645,14 @@ def _build_stacked_optimizer(
     rather than silently resolved to the first job's value -- which is the bug
     this whole path exists to fix.
     """
-    params = list(multi.parameters())
+    # ``_vparams``, not ``multi.parameters()``: assigning the template module
+    # to ``multi._base`` registers it as a submodule, so its UNSTACKED
+    # parameters come along. Slicing those per sub-model is meaningless -- the
+    # optimizer would index the template's output dimension as if it were the
+    # stacking one -- and it raises IndexError outright whenever K exceeds that
+    # dimension, which is any small head (an MLP regressing to one output, a
+    # classifier over few classes) in a bucket of more than a couple of jobs.
+    params = list(multi._vparams.values())
     device, dtype = params[0].device, params[0].dtype
     kwargs_per_job = [dict(j.optimizer_kwargs) for j in jobs]
 
@@ -707,10 +715,18 @@ def _build_bucket_optimizer(
 
     When ``multi._use_vmap`` is ``True`` (K > 1 homogeneous bucket), the
     stacked parameters live directly on ``multi`` (via ``_vparams``), so
-    they are accessed through ``multi.parameters()``.  A single
-    param_group is used: the ``epoch_mask`` in the vectorised loss already
-    zeroes the gradient contribution of finished sub-models, making per-
-    sub-model ``lr=0`` redundant.
+    they are accessed through ``multi.parameters()``.  A single param_group
+    is used when every job in the bucket shares its hyperparameters *and* its
+    epoch budget: nothing then needs a per-sub-model knob.
+
+    When the budgets differ, the vectorised optimizer is used instead, even
+    if the hyperparameters match.  A member that runs out of epochs early is
+    masked out of the loss, which zeroes its gradient — but a zero gradient
+    does not stop an optimizer that carries state.  Momentum keeps applying a
+    decaying velocity, Adam keeps stepping from its moving averages, and
+    AdamW's decoupled weight decay does not involve the gradient at all.
+    Freezing such a member needs its own ``lr``, and a single param_group over
+    stacked tensors has no way to express one.
 
     When ``multi._use_vmap`` is ``False`` (K == 1), the original per-sub-model
     param_group layout is used:
@@ -736,7 +752,10 @@ def _build_bucket_optimizer(
         uniform_hparams = all(
             j.lr == first_lr and dict(j.optimizer_kwargs) == first_kwargs for j in jobs
         )
-        if not uniform_hparams:
+        # Differing epoch budgets mean the epoch mask can fire, which needs a
+        # per-sub-model lr to freeze the finished member — see the docstring.
+        uniform_epochs = len({j.epochs for j in jobs}) == 1
+        if not uniform_hparams or not uniform_epochs:
             return _build_stacked_optimizer(jobs, multi, name)
 
         vmap_params: list[dict[str, Any]] = [
@@ -1538,9 +1557,24 @@ def _step_bucket(
     def _finish_sub(i: int) -> None:
         s.finish_times[i] = time.time() - t0
         s.epoch_mask[i] = 0.0
-        # K==1 eager path only: vmap uses epoch_mask to zero gradient contribution.
-        if not s.multi._use_vmap:
+        # The mask stops sub-model i contributing to the loss, so its gradient
+        # becomes zero. That alone does not hold its weights still: momentum
+        # keeps applying a velocity that decays only as momentum**n, Adam keeps
+        # stepping from its moving averages, and AdamW's decoupled weight decay
+        # shrinks the weights from p itself with no gradient involved. Every one
+        # of those is scaled by lr, so zeroing it is what actually freezes the
+        # member — the mask keeps the dispatched shape constant, the lr keeps
+        # the weights still.
+        if isinstance(s.opt_fused, _SlicedStacked):
+            # Vectorised path: one param_group per sub-model inside the
+            # stacked optimizer.
+            s.opt_fused.freeze_sub(i)
+        elif not s.multi._use_vmap:
+            # Eager path with collapse=False: one param_group per sub-model.
             s.opt_fused.param_groups[i]["lr"] = 0.0
+        # The remaining case — vmap over a single param_group — cannot reach
+        # here: _build_bucket_optimizer only collapses to one group when every
+        # member shares an epoch budget, and then no member finishes early.
         s.active_count -= 1
 
     if s.shared_loader:

@@ -124,6 +124,22 @@ class _SlicedStacked(Optimizer):
         self._inner.step()
         return loss
 
+    def freeze_sub(self, i: int) -> None:
+        """Stop sub-model ``i`` from moving, whatever the optimizer's state.
+
+        Zeroing its gradient is not enough once the optimizer carries state.
+        SGD with momentum keeps applying a velocity buffer that only decays as
+        ``momentum**n``; Adam keeps stepping from its moving averages; and
+        AdamW's decoupled weight decay shrinks the weights from ``p`` alone,
+        with no gradient involved at all. A sub-model declared finished would
+        go on drifting for tens of steps.
+
+        Setting its learning rate to zero closes all three: every one of those
+        updates is scaled by ``lr``.
+        """
+        self._hp["lr"][i] = 0.0
+        self._inner.param_groups[i]["lr"] = 0.0
+
 
 class StackedSGD(_SlicedStacked):
     """SGD over stacked parameters, with per-sub-model hyperparameters.
