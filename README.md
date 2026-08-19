@@ -10,6 +10,19 @@ validación cruzada, una búsqueda de hiperparámetros, un conjunto heterogéneo
 modelos—, se elige una estrategia de concurrencia, y deja en un CSV el tiempo,
 la energía, la utilización de GPU y el pico de memoria de esa corrida.
 
+## Marco
+
+fugue es la herramienta experimental de la **Tesina de Grado** _Desarrollo de
+estrategias para el entrenamiento paralelo de modelos neuronales en GPUs
+individuales_ — Licenciatura en Ciencias de la Computación, Facultad de Ciencias
+Exactas, Ingeniería y Agrimensura, UNR.
+
+- Autor: Joaquín Arroyo
+- Director: Dr. Matías Gerard · Codirector: Dr. Leandro Vignolo
+
+El documento —metodología, resultados, análisis y conclusiones— vive en
+`thesis/`. Este README cubre únicamente cómo usar la herramienta.
+
 ## Por qué
 
 El caso frecuente en un laboratorio no es un modelo enorme sino **muchos
@@ -41,19 +54,6 @@ La comparación se sostiene sobre invariantes de medición: misma GPU, mismo
 entorno de software, mismos datos y mismas semillas para todas las estrategias.
 El entorno de ejecución (versiones de torch, CUDA, driver, CPU) queda guardado
 en cada fila de resultados, junto a los números que califica.
-
-## Marco
-
-fugue es la herramienta experimental de la **Tesina de Grado** _Desarrollo de
-estrategias para el entrenamiento paralelo de modelos neuronales en GPUs
-individuales_ — Licenciatura en Ciencias de la Computación, Facultad de Ciencias
-Exactas, Ingeniería y Agrimensura, UNR.
-
-- Autor: Joaquín Arroyo
-- Director: Dr. Matías Gerard · Codirector: Dr. Leandro Vignolo
-
-El documento —metodología, resultados, análisis y conclusiones— vive en
-`thesis/`. Este README cubre únicamente cómo usar la herramienta.
 
 ## Instalación
 
