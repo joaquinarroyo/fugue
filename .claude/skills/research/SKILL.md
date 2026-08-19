@@ -5,34 +5,31 @@ description: Research papers, techniques, and related work for the Tesina thesis
 
 # Research — Finding and Synthesizing Related Work
 
-## When to use this skill
+## How to frame a search
 
-Use the **`researcher`** subagent for research tasks. This skill describes how to invoke it
-and what to ask for.
+Search directly with `WebSearch` / `WebFetch`, and check `docs/papers/` first — a good
+share of the relevant literature is already downloaded. Every query should pin three
+things, or the results come back too broad to use:
 
-## How to invoke the researcher agent
+1. The specific question.
+2. Which part of the thesis it serves — performance, energy, scheduling, workload type.
+3. Whether you want new papers, a summary of known ones, or a comparison.
 
-Launch it via the Agent tool with a focused prompt. Include:
-1. The specific topic or question
-2. What aspect of the thesis it relates to (performance? energy? scheduling? workload type?)
-3. Whether you want new papers, a summary of known ones, or a comparison
-
-**Example prompts to the researcher agent:**
+**Well-framed examples:**
 
 ```
-Find papers about CUDA MPS for concurrent DNN training. Focus on training (not inference),
-T4 or similar Turing-class GPUs, and papers from 2019 onward. Connect findings to
-wall-clock time and GPU utilization trade-offs.
+CUDA MPS for concurrent DNN training. Training, not inference; T4 or Turing-class;
+2019 onward. Connect to wall-clock and GPU-utilization trade-offs.
 ```
 
 ```
-Summarize what is known about energy efficiency in parallel GPU training.
-Are there papers that compare sequential vs concurrent training energy costs?
+Energy efficiency in parallel GPU training. Specifically: papers comparing sequential
+vs concurrent training energy cost.
 ```
 
 ```
-Find 2-3 recent papers on parallel hyperparameter optimization on a single GPU.
-Compare their approach to Ray Tune's fractional GPU allocation.
+Parallel hyperparameter optimization on a single GPU, 2-3 recent papers. Compare their
+approach to Ray Tune's fractional GPU allocation.
 ```
 
 ## Research topics mapped to thesis sections
@@ -46,15 +43,16 @@ Compare their approach to Ray Tune's fractional GPU allocation.
 | HPO on single GPU | Tuning under memory budget | `hyperparameter optimization GPU memory`, `Ray Tune` |
 | Energy & power | Training energy cost | `ML training energy`, `MLPerf power`, `carbon-aware training` |
 
-## Output to expect
+## What to report back
 
-The researcher agent returns, for each relevant paper:
+For each relevant paper:
 - Title, year, venue
-- Relevance to thesis (1-3 sentences)
+- Relevance to the thesis (1-3 sentences)
 - Key finding
 - Whether it is already in `docs/papers/`
 
-Followed by a synthesis paragraph connecting findings to the thesis research questions.
+Then a synthesis paragraph connecting the findings to the thesis research questions —
+not a list of summaries.
 
 ## After research: next steps
 
