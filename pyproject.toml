@@ -48,9 +48,8 @@ dependencies = [
 ]
 
 [project.scripts]
-fugue = "core.cli:main"
-fugue-profile = "registry.profile_resources:main"
-fugue-plots = "figs.gen_all_plots:main"
+# One command. Everything runnable is a sub-command of it (see core/commands.py).
+fugue = "core.commands:main"
 
 # Plugins register extra models/datasets by declaring this entry point group.
 # See helpers/extensions.py; $FUGUE_PLUGINS does the same without installing.

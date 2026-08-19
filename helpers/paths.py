@@ -60,7 +60,7 @@ def figs_dir() -> Path:
     """Root for generated plots and tables. Override with ``$FUGUE_FIGS_DIR``.
 
     Each render still gets its own timestamped subdirectory underneath.  This
-    used to be a bare ``Path("figs")``, so running the installed ``fugue-plots``
+    used to be a bare ``Path("figs")``, so running the installed ``fugue plots``
     from a work directory scattered renders wherever the shell happened to be.
     """
     return _from_env(FIGS_DIR_ENV, REPO_ROOT / "figs")

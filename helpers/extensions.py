@@ -23,7 +23,7 @@ Either way the plugin module only needs ``helpers.extensions`` — it never
 imports the core.
 
 A registered model still needs a RAM/VRAM profile before it can run under the
-concurrency estimator; ``python -m registry.profile_resources --filter
+concurrency estimator; ``fugue profile --filter
 <model>__<dataset>`` produces one.
 """
 

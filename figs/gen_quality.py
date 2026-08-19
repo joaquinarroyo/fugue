@@ -31,27 +31,23 @@ Outputs in out_dir/:
                            celdas contra 5-- porque no necesita que una
                            predicción cambie de lado para moverse.
 
-Standalone usage:
-    python -m figs.gen_quality
+Called by ``fugue plots``; not a command of its own:
+    fugue plots --comparison quality
 """
 
 from __future__ import annotations
 
-import argparse
 from pathlib import Path
 from statistics import mean, stdev
 
 import matplotlib.pyplot as plt
 import pandas as pd
 
-from figs.i18n import set_lang
 from figs.plotter import (
     EXECUTOR_COLORS,
     EXECUTOR_LABELS,
     _save,
     filter_by_gpu,
-    load_data,
-    resolve_gpu_filter,
 )
 from helpers import paths
 
@@ -281,47 +277,3 @@ def generate(
         out_dir,
         "quality_loss.png",
     )
-
-
-def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument(
-        "--gpu",
-        default="auto",
-        help="GPU filter: 'auto', '' for none, or an exact gpu_name.",
-    )
-    ap.add_argument("--lang", default="es", choices=["es", "en"])
-    ap.add_argument("--out", default=None, help="Exact output directory.")
-    ap.add_argument(
-        "--out-dir",
-        default=str(paths.figs_dir()),
-        help="Where the timestamped render directory is created.",
-    )
-    ap.add_argument(
-        "--runs-dir",
-        default=str(paths.runs_dir()),
-        help="Directory with the master CSVs and per-run artifacts.",
-    )
-    args = ap.parse_args()
-    set_lang(args.lang)
-
-    # load_data, not a bare read_csv: it resolves gpu_name from the CSV column
-    # and backfills the rest from group_summary.json, which a raw read misses.
-    runs_dir = Path(args.runs_dir)
-    groups, individual = load_data(runs_dir)
-    out = (
-        Path(args.out)
-        if args.out
-        else Path(args.out_dir) / pd.Timestamp.now().strftime("%Y-%m-%d_%H-%M-%S")
-    )
-    generate(
-        groups,
-        out,
-        resolve_gpu_filter(groups, args.gpu, label="quality"),
-        individual_raw=individual,
-    )
-    print(f"Done -> {out}")
-
-
-if __name__ == "__main__":
-    main()

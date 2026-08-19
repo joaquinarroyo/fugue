@@ -50,19 +50,19 @@
 # scripts/sync_runs.sh).
 #
 # Usage:
-#   PASSES=3 ./run_ablation.sh         # sweep completa, 3 pasadas (108 runs)
-#   RESUME=0 ./run_ablation.sh         # rehace todo, aunque ya haya filas
-#   ABLATION_CUTOFF=... ./run_ablation.sh   # qué campaña cuenta como "ya hecho"
-#   ./run_ablation.sh                  # all 6 groups (36 runs)
-#   ./run_ablation.sh A                # E16 only (6 runs)
-#   ./run_ablation.sh B                # E17 only (6 runs)
-#   ./run_ablation.sh C                # E06 only (6 runs)
-#   ./run_ablation.sh D                # E01 only (6 runs)
-#   ./run_ablation.sh E                # E12 only (6 runs)
-#   ./run_ablation.sh F                # E15 only (6 runs)
-#   ./run_ablation.sh A,B              # heterogeneous only (12 runs)
-#   ./run_ablation.sh C,D              # purely homogeneous only (12 runs)
-#   ./run_ablation.sh E,F              # structurally homogeneous (HPO) only (12 runs)
+#   PASSES=3 fugue campaign ablation         # sweep completa, 3 pasadas (108 runs)
+#   RESUME=0 fugue campaign ablation         # rehace todo, aunque ya haya filas
+#   ABLATION_CUTOFF=... fugue campaign ablation   # qué campaña cuenta como "ya hecho"
+#   fugue campaign ablation                  # all 6 groups (36 runs)
+#   fugue campaign ablation A                # E16 only (6 runs)
+#   fugue campaign ablation B                # E17 only (6 runs)
+#   fugue campaign ablation C                # E06 only (6 runs)
+#   fugue campaign ablation D                # E01 only (6 runs)
+#   fugue campaign ablation E                # E12 only (6 runs)
+#   fugue campaign ablation F                # E15 only (6 runs)
+#   fugue campaign ablation A,B              # heterogeneous only (12 runs)
+#   fugue campaign ablation C,D              # purely homogeneous only (12 runs)
+#   fugue campaign ablation E,F              # structurally homogeneous (HPO) only (12 runs)
 
 set -euo pipefail
 
@@ -111,7 +111,7 @@ run_cell() {  # $1=idx $2=exp $3=desc $4=unn_features $5=compile(True/False) res
     echo -e "\n[$idx/6] $exp  $desc"
     local intento
     for (( intento=1; intento<=RETRIES; intento++ )); do
-        python -m core.cli --exp "$exp" --exec unified_model --unified-model-baseline \
+        fugue run --exp "$exp" --exec unified_model --unified-model-baseline \
             --seed "$SEED" "$@" &
         local pid=$!
         _watchdog "$pid" &

@@ -14,7 +14,7 @@ a new figure missing from it would silently never reach the document. Images
 keep their generated path, so ``base_nocompile/speedup.png`` is included as
 ``img/figs/base_nocompile/speedup.png``.
 
-Run it after ``python -m figs.gen_all_plots``; with no argument it takes the
+Run it after ``fugue plots``; with no argument it takes the
 newest set under ``figs/``.
 
 Los renders no se versionan (ver `.gitignore`): son derivados de los CSV
@@ -22,7 +22,7 @@ maestros. El flujo es regenerar y sincronizar — lo que queda en git son las
 copias bajo ``thesis/src/img/``, que es lo que compila la tesis.
 
 Usage:
-    fugue-plots                                  # genera un render nuevo
+    fugue plots                                  # genera un render nuevo
     python scripts/sync_thesis_figs.py           # sincroniza el más reciente
     python scripts/sync_thesis_figs.py figs/<timestamp> --dry-run
 """

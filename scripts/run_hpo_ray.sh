@@ -2,16 +2,16 @@
 # HPO experiments with Ray — rotate over compile modes, schedulers, and experiments
 #
 # Usage:
-#   ./run_hpo_ray.sh                                                   # E12-E15, schedulers=fifo,asha, compile=off,on
-#   ./run_hpo_ray.sh 12,14                                             # only E12 and E14
-#   ./run_hpo_ray.sh 12:14                                             # E12-E14 (inclusive)
-#   ./run_hpo_ray.sh 13:                                               # E13-E15
-#   ./run_hpo_ray.sh --schedulers fifo                                 # all HPO, fifo only
-#   ./run_hpo_ray.sh --schedulers fifo,asha,median                     # all HPO, three schedulers
-#   ./run_hpo_ray.sh --compile-modes off                               # uncompiled only
-#   ./run_hpo_ray.sh --compile-modes on                                # compiled only
-#   ./run_hpo_ray.sh --compile-modes off,on                            # both (default)
-#   ./run_hpo_ray.sh 12,13 --schedulers asha --compile-modes on        # E12+E13, asha, compiled only
+#   fugue campaign hpo-ray                                                   # E12-E15, schedulers=fifo,asha, compile=off,on
+#   fugue campaign hpo-ray 12,14                                             # only E12 and E14
+#   fugue campaign hpo-ray 12:14                                             # E12-E14 (inclusive)
+#   fugue campaign hpo-ray 13:                                               # E13-E15
+#   fugue campaign hpo-ray --schedulers fifo                                 # all HPO, fifo only
+#   fugue campaign hpo-ray --schedulers fifo,asha,median                     # all HPO, three schedulers
+#   fugue campaign hpo-ray --compile-modes off                               # uncompiled only
+#   fugue campaign hpo-ray --compile-modes on                                # compiled only
+#   fugue campaign hpo-ray --compile-modes off,on                            # both (default)
+#   fugue campaign hpo-ray 12,13 --schedulers asha --compile-modes on        # E12+E13, asha, compiled only
 
 set -euo pipefail
 
@@ -95,22 +95,22 @@ for COMPILE_MODE in "${COMPILE_LIST[@]}"; do
 
         if should_run 12; then
             echo -e "\nE12: CIFAR-10 + ResNet18 (HPO 6 trials)"
-            python -m core.cli --exp E12 --exec ray --scheduler "$SCHEDULER" --seed $SEED $COMPILE
+            fugue run --exp E12 --exec ray --scheduler "$SCHEDULER" --seed $SEED $COMPILE
         fi
 
         if should_run 13; then
             echo -e "\nE13: CIFAR-10 + ResNet50 (HPO 6 trials)"
-            python -m core.cli --exp E13 --exec ray --scheduler "$SCHEDULER" --seed $SEED $COMPILE
+            fugue run --exp E13 --exec ray --scheduler "$SCHEDULER" --seed $SEED $COMPILE
         fi
 
         if should_run 14; then
             echo -e "\nE14: CIFAR-10 + SimpleCNN (HPO 8 trials)"
-            python -m core.cli --exp E14 --exec ray --scheduler "$SCHEDULER" --seed $SEED $COMPILE
+            fugue run --exp E14 --exec ray --scheduler "$SCHEDULER" --seed $SEED $COMPILE
         fi
 
         if should_run 15; then
             echo -e "\nE15: CIFAR-100 + MobileNetV3 (HPO 9 trials)"
-            python -m core.cli --exp E15 --exec ray --scheduler "$SCHEDULER" --seed $SEED $COMPILE
+            fugue run --exp E15 --exec ray --scheduler "$SCHEDULER" --seed $SEED $COMPILE
         fi
     done
 done

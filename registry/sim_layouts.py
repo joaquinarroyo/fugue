@@ -11,15 +11,17 @@ Estimation: N = 1 + floor((usable - first) / marginal)
 vs uniform:  N =     floor(usable / ram_mb)
 
 Fill in the _marginal fields in `future_profiles` after running:
-    python -m registry.profile_resources --n 3
-Then re-run this script to review dJ before committing the new profiles.
+    fugue profile --n 3
+Then re-run `fugue simulate` to review dJ before committing the new profiles.
 
 Runtime-measured constants (not hardcoded in production — update from experiment logs):
   CUDA_CTX_MB  : from "[HW] cuda_context_mb=X MB" printed by get_cuda_context_mb()
   RAY_HEAD     : from "[INFO]" delta printed by RayExecutor before/after ray.init()
 """
 
+import argparse
 import math
+from collections.abc import Sequence
 
 from core.executors import RayExecutor
 from helpers.hardware import _WORKER_RAM_MB
@@ -106,7 +108,7 @@ current_profiles = {
 
 # ---------------------------------------------------------------------------
 # Future profiles — N-process incremental profiler (two-value model).
-# Measured with: python -m registry.profile_resources --n 3
+# Measured with: fugue profile --n 3
 # ram_mb / ram_mb_ray  = first-process (cold) cost
 # ram_mb_marginal / …  = warm marginal (avg of procs 2..n)
 #
@@ -366,8 +368,15 @@ def _layout_future_mps(profile, K, compiled):
 # unusable as a library and impossible to unit-test its helpers quietly.
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     """Print the current-vs-future layout comparison for every experiment."""
+    # No options of its own, but parsing keeps `fugue simulate --help` honest
+    # and rejects a typo'd flag instead of ignoring it.
+    argparse.ArgumentParser(
+        prog="fugue simulate",
+        description="Simulate layout impact of executor-specific profiles.",
+    ).parse_args(argv)
+
     # ---------------------------------------------------------------------------
     # Print comparison table
     # ---------------------------------------------------------------------------
@@ -379,9 +388,7 @@ def main() -> None:
     )
 
     if not any_future:
-        print(
-            "NOTE: future_profiles not yet measured — run `python -m registry.profile_resources --n 3`"
-        )
+        print("NOTE: future_profiles not yet measured — run `fugue profile --n 3`")
         print(
             "      Fill in the _marginal fields and re-run to see projected layout changes.\n"
         )
@@ -442,7 +449,3 @@ def main() -> None:
             print(f"  {e} {ex} compiled={c}: {cj} -> {fj} (dJ={dj:+d})")
     elif any_future:
         print("NO layouts changed.")
-
-
-if __name__ == "__main__":
-    main()

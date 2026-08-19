@@ -28,9 +28,9 @@ experiments. Orient help accordingly:
 **All experiments and pytest runs happen on a remote GCP VM with a real GPU** — typically a **T4 (16 GB)** for E01–E16, or an **L4 (24 GB)** when reproducing the UnifiedNN paper workloads (E16–E17). The L4 shares the Ada Lovelace architecture and 24 GB VRAM with the RTX 4090 used in Taki et al. 2024, making it the closest reproduction target available on GCP.
 
 **If you are running on a machine without an NVIDIA GPU (e.g. local macOS dev box):**
-- ❌ **Do NOT run experiments** (`python -m core.cli ...`, `scripts/run_*.sh`) — they require CUDA and will fail or fall back to CPU producing meaningless wall-clock data.
+- ❌ **Do NOT run experiments** (`fugue run ...`, `fugue campaign ...`) — they require CUDA and will fail or fall back to CPU producing meaningless wall-clock data.
 - ❌ **Do NOT run `pytest tests/`** — most tests import `torch` and depend on real GPU profiling paths. CI runs them on Linux + CPU torch wheels; that's the supported test environment.
-- ❌ **Do NOT run `python -m registry.profile_resources`** — the profiler reads from NVML and runs real training loops.
+- ❌ **Do NOT run `fugue profile`** — the profiler reads from NVML and runs real training loops.
 - ✅ **Do** run `ruff check .`, `ruff format .`, `mypy` — these are pure static analysis and work anywhere.
 - ✅ **Do** edit code, write docs, and reason about behavior — but defer actual execution to the user (who has a GCP VM ready) or to CI.
 
@@ -54,39 +54,46 @@ pytest tests/ --cov              # + coverage (floor: 40%, see pyproject)
 # Tables are generated into figs/<timestamp>/table_*.tex, then copied into thesis/src/src/
 cd thesis/src && tectonic -X compile main.tex   # -> thesis/src/main.pdf
 
-# Entry points (after `pip install -e .`); `python -m core.cli` etc. still work
-fugue --list                     # experiments
-fugue --validate                 # check every experiment resolves, before burning GPU
-fugue-profile --filter <m>__<d>  # measure a (model, dataset) RAM/VRAM profile
-fugue-plots                      # all figures + tables
+# `fugue` is the only entry point (after `pip install -e .`); every runnable
+# piece is a sub-command of it, listed by `fugue --help`. See core/commands.py.
+fugue list                       # experiments
+fugue validate                   # check every experiment resolves, before burning GPU
+fugue profile --filter <m>__<d>  # measure a (model, dataset) RAM/VRAM profile
+fugue simulate                   # what new profiles would do to the layout
+fugue prefetch                   # download datasets before measuring
+fugue plots                      # all figures + tables
+fugue tables                     # LaTeX tables only
 
 # Run a single experiment (example: E01 with MPS, optional torch.compile)
-fugue --exp E01 --exec mp --compile
+fugue run --exp E01 --exec mp --compile
 
 # Run an HPO experiment with a Ray Tune scheduler
-python -m core.cli --exp E12 --exec ray --scheduler asha
+fugue run --exp E12 --exec ray --scheduler asha
 
 # Run all experiments (sequential baseline)
-bash scripts/run_baseline.sh
+fugue campaign baseline
 
 # Run all experiments (MPS parallel)
-bash scripts/run_parallel.sh
+fugue campaign parallel
 
 # Run all experiments (Ray)
-bash scripts/run_ray.sh
+fugue campaign ray
 
 # Run HPO experiments only with Ray, sweeping schedulers/compile modes
-bash scripts/run_hpo_ray.sh
+fugue campaign hpo-ray
 
 # Run all experiments (unified model — single-process / shared CUDA context)
-bash scripts/run_unified_model.sh
+fugue campaign unified-model
+
+# Ablation of the unified-model extensions (6 experiments × 6 configs)
+fugue campaign ablation
 
 # Generate all plots + tables (4 comparisons, structured output)
-python -m figs.gen_all_plots
-python -m figs.gen_all_plots --lang en   # English labels (default: es)
+fugue plots
+fugue plots --lang en   # English labels (default: es)
 
 # Generate plots only (manual, flexible)
-python -m figs.plotter
+fugue plotter
 ```
 
 ## Architecture
@@ -104,7 +111,8 @@ Key files:
 registry/experiments.json    # E01–E17 definitions (E16–E17 = UnifiedNN paper workloads)
 registry/ram_profiles.json   # Empirical VRAM/RAM per (model, dataset) at max batch size
 
-core/cli.py                  # ExperimentRunner + CLI entry point (--compile, --scheduler)
+core/commands.py             # `fugue` dispatcher: the sub-command table, the only entry point
+core/cli.py                  # ExperimentRunner + `fugue run` (--compile, --scheduler)
 core/executors/              # SequentialExecutor, MPSExecutor (+MPSManager), RayExecutor (+TrainActor, HpoTrainable), UnifiedModelExecutor
 core/workloads.py            # EnsembleWorkload, CVWorkload, HPOWorkload
 core/unified_model.py        # Unified-model backend: MultiModel + UnifiedTrainer
@@ -164,14 +172,14 @@ def load(root, download): ...                 # -> DatasetBundle(train, test, n_
 ```
 
 ```bash
-FUGUE_PLUGINS=my_lab.extras fugue --validate
+FUGUE_PLUGINS=my_lab.extras fugue validate
 ```
 
 Installed packages can declare a `fugue.plugins` entry point instead.
 A new (model, dataset) pair needs a profile before it can be scheduled:
-`python -m registry.profile_resources --filter my_net__my_data`.
+`fugue profile --filter my_net__my_data`.
 
-Always run `fugue --validate` after editing `registry/experiments.json`: it
+Always run `fugue validate` after editing `registry/experiments.json`: it
 checks every experiment's model, dataset and profile without touching the GPU.
 
 ## Code conventions

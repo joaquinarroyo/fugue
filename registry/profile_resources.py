@@ -7,7 +7,7 @@ MemAvailable deltas from the parent capture the true system-level cost (RSS +
 mmap, page cache, triton .so caches, etc.).
 
 Usage:
-    python -m registry.profile_resources [--gpu 0] [--output PATH] [--margin 1.1]
+    fugue profile [--gpu 0] [--output PATH] [--margin 1.1]
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ import os
 import resource
 import subprocess
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -806,7 +807,7 @@ def profile_unified_model(
 # ============================================================
 
 
-def main():
+def main(argv: Sequence[str] | None = None) -> None:
     """
     Main entry point for profiling resources.
 
@@ -818,7 +819,7 @@ def main():
     """
     parser = argparse.ArgumentParser()
     # Must land where Registries reads from. A CWD-relative default meant that
-    # running the installed `fugue-profile` from a work directory wrote a
+    # running the installed `fugue profile` from a work directory wrote a
     # profile nobody would ever load, and the next run still reported the
     # profile as missing — pointing at the command that had just succeeded.
     parser.add_argument(
@@ -841,7 +842,7 @@ def main():
         metavar="MODEL__DATASET",
         help="Only profile this key, e.g. mobilenet_v3_small__cifar100",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     configs = build_profile_configs()
     if args.filter:
@@ -961,7 +962,3 @@ def main():
         json.dump(all_profiles, f, indent=2)
 
     print(f"\nSaved: {args.output} (under key {gpu_key!r})")
-
-
-if __name__ == "__main__":
-    main()

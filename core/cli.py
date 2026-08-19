@@ -7,6 +7,7 @@ import logging
 import os
 import shutil
 import warnings
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -433,7 +434,7 @@ class ExperimentRunner:
                     if key not in profiles:
                         warnings_.append(
                             f"{exp_id}: no RAM/VRAM profile for {key!r} — run "
-                            f"`python -m registry.profile_resources --filter {key}`"
+                            f"`fugue profile --filter {key}`"
                         )
 
         total = len(Registries.RUNS)
@@ -478,14 +479,10 @@ def build_parser() -> argparse.ArgumentParser:
     Extracted so tests can introspect the parser contract without spawning a
     subprocess or running an actual experiment.
     """
-    p = argparse.ArgumentParser(description="GPU Concurrency Benchmark CLI")
-    p.add_argument("--list", action="store_true", help="List available experiments")
+    p = argparse.ArgumentParser(prog="fugue run", description="Run one experiment")
     p.add_argument(
-        "--validate",
-        action="store_true",
-        help="Check every experiment resolves (models, datasets, profiles) and exit",
+        "--exp", type=str, required=True, help="Experiment ID to run (e.g., E01)"
     )
-    p.add_argument("--exp", type=str, help="Experiment ID to run (e.g., E01)")
     p.add_argument(
         "--exec",
         dest="executor",
@@ -545,20 +542,9 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def main() -> None:
-    """Main CLI entry point for running benchmark experiments."""
-    p = build_parser()
-    args = p.parse_args()
-
-    if args.list:
-        ExperimentRunner.list_experiments()
-        return
-
-    if args.validate:
-        raise SystemExit(ExperimentRunner.validate_experiments())
-
-    if not args.exp:
-        raise SystemExit("Missing --exp (use --list to see options)")
+def run(argv: Sequence[str] | None = None) -> None:
+    """Run one experiment — the ``fugue run`` sub-command."""
+    args = build_parser().parse_args(argv)
 
     # Resolve unified-model ablation features. Start from dataclass defaults
     # (UnifiedModelFeatures()) or baseline (all-off) when --unified-model-baseline
@@ -596,7 +582,3 @@ def main() -> None:
         scheduler=args.scheduler,
         unn_features=unn_features,
     )
-
-
-if __name__ == "__main__":
-    main()

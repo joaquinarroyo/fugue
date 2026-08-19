@@ -66,7 +66,7 @@ vez de `pull`, preservando `runs/master_*.csv`.
 Después del setup, antes de lanzar nada:
 
 ```bash
-fugue --validate     # modelo, dataset y perfil RAM/VRAM de cada experimento
+fugue validate     # modelo, dataset y perfil RAM/VRAM de cada experimento
 ```
 
 ## 4. Datasets
@@ -76,7 +76,7 @@ unidad. Prefetchear antes de lanzar la campaña, y nunca dejar que una descarga
 caiga dentro de una medición.
 
 ```bash
-python -m scripts.prefetch_datasets
+fugue prefetch
 ```
 
 Si ya hay una copia en la VM (o en un disco montado), apuntar `$FUGUE_DATA_DIR`

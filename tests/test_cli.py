@@ -90,8 +90,8 @@ def test_seed_and_split_seed_independent() -> None:
     assert args.split_seed == 99
 
 
-def test_list_flag_does_not_require_exp() -> None:
-    # `--list` is allowed without --exp; main() short-circuits to list_experiments()
-    args = build_parser().parse_args(["--list"])
-    assert args.list is True
-    assert args.exp is None
+def test_exp_is_required() -> None:
+    # Listing and validating are their own sub-commands (`fugue list`,
+    # `fugue validate`), so `fugue run` has nothing to do without --exp.
+    with pytest.raises(SystemExit):
+        build_parser().parse_args([])

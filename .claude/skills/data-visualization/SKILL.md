@@ -13,8 +13,8 @@ All visualization is driven by two entry points in `figs/`.
 ## Generate everything
 
 ```bash
-python -m figs.gen_all_plots
-python -m figs.gen_all_plots --lang en   # English labels (default: es)
+fugue plots
+fugue plots --lang en   # English labels (default: es)
 ```
 
 Output lands in `figs/<timestamp>/` with four subdirectories, one per comparison.
@@ -33,9 +33,9 @@ Output lands in `figs/<timestamp>/` with four subdirectories, one per comparison
 Run a subset:
 
 ```bash
-python -m figs.gen_all_plots --comparison 1 2
-python -m figs.gen_all_plots --comparison base
-python -m figs.gen_all_plots --comparison hpo
+fugue plots --comparison 1 2
+fugue plots --comparison base
+fugue plots --comparison hpo
 ```
 
 ---
@@ -93,7 +93,7 @@ used via `pt("key")`) and `_TABLE` (for LaTeX, used via `tt("key")`).
 ## Quick manual plot (flexible)
 
 ```bash
-python -m figs.plotter
+fugue plotter
 ```
 
 Reads the master CSVs directly. Useful for quick one-off checks without the full
