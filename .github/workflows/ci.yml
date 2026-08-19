@@ -43,7 +43,10 @@ jobs:
           cache: "pip"
 
       - name: Install ruff
-        run: pip install ruff
+        # Pinned to match pyproject.toml. Unpinned, a ruff release changes the
+        # verdict with no code change: 0.16 began formatting Python blocks
+        # inside Markdown and turned a green branch red.
+        run: pip install ruff==0.16.3
 
       - name: ruff check
         run: ruff check .
@@ -67,7 +70,8 @@ jobs:
         # Heavy ML deps (torch, ray, ...) are ignored via [tool.mypy.overrides]
         # in pyproject.toml. pytest is installed because tests/ are checked
         # and would otherwise raise import-not-found.
-        run: pip install mypy types-PyYAML pytest
+        # Pinned to match pyproject.toml, same reasoning as ruff above.
+        run: pip install mypy==1.19.1 types-PyYAML pytest
 
       - name: Cache mypy
         uses: actions/cache@v4
