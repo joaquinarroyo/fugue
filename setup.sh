@@ -13,19 +13,30 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENV_DIR="$REPO_DIR/venv"
-MIN_PY_MINOR=12  # keep in sync with requires-python in pyproject.toml
+# Keep in sync with requires-python in pyproject.toml.
+MIN_PY_MINOR=12
+MAX_PY_MINOR=13
 
 echo "Installing dependencies..."
 echo ""
 
 # ── Locate a suitable interpreter ────────────────────────────────────────────
-# Any CPython >= 3.$MIN_PY_MINOR works; prefer the newest one present rather
-# than pinning a single version that then has to be installed from a PPA.
+# Oldest supported first, NOT newest. The dependencies are pinned to exact
+# versions, and the newest interpreter is the one most likely to have no wheel
+# for them: on a machine with 3.14 present, picking it got as far as resolving
+# and then failed with `ray==2.53.0 not found` — ray publishes cp310..cp313
+# only. The declared floor is the version everything is known to support;
+# anything newer is a fallback, not a preference.
 find_python() {
     local candidate
-    for candidate in python3.14 python3.13 python3.12 python3; do
+    for candidate in python3.12 python3.13 python3; do
         if command -v "$candidate" &>/dev/null; then
-            if "$candidate" -c "import sys; sys.exit(0 if sys.version_info >= (3, $MIN_PY_MINOR) else 1)" 2>/dev/null; then
+            if "$candidate" - <<PYEOF 2>/dev/null
+import sys
+lo, hi = (3, $MIN_PY_MINOR), (3, $MAX_PY_MINOR)
+sys.exit(0 if lo <= sys.version_info[:2] <= hi else 1)
+PYEOF
+            then
                 command -v "$candidate"
                 return 0
             fi
@@ -35,7 +46,9 @@ find_python() {
 }
 
 if ! PYTHON=$(find_python); then
-    echo "❌ No Python >= 3.$MIN_PY_MINOR found."
+    echo "❌ No Python between 3.$MIN_PY_MINOR and 3.$MAX_PY_MINOR found."
+    echo "   Newer versions are rejected on purpose: the pinned dependencies"
+    echo "   (ray, torch) do not publish wheels for them yet."
     if command -v apt-get &>/dev/null; then
         echo "   Install one with:"
         echo "     sudo add-apt-repository -y ppa:deadsnakes/ppa"

@@ -7,7 +7,10 @@ description = "Tesina — GPU concurrency benchmarks for neural network training
 # >=3.13.3 while CI and mypy ran 3.12 and setup.sh installed 3.13, so no
 # environment satisfied every declaration at once and `pip install -e .` would
 # have failed in CI the first time anyone tried it.
-requires-python = ">=3.12"
+# El techo no es cosmético: ray 2.53.0 publica wheels cp310..cp313, así que en
+# 3.14 la instalación falla recién al resolver, con un error que no nombra la
+# causa. Declarado acá, pip lo rechaza de entrada y dice por qué.
+requires-python = ">=3.12,<3.14"
 # Single dependency list — research project, no runtime/dev split.
 # torch+torchvision: CUDA variant chosen at install time by setup.sh.
 # setup.sh detects the driver CUDA version and selects the right wheel URL.
