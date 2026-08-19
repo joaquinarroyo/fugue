@@ -180,7 +180,6 @@ def main() -> None:
             root_dir,
             gpu_filter=args.base_gpu,
             individual_raw=individual_raw,
-            runs_dir=runs_dir,
         )
 
     if "ablation" in requested:
