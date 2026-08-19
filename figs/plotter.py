@@ -1054,12 +1054,28 @@ def _size_labels() -> dict[str, str]:
 
 @lru_cache(maxsize=1)
 def _exp_size_map() -> dict[str, str]:
-    with open("registry/experiments.json") as f:
+    """exp_id -> size, from the registry. Fallback only; see :func:`exp_sizes`."""
+    with open(paths.registry_dir() / "experiments.json") as f:
         return {eid: cfg.get("size", "?") for eid, cfg in json.load(f).items()}
 
 
 def _get_exp_size(exp_id: str) -> str:
     return _exp_size_map().get(exp_id, "?")
+
+
+def exp_sizes(df: pd.DataFrame) -> pd.Series:
+    """Size class of each row's experiment, preferring what the run recorded.
+
+    ``size`` is a column of the results file, so it says what the experiment
+    was when it ran.  Deriving it from ``experiments.json`` instead means that
+    editing an experiment silently relabels every historical figure — the
+    registry describes the present, the results describe the past.  The
+    registry is still the fallback for results files written before the column
+    existed.
+    """
+    if "size" in df.columns and df["size"].notna().any():
+        return df["size"].fillna(df["exp_id"].map(_exp_size_map()))
+    return df["exp_id"].apply(_get_exp_size)
 
 
 def plot_energy_vs_vram(
@@ -1137,7 +1153,10 @@ def plot_energy_vs_vram(
             r["x"],
             r["y"],
             color=EXECUTOR_COLORS.get(r["executor"], "#999999"),
-            marker=SIZE_MARKERS.get(_get_exp_size(r["exp_id"]), "D"),
+            marker=SIZE_MARKERS.get(
+                r["size"] if pd.notna(r.get("size")) else _get_exp_size(r["exp_id"]),
+                "D",
+            ),
             s=110,
             alpha=0.85,
             edgecolors="white",
@@ -1200,7 +1219,7 @@ def plot_energy_vs_vram(
             label=size_labels[s],
         )
         for s in ("small", "medium", "large")
-        if s in df["exp_id"].apply(_get_exp_size).unique()
+        if s in exp_sizes(df).unique()
     ]
     ax.legend(
         handles=handles,
@@ -1270,7 +1289,7 @@ def plot_scatter_util_vs_time(
         return
 
     scatter_df = scatter_df.copy()
-    scatter_df["size"] = scatter_df["exp_id"].apply(_get_exp_size)
+    scatter_df["size"] = exp_sizes(scatter_df)
 
     # Attach the winning scheduler name to Ray HPO rows for point annotation
     if "scheduler" in _grp_scatter.columns:

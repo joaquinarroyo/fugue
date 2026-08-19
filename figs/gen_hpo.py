@@ -223,6 +223,11 @@ def main() -> None:
         help="Directory with master CSVs (default: runs).",
     )
     parser.add_argument(
+        "--out-dir",
+        default=str(paths.figs_dir()),
+        help="Where the timestamped render directory is created.",
+    )
+    parser.add_argument(
         "--no-summary",
         action="store_true",
         help="Skip printing the summary table.",
@@ -247,7 +252,7 @@ def main() -> None:
     groups_raw, individual_raw = load_data(runs_dir)
 
     timestamp = pd.Timestamp.now().strftime("%Y-%m-%d_%H-%M-%S")
-    out_dir = Path("figs") / timestamp
+    out_dir = Path(args.out_dir) / timestamp
     out_dir.mkdir(parents=True, exist_ok=True)
     print(f"Output -> {out_dir}\n")
 

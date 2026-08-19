@@ -28,6 +28,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR_ENV = "FUGUE_DATA_DIR"
 RUNS_DIR_ENV = "FUGUE_RUNS_DIR"
 REGISTRY_DIR_ENV = "FUGUE_REGISTRY_DIR"
+FIGS_DIR_ENV = "FUGUE_FIGS_DIR"
 OFFLINE_ENV = "FUGUE_OFFLINE"
 
 _TRUTHY = {"1", "true", "yes", "on"}
@@ -53,6 +54,16 @@ def data_dir() -> Path:
 def runs_dir() -> Path:
     """Run artifacts + master CSV root. Override with ``$FUGUE_RUNS_DIR``."""
     return _from_env(RUNS_DIR_ENV, REPO_ROOT / "runs")
+
+
+def figs_dir() -> Path:
+    """Root for generated plots and tables. Override with ``$FUGUE_FIGS_DIR``.
+
+    Each render still gets its own timestamped subdirectory underneath.  This
+    used to be a bare ``Path("figs")``, so running the installed ``fugue-plots``
+    from a work directory scattered renders wherever the shell happened to be.
+    """
+    return _from_env(FIGS_DIR_ENV, REPO_ROOT / "figs")
 
 
 def registry_dir() -> Path:

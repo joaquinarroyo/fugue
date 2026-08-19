@@ -13,6 +13,19 @@ def test_defaults_live_under_the_repo() -> None:
     assert paths.data_dir() == paths.REPO_ROOT / "data"
     assert paths.runs_dir() == paths.REPO_ROOT / "runs"
     assert paths.registry_dir() == paths.REPO_ROOT / "registry"
+    assert paths.figs_dir() == paths.REPO_ROOT / "figs"
+
+
+def test_registry_and_figs_dirs_are_overridable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both used to be hardcoded, which broke the installed console scripts:
+    renders landed in whatever directory the shell was in, and the registry was
+    read from a CWD-relative path that only exists inside the checkout."""
+    monkeypatch.setenv(paths.REGISTRY_DIR_ENV, str(tmp_path / "reg"))
+    monkeypatch.setenv(paths.FIGS_DIR_ENV, str(tmp_path / "out"))
+    assert paths.registry_dir() == (tmp_path / "reg").resolve()
+    assert paths.figs_dir() == (tmp_path / "out").resolve()
 
 
 def test_env_overrides_data_and_runs(

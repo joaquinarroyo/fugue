@@ -291,7 +291,12 @@ def main() -> None:
         help="GPU filter: 'auto', '' for none, or an exact gpu_name.",
     )
     ap.add_argument("--lang", default="es", choices=["es", "en"])
-    ap.add_argument("--out", default=None)
+    ap.add_argument("--out", default=None, help="Exact output directory.")
+    ap.add_argument(
+        "--out-dir",
+        default=str(paths.figs_dir()),
+        help="Where the timestamped render directory is created.",
+    )
     ap.add_argument(
         "--runs-dir",
         default=str(paths.runs_dir()),
@@ -307,7 +312,7 @@ def main() -> None:
     out = (
         Path(args.out)
         if args.out
-        else Path("figs") / pd.Timestamp.now().strftime("%Y-%m-%d_%H-%M-%S")
+        else Path(args.out_dir) / pd.Timestamp.now().strftime("%Y-%m-%d_%H-%M-%S")
     )
     generate(
         groups,
