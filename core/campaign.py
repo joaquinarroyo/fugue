@@ -113,7 +113,7 @@ class Cell:
         fs = get_executor(self.executor).features()
         if fs is None:
             return ""
-        return fs.signature({f.name: f.name in self.features for f in fs.features})
+        return fs.signature(fs.values_for(self.features))
 
     def describe(self) -> str:
         bits = [self.exp, self.executor]
@@ -134,7 +134,7 @@ class Cell:
             argv += ["--scheduler", self.scheduler]
         fs = get_executor(self.executor).features()
         if self.features is not None and fs is not None:
-            argv += fs.argv({f.name: f.name in self.features for f in fs.features})
+            argv += fs.argv(fs.values_for(self.features))
         return argv
 
 
@@ -216,6 +216,10 @@ def done_count(cell: Cell, since: str, groups_csv: Path | None = None) -> int:
     in the direction nobody notices — running too much, never too little.
     """
     path = groups_csv or (paths.runs_dir() / "master_groups.csv")
+    # Both are the same for every row, and the signature is not free: it
+    # resolves the executor's declaration and rebuilds the string.
+    expected = cell.features_csv
+    scheduled = get_executor(cell.executor).supports_scheduler
     n = 0
     try:
         with open(path, newline="") as fh:
@@ -225,11 +229,8 @@ def done_count(cell: Cell, since: str, groups_csv: Path | None = None) -> int:
                     and row["executor"] == cell.executor
                     and row["compile"] == str(cell.compile)
                     and row.get("timestamp", "") >= since
-                    and row.get("unn_features", "") == cell.features_csv
-                    and (
-                        not get_executor(cell.executor).supports_scheduler
-                        or row.get("scheduler") == cell.scheduler
-                    )
+                    and row.get("unn_features", "") == expected
+                    and (not scheduled or row.get("scheduler") == cell.scheduler)
                 ):
                     n += 1
     except (FileNotFoundError, KeyError):

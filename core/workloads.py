@@ -13,12 +13,18 @@ from __future__ import annotations
 
 import itertools
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from helpers.registries import Registries
-from helpers.splitting import SplitSpec
-from helpers.tasks import get_task
-from helpers.training import JobSpec
+if TYPE_CHECKING:
+    from helpers.splitting import SplitSpec
+    from helpers.training import JobSpec
+
+# Job building needs torch — through JobSpec, the model registry and the task
+# kernels — but the metadata half of this module does not: job_count and
+# model_dataset_pairs are what size a table and plan a layout, and figs/ reads
+# them on every render. So the machinery is imported by the methods that build
+# jobs, and reading a workload stays as cheap as reading its name.
+
 
 _WORKLOADS: dict[str, type[WorkloadStrategy]] = {}
 
@@ -125,6 +131,10 @@ class WorkloadStrategy(ABC):
         Returns:
             JobSpec instance with complete training configuration
         """
+        from helpers.registries import Registries
+        from helpers.tasks import get_task
+        from helpers.training import JobSpec
+
         cfg = Registries.RUNS[exp_id]
         overrides = overrides or {}
         batch_size = overrides.get("batch_size", cfg.get("batch_size"))
@@ -187,6 +197,9 @@ class EnsembleWorkload(WorkloadStrategy):
         Returns:
             List of JobSpec instances for each committee member
         """
+        from helpers.registries import Registries
+        from helpers.splitting import SplitSpec
+
         cfg = Registries.RUNS[exp_id]
         committee_size = cfg.get("committee_size")
         if not committee_size:
@@ -226,6 +239,9 @@ class CVWorkload(WorkloadStrategy):
         Returns:
             List of JobSpec instances for each fold
         """
+        from helpers.registries import Registries
+        from helpers.splitting import SplitSpec
+
         cfg = Registries.RUNS[exp_id]
         k = cfg.get("folds")
         if not k:
@@ -289,6 +305,10 @@ class MultiModelWorkload(WorkloadStrategy):
         ``priority`` is accepted but ignored at this layer — present in the
         registry for downstream priority schedulers.
         """
+        from helpers.registries import Registries
+        from helpers.splitting import SplitSpec
+        from helpers.training import JobSpec
+
         cfg = Registries.RUNS[exp_id]
         models = cfg.get("models")
         if not models:
@@ -389,6 +409,9 @@ class HPOWorkload(WorkloadStrategy):
         Returns:
             List of JobSpec instances for each hyperparameter trial
         """
+        from helpers.registries import Registries
+        from helpers.splitting import SplitSpec
+
         cfg = Registries.RUNS[exp_id]
         space = cfg.get("search_space")
         if not space:

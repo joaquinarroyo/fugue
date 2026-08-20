@@ -26,6 +26,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+from core.executors import get_executor
 from figs.gen_tables import (
     DATASET_NAMES as _BASE_DATASET_NAMES,
 )
@@ -87,8 +88,10 @@ def _strip_legacy_tokens(features: pd.Series) -> pd.Series:
     return features.fillna("").astype(str).str.replace(r",br:[01]", "", regex=True)
 
 
-# Canonical config order: (compile, unn_features_string).
-# Must match the exact string produced by UnifiedModelFeatures.to_csv_str().
+# Canonical config order: (compile, unn_features_string), asked of the
+# executor that runs it rather than transcribed. These strings are what the
+# CSV is filtered by, so a copy that drifts empties every figure below without
+# failing anything.
 # Topology:
 #         A
 #         │
@@ -102,15 +105,18 @@ def _strip_legacy_tokens(features: pd.Series) -> pd.Series:
 # fl (fused_loss) is the terminal step in BOTH branches.  streams and compile
 # are mutually exclusive (CUDA Graph capture disables ambient streams), so
 # C+FL and D+FL are independent terminals — D does NOT include the gain of C.
-ABLATION_CONFIGS: list[tuple[bool, str]] = [
-    (False, "vf:0,s:0,fl:0"),  # A    — baseline (paper-equivalent)
-    (False, "vf:1,s:0,fl:0"),  # B    — +vmap
-    (False, "vf:1,s:1,fl:0"),  # C    — +streams
-    (False, "vf:1,s:1,fl:1"),  # C+FL — +streams +fl
-    (True, "vf:1,s:0,fl:0"),  # D    — +compile
-    (True, "vf:1,s:0,fl:1"),  # D+FL — +compile +fl
-]
+def _ablation_configs() -> list[tuple[bool, str]]:
+    fs = get_executor("unified_model").features()
+    sweep = fs.sweep("ablation") if fs is not None else None
+    if fs is None or sweep is None:
+        return []
+    return [(r.compile, fs.signature(fs.values_for(r.enabled))) for r in sweep.rungs]
 
+
+ABLATION_CONFIGS: list[tuple[bool, str]] = _ablation_configs()
+
+# Short forms for the figures; the executor's own rung labels ("C+FL: +streams
+# +fused_loss") are too long for an axis tick.
 ABLATION_CONFIG_LABELS = ["Baseline", "Vmap", "Streams", "fl", "Compile", "fl"]
 
 # Semantic colors per config: trunk=grays, streams=green, compile=oranges
@@ -607,20 +613,11 @@ def _table_groups(exps: list[str]) -> list[tuple[str, list[str]]]:
     return grouped
 
 
-_MODEL_NAMES: dict[str, str] = {
-    **_BASE_MODEL_NAMES,
-    "lenet": "LeNet",
-    "transformer": "Transformer",
-    "xlm_roberta": "XLM-R",
-    "vgg16_cbam": "VGG16-CBAM",
-}
-_DATASET_NAMES: dict[str, str] = {
-    **_BASE_DATASET_NAMES,
-    "mnist": "MNIST",
-    "wikitext": "WikiText",
-    "sst2": "SST-2",
-    "imagenette": "Imagenette",
-}
+# The display names live in gen_tables, once: this module used to extend them
+# with four models and four datasets of its own, so the same experiment could
+# be "MNIST" in the ablation table and a raw "mnist" in the base one.
+_MODEL_NAMES = _BASE_MODEL_NAMES
+_DATASET_NAMES = _BASE_DATASET_NAMES
 
 
 class _Footnote(NamedTuple):

@@ -26,6 +26,7 @@ import subprocess
 from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
@@ -76,16 +77,25 @@ MODEL_NAMES = {
     "mobilenet_v3_small": "MobileNetV3-S",
     "resnet18": "ResNet-18",
     "resnet50": "ResNet-50",
+    "lenet": "LeNet",
+    "transformer": "Transformer",
+    "xlm_roberta": "XLM-R",
+    "vgg16_cbam": "VGG16-CBAM",
 }
 DATASET_NAMES = {
     "cal_housing": r"Cal.\ Housing",
     "cifar10": "CIFAR-10",
     "cifar100": "CIFAR-100",
+    "mnist": "MNIST",
+    "wikitext": "WikiText",
+    "sst2": "SST-2",
+    "imagenette": "Imagenette",
 }
 TYPE_NAMES = {
     "ensemble": "Ens.",
     "cv": "CV",
     "hpo": "HPO",
+    "multi_model": "Multi",
 }
 
 _TEX_SPECIALS = re.compile(r"([_&%#$])")
@@ -101,20 +111,40 @@ def _tex(raw: str) -> str:
     return _TEX_SPECIALS.sub(r"\\\1", raw)
 
 
+def model_dataset_pairs(cfg: dict) -> list[tuple[Any, Any]]:
+    """What this experiment trains, asked of its workload.
+
+    Not tested against the ``multi_model`` slug: the registry exists so
+    somebody else's heterogeneous workload works too, and this is the hook
+    that answers it. A workload the registry does not know falls back to the
+    ordinary single pair.
+    """
+    from core.workloads import workload_class
+
+    try:
+        return workload_class(cfg.get("type")).model_dataset_pairs(cfg)
+    except (ValueError, NotImplementedError):
+        return [(cfg.get("model"), cfg.get("dataset"))]
+
+
 def exp_cells(cfg: dict) -> tuple[str, str, str]:
     """The model / dataset / type columns for one experiment.
 
-    A ``multi_model`` experiment has no single model or dataset — it carries
-    ``models`` and ``datasets`` lists — so it names its shape instead of
-    leaving three columns blank.
+    An experiment training several pairs has no single model or dataset to
+    name, so it names its shape instead of leaving two columns blank. One
+    that trains a single pair is named after that pair, however its workload
+    happens to store it.
     """
-    if cfg.get("type") == "multi_model":
-        return tt("multi_model"), tt("multi_dataset"), tt("multi_type")
-    model, dataset, tipo = (cfg.get(k, "") for k in ("model", "dataset", "type"))
+    pairs = model_dataset_pairs(cfg)
+    tipo = cfg.get("type", "")
+    tipo_cell = TYPE_NAMES.get(tipo, _tex(tipo))
+    if len(pairs) != 1:
+        return tt("multi_model"), tt("multi_dataset"), tipo_cell
+    model, dataset = (str(v or "") for v in pairs[0])
     return (
         MODEL_NAMES.get(model, _tex(model)),
         DATASET_NAMES.get(dataset, _tex(dataset)),
-        TYPE_NAMES.get(tipo, _tex(tipo)),
+        tipo_cell,
     )
 
 
@@ -449,6 +479,50 @@ def load_hpo(
 # ── Shared helpers ────────────────────────────────────────────────────────────
 
 
+def _exec_row_cells(
+    key: str,
+    name: str,
+    T_data: dict[str, dict[bool, float]],
+    U_data: dict[str, dict[bool, float]],
+    T_seq: dict[bool, float],
+    best_per_compile: dict[bool, str | None],
+    best_keys: set[str | None],
+) -> tuple[str, list[str]]:
+    """One executor's row: its label, then time/util/speedup for each compile axis.
+
+    Shared by both merged tables. They differ in which series they list and how
+    many identity columns come first, not in how a row is measured — and while
+    this was written out twice, every change to it had to be made twice too.
+    """
+    exec_label = (
+        r"\textbf{" + name + r"}"
+        if (key in best_keys and key != baseline_slug())
+        else name
+    )
+    cells: list[str] = []
+    for c in (False, True):
+        T = T_data[key][c]
+        U = U_data[key][c]
+        if key == baseline_slug():
+            cells += [fmt_T(T), fmt_util(U), "---"]
+            continue
+        Ts = T_seq[c]
+        spd = Ts / T if (T > 0 and not math.isnan(Ts)) else float("nan")
+        if best_per_compile[c] != key:
+            cells += [fmt_T(T), fmt_util(U), fmt_spd(spd)]
+            continue
+        # Without a baseline there is no speedup to be best at, and a
+        # highlighted "---" reads as a result.
+        cells += [
+            r"\cellcolor{best}" + _cell(fmt_T(T), bold=True),
+            r"\cellcolor{best}" + _cell(fmt_util(U), bold=True),
+            r"\cellcolor{best}" + _cell(fmt_spd(spd), bold=True)
+            if not math.isnan(spd)
+            else fmt_spd(spd),
+        ]
+    return exec_label, cells
+
+
 def _best_of(times: dict[str, float]) -> str | None:
     valid = {k: v for k, v in times.items() if not math.isnan(v)}
     return min(valid, key=lambda k: valid[k]) if valid else None
@@ -576,36 +650,9 @@ def gen_base_merged_tex(
                     if j == 0
                     else ["", "", "", "", ""]
                 )
-                exec_label = (
-                    r"\textbf{" + name + r"}"
-                    if (key in best_keys and key != baseline_slug())
-                    else name
+                exec_label, cells = _exec_row_cells(
+                    key, name, T_data, U_data, T_seq, best_per_compile, best_keys
                 )
-
-                cells: list[str] = []
-                for c in (False, True):
-                    T = T_data[key][c]
-                    U = U_data[key][c]
-                    if key == baseline_slug():
-                        cells += [fmt_T(T), fmt_util(U), "---"]
-                        continue
-                    Ts = T_seq[c]
-                    spd = Ts / T if (T > 0 and not math.isnan(Ts)) else float("nan")
-                    if best_per_compile[c] == key:
-                        # Without a baseline there is no speedup to be best at,
-                        # and a highlighted "---" reads as a result.
-                        spd_cell = (
-                            r"\cellcolor{best}" + _cell(fmt_spd(spd), bold=True)
-                            if not math.isnan(spd)
-                            else fmt_spd(spd)
-                        )
-                        cells += [
-                            r"\cellcolor{best}" + _cell(fmt_T(T), bold=True),
-                            r"\cellcolor{best}" + _cell(fmt_util(U), bold=True),
-                            spd_cell,
-                        ]
-                    else:
-                        cells += [fmt_T(T), fmt_util(U), fmt_spd(spd)]
 
                 line = " & ".join(info + [exec_label] + cells) + r" \\"
                 body.append((row_prefix + line) if row_prefix else line)
@@ -725,36 +772,9 @@ def gen_hpo_merged_tex(
             row_prefix = ""
             for j, (key, name) in enumerate(all_rows):
                 info = [exp_id, model, dataset, str(K)] if j == 0 else ["", "", "", ""]
-                exec_label = (
-                    r"\textbf{" + name + r"}"
-                    if (key in best_keys and key != baseline_slug())
-                    else name
+                exec_label, cells = _exec_row_cells(
+                    key, name, T_data, U_data, T_seq, best_per_compile, best_keys
                 )
-
-                cells: list[str] = []
-                for c in (False, True):
-                    T = T_data[key][c]
-                    U = U_data[key][c]
-                    if key == baseline_slug():
-                        cells += [fmt_T(T), fmt_util(U), "---"]
-                        continue
-                    Ts = T_seq[c]
-                    spd = Ts / T if (T > 0 and not math.isnan(Ts)) else float("nan")
-                    if best_per_compile[c] == key:
-                        # Without a baseline there is no speedup to be best at,
-                        # and a highlighted "---" reads as a result.
-                        spd_cell = (
-                            r"\cellcolor{best}" + _cell(fmt_spd(spd), bold=True)
-                            if not math.isnan(spd)
-                            else fmt_spd(spd)
-                        )
-                        cells += [
-                            r"\cellcolor{best}" + _cell(fmt_T(T), bold=True),
-                            r"\cellcolor{best}" + _cell(fmt_util(U), bold=True),
-                            spd_cell,
-                        ]
-                    else:
-                        cells += [fmt_T(T), fmt_util(U), fmt_spd(spd)]
 
                 line = " & ".join(info + [exec_label] + cells) + r" \\"
                 body.append((row_prefix + line) if row_prefix else line)

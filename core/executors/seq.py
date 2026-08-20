@@ -34,11 +34,7 @@ class SequentialExecutor(ExecutionStrategy):
         group_id = f"seq_{uuid.uuid4().hex[:8]}"
         # One job at a time, so there is nothing to lay out: --max-parallel has
         # no meaning here and only --num-workers changes anything.
-        effective_nw = (
-            self._num_workers
-            if self._num_workers is not None
-            else (os.cpu_count() or 0)
-        )
+        effective_nw = self._workers(os.cpu_count() or 0)
         t0 = time.perf_counter()
         results = [
             TrainingManager.train_one(

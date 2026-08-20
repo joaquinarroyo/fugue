@@ -108,7 +108,7 @@ def test_reading_the_table_costs_no_executor_import() -> None:
     path rather than imported at registration."""
     spec = get_executor("unified_model")
     assert spec.has_features  # answered without importing anything
-    assert spec.features_target == "core.executors.unified:FEATURES"
+    assert spec.features_target == "core.executors.unified_features:FEATURES"
 
 
 # ── The parser ───────────────────────────────────────────────────────────────
@@ -183,7 +183,7 @@ def test_the_signature_is_what_the_executor_will_record() -> None:
     """The campaign compares this string against the CSV to decide what
     ``--resume`` still owes, so a second copy of the tokens is a copy that can
     quietly disagree with the run."""
-    from core.executors.unified import FEATURES, UnifiedModelFeatures
+    from core.executors.unified_features import FEATURES, UnifiedModelFeatures
 
     assert FEATURES.signature(
         {"vectorized_fwd": True, "streams": False, "fused_loss": True}

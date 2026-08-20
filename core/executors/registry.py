@@ -25,8 +25,8 @@ already recorded under the old name.
 
 from __future__ import annotations
 
-import importlib
 from dataclasses import dataclass, field
+from pkgutil import resolve_name
 from typing import TYPE_CHECKING, Any
 
 from core.executors.features import FeatureSet
@@ -78,8 +78,7 @@ class ExecutorSpec:
         """This executor's command-line surface, imported on first use."""
         if not self.features_target:
             return None
-        module_name, _, attribute = self.features_target.partition(":")
-        loaded = getattr(importlib.import_module(module_name), attribute)
+        loaded = resolve_name(self.features_target)
         assert isinstance(loaded, FeatureSet)
         return loaded
 
@@ -87,8 +86,7 @@ class ExecutorSpec:
         """The executor class, imported on first use."""
         if self.cls is not None:
             return self.cls
-        module_name, _, attribute = self.target.partition(":")
-        return getattr(importlib.import_module(module_name), attribute)
+        return resolve_name(self.target)
 
 
 _REGISTRY: dict[str, ExecutorSpec] = {}
@@ -251,6 +249,6 @@ register_spec(
         label="Modelo Unificado",
         color="#DD8452",
         target="core.executors.unified:UnifiedModelExecutor",
-        features_target="core.executors.unified:FEATURES",
+        features_target="core.executors.unified_features:FEATURES",
     )
 )

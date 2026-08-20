@@ -123,21 +123,21 @@ def build_stacked_adam(
 register_optimizer(
     OptimizerSpec(
         slug="sgd",
-        build=lambda params, lr, **kw: optim.SGD(params, lr=lr, **kw),
+        build=optim.SGD,
         build_stacked=build_stacked_sgd,
     )
 )
 register_optimizer(
     OptimizerSpec(
         slug="adam",
-        build=lambda params, lr, **kw: optim.Adam(params, lr=lr, **kw),
+        build=optim.Adam,
         build_stacked=build_stacked_adam,
     )
 )
 register_optimizer(
     OptimizerSpec(
         slug="adamw",
-        build=lambda params, lr, **kw: optim.AdamW(params, lr=lr, **kw),
+        build=optim.AdamW,
         build_stacked=build_stacked_adam,
     )
 )

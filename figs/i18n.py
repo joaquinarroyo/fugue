@@ -42,7 +42,6 @@ _TABLE: dict[str, dict[str, str]] = {
         # model or dataset, so these fill the three identity columns.
         "multi_model": "Multi-modelo",
         "multi_dataset": "Multi",
-        "multi_type": "Multi",
         # Column headers
         "col_exp": "Exp.",
         "col_model": "Modelo",
@@ -112,7 +111,6 @@ _TABLE: dict[str, dict[str, str]] = {
         # model or dataset, so these fill the three identity columns.
         "multi_model": "Multi-model",
         "multi_dataset": "Multi",
-        "multi_type": "Multi",
         # Column headers
         "col_exp": "Exp.",
         "col_model": "Model",
