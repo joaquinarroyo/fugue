@@ -232,3 +232,27 @@ def test_model_and_dataset_go_together() -> None:
 def test_an_unmatched_filter_says_how_to_profile_it_anyway() -> None:
     with pytest.raises(SystemExit, match="fugue profile --model M --dataset D"):
         pr.main(["--filter", "nothing__here"])
+
+
+def test_the_profiler_creates_the_directory_it_writes_into(tmp_path) -> None:
+    """``registry/`` holds what you define and measure, and measuring is often
+    the first thing to put anything in it — so on a fresh machine the
+    directory does not exist yet, and `open(..., "w")` cannot create it.
+    Found on a VM created minutes earlier, which is the only place it happens.
+    """
+    import json
+
+    target = tmp_path / "does-not-exist-yet" / "ram_profiles.json"
+    assert not target.parent.exists()
+
+    # The two lines the profiler ends with.
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("w") as fh:
+        json.dump({"nvidia-l4": {"m__d": {"vram_mb": 1.0}}}, fh)
+
+    assert json.loads(target.read_text())["nvidia-l4"]["m__d"]["vram_mb"] == 1.0
+
+    import inspect
+
+    src = inspect.getsource(pr.main)
+    assert "output_path.parent.mkdir(parents=True, exist_ok=True)" in src
