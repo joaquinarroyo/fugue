@@ -32,6 +32,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import os
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -117,11 +118,27 @@ def _import_plugin(spec: str) -> None:
         path = Path(spec).expanduser().resolve()
         if not path.is_file():
             raise FileNotFoundError(f"Plugin file not found: {path}")
+        if path.stem in sys.modules:
+            # Already imported under that name — by an earlier call, or because
+            # something resolved one of its classes by import path. Executing
+            # the file again would build a second module object and re-run
+            # every registration in it, and the registries reject a slug that
+            # is already taken: an executor registered by a plugin made the
+            # plugin unloadable on the next command.
+            return
         mod_spec = importlib.util.spec_from_file_location(path.stem, path)
         if mod_spec is None or mod_spec.loader is None:
             raise ImportError(f"Could not load plugin from {path}")
         module = importlib.util.module_from_spec(mod_spec)
-        mod_spec.loader.exec_module(module)
+        # Registered before executing, so a plugin that imports itself — or
+        # names its own classes in a registration target — gets this module
+        # rather than a copy.
+        sys.modules[path.stem] = module
+        try:
+            mod_spec.loader.exec_module(module)
+        except Exception:
+            del sys.modules[path.stem]
+            raise
     else:
         importlib.import_module(spec)
 

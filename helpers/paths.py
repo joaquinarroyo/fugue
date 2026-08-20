@@ -46,24 +46,58 @@ def _from_env(var: str, default: Path) -> Path:
     return Path(raw).expanduser().resolve()
 
 
+#: Whether the code is running out of a checkout rather than an installed
+#: distribution. A checkout keeps its data beside it — a clone carries its own
+#: results and datasets — while an installation must not write next to the
+#: code, where a reinstall wipes it and two virtualenvs disagree.
+IN_CHECKOUT = (REPO_ROOT / "pyproject.toml").exists()
+
+#: The working directory as it was at import. Resolved once because Ray Tune
+#: chdirs per trial: a default recomputed later would send one trial's results
+#: somewhere else.
+_CWD = Path.cwd().resolve()
+
+
 def data_dir() -> Path:
-    """Dataset storage root. Override with ``$FUGUE_DATA_DIR``."""
-    return _from_env(DATA_DIR_ENV, REPO_ROOT / "data")
+    """Dataset storage root. Override with ``$FUGUE_DATA_DIR``.
+
+    Installed, datasets go to ``$XDG_CACHE_HOME/fugue`` rather than beside the
+    working directory: they are large, shared between projects, and re-fetching
+    CIFAR because you ran the tool from a different folder is an hour nobody
+    wants to spend twice.
+    """
+    if IN_CHECKOUT:
+        return _from_env(DATA_DIR_ENV, REPO_ROOT / "data")
+    return _from_env(DATA_DIR_ENV, _cache_home() / "data")
 
 
 def runs_dir() -> Path:
-    """Run artifacts + master CSV root. Override with ``$FUGUE_RUNS_DIR``."""
-    return _from_env(RUNS_DIR_ENV, REPO_ROOT / "runs")
+    """Run artifacts + master CSV root. Override with ``$FUGUE_RUNS_DIR``.
+
+    Installed, this is ``./runs`` in the directory you launched from: results
+    belong to the work you are doing, so two projects keep two sets and
+    ``fugue plots`` in the same directory finds what ``fugue run`` just wrote.
+    """
+    if IN_CHECKOUT:
+        return _from_env(RUNS_DIR_ENV, REPO_ROOT / "runs")
+    return _from_env(RUNS_DIR_ENV, _CWD / "runs")
 
 
 def figs_dir() -> Path:
     """Root for generated plots and tables. Override with ``$FUGUE_FIGS_DIR``.
 
-    Each render still gets its own timestamped subdirectory underneath.  This
-    used to be a bare ``Path("figs")``, so running the installed ``fugue plots``
-    from a work directory scattered renders wherever the shell happened to be.
+    Each render still gets its own timestamped subdirectory underneath. Beside
+    the results it draws from, for the same reason.
     """
-    return _from_env(FIGS_DIR_ENV, REPO_ROOT / "figs")
+    if IN_CHECKOUT:
+        return _from_env(FIGS_DIR_ENV, REPO_ROOT / "figs")
+    return _from_env(FIGS_DIR_ENV, _CWD / "figs")
+
+
+def _cache_home() -> Path:
+    """``$XDG_CACHE_HOME/fugue``, or the conventional place."""
+    raw = os.environ.get("XDG_CACHE_HOME", "").strip()
+    return (Path(raw).expanduser() if raw else Path.home() / ".cache") / "fugue"
 
 
 def registry_dir() -> Path:
@@ -91,7 +125,7 @@ def registry_dir() -> Path:
     raw = os.environ.get(REGISTRY_DIR_ENV, "").strip()
     if raw:
         return Path(raw).expanduser().resolve()
-    if (REPO_ROOT / "pyproject.toml").exists():
+    if IN_CHECKOUT:
         return REPO_ROOT / "registry"
     xdg = os.environ.get("XDG_DATA_HOME", "").strip()
     return (
