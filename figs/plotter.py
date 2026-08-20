@@ -835,12 +835,11 @@ def plot_speedup(
         print("  Skipping speedup plot: speedup could not be computed")
         return
     series_col = "series_key" if "series_key" in df.columns else "executor"
-    # La barra es el cociente de medias (T_seq medio / T_grupo medio), igual que
-    # las tablas. Promediar los cocientes de cada corrida da otro número en
-    # cuanto hay dispersión --en E05 daba 2.46x contra 2.43x de la tabla-- y
-    # además sesga hacia arriba por la desigualdad de Jensen. El desvío se
-    # calcula sobre los cocientes por corrida: describe la variabilidad
-    # observada entre repeticiones.
+    # The bar is the ratio of means (mean T_seq / mean T_group), same as the
+    # tables. Averaging each run's ratio gives a different number as soon as
+    # there is spread -- 2.46x against the table's 2.43x on E05 -- and biases
+    # upwards by Jensen's inequality. The deviation is computed over the
+    # per-run ratios: it describes the variability observed across repeats.
     agg = (
         df.groupby(["exp_id", series_col])
         .agg(

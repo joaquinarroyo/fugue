@@ -219,7 +219,7 @@ The `requirements/` directory was removed.
 - **typecheck** — `mypy` (cached)
 - **tests** — `pytest tests/` (CPU torch wheels)
 
-Path filters skip CI on docs-only changes (`docs/`, `*.md`, `*.pdf`, `*.png`, `*.tex`, `figs/2026-*`, `runs/`).
+Path filters skip CI on docs-only changes (`thesis/docs/`, `*.md`, `*.pdf`, `*.png`, `*.tex`, `figs/2026-*`, `runs/`).
 Concurrency cancels in-flight runs when a new commit lands on the same ref.
 
 ## Concurrency estimation

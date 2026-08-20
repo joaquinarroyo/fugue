@@ -1,25 +1,24 @@
-"""Prefetch de los datasets usados por los experimentos, para que ninguna
-descarga caiga dentro de una medición.
+"""Fetch the datasets the experiments use, so no download lands inside a run.
 
-Uso típico en una VM recién creada:
+Typical use on a fresh VM:
 
-    fugue prefetch          # E01-E15 (campaña base)
-    fugue prefetch --full   # + E16/E17 (ablación)
+    fugue prefetch          # E01-E15 (the base campaign)
+    fugue prefetch --full   # + E16/E17 (the ablation)
 
-Los datasets van a ``./data/`` y se reusan vía ``Registries.get_dataset()``.
+Datasets go to ``./data/`` and are reused through ``Registries.get_dataset()``.
 
-CIFAR y el mirror de Toronto
+CIFAR and the Toronto mirror
 ----------------------------
-``cs.toronto.edu`` sirve los tarballs de CIFAR a ~110 kB/s **por conexión**, y
-además corta transferencias a mitad de camino (visto: colgado en 108 de 170 MB).
-Con 8 conexiones en paralelo el mismo servidor rinde ~430 kB/s, casi 4x. Por eso
-los dos tarballs se bajan acá con ``aria2c`` antes de que torchvision los pida:
-al encontrarlos en disco con el MD5 correcto, los da por buenos y no los
-re-descarga. Si ``aria2c`` no está, se cae a ``curl`` con reintentos, que es
-lento pero funciona.
+``cs.toronto.edu`` serves the CIFAR tarballs at ~110 kB/s **per connection**,
+and drops transfers halfway through (seen: stalled at 108 of 170 MB). With 8
+parallel connections the same server manages ~430 kB/s, nearly 4x. So both
+tarballs are fetched here with ``aria2c`` before torchvision asks for them:
+finding them on disk with the right MD5, it takes them as good and does not
+re-download. Without ``aria2c`` this falls back to ``curl`` with retries, which
+is slow but works.
 
-El resto de las fuentes son rápidas y no necesitan tratamiento especial:
-imagenette sale de S3 (fast.ai) y wikitext/sst2 del CDN de HuggingFace.
+Every other source is fast and needs no special treatment: imagenette comes
+from S3 (fast.ai), and wikitext/sst2 from HuggingFace's CDN.
 """
 
 from __future__ import annotations
@@ -39,8 +38,8 @@ DATASETS_BASE = ["mnist", "cifar10", "cifar100", "cal_housing"]
 DATASETS_E16_E17 = ["imagenette", "wikitext", "sst2"]
 DATASETS_OPTIONAL = ["flowers102"]
 
-# Tarballs servidos por cs.toronto.edu, con su MD5 oficial (el mismo que
-# verifica torchvision).
+# Tarballs served by cs.toronto.edu, with the official MD5 — the same one
+# torchvision checks.
 CIFAR_TARBALLS = {
     "cifar-10-python.tar.gz": (
         "https://www.cs.toronto.edu/~kriz/cifar-10-python.tar.gz",
@@ -62,21 +61,21 @@ def _md5(path: Path) -> str:
 
 
 def _fetch_cifar_tarballs(root: Path) -> None:
-    """Baja los tarballs de CIFAR en paralelo y verifica su MD5."""
+    """Fetch the CIFAR tarballs in parallel and verify their MD5."""
     root.mkdir(parents=True, exist_ok=True)
-    tiene_aria = shutil.which("aria2c") is not None
-    if not tiene_aria:
-        print("  (aria2c no está instalado: se usa curl, va a tardar bastante más)")
+    has_aria = shutil.which("aria2c") is not None
+    if not has_aria:
+        print("  (aria2c is not installed: falling back to curl, much slower)")
 
-    for nombre, (url, md5_ok) in CIFAR_TARBALLS.items():
-        destino = root / nombre
-        if destino.exists() and _md5(destino) == md5_ok:
-            print(f"  {nombre:<28} ya presente y verificado")
+    for name, (url, md5_ok) in CIFAR_TARBALLS.items():
+        target = root / name
+        if target.exists() and _md5(target) == md5_ok:
+            print(f"  {name:<28} already present and verified")
             continue
 
-        print(f"  {nombre:<28} bajando... ", end="", flush=True)
+        print(f"  {name:<28} downloading... ", end="", flush=True)
         t0 = time.time()
-        if tiene_aria:
+        if has_aria:
             cmd = [
                 "aria2c",
                 "-x8",
@@ -86,21 +85,19 @@ def _fetch_cifar_tarballs(root: Path) -> None:
                 "-d",
                 str(root),
                 "-o",
-                nombre,
+                name,
                 url,
             ]
         else:
-            cmd = ["curl", "-sSL", "--retry", "5", "-o", str(destino), url]
+            cmd = ["curl", "-sSL", "--retry", "5", "-o", str(target), url]
         subprocess.run(cmd, check=True)
 
         dt = time.time() - t0
-        got = _md5(destino)
-        tam = destino.stat().st_size / 1e6
+        got = _md5(target)
+        size_mb = target.stat().st_size / 1e6
         if got != md5_ok:
-            raise RuntimeError(
-                f"MD5 incorrecto para {nombre}: esperado {md5_ok}, obtenido {got}"
-            )
-        print(f"OK {tam:.0f} MB en {dt:.0f}s ({tam * 1e3 / dt:.0f} kB/s)")
+            raise RuntimeError(f"wrong MD5 for {name}: expected {md5_ok}, got {got}")
+        print(f"OK {size_mb:.0f} MB in {dt:.0f}s ({size_mb * 1e3 / dt:.0f} kB/s)")
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -108,20 +105,20 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument(
         "--full",
         action="store_true",
-        help="Incluir los datasets de E16/E17 (imagenette, wikitext, sst2).",
+        help="Include the E16/E17 datasets (imagenette, wikitext, sst2).",
     )
     parser.add_argument(
         "--all",
         action="store_true",
-        help="Incluir además los opcionales (flowers102).",
+        help="Also include the optional ones (flowers102).",
     )
-    # Debe coincidir con lo que resuelven los loaders: si acá se usa un
-    # './data' relativo al CWD y get_dataset resuelve $FUGUE_DATA_DIR, el
-    # prefetch descarga a un lugar donde después nadie busca.
+    # Has to match what the loaders resolve: with a CWD-relative './data'
+    # here and $FUGUE_DATA_DIR there, prefetch downloads to a place nobody
+    # looks in afterwards.
     parser.add_argument(
         "--root",
         default=str(paths.data_dir()),
-        help="Directorio de datasets (default: $FUGUE_DATA_DIR o <repo>/data).",
+        help="Dataset directory (default: $FUGUE_DATA_DIR, else <repo>/data).",
     )
     args = parser.parse_args(argv)
 
@@ -133,12 +130,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         targets += DATASETS_E16_E17 + DATASETS_OPTIONAL
     targets = list(dict.fromkeys(targets))
 
-    print("Tarballs de CIFAR (mirror lento, descarga en paralelo)")
+    print("CIFAR tarballs (slow mirror, fetched in parallel)")
     print("-" * 60)
     _fetch_cifar_tarballs(root)
 
     print()
-    print(f"Prefetch de {len(targets)} datasets en {root}/")
+    print(f"Prefetching {len(targets)} datasets into {root}/")
     print("-" * 60)
     for name in targets:
         t0 = time.time()
@@ -153,4 +150,4 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
 
     print("-" * 60)
-    print(f"Listo. Datasets bajo {root}/")
+    print(f"Done. Datasets under {root}/")
