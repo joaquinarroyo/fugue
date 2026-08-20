@@ -27,6 +27,20 @@ from helpers.training import JobSpec, TrainingManager
 from helpers.utils import Utils
 
 
+def _uses_trial_scheduler(workload: str | None) -> bool:
+    """Whether this workload's jobs are trials of one search.
+
+    Asked of the workload instead of testing for the "hpo" slug, which is how
+    an executor came to name a workload it should not know about.
+    """
+    from core.workloads import workload_class
+
+    try:
+        return workload_class(workload).uses_trial_scheduler
+    except ValueError:
+        return False
+
+
 class RayExecutor(ExecutionStrategy):
     """
     Executor using Ray for parallel training.
@@ -451,7 +465,8 @@ class RayExecutor(ExecutionStrategy):
             t0 = time.perf_counter()
 
             exp_type = Registries.RUNS.get(jobs[0].exp_id, {}).get("type")
-            if exp_type == "hpo":
+            scheduled = _uses_trial_scheduler(exp_type)
+            if scheduled:
                 print(f"  [ray] scheduler={self._scheduler}")
                 results = self._execute_hpo(
                     jobs, gpu_index, seed, effective_nw, eff_parallel, self._scheduler
@@ -467,7 +482,7 @@ class RayExecutor(ExecutionStrategy):
 
             group_metrics = self._build_group_metrics(
                 group_id,
-                "ray",
+                self.slug,
                 results,
                 T_group,
                 K,
@@ -477,7 +492,7 @@ class RayExecutor(ExecutionStrategy):
                 compile=jobs[0].compile if jobs else False,
                 # Declared in this executor's spec as ``records``; only a run
                 # that schedules trials has one to report.
-                scheduler=self._scheduler if exp_type == "hpo" else None,
+                scheduler=self._scheduler if scheduled else None,
             )
             return results, group_metrics
         finally:

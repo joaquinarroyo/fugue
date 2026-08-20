@@ -1743,7 +1743,7 @@ class UnifiedModelExecutor(ExecutionStrategy):
 
         metrics = self._build_group_metrics(
             group_id,
-            "unified_model",
+            self.slug,
             results,
             T_group,
             K_total,
