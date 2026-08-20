@@ -1068,6 +1068,40 @@ SCATTER_FOCUS = [
 # 59.7 % utilisation against E11's 58.5 %: the two start on top of each other
 # and their six arrows become impossible to tell apart. E01 starts at 50 %.
 
+#: How many experiments the scatter can hold before the arrows overlap.
+SCATTER_MAX = 4
+
+
+def scatter_experiments(df: pd.DataFrame) -> list[str]:
+    """Which experiments the scatter draws: the curated four, or a spread.
+
+    The four above are a deliberate selection for this thesis, and they stay
+    preferred. They are not a requirement: results that contain none of them
+    used to print "skipping" and produce no figure at all, which is a strange
+    way to tell somebody their data is fine. Failing that, take one experiment
+    per size class — the spread is what the figure is about — and fill the
+    remaining slots in id order.
+    """
+    present = set(df["exp_id"].dropna().unique())
+    chosen = [e for e in SCATTER_FOCUS if e in present]
+    if chosen:
+        return chosen
+
+    sizes = exp_sizes(df)
+    by_size: dict[str, list[str]] = {}
+    for exp_id, size in zip(df["exp_id"], sizes):
+        by_size.setdefault(str(size), []).append(exp_id)
+    for members in by_size.values():
+        candidate = sorted(set(members))[0]
+        if candidate not in chosen:
+            chosen.append(candidate)
+    for exp_id in sorted(present):
+        if len(chosen) >= SCATTER_MAX:
+            break
+        if exp_id not in chosen:
+            chosen.append(exp_id)
+    return sorted(chosen)[:SCATTER_MAX]
+
 
 def _size_labels() -> dict[str, str]:
     from figs.i18n import pt
@@ -1334,10 +1368,10 @@ def plot_scatter_util_vs_time(
     if "scheduler" not in scatter_df.columns:
         scatter_df["scheduler"] = pd.NA
 
-    focus = [e for e in SCATTER_FOCUS if e in scatter_df["exp_id"].unique()]
+    focus = scatter_experiments(scatter_df)
     scatter_df = scatter_df[scatter_df["exp_id"].isin(focus)]
     if scatter_df.empty:
-        print("  Skipping scatter plot: none of SCATTER_FOCUS present")
+        print("  Skipping scatter plot: no experiment has rows to draw")
         return
 
     # Time relative to each experiment's own sequential baseline. Absolute

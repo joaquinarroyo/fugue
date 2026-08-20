@@ -266,3 +266,38 @@ def test_extract_gpu_name_is_none_without_usable_values() -> None:
     assert extract_gpu_name(df) is None
     df["gpu_name"] = np.nan
     assert extract_gpu_name(df) is None
+
+
+# ── Which experiments the scatter draws ──────────────────────────────────────
+
+
+def test_the_curated_scatter_selection_wins_when_it_is_there() -> None:
+    from figs.plotter import SCATTER_FOCUS, scatter_experiments
+
+    df = pd.DataFrame(
+        {"exp_id": [*SCATTER_FOCUS, "E02"], "size": ["small"] * 4 + ["medium"]}
+    )
+    assert scatter_experiments(df) == SCATTER_FOCUS
+
+
+def test_other_results_get_a_spread_instead_of_no_figure() -> None:
+    """Results containing none of the four used to print 'skipping' and draw
+    nothing, which is a strange way to say the data is fine."""
+    from figs.plotter import SCATTER_MAX, scatter_experiments
+
+    df = pd.DataFrame(
+        {
+            "exp_id": ["X1", "X2", "X3", "X4", "X5"],
+            "size": ["small", "small", "medium", "large", "large"],
+        }
+    )
+    chosen = scatter_experiments(df)
+    assert 0 < len(chosen) <= SCATTER_MAX
+    assert set(chosen) <= {"X1", "X2", "X3", "X4", "X5"}
+
+
+def test_one_experiment_still_yields_one() -> None:
+    from figs.plotter import scatter_experiments
+
+    df = pd.DataFrame({"exp_id": ["X9"], "size": ["small"]})
+    assert scatter_experiments(df) == ["X9"]
