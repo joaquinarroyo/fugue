@@ -807,16 +807,41 @@ def profile_unified_model(
 # ============================================================
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    """
-    Main entry point for profiling resources.
+def select_configs(args) -> list[dict]:
+    """Which (model, dataset) pairs this invocation will measure.
 
-    For each (model, dataset) config, launches 3 processes sequentially (each
-    staying alive) and measures incremental MemAvailable drops.  This separates
-    the cold page-cache cost (ram_mb / ram_mb_ray — first process) from the
-    warm marginal cost (ram_mb_marginal / ram_mb_ray_marginal — subsequent
-    processes).  The estimator uses N = 1 + floor((RAM - first) / marginal).
+    Either the pair named on the command line, or every pair the experiment
+    catalogue mentions, optionally narrowed by ``--filter``.
     """
+    if bool(args.model) != bool(args.dataset):
+        raise SystemExit("fugue profile: --model and --dataset go together")
+
+    if args.model:
+        configs = [
+            {
+                "model": args.model,
+                "dataset": args.dataset,
+                "batch_size": args.batch_size,
+                "lr": args.lr,
+                "amp": args.amp,
+                "task": args.task,
+            }
+        ]
+    else:
+        configs = build_profile_configs()
+
+    if args.filter:
+        configs = [c for c in configs if f"{c['model']}__{c['dataset']}" == args.filter]
+        if not configs:
+            raise SystemExit(
+                f"No experiment uses {args.filter!r}. To measure a pair that is "
+                f"in no experiment, name it: `fugue profile --model M --dataset D`."
+            )
+    return configs
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """What `fugue profile` accepts."""
     parser = argparse.ArgumentParser()
     # Must land where Registries reads from. A CWD-relative default meant that
     # running the installed `fugue profile` from a work directory wrote a
@@ -842,13 +867,41 @@ def main(argv: Sequence[str] | None = None) -> None:
         metavar="MODEL__DATASET",
         help="Only profile this key, e.g. mobilenet_v3_small__cifar100",
     )
-    args = parser.parse_args(argv)
+    # A pair you can run is a pair you can profile. The configs above are read
+    # off the experiment catalogue, so a model and dataset used only in an
+    # ad-hoc `fugue run --model X --dataset Y` had nothing to match and could
+    # never be measured — which left it permanently unestimated.
+    adhoc = parser.add_argument_group("a pair that is in no experiment")
+    adhoc.add_argument("--model", type=str, default=None, help="Model name.")
+    adhoc.add_argument("--dataset", type=str, default=None, help="Dataset name.")
+    adhoc.add_argument(
+        "--batch-size",
+        type=int,
+        default=128,
+        help="Batch size to profile at (default: 128). Profile the largest you "
+        "will run: the estimate divides memory measured at this size.",
+    )
+    adhoc.add_argument("--lr", type=float, default=0.01)
+    adhoc.add_argument(
+        "--task", type=str, default="classification", help="Task of the pair."
+    )
+    adhoc.add_argument("--amp", action="store_true", help="Profile under AMP.")
+    return parser
 
-    configs = build_profile_configs()
-    if args.filter:
-        configs = [c for c in configs if f"{c['model']}__{c['dataset']}" == args.filter]
-        if not configs:
-            raise SystemExit(f"No config matched --filter {args.filter!r}")
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """
+    Main entry point for profiling resources.
+
+    For each (model, dataset) config, launches 3 processes sequentially (each
+    staying alive) and measures incremental MemAvailable drops.  This separates
+    the cold page-cache cost (ram_mb / ram_mb_ray — first process) from the
+    warm marginal cost (ram_mb_marginal / ram_mb_ray_marginal — subsequent
+    processes).  The estimator uses N = 1 + floor((RAM - first) / marginal).
+    """
+    args = build_parser().parse_args(argv)
+
+    configs = select_configs(args)
     gpu_name = torch.cuda.get_device_name(args.gpu)
     gpu_key = HardwareInfo.get_gpu_key(args.gpu)
 

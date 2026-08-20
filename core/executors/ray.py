@@ -321,7 +321,11 @@ class RayExecutor(ExecutionStrategy):
         from ray import tune
 
         max_epochs = jobs[0].epochs
-        grace_period = max(2, max_epochs // 2)
+        # Never longer than the run itself: ASHA asserts grace_period <= max_t,
+        # and a one-epoch sweep asked for two. Unreachable while experiments
+        # came only from the registry, where every sweep trains for at least
+        # five — `--epochs 1` on the command line is what made it possible.
+        grace_period = min(max_epochs, max(2, max_epochs // 2))
         job_dicts = [
             TrainingManager.job_to_ray_dict(j, seed + i, gpu_index)
             for i, j in enumerate(jobs)
