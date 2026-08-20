@@ -169,9 +169,11 @@ Vienen las tres activadas. `--unified-model-baseline` las apaga —configuració
 equivalente al paper— y después se reactivan de a una. La combinación efectiva
 queda persistida en la columna `unn_features` (p. ej. `vf:1,s:1,fl:0`).
 
-Para medirlas de a una, `--ablation` corre las seis configuraciones canónicas
-(baseline → vmap → dos ramas terminales, streams y compile, cada una con y sin
-fused loss) en vez de una sola.
+Para medirlas de a una, `--sweep ablation` corre las seis configuraciones
+canónicas (baseline → vmap → dos ramas terminales, streams y compile, cada una
+con y sin fused loss) en vez de una sola. Las flags y la escalera las declara el
+ejecutor, no la CLI: un ejecutor nuevo con perillas propias las publica en su
+`FeatureSet` y aparecen solas en `fugue run --help`.
 
 ### Campañas
 
@@ -183,7 +185,7 @@ fugue run --exp E01:E15 --exec seq                   # baseline completo
 fugue run --exp E08:E10 --exec mp --compile          # sólo E08–E10, compilado
 fugue run --exp 1,4,5 --exec seq mp ray              # tres ejecutores, tres experimentos
 fugue run --exp E12:E15 --exec ray --scheduler fifo asha --compile both
-fugue run --exp all --exec unified_model --ablation --passes 3 --resume
+fugue run --exp all --exec unified_model --sweep ablation --passes 3 --resume
 ```
 
 - La selección de experimentos son ids (`E01 E03`), rangos inclusivos (`E08:E10`,

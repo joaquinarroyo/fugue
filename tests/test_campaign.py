@@ -23,7 +23,7 @@ def _args(**kwargs) -> argparse.Namespace:
         "executor": ["seq"],
         "compile": "off",
         "scheduler": ["fifo"],
-        "ablation": False,
+        "sweep": "",
     }
     return argparse.Namespace(**{**base, **kwargs})
 
@@ -78,7 +78,7 @@ def test_schedulers_only_expand_for_ray(monkeypatch) -> None:
 
 def test_ablation_expands_the_six_configs(monkeypatch) -> None:
     monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["E16"])
-    cells = campaign.expand(_args(executor=["unified_model"], ablation=True))
+    cells = campaign.expand(_args(executor=["unified_model"], sweep="ablation"))
     assert len(cells) == 6
     assert [c.features_csv for c in cells] == [
         "vf:0,s:0,fl:0",
@@ -93,7 +93,7 @@ def test_ablation_expands_the_six_configs(monkeypatch) -> None:
 
 def test_ablation_is_ignored_by_other_executors(monkeypatch) -> None:
     monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["E16"])
-    cells = campaign.expand(_args(executor=["mp"], ablation=True))
+    cells = campaign.expand(_args(executor=["mp"], sweep="ablation"))
     assert len(cells) == 1
     assert cells[0].features is None
 
@@ -216,6 +216,8 @@ def test_resume_matches_the_signature_a_plain_run_will_write(tmp_path) -> None:
 def test_expand_stamps_the_signature_only_where_it_is_recorded(monkeypatch) -> None:
     monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["E01"])
     cells = campaign.expand(
-        _args(executor=["seq", "unified_model"]), signature="vf:1,s:0,fl:0"
+        _args(executor=["seq", "unified_model"], enable_streams=False)
     )
-    assert [c.signature for c in cells] == ["", "vf:1,s:0,fl:0"]
+    # Derived from the flags rather than handed in: seq records nothing, and
+    # the unified model records what this invocation actually asks for.
+    assert [c.signature for c in cells] == ["", "vf:1,s:0,fl:1"]

@@ -29,6 +29,8 @@ import importlib
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from core.executors.features import FeatureSet
+
 if TYPE_CHECKING:
     from core.executors.base import ExecutionStrategy
 
@@ -54,9 +56,32 @@ class ExecutorSpec:
     #: The choices themselves live in ``options["scheduler"]`` — slug to display
     #: name — so the CLI, the tables and the legend all read one list.
     supports_scheduler: bool = False
-    #: Has toggleable extensions, so ``--ablation`` has configs to sweep.
-    supports_ablation: bool = False
+    #: ``"module:attr"`` of this executor's :class:`~core.executors.features.
+    #: FeatureSet`: the flags it accepts, the signature they record, and the
+    #: sweeps over them. Empty when the executor has no optional behaviour.
+    #: Resolved only when someone asks for it, so building the table stays as
+    #: cheap as reading a label.
+    features_target: str = ""
     options: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def has_features(self) -> bool:
+        """Whether this executor declares any toggleable behaviour.
+
+        A cheap check that costs no import — which matters because the answer
+        is needed while expanding a matrix and while building an argv, long
+        before anything wants the executor itself.
+        """
+        return bool(self.features_target)
+
+    def features(self) -> FeatureSet | None:
+        """This executor's command-line surface, imported on first use."""
+        if not self.features_target:
+            return None
+        module_name, _, attribute = self.features_target.partition(":")
+        loaded = getattr(importlib.import_module(module_name), attribute)
+        assert isinstance(loaded, FeatureSet)
+        return loaded
 
     def load(self) -> type:
         """The executor class, imported on first use."""
@@ -139,6 +164,22 @@ def parallel_slugs() -> list[str]:
     return [slug for slug, spec in _REGISTRY.items() if not spec.baseline]
 
 
+def feature_specs() -> list[ExecutorSpec]:
+    """Every executor that declares optional behaviour, in registry order."""
+    return [spec for spec in _REGISTRY.values() if spec.has_features]
+
+
+def sweep_names() -> list[str]:
+    """Every sweep any registered executor declares, deduplicated in order."""
+    names: list[str] = []
+    for spec in feature_specs():
+        fs = spec.features()
+        if fs is None:
+            continue
+        names += [s.name for s in fs.sweeps if s.name not in names]
+    return names
+
+
 def group_metric_slugs() -> set[str]:
     """Executors whose GPU metrics are sampled per group, not per job."""
     return {slug for slug, spec in _REGISTRY.items() if spec.group_gpu_metrics}
@@ -160,7 +201,7 @@ def build_executor(
     }
     if spec.supports_scheduler and scheduler is not None:
         kwargs["scheduler"] = scheduler
-    if spec.supports_ablation and features is not None:
+    if spec.has_features and features is not None:
         kwargs["features"] = features
     return spec.load()(**kwargs)
 
@@ -210,6 +251,6 @@ register_spec(
         label="Modelo Unificado",
         color="#DD8452",
         target="core.executors.unified:UnifiedModelExecutor",
-        supports_ablation=True,
+        features_target="core.executors.unified:FEATURES",
     )
 )

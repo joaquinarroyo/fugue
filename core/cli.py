@@ -18,7 +18,13 @@ from typing import TYPE_CHECKING, Any
 # warmup is measured cold and repeated runs stay comparable.
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", "/tmp/fugue_inductor")
 
-from core.executors import executor_slugs, get_executor, scheduler_choices
+from core.executors import (
+    executor_slugs,
+    feature_specs,
+    get_executor,
+    scheduler_choices,
+    sweep_names,
+)
 from core.workloads import build_workload, workload_class, workload_slugs
 from helpers import paths
 from helpers.registries import Registries
@@ -234,7 +240,7 @@ class ExperimentRunner:
         save_results: bool = True,
         compile: bool = False,
         scheduler: str = "fifo",
-        unn_features=None,
+        features=None,
         max_parallel: int | None = None,
         num_workers: int | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -249,6 +255,7 @@ class ExperimentRunner:
             split_seed: Seed for data splitting
             save_results: Whether to save results to disk
             scheduler: Ray Tune trial scheduler for HPO+ray runs (fifo, asha, median, hyperband)
+            features: The executor's own feature object, when it declares one
             max_parallel: Cap on concurrent units, overriding the estimate
             num_workers: DataLoader workers per unit, overriding the estimate
 
@@ -267,7 +274,7 @@ class ExperimentRunner:
             build_executor(
                 executor_name,
                 scheduler=scheduler,
-                features=unn_features,
+                features=features,
                 max_parallel=max_parallel,
                 num_workers=num_workers,
             )
@@ -585,38 +592,28 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="TIMESTAMP",
         help="With --resume, only rows at or after this timestamp count as done (e.g. 20260812_120000)",
     )
+    sweeps = sweep_names()
     p.add_argument(
-        "--ablation",
-        action="store_true",
-        help="Sweep the six unified-model extension configs instead of one run",
-    )
-    # Unified-model ablation flags.  Master switch flips all enable-* defaults to
-    # False; individual --enable-*/--no-enable-* still override.  Each flag
-    # defaults to None so we can detect "user did not pass it" and resolve
-    # against the master switch below.
-    p.add_argument(
-        "--unified-model-baseline",
-        action="store_true",
-        default=False,
+        "--sweep",
+        choices=sweeps,
+        default="",
         help=(
-            "Disable every unified-model extension (paper-equivalent baseline). "
-            "Individual --enable-* flags can re-activate features one by one."
+            "Walk an executor's named ladder of feature settings, one run per "
+            f"rung, instead of a single run. Declared by the executors: {', '.join(sweeps)}"
+            if sweeps
+            else argparse.SUPPRESS
         ),
     )
-    for name, helptext in [
-        (
-            "vectorized-fwd",
-            "vectorized forward via torch.vmap (single batched kernel for K>1 buckets)",
-        ),
-        ("streams", "per-bucket ambient CUDA streams for inter-bucket parallelism"),
-        ("fused-loss", "single fused CE/MSE kernel over (K*B, C)"),
-    ]:
-        p.add_argument(
-            f"--enable-{name}",
-            action=argparse.BooleanOptionalAction,
-            default=None,
-            help=f"Enable unified-model feature: {helptext} (default: on, off in --unified-model-baseline)",
-        )
+
+    # An executor's own flags, declared by the executor. Anything about the
+    # unified model's extensions used to be written out here, in a parser that
+    # every executor shares.
+    for spec in feature_specs():
+        fs = spec.features()
+        if fs is None:
+            continue
+        group = p.add_argument_group(f"{spec.label} ({spec.slug}) options")
+        fs.add_arguments(group)
     return p
 
 
@@ -712,41 +709,24 @@ def _adhoc_argv(args) -> list[str]:
     return argv
 
 
-def _resolve_features(args):
-    """The unified-model extension flags this invocation asks for.
+def _features_for(executor: str, args):
+    """The feature object ``executor`` should be built with, or None.
 
-    Start from the dataclass defaults (everything on) or from the
-    paper-equivalent baseline when ``--unified-model-baseline`` is set, then
-    apply whichever ``--enable-*`` flags were passed explicitly.
+    Every executor answers for its own flags: which exist, what each defaults
+    to, and how a baseline switch overrides them. This function only knows
+    that some executors have such a thing.
     """
-    from dataclasses import replace
-
-    from core.executors.unified import UnifiedModelFeatures
-
-    base = (
-        UnifiedModelFeatures.baseline()
-        if args.unified_model_baseline
-        else UnifiedModelFeatures()
-    )
-    overrides = {
-        name: getattr(args, f"enable_{name}")
-        for name in ("vectorized_fwd", "streams", "fused_loss")
-        if getattr(args, f"enable_{name}") is not None
-    }
-    return replace(base, **overrides) if overrides else base
+    fs = get_executor(executor).features()
+    return fs.build(fs.values(args)) if fs is not None else None
 
 
 def _feature_argv(args) -> list[str]:
-    """The unified-model feature flags, so a child cell runs what was asked."""
+    """Executor feature flags as typed, so a child cell runs what was asked."""
     argv: list[str] = []
-    if args.unified_model_baseline:
-        argv.append("--unified-model-baseline")
-    for name in ("vectorized_fwd", "streams", "fused_loss"):
-        value = getattr(args, f"enable_{name}")
-        if value is None:
-            continue
-        flag = name.replace("_", "-")
-        argv.append(f"--enable-{flag}" if value else f"--no-enable-{flag}")
+    for spec in feature_specs():
+        fs = spec.features()
+        if fs is not None:
+            argv += fs.argv_as_passed(args)
     return argv
 
 
@@ -784,9 +764,7 @@ def run(argv: Sequence[str] | None = None) -> int:
     if args.since and not args.resume:
         raise SystemExit("fugue run: --since only means something with --resume")
 
-    unn_features = _resolve_features(args)
-
-    cells = campaign.expand(args, signature=unn_features.to_csv_str())
+    cells = campaign.expand(args)
     if not cells:
         raise SystemExit(
             f"fugue run: --exp {' '.join(args.exp)} selected no experiments "
@@ -807,10 +785,10 @@ def run(argv: Sequence[str] | None = None) -> int:
             shared += ["--max-parallel", str(args.max_parallel)]
         if args.num_workers is not None:
             shared += ["--num-workers", str(args.num_workers)]
-        # Feature flags travel too, except when --ablation is sweeping them:
+        # Feature flags travel too, except when a sweep is walking them:
         # there each cell carries its own. Without this a matrix run of
         # --unified-model-baseline silently ran with every extension ON.
-        if not args.ablation:
+        if not args.sweep:
             shared += _feature_argv(args)
         return campaign.run_matrix(
             campaign.Matrix(
@@ -824,8 +802,9 @@ def run(argv: Sequence[str] | None = None) -> int:
         )
 
     cell = cells[0]
-    if get_executor(cell.executor).supports_ablation:
-        print(f"  [unified_model/features] {unn_features.to_csv_str()}")
+    features = _features_for(cell.executor, args)
+    if features is not None:
+        print(f"  [{cell.executor}/features] {features.to_csv_str()}")
 
     # Create runner and execute experiment
     runner = ExperimentRunner()
@@ -838,7 +817,7 @@ def run(argv: Sequence[str] | None = None) -> int:
         save_results=not args.no_save_results,
         compile=cell.compile,
         scheduler=cell.scheduler,
-        unn_features=unn_features,
+        features=features,
         max_parallel=args.max_parallel,
         num_workers=args.num_workers,
     )

@@ -16,12 +16,14 @@ from core.executors.registry import (
     executor_labels,
     executor_slugs,
     executor_specs,
+    feature_specs,
     get_executor,
     group_metric_slugs,
     parallel_slugs,
     register_executor,
     register_spec,
     scheduler_choices,
+    sweep_names,
 )
 
 _LAZY = {
@@ -55,10 +57,12 @@ __all__ = [
     "executor_labels",
     "executor_slugs",
     "executor_specs",
+    "feature_specs",
     "get_executor",
     "group_metric_slugs",
     "parallel_slugs",
     "register_executor",
     "register_spec",
     "scheduler_choices",
+    "sweep_names",
 ]
