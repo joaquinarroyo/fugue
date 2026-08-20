@@ -171,3 +171,31 @@ def test_counts_must_be_positive() -> None:
     for flag in ("--max-parallel", "--passes", "--retries"):
         with pytest.raises(SystemExit):
             parse(["--exp", "E01", flag, "0"])
+
+
+def test_listing_survives_an_experiment_that_sweeps_its_hyperparameters(
+    monkeypatch, capsys
+) -> None:
+    """`fugue list` indexed batch_size directly, so it died on the first HPO
+    experiment that declares it only in the search space — and printed nothing
+    about any experiment after it."""
+    from core.cli import ExperimentRunner
+    from helpers.registries import Registries
+
+    monkeypatch.setitem(
+        Registries.RUNS,
+        "Z01",
+        {
+            "type": "hpo",
+            "model": "mlp",
+            "dataset": "cal_housing",
+            "epochs": 3,
+            "search_space": {"lr": [0.1, 0.01], "batch_size": [32, 64]},
+        },
+    )
+    ExperimentRunner.list_experiments()
+
+    out = capsys.readouterr().out
+    assert "Z01" in out
+    assert "lr=0.1|0.01" in out
+    assert "epochs=3" in out
