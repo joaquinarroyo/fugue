@@ -6,11 +6,13 @@ from abc import ABC, abstractmethod
 from typing import Any
 
 from helpers.hardware import (
+    HardwareBudget,
     estimate_max_parallel,
     get_free_vram_mb,
     optimize_cluster_layout,
     workers_for_concurrency,
 )
+from helpers.registries import Registries
 from helpers.training import JobSpec
 
 
@@ -170,6 +172,103 @@ class ExecutionStrategy(ABC):
         if free is None:
             return True
         return required_mb <= free * safety
+
+    # ── What a profiled pair costs this executor ─────────────────────────────
+    # The same measured pair costs different host RAM depending on who runs it:
+    # a Ray actor carries more than an MPS client. Each executor answers for
+    # itself, so the layout simulator can ask any of them — it used to branch on
+    # the slug and reach into these as private statics, which meant a plugin
+    # executor could not be simulated at all.
+
+    @classmethod
+    def ram_first(cls, profile: dict, compiled: bool) -> float:
+        """Host RAM the first unit costs — the cold page-cache figure."""
+        if compiled and "ram_mb_compiled" in profile:
+            return profile["ram_mb_compiled"]
+        return profile["ram_mb"]
+
+    @classmethod
+    def ram_marginal(cls, profile: dict, compiled: bool) -> float | None:
+        """Host RAM each *additional* unit costs, or None when unprofiled."""
+        if compiled:
+            return profile.get(
+                "ram_mb_marginal_compiled", profile.get("ram_mb_marginal")
+            )
+        return profile.get("ram_mb_marginal")
+
+    @classmethod
+    def profile_budget(
+        cls, jobs: list[JobSpec]
+    ) -> tuple[float, float, float | None] | None:
+        """``(vram, ram, ram_marginal)`` for a group, or None if any job is unprofiled.
+
+        The heaviest job sets the slot cost: the estimator picks a concurrency
+        under that assumption and lighter jobs simply leave headroom unused.
+        Partial knowledge is no knowledge — one unprofiled pair and there is
+        nothing to divide the memory by.
+
+        Shared by every executor that runs one process per job. It was written
+        out once in MPSExecutor and once in RayExecutor, differing only in which
+        RAM accessor they called and spelling the same guard two opposite ways.
+        """
+        found = [Registries.profile_for(j.model, j.dataset) for j in jobs]
+        profiles = [p for p in found if p is not None]
+        if len(profiles) != len(jobs):
+            return None
+        compiled = jobs[0].compile
+        vram = max(p["vram_mb"] for p in profiles)
+        ram = max(cls.ram_first(p, compiled) for p in profiles)
+        marginals = [cls.ram_marginal(p, compiled) for p in profiles]
+        marginal = (
+            max(m for m in marginals if m is not None)
+            if all(m is not None for m in marginals)
+            else None
+        )
+        return vram, ram, marginal
+
+    @classmethod
+    def plan_layout(
+        cls,
+        *,
+        vram_mb: float,
+        ram_mb: float,
+        ram_marginal_mb: float | None,
+        K: int,
+        gpu_index: int,
+        num_workers: int | None = None,
+        hardware: HardwareBudget | None = None,
+        verbose: bool = True,
+    ) -> dict:
+        """``{"jobs", "workers"}`` this executor would run for one profiled pair.
+
+        The default jointly optimises both, which is what every executor
+        without a fixed overhead of its own does. Ray overrides it: its actors
+        pay a head cost that has to be discovered before it can be charged.
+        """
+        if num_workers is not None:
+            budget = hardware or HardwareBudget.measured(gpu_index)
+            jobs = estimate_max_parallel(
+                vram_mb=vram_mb,
+                ram_mb=ram_mb,
+                num_workers=num_workers,
+                gpu_index=gpu_index,
+                ram_marginal_mb=ram_marginal_mb,
+                verbose=verbose,
+                _cached_ram=budget.ram_mb,
+                _cached_vram=budget.vram_mb,
+                _cached_cpus=budget.cpus,
+                _cuda_context_mb=budget.cuda_context_mb,
+            )
+            return {"jobs": min(jobs, K), "workers": num_workers}
+        return optimize_cluster_layout(
+            vram_mb=vram_mb,
+            ram_mb=ram_mb,
+            gpu_index=gpu_index,
+            max_jobs=K,
+            ram_marginal_mb=ram_marginal_mb,
+            hardware=hardware,
+            verbose=verbose,
+        )
 
     @staticmethod
     def _mps_ram(profile: dict, compile_mode: bool) -> float:

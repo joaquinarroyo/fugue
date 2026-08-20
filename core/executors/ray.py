@@ -76,6 +76,15 @@ class RayExecutor(ExecutionStrategy):
         self._scheduler = scheduler
 
     @classmethod
+    def ram_first(cls, profile: dict, compiled: bool) -> float:
+        """An actor costs more than a subprocess; falls back when unprofiled."""
+        return cls._ray_ram(profile, compiled)
+
+    @classmethod
+    def ram_marginal(cls, profile: dict, compiled: bool) -> float | None:
+        return cls._ray_ram_marginal(profile, compiled)
+
+    @classmethod
     def plan_layout(
         cls,
         *,
@@ -84,7 +93,7 @@ class RayExecutor(ExecutionStrategy):
         ram_marginal_mb: float | None,
         K: int,
         gpu_index: int,
-        head_overhead_mb: float,
+        head_overhead_mb: float = 400.0,
         num_workers: int | None = None,
         hardware: HardwareBudget | None = None,
         verbose: bool = True,
@@ -162,9 +171,8 @@ class RayExecutor(ExecutionStrategy):
         conservative slot cost; lighter jobs leave headroom unused at runtime.
         """
         K = len(jobs)
-        found = [Registries.profile_for(j.model, j.dataset) for j in jobs]
-        profiles = [p for p in found if p is not None]
-        if len(profiles) < len(jobs):
+        budget = self.profile_budget(jobs)
+        if budget is None:
             # Unprofiled workload: nothing to divide the memory by. Fall back to
             # the shared policy (everything at once, or whatever --max-parallel
             # says) and give Ray a CPU share consistent with that.
@@ -177,16 +185,7 @@ class RayExecutor(ExecutionStrategy):
                 max(1, (os.cpu_count() or 4) // eff_parallel),
             )
 
-        vram_per_job = max(p["vram_mb"] for p in profiles)
-        ram_per_job = max(RayExecutor._ray_ram(p, jobs[0].compile) for p in profiles)
-        marginals = [
-            RayExecutor._ray_ram_marginal(p, jobs[0].compile) for p in profiles
-        ]
-        ram_marginal = (
-            max(m for m in marginals if m is not None)
-            if all(m is not None for m in marginals)
-            else None
-        )
+        vram_per_job, ram_per_job, ram_marginal = budget
 
         final_layout = self.plan_layout(
             vram_mb=vram_per_job,

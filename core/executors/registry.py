@@ -82,7 +82,7 @@ class ExecutorSpec:
         assert isinstance(loaded, FeatureSet)
         return loaded
 
-    def load(self) -> type:
+    def load(self) -> type[ExecutionStrategy]:
         """The executor class, imported on first use."""
         if self.cls is not None:
             return self.cls
@@ -138,6 +138,19 @@ def executor_labels() -> dict[str, str]:
 
 def executor_colors() -> dict[str, str]:
     return {slug: spec.color for slug, spec in _REGISTRY.items()}
+
+
+def default_scheduler(slug: str) -> str:
+    """The scheduler this executor uses when nobody names one.
+
+    Its own first choice, not a literal: ``"fifo"`` was the default in the
+    campaign, in the CLI and in every Cell, so an executor registering
+    ``{"greedy", "priority"}`` was handed a scheduler it never declared — and
+    wrote it into the CSV.
+    """
+    spec = get_executor(slug)
+    options = spec.options.get("scheduler", {}) if spec.supports_scheduler else {}
+    return next(iter(options), "")
 
 
 def scheduler_choices() -> dict[str, str]:

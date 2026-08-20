@@ -112,7 +112,12 @@ def test_comparing_against_nothing_reports_only_today() -> None:
         {"resnet18__cifar10": PROFILE}, None, hardware=BOX, registry=_registry()
     )
     assert rows and all(row["later"] is None for row in rows)
-    assert {row["executor"] for row in rows} == {"mp", "ray"}
+    # Every parallel executor the registry knows, not a pair named here: the
+    # unified model was missing from its own simulator.
+    from core.executors import parallel_slugs
+
+    assert {row["executor"] for row in rows} == set(parallel_slugs())
+    assert "unified_model" in {row["executor"] for row in rows}
     assert {row["compile"] for row in rows} == {False, True}
 
 

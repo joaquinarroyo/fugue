@@ -16,7 +16,9 @@ def test_minimal_invocation_parses() -> None:
     assert args.exp == ["E01"]
     assert args.executor == ["seq"]  # default
     assert args.compile == "off"  # default
-    assert args.scheduler == ["fifo"]  # default
+    # No default here: which scheduler to use when none is named belongs
+    # to the executor, and most executors have none at all.
+    assert args.scheduler is None
     assert args.seed == 42
     assert args.gpu == 0
     assert args.passes == 1

@@ -561,7 +561,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--scheduler",
         nargs="+",
-        default=["fifo"],
+        default=None,
         choices=list(scheduler_choices()),
         help="Trial schedulers, for executors that take one (default: fifo)",
     )
