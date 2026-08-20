@@ -237,6 +237,28 @@ def test_extract_gpu_name_takes_the_majority_when_mixed() -> None:
     assert extract_gpu_name(df) == "Tesla T4"  # 3 of 4 rows
 
 
+def test_experiments_come_from_the_data_not_from_a_list() -> None:
+    """The base/HPO split used to be two hardcoded id lists, so an experiment
+    somebody else added was missing from every figure without a word."""
+    from figs.plotter import BASE_MODES, HPO_MODES, experiments_for_modes
+
+    df = pd.DataFrame(
+        {
+            "exp_id": ["E01", "E07", "E12", "E16", "E42"],
+            "mode": ["ensemble", "cv", "hpo", "multi_model", "ensemble"],
+        }
+    )
+    assert experiments_for_modes(df, BASE_MODES) == ["E01", "E07", "E16", "E42"]
+    assert experiments_for_modes(df, HPO_MODES) == ["E12"]
+
+
+def test_experiments_for_modes_survives_an_empty_or_trimmed_frame() -> None:
+    from figs.plotter import BASE_MODES, experiments_for_modes
+
+    assert experiments_for_modes(pd.DataFrame(), BASE_MODES) == []
+    assert experiments_for_modes(pd.DataFrame({"exp_id": ["E01"]}), BASE_MODES) == []
+
+
 def test_extract_gpu_name_is_none_without_usable_values() -> None:
     df = _groups()
     assert extract_gpu_name(df.drop(columns=["gpu_name"])) is None

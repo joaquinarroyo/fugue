@@ -80,7 +80,7 @@ fugue run --exp all --exec unified_model --ablation --passes 3 --resume
 # --resume skips cells already in master_groups.csv (--since ignores older campaigns),
 # --retries re-runs a failing cell, and a watchdog kills one that stops using CPU *and* GPU.
 
-# Generate all plots + tables (4 comparisons, structured output)
+# Render figures + tables from whatever the CSVs contain (base + HPO by default)
 fugue plots
 fugue plots --lang en   # English labels (default: es)
 
@@ -126,9 +126,9 @@ registry/sim_layouts.py        # Simulate cluster layout impact of profile chang
 
 figs/plotter.py              # Plot functions — reads master CSVs
 figs/gen_tables.py           # LaTeX table generators (dynamic columns)
-figs/gen_base.py             # Base-comparison plots + table (E01–E11)
-figs/gen_hpo.py              # HPO-comparison plots + table (E12–E15)
-figs/gen_ablation.py         # Ablation (D vs D+FL) plots + table
+figs/gen_base.py             # Non-HPO comparison plots + table (experiments derived from the data)
+figs/gen_hpo.py              # HPO comparison plots + table (experiments derived from the data)
+figs/gen_ablation.py         # Unified-model ablation plots + table (opt-in: --comparison ablation)
 figs/gen_all_plots.py        # Master script: plots + tables → figs/{timestamp}/{approach}/
 figs/i18n.py                 # String registry: pt(key) for plots, tt(key) for LaTeX; set_lang("es"|"en")
 ```
