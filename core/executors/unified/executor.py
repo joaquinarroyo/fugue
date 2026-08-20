@@ -50,8 +50,10 @@ from helpers.hardware import (
     optimize_cluster_layout,
     workers_for_concurrency,
 )
+from helpers.optimizers import get_optimizer
 from helpers.registries import Registries
 from helpers.splitting import Splitter
+from helpers.tasks import get_task
 from helpers.training import JobSpec, TrainingManager
 from helpers.utils import Utils
 
@@ -676,31 +678,52 @@ def _build_stacked_optimizer(
 
     lr = per_submodel_tensor([float(j.lr) for j in jobs], device, dtype)
 
-    match name:
-        case "sgd":
-            return StackedSGD(
-                params,
-                lr=lr,
-                momentum=vec("momentum", 0.0),
-                weight_decay=vec("weight_decay", 0.0),
-                dampening=float(kwargs_per_job[0].get("dampening", 0.0)),
-                nesterov=bool(kwargs_per_job[0].get("nesterov", False)),
-            )
-        case "adam" | "adamw":
-            # torch defaults: Adam decays nothing, AdamW decays 1e-2.
-            decoupled = name == "adamw"
-            betas = [kw.get("betas", (0.9, 0.999)) for kw in kwargs_per_job]
-            return StackedAdam(
-                params,
-                lr=lr,
-                beta1=per_submodel_tensor([float(b[0]) for b in betas], device, dtype),
-                beta2=per_submodel_tensor([float(b[1]) for b in betas], device, dtype),
-                eps=vec("eps", 1e-8),
-                weight_decay=vec("weight_decay", 1e-2 if decoupled else 0.0),
-                decoupled=decoupled,
-            )
-        case _:
-            raise ValueError(f"Unsupported optimizer: {name}")
+    # Which optimizers have a stacked form is declared in the registry next to
+    # the per-job ones, so an optimizer cannot exist for seq/MPS/Ray and be
+    # missing here — that asymmetry is how the two halves of a comparison stop
+    # being the same experiment.
+    builder = get_optimizer(name).stacked_builder()
+    return builder(
+        name=name,
+        params=params,
+        lr=lr,
+        vec=vec,
+        kwargs_per_job=kwargs_per_job,
+        device=device,
+        dtype=dtype,
+    )
+
+
+def build_stacked_sgd(*, params, lr, vec, kwargs_per_job, **_) -> torch.optim.Optimizer:
+    """SGD over stacked parameters, with a per-sub-model lr/momentum/decay."""
+    return StackedSGD(
+        params,
+        lr=lr,
+        momentum=vec("momentum", 0.0),
+        weight_decay=vec("weight_decay", 0.0),
+        # Scalars: they change the update rule rather than scale it, and a
+        # bucket that disagrees on them was rejected above.
+        dampening=float(kwargs_per_job[0].get("dampening", 0.0)),
+        nesterov=bool(kwargs_per_job[0].get("nesterov", False)),
+    )
+
+
+def build_stacked_adam(
+    *, name, params, lr, vec, kwargs_per_job, device, dtype
+) -> torch.optim.Optimizer:
+    """Adam/AdamW over stacked parameters. torch defaults: Adam decays nothing,
+    AdamW decays 1e-2, and that difference is the whole of ``decoupled``."""
+    decoupled = name == "adamw"
+    betas = [kw.get("betas", (0.9, 0.999)) for kw in kwargs_per_job]
+    return StackedAdam(
+        params,
+        lr=lr,
+        beta1=per_submodel_tensor([float(b[0]) for b in betas], device, dtype),
+        beta2=per_submodel_tensor([float(b[1]) for b in betas], device, dtype),
+        eps=vec("eps", 1e-8),
+        weight_decay=vec("weight_decay", 1e-2 if decoupled else 0.0),
+        decoupled=decoupled,
+    )
 
 
 def _build_bucket_optimizer(
@@ -1776,6 +1799,18 @@ class UnifiedModelExecutor(ExecutionStrategy):
         """
         if not jobs:
             raise ValueError("No jobs to execute")
+
+        # The batched kernels below have a branch per task and, until this
+        # check existed, a final ``else`` that treated anything unrecognised as
+        # classification: a task nobody vectorised was not refused, it was
+        # scored with argmax against a cross-entropy loss. Ask up front.
+        for job in jobs:
+            if not get_task(job.task).vectorised:
+                raise ValueError(
+                    f"task {job.task!r} has no vectorised implementation, so the "
+                    f"unified model cannot batch it. Run {job.job_id} under "
+                    f"another executor."
+                )
 
         K_total = len(jobs)
 

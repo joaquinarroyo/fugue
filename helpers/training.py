@@ -13,8 +13,10 @@ import torch.optim as optim
 from torch.utils.data import DataLoader
 
 from helpers.hardware import GPUMonitor, HardwareInfo
+from helpers.optimizers import build_optimizer
 from helpers.registries import Registries
 from helpers.splitting import SplitSpec, Splitter
+from helpers.tasks import get_task
 from helpers.utils import Utils
 
 
@@ -47,86 +49,14 @@ class TrainingManager:
         device: torch.device,
         task: str = "classification",
     ) -> dict[str, float]:
-        """Evaluate model on a data loader.
+        """Evaluate the model on a loader: ``{"loss", "acc"}``.
 
-        Returns dict with 'loss' and 'acc'. For regression, 'acc' is R².
+        What "acc" means is the task's business — a hit rate, an R², a token
+        accuracy — and so is the loop that computes it, since a streaming R²
+        cannot be expressed as a per-batch average. See ``helpers.tasks``.
         """
         model.eval()
-        total_loss = 0.0
-        total = 0
-
-        if task == "regression":
-            crit: nn.Module = nn.MSELoss(reduction="sum")
-            ss_res = 0.0
-            ss_tot = 0.0
-            y_sum = 0.0
-            y_sq_sum = 0.0
-
-            with torch.no_grad():
-                for x, y in loader:
-                    x, y = (
-                        x.to(device, non_blocking=True),
-                        y.to(device, non_blocking=True),
-                    )
-                    pred = model(x).squeeze(-1)
-                    ss_res += ((pred - y) ** 2).sum().item()
-                    y_sum += y.sum().item()
-                    y_sq_sum += (y**2).sum().item()
-                    total += x.size(0)
-
-            mean_y = y_sum / total if total > 0 else 0.0
-            ss_tot = y_sq_sum - total * mean_y**2
-            r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else 0.0
-            return {
-                "loss": ss_res / total if total > 0 else 0.0,
-                "acc": r2,
-            }
-        elif task == "language_modeling":
-            # Next-token-prediction: logits ``(B, S, V)``, targets ``(B, S)``.
-            # Loss is mean CE over (B*S) tokens; "acc" is top-1 token accuracy
-            # (a monotone proxy for inverse perplexity, kept on the same scale
-            # as classification accuracy so reporting code stays uniform).
-            crit = nn.CrossEntropyLoss()
-            correct = 0
-
-            with torch.no_grad():
-                for x, y in loader:
-                    x = x.to(device, non_blocking=True)
-                    y = y.to(device, non_blocking=True)
-                    logits = model(x)  # (B, S, V)
-                    b, s, v = logits.shape
-                    flat_logits = logits.reshape(b * s, v)
-                    flat_y = y.reshape(b * s)
-                    loss = crit(flat_logits, flat_y)
-                    n_tokens = b * s
-                    total_loss += loss.item() * n_tokens
-                    correct += (flat_logits.argmax(dim=1) == flat_y).sum().item()
-                    total += n_tokens
-
-            return {
-                "loss": total_loss / total if total > 0 else 0.0,
-                "acc": correct / total if total > 0 else 0.0,
-            }
-        else:
-            crit = nn.CrossEntropyLoss()
-            correct = 0
-
-            with torch.no_grad():
-                for x, y in loader:
-                    x, y = (
-                        x.to(device, non_blocking=True),
-                        y.to(device, non_blocking=True),
-                    )
-                    logits = model(x)
-                    loss = crit(logits, y)
-                    total_loss += loss.item() * x.size(0)
-                    correct += (logits.argmax(dim=1) == y).sum().item()
-                    total += x.size(0)
-
-            return {
-                "loss": total_loss / total if total > 0 else 0.0,
-                "acc": correct / total if total > 0 else 0.0,
-            }
+        return get_task(task).evaluate(model, loader, device)
 
     @staticmethod
     def _make_optimizer_scaler_crit(
@@ -135,27 +65,15 @@ class TrainingManager:
         device: torch.device,
     ) -> tuple[optim.Optimizer, torch.amp.GradScaler | None, nn.Module]:
         """Build optimizer, AMP scaler, and loss criterion from a JobSpec."""
-        opt_kwargs = dict(job.optimizer_kwargs)
-        match job.optimizer.lower():
-            case "sgd":
-                opt = optim.SGD(model.parameters(), lr=job.lr, **opt_kwargs)
-            case "adam":
-                opt = optim.Adam(model.parameters(), lr=job.lr, **opt_kwargs)
-            case "adamw":
-                opt = optim.AdamW(model.parameters(), lr=job.lr, **opt_kwargs)
-            case _:
-                raise ValueError(f"Unsupported optimizer: {job.optimizer}")
+        opt = build_optimizer(
+            job.optimizer, model.parameters(), lr=job.lr, **dict(job.optimizer_kwargs)
+        )
         scaler = (
             torch.amp.GradScaler("cuda")
             if (job.amp and device.type == "cuda")
             else None
         )
-        # Both classification and language_modeling use cross-entropy; the
-        # language_modeling branch in ``_run_one_epoch`` reshapes logits/targets
-        # before applying it, so the criterion itself is the same here.
-        crit: nn.Module = (
-            nn.MSELoss() if job.task == "regression" else nn.CrossEntropyLoss()
-        )
+        crit: nn.Module = get_task(job.task).criterion()
         return opt, scaler, crit
 
     @staticmethod
@@ -171,34 +89,21 @@ class TrainingManager:
     ) -> None:
         """Run one training epoch (forward + backward + optimizer step)."""
         model.train()
+        # How the output has to be shaped before the loss is a property of the
+        # task, not of this loop: regression squeezes the last dim, language
+        # modelling flattens (B, S, V) into tokens, classification does nothing.
+        prepare = get_task(job.task).prepare
         for x, y in train_loader:
             x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
             opt.zero_grad(set_to_none=True)
             if scaler is not None:
                 with torch.amp.autocast(device_type):
-                    out = model(x)
-                    if job.task == "regression":
-                        out = out.squeeze(-1)
-                        loss = crit(out, y)
-                    elif job.task == "language_modeling":
-                        # ``out`` (B, S, V), ``y`` (B, S) → flatten for CE.
-                        b, s, v = out.shape
-                        loss = crit(out.reshape(b * s, v), y.reshape(b * s))
-                    else:
-                        loss = crit(out, y)
+                    loss = crit(*prepare(model(x), y))
                 scaler.scale(loss).backward()
                 scaler.step(opt)
                 scaler.update()
             else:
-                out = model(x)
-                if job.task == "regression":
-                    out = out.squeeze(-1)
-                    loss = crit(out, y)
-                elif job.task == "language_modeling":
-                    b, s, v = out.shape
-                    loss = crit(out.reshape(b * s, v), y.reshape(b * s))
-                else:
-                    loss = crit(out, y)
+                loss = crit(*prepare(model(x), y))
                 loss.backward()
                 opt.step()
 

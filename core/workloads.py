@@ -17,6 +17,7 @@ from typing import Any
 
 from helpers.registries import Registries
 from helpers.splitting import SplitSpec
+from helpers.tasks import get_task
 from helpers.training import JobSpec
 
 _WORKLOADS: dict[str, type[WorkloadStrategy]] = {}
@@ -39,15 +40,25 @@ def workload_slugs() -> list[str]:
     return list(_WORKLOADS)
 
 
-def build_workload(slug: str | None) -> WorkloadStrategy:
+def workload_class(slug: str | None) -> type[WorkloadStrategy]:
     if slug not in _WORKLOADS:
         known = ", ".join(workload_slugs())
         raise ValueError(f"unknown workload type {slug!r}. Registered: {known}")
-    return _WORKLOADS[slug]()
+    return _WORKLOADS[slug]
+
+
+def build_workload(slug: str | None) -> WorkloadStrategy:
+    return workload_class(slug)()
 
 
 class WorkloadStrategy(ABC):
     """Abstract base class for workload generation strategies."""
+
+    #: Keys this workload needs on top of the training triple. What a workload
+    #: demands at job-generation time is the workload's own business, so
+    #: ``fugue validate`` asks instead of carrying a table of its own — that
+    #: table went stale the moment somebody registered a fifth type.
+    required_keys: tuple[str, ...] = ()
 
     @abstractmethod
     def generate_jobs(self, exp_id: str, **kwargs) -> list[JobSpec]:
@@ -62,6 +73,26 @@ class WorkloadStrategy(ABC):
             List of JobSpec instances
         """
         ...
+
+    @classmethod
+    def model_dataset_pairs(cls, cfg: dict[str, Any]) -> list[tuple[Any, Any]]:
+        """The (model, dataset) pairs this experiment will train."""
+        return [(cfg.get("model"), cfg.get("dataset"))]
+
+    @classmethod
+    def validate(cls, exp_id: str, cfg: dict[str, Any]) -> list[str]:
+        """Problems with this experiment definition, as human-readable lines."""
+        missing = [k for k in ("dataset", "model") if k not in cfg]
+        missing += [k for k in cls.required_keys if not cfg.get(k)]
+        # batch_size/epochs/lr may come from the top level or, for a sweep,
+        # from the search space that overrides them per trial.
+        space = cfg.get("search_space") or {}
+        missing += [
+            key
+            for key in ("batch_size", "epochs", "lr")
+            if not cfg.get(key) and not space.get(key)
+        ]
+        return [f"{exp_id}: missing {sorted(set(missing))}"] if missing else []
 
     @staticmethod
     def _make_job(
@@ -106,6 +137,7 @@ class WorkloadStrategy(ABC):
             else tuple(raw_opt_kw)
         )
         task = overrides.get("task", cfg.get("task", "classification"))
+        get_task(task)  # registered? better here than mid-training
 
         return JobSpec(
             job_id=job_id,
@@ -127,6 +159,8 @@ class WorkloadStrategy(ABC):
 @register_workload("ensemble")
 class EnsembleWorkload(WorkloadStrategy):
     """Generate jobs for ensemble / QBC runs."""
+
+    required_keys = ("committee_size",)
 
     def generate_jobs(self, exp_id: str, **kwargs) -> list[JobSpec]:
         """
@@ -159,6 +193,8 @@ class EnsembleWorkload(WorkloadStrategy):
 @register_workload("cv")
 class CVWorkload(WorkloadStrategy):
     """Generate jobs for K-fold cross validation."""
+
+    required_keys = ("folds",)
 
     def generate_jobs(self, exp_id: str, **kwargs) -> list[JobSpec]:
         """
@@ -200,6 +236,26 @@ class MultiModelWorkload(WorkloadStrategy):
     triples that share a GPU concurrently.  Each entry of ``cfg["models"]``
     becomes one ``JobSpec`` with a ``fixed`` split (full training set).
     """
+
+    #: Its shape is a list, not the usual single (model, dataset), so both
+    #: validation hooks are overridden rather than configured.
+    _ENTRY_KEYS = ("name", "dataset", "batch_size", "epochs", "lr")
+
+    @classmethod
+    def model_dataset_pairs(cls, cfg: dict[str, Any]) -> list[tuple[Any, Any]]:
+        return [(e.get("name"), e.get("dataset")) for e in cfg.get("models") or []]
+
+    @classmethod
+    def validate(cls, exp_id: str, cfg: dict[str, Any]) -> list[str]:
+        entries = cfg.get("models") or []
+        if not entries:
+            return [f"{exp_id}: type 'multi_model' but no 'models' list"]
+        return [
+            f"{exp_id}: models[{i}] missing {key!r}"
+            for i, entry in enumerate(entries)
+            for key in cls._ENTRY_KEYS
+            if key not in entry
+        ]
 
     def generate_jobs(self, exp_id: str, **kwargs) -> list[JobSpec]:
         """
@@ -269,6 +325,8 @@ class MultiModelWorkload(WorkloadStrategy):
 
 @register_workload("hpo")
 class HPOWorkload(WorkloadStrategy):
+    required_keys = ("search_space",)
+
     """Generate jobs for hyperparameter optimization."""
 
     @staticmethod

@@ -47,12 +47,25 @@ def _baseline_row() -> tuple[str, str]:
 
 # ── Experiment ordering ───────────────────────────────────────────────────────
 
-CASE1_GROUPS: dict[str, list[str]] = {
-    "small": ["E05", "E06", "E07", "E09"],
-    "medium": ["E01", "E02", "E08", "E10"],
-    "large": ["E03", "E04", "E11"],
-}
-CASE2_ORDER = ["E14", "E15", "E12", "E13"]
+# Rows are grouped by the experiment's own ``size`` field, in this order, and
+# sorted by id inside each group. This used to be three literal lists of ids
+# plus a fourth for HPO — a claim about one registry: an experiment somebody
+# adds is silently missing from the table, and one that is removed leaves a
+# KeyError behind.
+SIZE_ORDER = ("small", "medium", "large", "mixed")
+
+
+def group_by_size(reg: dict, exps: list[str]) -> dict[str, list[str]]:
+    """``{size: [exp_id, ...]}`` for the experiments given, in SIZE_ORDER."""
+    grouped: dict[str, list[str]] = {}
+    for exp_id in sorted(exps):
+        grouped.setdefault(reg.get(exp_id, {}).get("size") or "other", []).append(
+            exp_id
+        )
+    ordered = [s for s in SIZE_ORDER if s in grouped]
+    ordered += sorted(set(grouped) - set(SIZE_ORDER))
+    return {size: grouped[size] for size in ordered}
+
 
 # ── Display name maps ─────────────────────────────────────────────────────────
 
@@ -91,8 +104,6 @@ def _size_labels_hpo() -> dict[str, str]:
     }
 
 
-CASE2_SIZE = {"E12": "medium", "E13": "large", "E14": "small", "E15": "small"}
-
 # ── Executor extension points ─────────────────────────────────────────────────
 
 # One row per parallel executor, in registry order.
@@ -102,12 +113,6 @@ BASE_PARALLEL: list[tuple[str, str]] = [
 
 # An executor that schedules trials contributes one series per scheduler; every
 # other parallel executor contributes one.
-_RAY_SERIES = [
-    ("fifo", "FIFO"),
-    ("asha", "ASHA"),
-    ("median", "Median"),
-    ("hyperband", "HB"),
-]
 # The series key doubles as an i18n lookup (``series_<key>``). "mps" predates
 # the "mp" slug and the legend string is registered under that spelling.
 _SERIES_KEY = {"mp": "mps"}
@@ -120,7 +125,7 @@ def _build_hpo_series() -> tuple[list[tuple[str, str]], dict[str, str]]:
         if spec.baseline:
             continue
         if spec.supports_scheduler:
-            for key, label in _RAY_SERIES:
+            for key, label in spec.options.get("scheduler", {}).items():
                 series.append((key, label))
                 owner[key] = spec.slug
         else:
@@ -493,13 +498,14 @@ def gen_base_merged_tex(
     ]
 
     size_labels = _size_labels_base()
-    size_keys = list(CASE1_GROUPS.keys())
+    grouped = group_by_size(reg, sorted(set(agg["exp_id"])))
+    size_keys = list(grouped)
 
     for size_idx, size in enumerate(size_keys):
-        exps = CASE1_GROUPS[size]
+        exps = grouped[size]
         body.append(
             f"\\multicolumn{{{ncols}}}{{@{{}}l}}"
-            r"{\textit{\small " + size_labels[size] + r"}} \\"
+            r"{\textit{\small " + size_labels.get(size, size) + r"}} \\"
         )
         body.append(r"\addlinespace[2pt]")
 
@@ -644,18 +650,13 @@ def gen_hpo_merged_tex(
     ]
 
     size_labels = _size_labels_hpo()
-
-    # Group experiments by size (in CASE2_ORDER order, preserving first-seen size).
-    size_to_exps: dict[str, list[str]] = {}
-    for exp_id in CASE2_ORDER:
-        size_to_exps.setdefault(CASE2_SIZE[exp_id], []).append(exp_id)
-
-    size_keys = list(size_to_exps.keys())
+    size_to_exps = group_by_size(reg, sorted(set(agg["exp_id"])))
+    size_keys = list(size_to_exps)
     for size_idx, size in enumerate(size_keys):
         exps = size_to_exps[size]
         body.append(
             f"\\multicolumn{{{ncols}}}{{@{{}}l}}"
-            r"{\textit{\small " + size_labels[size] + r"}} \\"
+            r"{\textit{\small " + size_labels.get(size, size) + r"}} \\"
         )
         body.append(r"\addlinespace[2pt]")
 

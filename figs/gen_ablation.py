@@ -36,6 +36,7 @@ from figs.gen_tables import (
     TYPE_NAMES,
     _make_standalone,
     emit_table,
+    get_k,
     load_registry,
 )
 from figs.gen_tables import (
@@ -125,7 +126,11 @@ _BRANCH_COLORS = [
 # Non-uniform bar positions: visible gap between trunk/streams/compile groups
 _BRANCH_Y_POS = np.array([0.0, 0.7, 1.8, 2.5, 3.6, 4.3])
 
-# Experiment display info for table headers
+# Hand-written subtitles for the six this study was built around: they say what
+# makes each interesting ("HPO bs variable"), which no field in the registry
+# records. Anything else swept gets a description derived from its definition —
+# indexing this dict directly meant a KeyError the moment somebody ablated an
+# experiment of their own.
 ABLATION_EXP_INFO: dict[str, dict[str, str]] = {
     "E16": {"desc": r"Multi-model hetero.\,(K=3)", "size": "mixed"},
     "E17": {"desc": r"NLP+CV\,(K=3)", "size": "mixed"},
@@ -134,6 +139,17 @@ ABLATION_EXP_INFO: dict[str, dict[str, str]] = {
     "E06": {"desc": r"Ensemble\,(K=15)", "size": "small"},
     "E01": {"desc": r"Ensemble\,(K=3)", "size": "medium"},
 }
+
+
+def exp_description(exp_id: str, reg: dict | None = None) -> str:
+    """Subtitle for one experiment: the curated one, or type and K."""
+    known = ABLATION_EXP_INFO.get(exp_id)
+    if known:
+        return known["desc"]
+    cfg = (reg if reg is not None else load_registry()).get(exp_id, {})
+    kind = TYPE_NAMES.get(cfg.get("type", ""), cfg.get("type", "?"))
+    return rf"{kind}\,(K={get_k(cfg)})"
+
 
 # Line colors for speedup plot (one per experiment)
 _EXP_COLORS: dict[str, str] = {
@@ -319,7 +335,7 @@ def _plot_throughput(
         ax.set_yticklabels(ABLATION_CONFIG_LABELS, fontsize=9)
         ax.invert_yaxis()
         ax.set_xlabel(pt("ablation_throughput_ylabel"), fontsize=9)
-        desc = ABLATION_EXP_INFO[exp_id]["desc"].replace(r"\,", " ")
+        desc = exp_description(exp_id).replace(r"\,", " ")
         ax.set_title(f"{exp_id}: {desc}", fontsize=10)
         ax.grid(axis="x", alpha=0.3)
 
@@ -530,7 +546,7 @@ def _plot_speedup(
             margin = (y_max - y_min) * 0.18 + 0.05
             ax.set_ylim(y_min - margin * 0.5, y_max + margin)
 
-        desc = ABLATION_EXP_INFO[exp_id]["desc"].replace(r"\,", " ")
+        desc = exp_description(exp_id).replace(r"\,", " ")
         ax.set_title(f"{exp_id}: {desc}", fontsize=10)
         ax.set_ylabel(pt("ablation_speedup_ylabel"), fontsize=9)
         ax.grid(alpha=0.3, axis="y")
