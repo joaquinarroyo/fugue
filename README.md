@@ -233,7 +233,7 @@ runs/
 
 figs/2026-08-19_15-40-21/   # un directorio por render
 ├── base_compile/ …         # speedup, wall-clock, energía, utilización, VRAM
-└── tabla_*.tex             # tablas LaTeX (booktabs)
+└── table_*.tex             # tablas LaTeX (booktabs)
 ```
 
 Las columnas que más se usan: `executor`, `compile`, `exp_id`, `T_group`

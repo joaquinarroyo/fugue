@@ -2,8 +2,8 @@
 Generate LaTeX comparison tables from master_groups.csv.
 
 Two merged tables (one row per executor, sin/con torch.compile side by side):
-  tabla_base.{tex,pdf}  — Seq + parallel, ensemble+CV (E01–E11)
-  tabla_hpo.{tex,pdf}   — Seq + MPS + Ray schedulers + Modelo Unificado, HPO (E12–E15)
+  table_base.{tex,pdf}  — Seq + parallel, ensemble+CV (E01–E11)
+  table_hpo.{tex,pdf}   — Seq + MPS + Ray schedulers + Modelo Unificado, HPO (E12–E15)
 
 Extension points (module-level constants):
   BASE_PARALLEL      — add ("unified_model", "Modelo Unificado") to include it in base tables
@@ -919,7 +919,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         agg = load_base(groups_path, individual)
         emit_table(
             out_dir,
-            "tabla_base",
+            "table_base",
             gen_base_merged_tex(agg, reg, out_format="tex"),
             gen_base_merged_tex(agg, reg, out_format="pdf"),
         )
@@ -927,7 +927,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         agg = load_hpo(groups_path, individual)
         emit_table(
             out_dir,
-            "tabla_hpo",
+            "table_hpo",
             gen_hpo_merged_tex(agg, reg, out_format="tex"),
             gen_hpo_merged_tex(agg, reg, out_format="pdf"),
         )
