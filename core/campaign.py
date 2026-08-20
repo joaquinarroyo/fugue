@@ -30,21 +30,6 @@ from pathlib import Path
 from core.executors import get_executor
 from helpers import paths
 
-# Ablation ladder for the unified model: (label, compile, enable-flags).
-# Two mutually exclusive branches after B — streams and compile cannot be
-# combined (CUDA Graph capture disables ambient streams) — with fused_loss as
-# the terminal step of each. Kept here rather than in figs/ because this is the
-# side that *runs* it; figs/gen_ablation.py reads the same six signatures back
-# out of the CSV.
-ABLATION_MATRIX: list[tuple[str, bool, tuple[str, ...]]] = [
-    ("A: baseline (paper-equivalent)", False, ()),
-    ("B: +vmap", False, ("vectorized_fwd",)),
-    ("C: +streams", False, ("vectorized_fwd", "streams")),
-    ("C+FL: +streams +fused_loss", False, ("vectorized_fwd", "streams", "fused_loss")),
-    ("D: +compile", True, ("vectorized_fwd",)),
-    ("D+FL: +compile +fused_loss", True, ("vectorized_fwd", "fused_loss")),
-]
-
 _EXP_ID = re.compile(r"^E?(\d+)$")
 
 
@@ -107,7 +92,7 @@ class Cell:
     executor: str
     compile: bool
     scheduler: str = "fifo"
-    features: tuple[str, ...] | None = None  # an ablation rung, if any
+    features: tuple[str, ...] | None = None  # the features a sweep rung turns on
     label: str = ""
     #: What this cell will write to ``unn_features``. Empty for executors that
     #: do not record one. Resume compares against it, so it has to be what the
@@ -117,13 +102,18 @@ class Cell:
 
     @property
     def features_csv(self) -> str:
-        """The ``unn_features`` signature this cell will write, for resume."""
+        """The ``unn_features`` signature this cell will write, for resume.
+
+        Asked of the executor rather than assembled here: the tokens and their
+        order are its business, and a second copy of them is a copy that can
+        disagree with what the run actually records.
+        """
         if self.features is None:
             return self.signature
-        flags = {"vectorized_fwd": "vf", "streams": "s", "fused_loss": "fl"}
-        return ",".join(
-            f"{short}:{int(name in self.features)}" for name, short in flags.items()
-        )
+        fs = get_executor(self.executor).features()
+        if fs is None:
+            return ""
+        return fs.signature({f.name: f.name in self.features for f in fs.features})
 
     def describe(self) -> str:
         bits = [self.exp, self.executor]
@@ -142,9 +132,9 @@ class Cell:
             argv.append("--compile")
         if get_executor(self.executor).supports_scheduler:
             argv += ["--scheduler", self.scheduler]
-        if self.features is not None:
-            argv.append("--unified-model-baseline")
-            argv += [f"--enable-{f.replace('_', '-')}" for f in self.features]
+        fs = get_executor(self.executor).features()
+        if self.features is not None and fs is not None:
+            argv += fs.argv({f.name: f.name in self.features for f in fs.features})
         return argv
 
 
@@ -162,12 +152,16 @@ class Matrix:
     watchdog_strikes: int = 3
 
 
-def expand(args, signature: str = "") -> list[Cell]:
+def expand(args) -> list[Cell]:
     """Cartesian product of the selectors, in registry order.
 
-    ``signature`` is the ``unn_features`` string the resolved feature flags will
-    record; it rides along so ``--resume`` compares a cell against what it is
-    actually going to write.
+    Each cell of an executor with features carries the signature that run will
+    record, so ``--resume`` compares a cell against what it is actually going
+    to write rather than against a rung it never asked for.
+
+    ``--sweep`` expands only for the executor that declares that sweep: an
+    executor with no such ladder runs its ordinary compile modes instead of
+    silently repeating one configuration under six labels.
     """
     from helpers.registries import Registries
 
@@ -177,16 +171,26 @@ def expand(args, signature: str = "") -> list[Cell]:
     cells: list[Cell] = []
     for exp in exps:
         for executor in args.executor:
-            # Schedulers only mean something for Ray, and the ablation ladder
-            # only for the unified model: expanding either elsewhere would
-            # produce duplicate runs of the same configuration.
+            # Schedulers only mean something for an executor that schedules,
+            # and a sweep only for the executor that declares it: expanding
+            # either elsewhere produces duplicate runs of one configuration.
             spec = get_executor(executor)
             schedulers = args.scheduler if spec.supports_scheduler else ["fifo"]
+            fs = spec.features()
+            sweep = fs.sweep(args.sweep) if (fs and args.sweep) else None
+            signature = fs.signature(fs.values(args)) if fs is not None else ""
             for scheduler in schedulers:
-                if args.ablation and spec.supports_ablation:
-                    for label, compiled, flags in ABLATION_MATRIX:
+                if sweep is not None:
+                    for rung in sweep.rungs:
                         cells.append(
-                            Cell(exp, executor, compiled, scheduler, flags, label)
+                            Cell(
+                                exp,
+                                executor,
+                                rung.compile,
+                                scheduler,
+                                rung.enabled,
+                                rung.label,
+                            )
                         )
                     continue
                 for compiled in compile_modes:
@@ -196,7 +200,7 @@ def expand(args, signature: str = "") -> list[Cell]:
                             executor,
                             compiled,
                             scheduler,
-                            signature=signature if spec.supports_ablation else "",
+                            signature=signature,
                         )
                     )
     return cells
@@ -304,7 +308,7 @@ def run_matrix(matrix: Matrix) -> int:
     reported at the end, and the exit code reflects it.
     """
     if matrix.resume and not matrix.since and any(c.features for c in matrix.cells):
-        # An ablation rung records the same signature a plain run of the same
+        # A sweep rung records the same signature a plain run of the same
         # configuration does, so resume cannot tell them apart by looking at a
         # row. The campaign scripts carried a cutoff for exactly this.
         print(

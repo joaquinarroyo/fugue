@@ -74,7 +74,7 @@ fugue run --exp E12 --exec ray --scheduler asha
 fugue run --exp E01:E15 --exec seq                    # sequential baseline, all of them
 fugue run --exp E01:E15 --exec mp ray                 # MPS and Ray
 fugue run --exp E12:E15 --exec ray --scheduler fifo asha --compile both
-fugue run --exp all --exec unified_model --ablation --passes 3 --resume
+fugue run --exp all --exec unified_model --sweep ablation --passes 3 --resume
 
 # Selection: ids (E01 E03), inclusive ranges (E08:E10, E08:, :E05), lists (1,4,5), all.
 # --resume skips cells already in master_groups.csv (--since ignores older campaigns),

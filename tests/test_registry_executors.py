@@ -50,8 +50,8 @@ def test_only_the_baseline_reports_per_job_gpu_metrics() -> None:
 def test_capabilities_are_declared_not_guessed() -> None:
     assert reg.get_executor("ray").supports_scheduler
     assert not reg.get_executor("mp").supports_scheduler
-    assert reg.get_executor("unified_model").supports_ablation
-    assert not reg.get_executor("seq").supports_ablation
+    assert reg.get_executor("unified_model").has_features
+    assert not reg.get_executor("seq").has_features
 
 
 def test_unknown_slug_lists_what_is_registered() -> None:

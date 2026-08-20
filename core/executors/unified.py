@@ -38,6 +38,7 @@ from torch.func import (  # type: ignore[attr-defined]
 from torch.utils.data import DataLoader
 
 from core.executors.base import ExecutionStrategy
+from core.executors.features import Feature, FeatureSet, Rung, Sweep
 from helpers.hardware import (
     HardwareInfo,
     optimize_cluster_layout,
@@ -108,12 +109,77 @@ class UnifiedModelFeatures:
         )
 
     def to_csv_str(self) -> str:
-        """Compact representation for the master_groups CSV column."""
-        return (
-            f"vf:{int(self.vectorized_fwd)},"
-            f"s:{int(self.streams)},"
-            f"fl:{int(self.fused_loss)}"
+        """Compact representation for the master_groups CSV column.
+
+        Built from ``FEATURES`` so the tokens exist once: this string is a
+        data key — every recorded run is filtered by it, and the campaign
+        matches it to decide what ``--resume`` still owes.
+        """
+        return ",".join(
+            f"{f.key}:{int(getattr(self, f.name))}" for f in FEATURES.features
         )
+
+
+# ── This executor's command line ─────────────────────────────────────────────
+
+#: The ablation ladder, in the order the study walks it. Two mutually
+#: exclusive branches after B — streams and compile cannot be combined, since
+#: CUDA Graph capture disables ambient streams — with fused_loss as the
+#: terminal step of each. It lives here, next to the features it toggles,
+#: rather than in the campaign that spawns the cells: what the rungs are is
+#: this executor's knowledge, that a sweep is one cell per rung is not.
+#: ``figs/gen_ablation.py`` reads the same six signatures back out of the CSV.
+ABLATION = Sweep(
+    name="ablation",
+    help="the six unified-model extension configs, one run each",
+    rungs=(
+        Rung("A: baseline (paper-equivalent)", False, ()),
+        Rung("B: +vmap", False, ("vectorized_fwd",)),
+        Rung("C: +streams", False, ("vectorized_fwd", "streams")),
+        Rung(
+            "C+FL: +streams +fused_loss",
+            False,
+            ("vectorized_fwd", "streams", "fused_loss"),
+        ),
+        Rung("D: +compile", True, ("vectorized_fwd",)),
+        Rung("D+FL: +compile +fused_loss", True, ("vectorized_fwd", "fused_loss")),
+    ),
+)
+
+#: What ``fugue run`` offers for this executor. Generic code walks it without
+#: naming a single one of these features.
+FEATURES = FeatureSet(
+    features=(
+        Feature(
+            name="vectorized_fwd",
+            flag="--enable-vectorized-fwd",
+            key="vf",
+            help="vectorized forward via torch.vmap: one batched kernel for "
+            "K>1 buckets (default: on, off with --unified-model-baseline)",
+        ),
+        Feature(
+            name="streams",
+            flag="--enable-streams",
+            key="s",
+            help="per-bucket ambient CUDA streams for inter-bucket parallelism "
+            "(default: on, off with --unified-model-baseline)",
+        ),
+        Feature(
+            name="fused_loss",
+            flag="--enable-fused-loss",
+            key="fl",
+            help="single fused CE/MSE kernel over (K*B, C) "
+            "(default: on, off with --unified-model-baseline)",
+        ),
+    ),
+    baseline_flag="--unified-model-baseline",
+    baseline_help=(
+        "Disable every unified-model extension (paper-equivalent baseline). "
+        "Individual --enable-* flags can re-activate features one by one."
+    ),
+    sweeps=(ABLATION,),
+    build_target="core.executors.unified:UnifiedModelFeatures",
+)
 
 
 # ---------------------------------------------------------------------------
