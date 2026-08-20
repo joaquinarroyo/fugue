@@ -98,17 +98,24 @@ ExperimentRunner (cli.py)
   └── ExecutionStrategy   → SequentialExecutor | MPSExecutor | RayExecutor | UnifiedModelExecutor
 ```
 
+Both strategies come from a registry keyed by slug, not from a `match` in the
+runner: `@register_executor("mine", label=…)` and `@register_workload("type")`
+are all a plugin needs, and `--exec` / experiment `type` values are read back
+out of those registries. An executor's slug is also its value in the `executor`
+column of the results, so renaming one orphans the runs recorded under it.
+
 Key files:
 ```
 registry/experiments.json    # E01–E17 definitions (E16–E17 = UnifiedNN paper workloads)
 registry/ram_profiles.json   # Empirical VRAM/RAM per (model, dataset) at max batch size
 
 core/commands.py             # `fugue` dispatcher: the sub-command table, the only entry point
-core/cli.py                  # ExperimentRunner + `fugue run` (--compile, --scheduler)
+core/cli.py                  # ExperimentRunner + `fugue run` (matrix flags, ad-hoc --model/--dataset)
 core/campaign.py             # Matrix behind a multi-cell `fugue run`: expand, resume, retries, watchdog
-core/executors/              # SequentialExecutor, MPSExecutor (+MPSManager), RayExecutor (+TrainActor, HpoTrainable), UnifiedModelExecutor
-core/workloads.py            # EnsembleWorkload, CVWorkload, HPOWorkload
-core/unified_model.py        # Unified-model backend: MultiModel + UnifiedTrainer
+core/executors/registry.py   # Executor specs by slug: class, label, colour, capabilities
+core/executors/              # seq.py, mps.py (+MPSManager), ray.py (+TrainActor, HpoTrainable)
+core/executors/unified/      # Unified-model executor: executor.py (MultiModel + UnifiedTrainer) + stacked_optim.py
+core/workloads.py            # Workload registry + EnsembleWorkload, CVWorkload, HPOWorkload, MultiModelWorkload
 
 helpers/training.py          # JobSpec (frozen dataclass) + TrainingManager.train_one()
 helpers/hardware.py          # GPUMonitor, estimate_max_parallel(), optimize_cluster_layout()

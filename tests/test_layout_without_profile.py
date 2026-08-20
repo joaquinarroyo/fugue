@@ -89,3 +89,31 @@ def test_unprofiled_warning_is_printed_once(
         Registries.get_model("mlp", n_classes=1, in_shape=(8,), dataset="cal_housing")
 
     assert capsys.readouterr().out.count("No RAM/VRAM profile for") == 1
+
+
+def test_pinned_workers_re_estimate_the_unit_count(monkeypatch) -> None:
+    """The estimator answers "how many units fit *given* W workers". Keeping a
+    unit count computed for a different W and swapping the workers in is how a
+    capped run OOMs anyway."""
+    import helpers.hardware as hw
+    from core.executors import base
+
+    seen: dict[str, int] = {}
+
+    def fake_estimate(**kwargs):
+        seen["num_workers"] = kwargs["num_workers"]
+        return 3
+
+    monkeypatch.setattr(base, "estimate_max_parallel", fake_estimate)
+    monkeypatch.setattr(
+        base,
+        "optimize_cluster_layout",
+        lambda **kw: pytest.fail("must not use the joint optimiser when W is pinned"),
+    )
+    assert hw.estimate_max_parallel is not fake_estimate  # only base is patched
+
+    units, workers = _Strategy(num_workers=6)._resolve_layout(
+        K=10, gpu_index=0, vram_mb=100.0, ram_mb=1000.0
+    )
+    assert (units, workers) == (3, 6)
+    assert seen["num_workers"] == 6

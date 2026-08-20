@@ -38,28 +38,31 @@ import numpy as np
 import pandas as pd
 from adjustText import adjust_text
 
+from core.executors import (
+    baseline_slug,
+    executor_colors,
+    executor_labels,
+    executor_slugs,
+    group_metric_slugs,
+)
 from helpers import paths
 
 matplotlib.use("Agg")
 
 # ── Visual config ────────────────────────────────────────────────────────────
 
-EXECUTOR_COLORS = {
-    "seq": "#4C72B0",
-    "mp": "#55A868",
-    "ray": "#C44E52",
-    "unified_model": "#DD8452",
-}
+# Colour, label and baseline all come from the executor registry, so an
+# executor registered by a plugin draws itself without editing this file. The
+# import is cheap on purpose: core.executors.registry pulls no torch.
+EXECUTOR_COLORS = executor_colors()
+EXECUTOR_LABELS = executor_labels()
 
-EXECUTOR_LABELS = {
-    "seq": "Baseline",
-    "mp": "MPS",
-    "ray": "Ray",
-    "unified_model": "Modelo Unificado",
-}
+# Executors whose GPU util comes from the groups CSV (group-level device
+# monitor) rather than from per-job sampling.
+_GROUP_GPU_EXECUTORS = group_metric_slugs()
 
-# Executors for which GPU util comes from groups CSV (group-level device monitor)
-_GROUP_GPU_EXECUTORS = {"mp", "ray", "unified_model"}
+#: The executor every speedup is measured against.
+BASELINE = baseline_slug()
 
 
 # Workload modes that share a comparison. Ensemble and CV differ in what the
@@ -173,10 +176,10 @@ def slice_by_compile(
     )
     matching_mask = gdf["compile"] == compile_
     if compile_:
-        seq = gdf[gdf["executor"] == "seq"]
+        seq = gdf[gdf["executor"] == BASELINE]
         seq_with_compile = set(seq[seq["compile"]]["exp_id"].unique())
         seq_fallback_mask = (
-            (gdf["executor"] == "seq")
+            (gdf["executor"] == BASELINE)
             & ~gdf["compile"]
             & (~gdf["exp_id"].isin(seq_with_compile))
         )
@@ -186,10 +189,10 @@ def slice_by_compile(
     if not idf.empty and "compile" in idf.columns:
         i_match = idf["compile"] == compile_
         if compile_:
-            iseq = idf[idf["executor"] == "seq"]
+            iseq = idf[idf["executor"] == BASELINE]
             iseq_with_compile = set(iseq[iseq["compile"]]["exp_id"].unique())
             i_fallback = (
-                (idf["executor"] == "seq")
+                (idf["executor"] == BASELINE)
                 & ~idf["compile"]
                 & (~idf["exp_id"].isin(iseq_with_compile))
             )
@@ -560,11 +563,14 @@ def compute_speedup(groups_df: pd.DataFrame) -> pd.DataFrame:
     """Add 'speedup' column relative to seq baseline (per exp_id).
     Returns df unchanged (without 'speedup') if no seq rows are present.
     """
-    if "seq" not in groups_df["executor"].unique():
+    if BASELINE not in groups_df["executor"].unique():
         return groups_df.copy()
     df = groups_df.copy()
     seq_T = (
-        df[df["executor"] == "seq"].groupby("exp_id")["T_group"].mean().rename("T_seq")
+        df[df["executor"] == BASELINE]
+        .groupby("exp_id")["T_group"]
+        .mean()
+        .rename("T_seq")
     )
     df = df.merge(seq_T, on="exp_id", how="left")
     df["speedup"] = df["T_seq"] / df["T_group"]
@@ -821,7 +827,7 @@ def plot_speedup(
     output_dir: Path,
     gpu_name: str | None = None,
 ) -> None:
-    if "seq" not in groups_df["executor"].unique():
+    if BASELINE not in groups_df["executor"].unique():
         print("  Skipping speedup plot: no seq baseline in data")
         return
     df = compute_speedup(groups_df)
@@ -1137,11 +1143,11 @@ def plot_energy_vs_vram(
     df = df[df["exp_id"].isin(experiments) & df["executor"].isin(executors)]
     df = df.dropna(subset=["vram_peak_mb", "energy_group"])
 
-    base = df[df["executor"] == "seq"].set_index("exp_id")
+    base = df[df["executor"] == BASELINE].set_index("exp_id")
     if base.empty:
         print("  Skipping energy-vs-VRAM plot: no sequential baseline")
         return
-    df = df[df["exp_id"].isin(base.index) & (df["executor"] != "seq")].copy()
+    df = df[df["exp_id"].isin(base.index) & (df["executor"] != BASELINE)].copy()
     df["x"] = [
         v / base.loc[e, "vram_peak_mb"]
         for e, v in zip(df["exp_id"], df["vram_peak_mb"])
@@ -1340,7 +1346,7 @@ def plot_scatter_util_vs_time(
     # descent this figure is about stops being visible. Normalised, every
     # baseline sits at 1.0 and each arrow's drop is directly comparable.
     base_t = (
-        scatter_df[scatter_df["executor"] == "seq"]
+        scatter_df[scatter_df["executor"] == BASELINE]
         .set_index("exp_id")["T_group"]
         .to_dict()
     )
@@ -1362,12 +1368,12 @@ def plot_scatter_util_vs_time(
     # which experiment. Every arrow starting at the baseline answers the only
     # question the figure asks: where does this strategy move the experiment.
     for _exp_id, grp in scatter_df.groupby("exp_id"):
-        base = grp[grp["executor"] == "seq"]
+        base = grp[grp["executor"] == BASELINE]
         if base.empty:
             continue
         bx = float(base["gpu_util_mean"].iloc[0])
         by = float(base["T_group"].iloc[0])
-        for _, row in grp[grp["executor"] != "seq"].iterrows():
+        for _, row in grp[grp["executor"] != BASELINE].iterrows():
             ax.annotate(
                 "",
                 xy=(row["gpu_util_mean"], row["T_group"]),
@@ -1404,7 +1410,7 @@ def plot_scatter_util_vs_time(
         # Label seq, the best executor, and any Ray HPO point (to show scheduler)
         sched = row.get("scheduler", "")
         is_ray_hpo = exc == "ray" and isinstance(sched, str) and sched.strip()
-        if exc == "seq" or is_best or is_ray_hpo:
+        if exc == BASELINE or is_best or is_ray_hpo:
             ann_label = f"{row['exp_id']} ({sched})" if is_ray_hpo else row["exp_id"]
             t = ax.text(
                 row["gpu_util_mean"],
@@ -1592,7 +1598,7 @@ def print_summary(
 ) -> None:
     df = (
         compute_speedup(groups_df)
-        if "seq" in groups_df["executor"].unique()
+        if BASELINE in groups_df["executor"].unique()
         else groups_df.copy()
     )
     has_speedup = "speedup" in df.columns
@@ -1686,7 +1692,7 @@ def print_summary(
                 print(f"{'—':>{col_w}}{'':>{col_w}}{'':>{col_w}}", end="")
                 if has_meta:
                     print(f"{'':>{meta_w}}", end="")
-            elif sub["executor"].iloc[0] == "seq":
+            elif sub["executor"].iloc[0] == BASELINE:
                 print(f"{'1.00×':>{col_w}}{'':>{col_w}}{'':>{col_w}}", end="")
                 if has_meta:
                     print(f"{'':>{meta_w}}", end="")
@@ -1714,10 +1720,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         "-e",
         "--executors",
         nargs="+",
-        default=["seq", "mp", "ray"],
-        choices=["seq", "mp", "ray", "unified_model"],
+        default=executor_slugs(),
+        choices=executor_slugs(),
         metavar="EXECUTOR",
-        help="Executors to include (default: seq mp ray). Choices: seq mp ray unified_model",
+        help="Executors to include (default: every registered one).",
     )
     parser.add_argument(
         "-x",

@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING, Any
 # warmup is measured cold and repeated runs stay comparable.
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", "/tmp/fugue_inductor")
 
+from core.executors import executor_slugs, get_executor
+from core.workloads import build_workload, workload_slugs
 from helpers import paths
 from helpers.registries import Registries
 
@@ -250,52 +252,23 @@ class ExperimentRunner:
         Returns:
             Tuple of (results list, group_metrics dict)
         """
-        from core.executors import (
-            MPSExecutor,
-            RayExecutor,
-            SequentialExecutor,
-            UnifiedModelExecutor,
-        )
-        from core.workloads import (
-            CVWorkload,
-            EnsembleWorkload,
-            HPOWorkload,
-            MultiModelWorkload,
-        )
+        from core.executors import build_executor
 
         # Configure experiment
         self.configure_experiment(exp_id)
 
-        # Set workload strategy based on experiment type
-        match self._mode:
-            case "ensemble":
-                self.set_workload_strategy(EnsembleWorkload())
-            case "cv":
-                self.set_workload_strategy(CVWorkload())
-            case "hpo":
-                self.set_workload_strategy(HPOWorkload())
-            case "multi_model":
-                self.set_workload_strategy(MultiModelWorkload())
-            case _:
-                raise ValueError(
-                    f"Unknown experiment type: {self._mode} for experiment {exp_id}"
-                )
-
-        # Set executor strategy
-        limits = {"max_parallel": max_parallel, "num_workers": num_workers}
-        match executor_name:
-            case "seq":
-                self.set_executor_strategy(SequentialExecutor(**limits))
-            case "mp":
-                self.set_executor_strategy(MPSExecutor(**limits))
-            case "ray":
-                self.set_executor_strategy(RayExecutor(scheduler=scheduler, **limits))
-            case "unified_model":
-                self.set_executor_strategy(
-                    UnifiedModelExecutor(features=unn_features, **limits)
-                )
-            case _:
-                raise ValueError(f"Unknown executor: {executor_name}")
+        # Both strategies come from their registry: which workload types and
+        # which executors exist is not knowledge this function should carry.
+        self.set_workload_strategy(build_workload(self._mode))
+        self.set_executor_strategy(
+            build_executor(
+                executor_name,
+                scheduler=scheduler,
+                features=unn_features,
+                max_parallel=max_parallel,
+                num_workers=num_workers,
+            )
+        )
 
         # Cold TorchInductor cache per invocation. Each benchmark run measures
         # torch.compile warmup from scratch, so repeated runs are comparable and
@@ -473,6 +446,21 @@ class ExperimentRunner:
         return 0
 
 
+def _positive_int(raw: str) -> int:
+    """A count that has to be at least one — 0 and -1 are silent disasters."""
+    value = int(raw)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"expected a positive integer, got {raw!r}")
+    return value
+
+
+def _non_negative_int(raw: str) -> int:
+    value = int(raw)
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"expected 0 or more, got {raw!r}")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Construct the CLI argument parser.
 
@@ -483,7 +471,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--exp",
         nargs="+",
-        required=True,
         metavar="SELECTION",
         help="Experiments: ids (E01 E03), an inclusive range (E08:E10, E08:), or all",
     )
@@ -492,8 +479,48 @@ def build_parser() -> argparse.ArgumentParser:
         dest="executor",
         nargs="+",
         default=["seq"],
-        choices=["seq", "mp", "ray", "unified_model"],
+        choices=executor_slugs(),
         help="Execution strategies to run (default: seq)",
+    )
+    # Describing a run instead of naming one. Everything downstream reads the
+    # experiment out of the registry, so these flags build a definition and put
+    # it there for this process — no edit to experiments.json, no file to keep.
+    adhoc = p.add_argument_group(
+        "ad-hoc experiment",
+        "Describe a run instead of picking one with --exp",
+    )
+    adhoc.add_argument("--model", nargs="+", metavar="NAME", help="Model(s) to train")
+    adhoc.add_argument("--dataset", nargs="+", metavar="NAME", help="Dataset(s)")
+    adhoc.add_argument(
+        "--type",
+        dest="workload",
+        choices=workload_slugs(),
+        default="ensemble",
+        help="Workload type for the ad-hoc experiment (default: ensemble)",
+    )
+    adhoc.add_argument(
+        "--k",
+        type=int,
+        default=3,
+        metavar="N",
+        help="Committee members / CV folds (HPO takes its count from the search space)",
+    )
+    adhoc.add_argument("--epochs", type=int, default=5, metavar="N")
+    adhoc.add_argument("--batch-size", type=int, default=128, metavar="N")
+    adhoc.add_argument("--lr", type=float, default=0.01, metavar="F")
+    adhoc.add_argument("--optimizer", default="adamw", metavar="NAME")
+    adhoc.add_argument(
+        "--search-space",
+        nargs="+",
+        default=None,
+        metavar="KEY=V1,V2",
+        help="HPO grid, e.g. --search-space lr=0.1,0.01 batch_size=64,128",
+    )
+    adhoc.add_argument(
+        "--name",
+        default="adhoc",
+        metavar="ID",
+        help="Experiment id recorded for the ad-hoc run (default: adhoc)",
     )
     p.add_argument(
         "--seed", type=int, default=42, help="Random seed for reproducibility"
@@ -505,14 +532,14 @@ def build_parser() -> argparse.ArgumentParser:
     # group size down until it fits, instead of profiling first.
     p.add_argument(
         "--max-parallel",
-        type=int,
+        type=_positive_int,
         default=None,
         metavar="N",
         help="Cap concurrent jobs (sub-models for unified_model). Default: estimated from the profile, or all at once when there is none",
     )
     p.add_argument(
         "--num-workers",
-        type=int,
+        type=_non_negative_int,
         default=None,
         metavar="N",
         help="DataLoader workers per job. Default: estimated",
@@ -538,14 +565,14 @@ def build_parser() -> argparse.ArgumentParser:
     # Matrix controls. Everything above selects cells; these say how to run them.
     p.add_argument(
         "--passes",
-        type=int,
+        type=_positive_int,
         default=1,
         metavar="N",
         help="Repeat the whole matrix N times (default: 1)",
     )
     p.add_argument(
         "--retries",
-        type=int,
+        type=_positive_int,
         default=1,
         metavar="N",
         help="Attempts per cell before giving up on it (default: 1)",
@@ -597,6 +624,135 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _parse_search_space(tokens: list[str]) -> dict[str, list[Any]]:
+    """``lr=0.1,0.01`` → ``{"lr": [0.1, 0.01]}``, numbers typed as numbers."""
+
+    def _typed(raw: str) -> Any:
+        for cast in (int, float):
+            try:
+                return cast(raw)
+            except ValueError:
+                continue
+        return raw
+
+    space: dict[str, list[Any]] = {}
+    for token in tokens:
+        key, sep, values = token.partition("=")
+        if not sep or not values:
+            raise SystemExit(
+                f"fugue run: --search-space wants KEY=V1,V2, got {token!r}"
+            )
+        space[key] = [_typed(v) for v in values.split(",")]
+    return space
+
+
+def define_adhoc_experiment(args) -> str:
+    """Turn the ad-hoc flags into a registry entry and return its id.
+
+    The definition is exactly the shape ``experiments.json`` uses, so from here
+    on an ad-hoc run is indistinguishable from a registered one: same workloads,
+    same executors, same columns in the results.
+    """
+    models = args.model or []
+    datasets = args.dataset or []
+    if not models or not datasets:
+        raise SystemExit("fugue run: an ad-hoc experiment needs --model and --dataset")
+
+    common = {
+        "batch_size": args.batch_size,
+        "epochs": args.epochs,
+        "lr": args.lr,
+        "optimizer": args.optimizer,
+    }
+    if args.workload == "multi_model":
+        if len(models) != len(datasets):
+            raise SystemExit(
+                "fugue run: --type multi_model pairs each --model with a --dataset, "
+                f"got {len(models)} model(s) and {len(datasets)} dataset(s)"
+            )
+        cfg: dict[str, Any] = {
+            "type": "multi_model",
+            "models": [
+                {"name": m, "dataset": d, **common} for m, d in zip(models, datasets)
+            ],
+        }
+    else:
+        if len(models) > 1 or len(datasets) > 1:
+            raise SystemExit(
+                f"fugue run: --type {args.workload} takes one --model and one "
+                f"--dataset (several are only for --type multi_model)"
+            )
+        cfg = {"type": args.workload, "model": models[0], "dataset": datasets[0]}
+        cfg.update(common)
+        if args.workload == "ensemble":
+            cfg["committee_size"] = args.k
+        elif args.workload == "cv":
+            cfg["folds"] = args.k
+        elif args.workload == "hpo":
+            if not args.search_space:
+                raise SystemExit(
+                    "fugue run: --type hpo needs --search-space, e.g. "
+                    "--search-space lr=0.1,0.01 batch_size=64,128"
+                )
+            cfg["search_space"] = _parse_search_space(args.search_space)
+
+    try:
+        Registries.define_experiment(args.name, cfg)
+    except ValueError as exc:  # a name the registry already uses
+        raise SystemExit(f"fugue run: {exc}") from exc
+    print(f"  [adhoc] {args.name}: {cfg}")
+    return args.name
+
+
+def _adhoc_argv(args) -> list[str]:
+    """The ad-hoc flags, so a child process rebuilds the same definition."""
+    argv = ["--name", args.name, "--type", args.workload]
+    argv += ["--model", *args.model, "--dataset", *args.dataset]
+    argv += ["--epochs", str(args.epochs), "--batch-size", str(args.batch_size)]
+    argv += ["--lr", str(args.lr), "--optimizer", args.optimizer, "--k", str(args.k)]
+    if args.search_space:
+        argv += ["--search-space", *args.search_space]
+    return argv
+
+
+def _resolve_features(args):
+    """The unified-model extension flags this invocation asks for.
+
+    Start from the dataclass defaults (everything on) or from the
+    paper-equivalent baseline when ``--unified-model-baseline`` is set, then
+    apply whichever ``--enable-*`` flags were passed explicitly.
+    """
+    from dataclasses import replace
+
+    from core.executors.unified import UnifiedModelFeatures
+
+    base = (
+        UnifiedModelFeatures.baseline()
+        if args.unified_model_baseline
+        else UnifiedModelFeatures()
+    )
+    overrides = {
+        name: getattr(args, f"enable_{name}")
+        for name in ("vectorized_fwd", "streams", "fused_loss")
+        if getattr(args, f"enable_{name}") is not None
+    }
+    return replace(base, **overrides) if overrides else base
+
+
+def _feature_argv(args) -> list[str]:
+    """The unified-model feature flags, so a child cell runs what was asked."""
+    argv: list[str] = []
+    if args.unified_model_baseline:
+        argv.append("--unified-model-baseline")
+    for name in ("vectorized_fwd", "streams", "fused_loss"):
+        value = getattr(args, f"enable_{name}")
+        if value is None:
+            continue
+        flag = name.replace("_", "-")
+        argv.append(f"--enable-{flag}" if value else f"--no-enable-{flag}")
+    return argv
+
+
 def run(argv: Sequence[str] | None = None) -> int:
     """Run one experiment, or a whole matrix of them — ``fugue run``.
 
@@ -610,16 +766,55 @@ def run(argv: Sequence[str] | None = None) -> int:
 
     args = build_parser().parse_args(argv)
 
-    cells = campaign.expand(args)
-    if len(cells) > 1 or args.passes > 1 or args.resume:
+    # --exp names experiments the registry already has; --model/--dataset
+    # describe one it does not. A child process spawned for a matrix cell gets
+    # both, because the cell carries the id and the shared flags carry the
+    # definition it has to rebuild.
+    adhoc = bool(args.model or args.dataset)
+    if adhoc:
+        if args.exp and args.exp != [args.name]:
+            raise SystemExit(
+                f"fugue run: --exp {' '.join(args.exp)} names registered experiments "
+                f"and --model/--dataset describe a new one; pick one or the other"
+            )
+        args.exp = [define_adhoc_experiment(args)]
+    elif not args.exp:
+        raise SystemExit(
+            "fugue run: pass --exp (see `fugue list`) or describe a run with "
+            "--model and --dataset"
+        )
+
+    if args.since and not args.resume:
+        raise SystemExit("fugue run: --since only means something with --resume")
+
+    unn_features = _resolve_features(args)
+
+    cells = campaign.expand(args, signature=unn_features.to_csv_str())
+    if not cells:
+        raise SystemExit(
+            f"fugue run: --exp {' '.join(args.exp)} selected no experiments "
+            f"(a range runs low to high, e.g. E02:E05)"
+        )
+
+    # A matrix whenever there is more than one cell, or anything the in-process
+    # path cannot provide: repeated passes, resume, and retries/watchdog — all
+    # three need a child process per cell to be able to kill and re-run one.
+    if len(cells) > 1 or args.passes > 1 or args.resume or args.retries > 1:
         shared = ["--seed", str(args.seed), "--gpu", str(args.gpu)]
         shared += ["--split-seed", str(args.split_seed)]
+        if adhoc:
+            shared += _adhoc_argv(args)
         if args.no_save_results:
             shared.append("--no-save-results")
         if args.max_parallel is not None:
             shared += ["--max-parallel", str(args.max_parallel)]
         if args.num_workers is not None:
             shared += ["--num-workers", str(args.num_workers)]
+        # Feature flags travel too, except when --ablation is sweeping them:
+        # there each cell carries its own. Without this a matrix run of
+        # --unified-model-baseline silently ran with every extension ON.
+        if not args.ablation:
+            shared += _feature_argv(args)
         return campaign.run_matrix(
             campaign.Matrix(
                 cells=cells,
@@ -632,28 +827,7 @@ def run(argv: Sequence[str] | None = None) -> int:
         )
 
     cell = cells[0]
-
-    # Resolve unified-model ablation features. Start from dataclass defaults
-    # (UnifiedModelFeatures()) or baseline (all-off) when --unified-model-baseline
-    # is set, then override individual flags that were explicitly passed.
-    from dataclasses import replace
-
-    from core.unified_model import UnifiedModelFeatures
-
-    base = (
-        UnifiedModelFeatures.baseline()
-        if args.unified_model_baseline
-        else UnifiedModelFeatures()
-    )
-    overrides: dict[str, bool] = {}
-    if args.enable_vectorized_fwd is not None:
-        overrides["vectorized_fwd"] = args.enable_vectorized_fwd
-    if args.enable_streams is not None:
-        overrides["streams"] = args.enable_streams
-    if args.enable_fused_loss is not None:
-        overrides["fused_loss"] = args.enable_fused_loss
-    unn_features = replace(base, **overrides) if overrides else base
-    if cell.executor == "unified_model":
+    if get_executor(cell.executor).supports_ablation:
         print(f"  [unified_model/features] {unn_features.to_csv_str()}")
 
     # Create runner and execute experiment

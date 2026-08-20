@@ -6,6 +6,7 @@ from abc import ABC, abstractmethod
 from typing import Any
 
 from helpers.hardware import (
+    estimate_max_parallel,
     get_free_vram_mb,
     optimize_cluster_layout,
     workers_for_concurrency,
@@ -53,7 +54,7 @@ class ExecutionStrategy(ABC):
            signal to lower ``--max-parallel`` (or profile the pair).
         """
         if vram_mb is None or ram_mb is None:
-            units = self._max_parallel or K
+            units = K if self._max_parallel is None else self._max_parallel
             workers = (
                 self._num_workers
                 if self._num_workers is not None
@@ -64,6 +65,22 @@ class ExecutionStrategy(ABC):
                 f"at once with {workers} workers, without a memory check."
             )
             return units, workers
+
+        if self._num_workers is not None:
+            # Pinned workers change the answer: the estimator picks the unit
+            # count *for a given* worker count — each worker costs CPU share and
+            # its own RAM. Swapping W into a layout computed for another W is
+            # how a capped run OOMs anyway, so re-estimate at the pinned value.
+            units = estimate_max_parallel(
+                vram_mb=vram_mb,
+                ram_mb=ram_mb,
+                num_workers=self._num_workers,
+                gpu_index=gpu_index,
+                ray_overhead_mb=ray_overhead_mb,
+                ram_marginal_mb=ram_marginal_mb,
+                verbose=False,
+            )
+            return self._apply_overrides(min(units, K), self._num_workers)
 
         layout = optimize_cluster_layout(
             vram_mb=vram_mb,

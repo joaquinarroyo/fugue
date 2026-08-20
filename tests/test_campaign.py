@@ -187,3 +187,35 @@ def test_done_count_survives_a_missing_csv(tmp_path) -> None:
     assert (
         campaign.done_count(Cell("E01", "seq", False), "", tmp_path / "nope.csv") == 0
     )
+
+
+def test_resume_matches_the_signature_a_plain_run_will_write(tmp_path) -> None:
+    """Every unified-model run records a feature signature, ablation or not. A
+    cell that compares against an empty one never matches, so an interrupted
+    campaign re-runs everything and duplicates the rows."""
+    path = _write_groups(
+        tmp_path,
+        [
+            {
+                "exp_id": "E01",
+                "executor": "unified_model",
+                "compile": "False",
+                "scheduler": "",
+                "timestamp": "20260812_130000",
+                "unn_features": "vf:1,s:1,fl:1",
+            }
+        ],
+    )
+    plain = Cell("E01", "unified_model", False, signature="vf:1,s:1,fl:1")
+    assert campaign.done_count(plain, "", path) == 1
+
+    baseline = Cell("E01", "unified_model", False, signature="vf:0,s:0,fl:0")
+    assert campaign.done_count(baseline, "", path) == 0
+
+
+def test_expand_stamps_the_signature_only_where_it_is_recorded(monkeypatch) -> None:
+    monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["E01"])
+    cells = campaign.expand(
+        _args(executor=["seq", "unified_model"]), signature="vf:1,s:0,fl:0"
+    )
+    assert [c.signature for c in cells] == ["", "vf:1,s:0,fl:0"]
