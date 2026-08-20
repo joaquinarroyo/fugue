@@ -248,3 +248,32 @@ def test_without_a_pin_the_layout_is_still_the_joint_optimum(
     )
     assert (eff, nw) == (4, 2)
     assert len(layouts) == 2
+
+
+# ── What ASHA will accept ────────────────────────────────────────────────────
+
+
+def test_the_grace_period_never_outlasts_the_run() -> None:
+    """ASHA asserts ``grace_period <= max_t``, and a one-epoch sweep asked for
+    two. Unreachable while experiments came only from the registry, where the
+    shortest sweep trains for five epochs — ``--epochs 1`` on the command line
+    is what made it possible, and it died on a real GPU rather than here."""
+    import inspect
+
+    from core.executors.ray import RayExecutor
+
+    src = inspect.getsource(RayExecutor._execute_hpo)
+    assert "min(max_epochs, max(2, max_epochs // 2))" in src
+
+    for epochs in (1, 2, 3, 10):
+        grace = min(epochs, max(2, epochs // 2))
+        assert 1 <= grace <= epochs, f"epochs={epochs} -> grace={grace}"
+
+
+def test_asha_accepts_the_grace_period_for_a_one_epoch_sweep() -> None:
+    pytest.importorskip("ray.tune")
+    from core.executors.ray import RayExecutor
+
+    # The call that raised: max_t=1 with the old grace period of 2.
+    scheduler = RayExecutor._make_tune_scheduler("asha", 1, min(1, max(2, 0)))
+    assert scheduler is not None

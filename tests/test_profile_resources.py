@@ -12,6 +12,7 @@ from __future__ import annotations
 import pytest
 
 from helpers.registries import Registries
+from profiling import profile_resources as pr
 from profiling.profile_resources import (
     _compute_marginal_costs,
     build_profile_configs,
@@ -197,3 +198,37 @@ def test_marginal_is_the_mean_of_the_warm_deltas() -> None:
     _, marginal = _compute_marginal_costs(1000.0, [900.0, 880.0, 820.0])
     # warm deltas are 20 and 60
     assert marginal == pytest.approx(40.0)
+
+
+# ── Profiling a pair that is in no experiment ────────────────────────────────
+
+
+def test_a_pair_outside_the_catalogue_can_be_profiled() -> None:
+    """The configs are read off the experiment catalogue, so a model and
+    dataset used only in an ad-hoc `fugue run --model X --dataset Y` had
+    nothing to match and could never be measured — which left it permanently
+    unestimated."""
+    args = pr.build_parser().parse_args(
+        ["--model", "my_net", "--dataset", "my_data", "--batch-size", "64"]
+    )
+    configs = pr.select_configs(args)
+    assert configs == [
+        {
+            "model": "my_net",
+            "dataset": "my_data",
+            "batch_size": 64,
+            "lr": 0.01,
+            "amp": False,
+            "task": "classification",
+        }
+    ]
+
+
+def test_model_and_dataset_go_together() -> None:
+    with pytest.raises(SystemExit, match="go together"):
+        pr.main(["--model", "my_net"])
+
+
+def test_an_unmatched_filter_says_how_to_profile_it_anyway() -> None:
+    with pytest.raises(SystemExit, match="fugue profile --model M --dataset D"):
+        pr.main(["--filter", "nothing__here"])
