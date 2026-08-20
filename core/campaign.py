@@ -1,0 +1,331 @@
+"""Running a matrix of experiments from one ``fugue run``.
+
+This is what the six ``scripts/run_*.sh`` used to be: a loop over experiments,
+executors, compile modes and ablation configs, with resume, retries and a
+watchdog. They were bash because the CLI took one experiment at a time.
+
+WHY A SUBPROCESS PER CELL. Every measurement in this project was taken by a
+fresh process, and several of the numbers only mean anything under that
+assumption: ``core.cli`` wipes the TorchInductor cache at import so compile
+warmup is measured cold, the CUDA context starts clean, and the allocator has
+no fragmentation left over from the previous experiment. Looping in-process
+would quietly change all three. It is also what makes the watchdog possible:
+a hung cell can be killed and retried, which is not something a thread stuck
+in a DataLoader lock allows.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import csv
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from helpers import paths
+
+# Ablation ladder for the unified model: (label, compile, enable-flags).
+# Two mutually exclusive branches after B — streams and compile cannot be
+# combined (CUDA Graph capture disables ambient streams) — with fused_loss as
+# the terminal step of each. Kept here rather than in figs/ because this is the
+# side that *runs* it; figs/gen_ablation.py reads the same six signatures back
+# out of the CSV.
+ABLATION_MATRIX: list[tuple[str, bool, tuple[str, ...]]] = [
+    ("A: baseline (paper-equivalent)", False, ()),
+    ("B: +vmap", False, ("vectorized_fwd",)),
+    ("C: +streams", False, ("vectorized_fwd", "streams")),
+    ("C+FL: +streams +fused_loss", False, ("vectorized_fwd", "streams", "fused_loss")),
+    ("D: +compile", True, ("vectorized_fwd",)),
+    ("D+FL: +compile +fused_loss", True, ("vectorized_fwd", "fused_loss")),
+]
+
+_EXP_ID = re.compile(r"^E?(\d+)$")
+
+
+def parse_selection(tokens: list[str], known: list[str]) -> list[str]:
+    """Resolve experiment selectors against the registry, preserving its order.
+
+    Accepts ids (``E01``), bare numbers (``1``), inclusive ranges (``E08:E10``,
+    ``8:``) and ``all``. Ranges are resolved against the registry rather than by
+    formatting numbers, so a registry that skips an id does not produce one that
+    does not exist.
+    """
+    if not tokens or tokens == ["all"]:
+        return list(known)
+
+    index = {e: i for i, e in enumerate(known)}
+
+    def _resolve(token: str) -> str:
+        m = _EXP_ID.match(token.strip().upper())
+        if not m:
+            raise SystemExit(f"fugue run: cannot read experiment {token!r}")
+        exp = f"E{int(m.group(1)):02d}"
+        if exp not in index:
+            raise SystemExit(f"fugue run: unknown experiment {exp} (see `fugue list`)")
+        return exp
+
+    selected: list[str] = []
+    for token in tokens:
+        for part in token.split(","):
+            if not part:
+                continue
+            if ":" in part:
+                lo, _, hi = part.partition(":")
+                start = index[_resolve(lo)] if lo else 0
+                stop = index[_resolve(hi)] if hi else len(known) - 1
+                selected += known[start : stop + 1]
+            else:
+                selected.append(_resolve(part))
+
+    seen: set[str] = set()
+    unique: list[str] = []
+    for exp in selected:
+        if exp not in seen:
+            seen.add(exp)
+            unique.append(exp)
+    return unique
+
+
+@dataclass(frozen=True)
+class Cell:
+    """One run: an experiment under one executor, in one configuration."""
+
+    exp: str
+    executor: str
+    compile: bool
+    scheduler: str = "fifo"
+    features: tuple[str, ...] | None = None  # None = executor default
+    label: str = ""
+
+    @property
+    def features_csv(self) -> str:
+        """The ``unn_features`` signature this cell will write, for resume."""
+        if self.features is None:
+            return ""
+        flags = {"vectorized_fwd": "vf", "streams": "s", "fused_loss": "fl"}
+        return ",".join(
+            f"{short}:{int(name in self.features)}" for name, short in flags.items()
+        )
+
+    def describe(self) -> str:
+        bits = [self.exp, self.executor]
+        if self.compile:
+            bits.append("compile")
+        if self.executor == "ray":
+            bits.append(self.scheduler)
+        if self.label:
+            bits.append(self.label)
+        return "  ".join(bits)
+
+    def argv(self, shared: list[str]) -> list[str]:
+        """Command line for the child process running exactly this cell."""
+        argv = ["--exp", self.exp, "--exec", self.executor, *shared]
+        if self.compile:
+            argv.append("--compile")
+        if self.executor == "ray":
+            argv += ["--scheduler", self.scheduler]
+        if self.features is not None:
+            argv.append("--unified-model-baseline")
+            argv += [f"--enable-{f.replace('_', '-')}" for f in self.features]
+        return argv
+
+
+@dataclass
+class Matrix:
+    """The cells to run and how to run them."""
+
+    cells: list[Cell]
+    passes: int = 1
+    retries: int = 1
+    resume: bool = False
+    since: str = ""
+    shared: list[str] = field(default_factory=list)
+    watchdog_interval: float = 120.0
+    watchdog_strikes: int = 3
+
+
+def expand(args) -> list[Cell]:
+    """Cartesian product of the selectors, in registry order."""
+    from helpers.registries import Registries
+
+    exps = parse_selection(args.exp, list(Registries.RUNS))
+    compile_modes = {"off": [False], "on": [True], "both": [False, True]}[args.compile]
+
+    cells: list[Cell] = []
+    for exp in exps:
+        for executor in args.executor:
+            # Schedulers only mean something for Ray, and the ablation ladder
+            # only for the unified model: expanding either elsewhere would
+            # produce duplicate runs of the same configuration.
+            schedulers = args.scheduler if executor == "ray" else ["fifo"]
+            for scheduler in schedulers:
+                if args.ablation and executor == "unified_model":
+                    for label, compiled, flags in ABLATION_MATRIX:
+                        cells.append(
+                            Cell(exp, executor, compiled, scheduler, flags, label)
+                        )
+                    continue
+                for compiled in compile_modes:
+                    cells.append(Cell(exp, executor, compiled, scheduler))
+    return cells
+
+
+def done_count(cell: Cell, since: str, groups_csv: Path | None = None) -> int:
+    """How many runs of this cell are already recorded.
+
+    Parsed with :mod:`csv`, not by splitting on commas: ``unn_features`` is a
+    quoted field that contains commas (``"vf:1,s:0,fl:0"``), so an awk-style
+    split shifts every column after it and the comparison silently never
+    matches. That bug made resume a no-op for a whole campaign, and it failed
+    in the direction nobody notices — running too much, never too little.
+    """
+    path = groups_csv or (paths.runs_dir() / "master_groups.csv")
+    n = 0
+    try:
+        with open(path, newline="") as fh:
+            for row in csv.DictReader(fh):
+                if (
+                    row["exp_id"] == cell.exp
+                    and row["executor"] == cell.executor
+                    and row["compile"] == str(cell.compile)
+                    and row.get("timestamp", "") >= since
+                    and row.get("unn_features", "") == cell.features_csv
+                    and (
+                        cell.executor != "ray" or row.get("scheduler") == cell.scheduler
+                    )
+                ):
+                    n += 1
+    except (FileNotFoundError, KeyError):
+        pass
+    return n
+
+
+def _gpu_is_idle() -> bool:
+    try:
+        out = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=utilization.gpu",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        ).stdout.splitlines()
+        return bool(out) and int(out[0].strip()) == 0
+    except Exception:
+        # No NVML, no verdict: never call a cell hung on missing evidence.
+        return False
+
+
+def _cpu_time(pid: int) -> str | None:
+    try:
+        out = subprocess.run(
+            ["ps", "-o", "time=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        ).stdout.strip()
+        return out or None
+    except Exception:
+        return None
+
+
+def _wait_with_watchdog(proc: subprocess.Popen, interval: float, strikes: int) -> int:
+    """Wait for a cell, killing it if it stops using both the CPU and the GPU.
+
+    Requiring *both* matters: frozen CPU time alone fires while torch.compile
+    is compiling, and an idle GPU alone fires during every data-loading phase.
+    The failure this catches is real — a unified-model cell once sat 2h18m
+    without CPU time because a forked DataLoader worker inherited a held lock
+    from the previous bucket's threads.
+    """
+    previous = None
+    quiet = 0
+    while True:
+        try:
+            return proc.wait(timeout=interval)
+        except subprocess.TimeoutExpired:
+            pass
+        current = _cpu_time(proc.pid)
+        if current is not None and current == previous and _gpu_is_idle():
+            quiet += 1
+            if quiet >= strikes:
+                print(
+                    f"  [WATCHDOG] pid {proc.pid} hung (cpu={current}, gpu idle) — killing",
+                    file=sys.stderr,
+                )
+                with contextlib.suppress(Exception):
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                return proc.wait()
+        else:
+            quiet = 0
+        previous = current
+
+
+def run_matrix(matrix: Matrix) -> int:
+    """Run every cell, pass by pass. Returns a process exit code.
+
+    A failing cell does not stop the campaign — on a multi-hour matrix that
+    would throw away everything queued behind it — but it is remembered and
+    reported at the end, and the exit code reflects it.
+    """
+    total = len(matrix.cells) * matrix.passes
+    print(
+        f"\n{'=' * 70}\n"
+        f"{total} run(s): {len(matrix.cells)} cell(s) x {matrix.passes} pass(es)\n"
+        f"{'=' * 70}"
+    )
+
+    failed: list[str] = []
+    skipped = 0
+    done = 0
+    for pass_no in range(1, matrix.passes + 1):
+        if matrix.passes > 1:
+            print(
+                f"\n###################### PASS {pass_no}/{matrix.passes} ###############"
+            )
+        for cell in matrix.cells:
+            done += 1
+            if matrix.resume and done_count(cell, matrix.since) >= pass_no:
+                skipped += 1
+                print(
+                    f"\n[{done}/{total}] {cell.describe()} — already recorded, skipping"
+                )
+                continue
+
+            print(f"\n[{done}/{total}] {cell.describe()}")
+            argv = [
+                sys.executable,
+                "-m",
+                "core.commands",
+                "run",
+                *cell.argv(matrix.shared),
+            ]
+            for attempt in range(1, matrix.retries + 1):
+                proc = subprocess.Popen(argv, start_new_session=True)
+                code = _wait_with_watchdog(
+                    proc, matrix.watchdog_interval, matrix.watchdog_strikes
+                )
+                if code == 0:
+                    break
+                print(
+                    f"  attempt {attempt}/{matrix.retries} exited with {code}",
+                    file=sys.stderr,
+                )
+                if attempt < matrix.retries:
+                    time.sleep(20)
+            else:
+                failed.append(cell.describe())
+
+    print(f"\n{'=' * 70}")
+    print(f"{done - skipped - len(failed)} ok, {skipped} skipped, {len(failed)} failed")
+    for name in failed:
+        print(f"  ❌ {name}")
+    print(f"Results in {paths.runs_dir() / 'master_groups.csv'}")
+    return 1 if failed else 0

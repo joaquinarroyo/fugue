@@ -1,10 +1,10 @@
 """``fugue`` — the one entry point.
 
-Everything runnable hangs off this dispatcher: running an experiment, profiling
-a GPU, prefetching datasets, rendering figures, launching a whole campaign.
-Before this there were three console scripts plus a dozen ``python -m`` module
-paths that existed only in the README, so knowing what could be run meant
-reading the README instead of asking the tool.
+Everything runnable hangs off this dispatcher: running experiments, profiling a
+GPU, prefetching datasets, rendering figures. Before this there were three
+console scripts plus a dozen ``python -m`` module paths that existed only in the
+README, so knowing what could be run meant reading the README instead of asking
+the tool.
 
 Sub-commands are dispatched by hand rather than with ``argparse`` sub-parsers.
 Each underlying tool already owns a complete parser, and sub-parsers would mean
@@ -20,22 +20,18 @@ from __future__ import annotations
 
 import difflib
 import importlib
-import subprocess
 import sys
 from collections.abc import Sequence
-
-from helpers import paths
 
 # Sub-command → ("module:attribute", one-line help). The attribute is called
 # with the remaining argv and may return an exit code (None means 0).
 _COMMANDS: dict[str, tuple[str, str]] = {
-    "run": ("core.cli:run", "Run one experiment"),
+    "run": ("core.cli:run", "Run experiments: one, a range, or a whole matrix"),
     "list": ("core.commands:_list", "List available experiments"),
     "validate": (
         "core.commands:_validate",
         "Check every experiment resolves: models, datasets, profiles",
     ),
-    "campaign": ("core.commands:_campaign", "Run a whole campaign of experiments"),
     "profile": (
         "registry.profile_resources:main",
         "Measure VRAM/RAM profiles on the active GPU",
@@ -55,22 +51,10 @@ _COMMANDS: dict[str, tuple[str, str]] = {
 
 # Only for `fugue --help`; dispatch itself does not care about the grouping.
 _SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("Experiments", ("run", "list", "validate", "campaign")),
+    ("Experiments", ("run", "list", "validate")),
     ("Resources", ("profile", "simulate", "prefetch")),
     ("Results", ("plots", "plotter", "tables")),
 )
-
-# Campaign name → script under scripts/. The scripts stay in bash: they own
-# retry logic, per-pass logging and the experiment-range parsing, none of which
-# gains anything from being rewritten in Python.
-_CAMPAIGNS: dict[str, str] = {
-    "baseline": "run_baseline.sh",
-    "parallel": "run_parallel.sh",
-    "ray": "run_ray.sh",
-    "hpo-ray": "run_hpo_ray.sh",
-    "unified-model": "run_unified_model.sh",
-    "ablation": "run_ablation.sh",
-}
 
 
 def _usage() -> str:
@@ -108,31 +92,6 @@ def _validate(argv: Sequence[str]) -> int:
     from core.cli import ExperimentRunner
 
     return ExperimentRunner.validate_experiments()
-
-
-def _campaign(argv: Sequence[str]) -> int:
-    names = ", ".join(_CAMPAIGNS)
-    if not argv or argv[0] in ("-h", "--help"):
-        print(f"usage: fugue campaign <{names.replace(', ', '|')}> [args]")
-        print("\nArguments after the campaign name go to the script itself:")
-        print("  fugue campaign baseline 8:10 --compile   # only E08–E10, compiled")
-        return 0 if argv else 2
-
-    name, rest = argv[0], list(argv[1:])
-    if name not in _CAMPAIGNS:
-        raise SystemExit(
-            f"fugue campaign: unknown campaign {name!r}. Pick one of: {names}"
-        )
-
-    script = paths.REPO_ROOT / "scripts" / _CAMPAIGNS[name]
-    if not script.exists():
-        # Campaign scripts are not packaged (see `exclude` in pyproject.toml),
-        # so they only exist next to an editable install or a git checkout.
-        raise SystemExit(
-            f"fugue campaign: {script} not found. Campaigns need the repository "
-            "checkout (`pip install -e .`), not just the installed package."
-        )
-    return subprocess.call(["bash", str(script), *rest])
 
 
 def main(argv: Sequence[str] | None = None) -> int:

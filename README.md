@@ -92,10 +92,9 @@ las opciones de cada uno.
 
 | Subcomando | Para qué |
 |------------|----------|
-| `fugue run` | Correr un experimento |
+| `fugue run` | Correr experimentos: uno, un rango, o una matriz entera |
 | `fugue list` | Listar los experimentos disponibles |
 | `fugue validate` | Chequear que cada experimento resuelva, sin entrenar |
-| `fugue campaign` | Correr una campaña entera (ver más abajo) |
 | `fugue profile` | Medir VRAM/RAM por par (modelo, dataset) — una vez por GPU nueva |
 | `fugue simulate` | Ver cómo moverían la concurrencia unos perfiles nuevos |
 | `fugue prefetch` | Descargar los datasets antes de medir |
@@ -122,10 +121,10 @@ Flags principales de `fugue run`:
 
 | Flag | Default | Qué hace |
 |------|---------|----------|
-| `--exp E01` | obligatorio | Experimento a correr |
-| `--exec` | `seq` | Estrategia: `seq`, `mp`, `ray`, `unified_model` |
-| `--compile` | off | Envuelve los modelos en `torch.compile` |
-| `--scheduler` | `fifo` | Scheduler de Ray Tune (sólo aplica a HPO con `--exec ray`) |
+| `--exp E01` | obligatorio | Experimentos: ids, rangos (`E08:E10`), listas (`1,4,5`) o `all` |
+| `--exec` | `seq` | Estrategias: `seq`, `mp`, `ray`, `unified_model` (acepta varias) |
+| `--compile` | off | `off`, `on` o `both` (corre cada celda sin y con `torch.compile`) |
+| `--scheduler` | `fifo` | Schedulers de Ray Tune (acepta varios; sólo aplica a `--exec ray`) |
 | `--seed` / `--split-seed` | 42 / 0 | Semilla de entrenamiento y de partición |
 | `--gpu` | 0 | Índice de GPU |
 | `--max-parallel` | estimado | Cuántos jobs a la vez (sub-modelos en `unified_model`) |
@@ -169,24 +168,37 @@ Vienen las tres activadas. `--unified-model-baseline` las apaga —configuració
 equivalente al paper— y después se reactivan de a una. La combinación efectiva
 queda persistida en la columna `unn_features` (p. ej. `vf:1,s:1,fl:0`).
 
-### Campañas completas
+Para medirlas de a una, `--ablation` corre las seis configuraciones canónicas
+(baseline → vmap → dos ramas terminales, streams y compile, cada una con y sin
+fused loss) en vez de una sola.
 
-`fugue campaign` corre una familia entera de experimentos, con logging y
-reintentos, en vez de invocar `fugue run` a mano:
+### Campañas
+
+`fugue run` acepta varios experimentos y varias configuraciones a la vez: el
+producto de lo que le pases es la matriz de corridas.
 
 ```bash
-fugue campaign baseline           # E01–E15 en secuencial
-fugue campaign parallel 8:10      # sólo E08–E10, con MPS
-fugue campaign ray                # E01–E15 con Ray
-fugue campaign hpo-ray            # HPO barriendo schedulers y compile
-fugue campaign unified-model      # E01–E15 con el Modelo Unificado
-fugue campaign ablation           # ablación de extensiones (6 experimentos × 6 configs)
+fugue run --exp E01:E15 --exec seq                   # baseline completo
+fugue run --exp E08:E10 --exec mp --compile          # sólo E08–E10, compilado
+fugue run --exp 1,4,5 --exec seq mp ray              # tres ejecutores, tres experimentos
+fugue run --exp E12:E15 --exec ray --scheduler fifo asha --compile both
+fugue run --exp all --exec unified_model --ablation --passes 3 --resume
 ```
 
-Casi todas aceptan una selección de experimentos: sin argumentos corren todo,
-`8:` arranca en E08, `8:10` es el rango inclusivo y `1,4,5` una lista suelta.
-Todo lo que va después del nombre de la campaña pasa tal cual al script de
-`scripts/`, que es donde vive la lógica de reintentos y de pasadas.
+- La selección de experimentos son ids (`E01 E03`), rangos inclusivos (`E08:E10`,
+  `E08:`, `:E05`), listas (`1,4,5`) o `all`.
+- `--compile both` corre cada celda sin y con `torch.compile`; `--scheduler` sólo
+  se expande para Ray, así que barrerlo no duplica corridas de los otros.
+- `--passes N` repite la matriz entera; `--resume` saltea las celdas que ya
+  figuran en `master_groups.csv` (con `--since TIMESTAMP` para ignorar campañas
+  viejas), y `--retries N` reintenta una celda que falla.
+
+Cada celda corre en su propio proceso, como hacían los scripts de bash que esto
+reemplazó. No es un detalle de implementación: la caché de TorchInductor se
+limpia al arrancar el proceso, así que el warmup de `--compile` se mide en frío,
+el contexto CUDA arranca limpio y el allocator no llega fragmentado de la corrida
+anterior. Además, es lo que permite matar y reintentar una celda colgada —hay un
+watchdog que la da por muerta si deja de consumir CPU **y** GPU.
 
 ### Configuración por entorno
 
