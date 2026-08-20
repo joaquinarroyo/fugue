@@ -89,7 +89,7 @@ class UnifiedModelFeatures:
 #: terminal step of each. It lives here, next to the features it toggles,
 #: rather than in the campaign that spawns the cells: what the rungs are is
 #: this executor's knowledge, that a sweep is one cell per rung is not.
-#: ``figs/gen_ablation.py`` reads the same six signatures back out of the CSV.
+#: ``figs/studies/ablation.py`` reads the same six signatures back out of the CSV.
 ABLATION = Sweep(
     name="ablation",
     help="the six unified-model extension configs, one run each",

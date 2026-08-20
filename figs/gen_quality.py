@@ -296,3 +296,13 @@ def generate(
         out_dir,
         "quality_loss.png",
     )
+
+
+def generate_comparison(ctx) -> None:
+    """Entry point for the comparison registry."""
+    generate(
+        ctx.groups,
+        ctx.out_dir,
+        ctx.gpu_filter,
+        individual_raw=ctx.individual,
+    )

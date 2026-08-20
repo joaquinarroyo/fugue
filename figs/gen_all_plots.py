@@ -1,11 +1,16 @@
 """
 Orchestrator: renders every figure and table from the master CSVs in one pass.
 
-By default it draws what the results contain: one comparison for the non-HPO
-workloads and one for HPO, over whatever experiments are actually there. The
-two studies specific to this thesis — the unified-model extension ablation and
-the accuracy-parity check — are opt-in, because they answer questions only this
-project asked.
+By default it draws what the results contain — the comparisons registered with
+``default=True``, over whatever experiments are actually there. A study answers
+a question about one particular thing and is opt-in, so a fresh set of results
+does not sprout figures about something nobody ran.
+
+What can be drawn comes from :mod:`figs.comparisons`, including the per-
+comparison ``--<slug>-gpu`` and ``--<slug>-executors`` flags. This used to be
+an if-chain over four names, each with a call signature of its own and a flag
+written out by hand — and the ablation's row filter lived here, which meant the
+generic entry point knew what a ``unn_features`` signature was.
 
 Usage:
     fugue plots
@@ -23,34 +28,28 @@ from pathlib import Path
 
 import pandas as pd
 
-import figs.gen_ablation as gen_ablation
-import figs.gen_base as gen_base
-import figs.gen_hpo as gen_hpo
-import figs.gen_quality as gen_quality
+from figs.comparisons import Context, comparison_slugs, comparisons, default_slugs
 from figs.i18n import set_lang
-from figs.plotter import (
-    BASE_MODES,
-    HPO_MODES,
-    experiments_for_modes,
-    load_data,
-    resolve_gpu_filter,
-)
+from figs.plotter import load_data, resolve_gpu_filter
 from helpers import paths
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    slugs = comparison_slugs()
+    defaults = default_slugs()
     parser.add_argument(
         "--comparison",
         nargs="+",
         default=["all"],
-        metavar="GROUP",
+        choices=[*slugs, "all"],
+        metavar="NAME",
         help=(
-            "base, hpo, ablation, quality, all. 'all' means base + hpo; "
-            "ablation and quality are project-specific and must be named"
+            f"{', '.join(slugs)}, all. 'all' means {' + '.join(defaults)}; "
+            f"the rest are opt-in and must be named"
         ),
     )
     parser.add_argument(
@@ -81,159 +80,74 @@ def main(argv: Sequence[str] | None = None) -> None:
         default="es",
         help="Output language: es (default) or en.",
     )
-    # Per-group GPU filters. 'auto' picks the GPU most of that comparison's
-    # rows ran on — comparing wall-clock across cards is meaningless, but which
-    # card a study used belongs to the data, not to this script.
-    # Pass --base-gpu "" / --ablation-gpu "" to disable filtering entirely.
-    parser.add_argument(
-        "--base-gpu",
-        default="auto",
-        metavar="GPU_NAME",
-        help="GPU filter for base comparisons ('auto', '' for none, or a name).",
-    )
-    parser.add_argument(
-        "--hpo-gpu",
-        default="auto",
-        metavar="GPU_NAME",
-        help="GPU filter for HPO comparisons ('auto', '' for none, or a name).",
-    )
-    parser.add_argument(
-        "--ablation-gpu",
-        default="auto",
-        metavar="GPU_NAME",
-        help="GPU filter for ablation comparisons ('auto', '' for none, or a name).",
-    )
-    # Per-group executor filters
-    parser.add_argument(
-        "--base-executors",
-        nargs="+",
-        default=None,
-        metavar="EXECUTOR",
-        help="Executors for base comparisons.",
-    )
-    parser.add_argument(
-        "--hpo-executors",
-        nargs="+",
-        default=None,
-        metavar="EXECUTOR",
-        help="Executors for HPO comparisons.",
-    )
-    parser.add_argument(
-        "--ablation-executors",
-        nargs="+",
-        default=None,
-        metavar="EXECUTOR",
-        help="Executors for ablation (unused, kept for CLI uniformity).",
-    )
-    args = parser.parse_args(argv)
+
+    # One pair of flags per registered comparison. 'auto' picks the GPU most of
+    # that comparison's own rows ran on — comparing wall-clock across cards is
+    # meaningless, but which card a study used belongs to the data rather than
+    # to this script. Pass --<slug>-gpu "" to disable filtering entirely.
+    for spec in comparisons():
+        group = parser.add_argument_group(f"{spec.slug}: {spec.help}")
+        group.add_argument(
+            f"--{spec.slug}-gpu",
+            default="auto",
+            metavar="GPU_NAME",
+            help=f"GPU filter for {spec.slug} ('auto', '' for none, or a name).",
+        )
+        if spec.selectable_executors:
+            group.add_argument(
+                f"--{spec.slug}-executors",
+                nargs="+",
+                default=None,
+                metavar="EXECUTOR",
+                help=f"Executors to draw in {spec.slug}.",
+            )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    args = build_parser().parse_args(argv)
     set_lang(args.lang)
 
-    # Empty string disables the per-group GPU filter.
-    if args.base_gpu == "":
-        args.base_gpu = None
-    if args.hpo_gpu == "":
-        args.hpo_gpu = None
-    if args.ablation_gpu == "":
-        args.ablation_gpu = None
+    requested: list[str] = []
+    for name in args.comparison:
+        for slug in default_slugs() if name == "all" else [name]:
+            if slug not in requested:
+                requested.append(slug)
 
-    # Expand comparison group aliases. "all" is the generic pair; ablation and
-    # quality are this project's own studies and only run when asked for by
-    # name, so a fresh set of results does not sprout figures about extensions
-    # nobody ran.
-    requested: set[str] = set()
-    for c in args.comparison:
-        if c == "all":
-            requested.update({"base", "hpo"})
-        else:
-            requested.add(c)
-
-    runs_dir = Path(args.runs_dir)
     print("Loading data ...")
-    groups_raw, individual_raw = load_data(runs_dir)
-
-    # Which experiments each comparison covers comes from the results, not from
-    # a list in the source: an id that nobody ran draws nothing, and one this
-    # repo never heard of still shows up.
-    base_exps = args.experiments or experiments_for_modes(groups_raw, BASE_MODES)
-    hpo_exps = args.experiments or experiments_for_modes(groups_raw, HPO_MODES)
-    ablation_exps = args.experiments or gen_ablation.ablation_experiments(groups_raw)
-
-    # Resolve "auto" against the rows each comparison actually draws from, so
-    # the choice reflects where that study ran instead of a hardcoded card.
-    args.base_gpu = resolve_gpu_filter(
-        groups_raw,
-        args.base_gpu,
-        groups_raw["exp_id"].isin(base_exps),
-        label="base",
-    )
-    args.hpo_gpu = resolve_gpu_filter(
-        groups_raw,
-        args.hpo_gpu,
-        groups_raw["exp_id"].isin(hpo_exps),
-        label="hpo",
-    )
-    # The ablation mask has to be the ablation *rows*, not every row of those
-    # experiments: they also ran under seq/mp/ray on another card, and counting
-    # those picks the wrong GPU and then filters the whole study away.
-    if "unn_features" in groups_raw.columns:
-        has_unn = groups_raw["unn_features"].notna() & (
-            groups_raw["unn_features"].astype(str).str.strip() != ""
-        )
-    else:
-        has_unn = pd.Series(False, index=groups_raw.index)
-    args.ablation_gpu = resolve_gpu_filter(
-        groups_raw,
-        args.ablation_gpu,
-        groups_raw["exp_id"].isin(ablation_exps) & has_unn,
-        label="ablation",
-    )
+    groups_raw, individual_raw = load_data(Path(args.runs_dir))
 
     timestamp = pd.Timestamp.now().strftime("%Y-%m-%d_%H-%M-%S")
     root_dir = Path(args.out_dir) / timestamp
     root_dir.mkdir(parents=True, exist_ok=True)
     print(f"Output -> {root_dir}\n")
 
-    if "base" in requested:
-        gen_base.generate(
-            groups_raw,
-            individual_raw,
-            root_dir,
-            gpu_filter=args.base_gpu,
-            executors=args.base_executors,
-            no_summary=args.no_summary,
-            experiments=base_exps,
+    for spec in comparisons():
+        if spec.slug not in requested:
+            print(
+                f"  [{spec.slug}] not requested — `fugue plots --comparison {spec.slug}`"
+            )
+            continue
+        gpu = getattr(args, f"{spec.slug}_gpu")
+        spec.generate(
+            Context(
+                groups=groups_raw,
+                individual=individual_raw,
+                out_dir=root_dir,
+                gpu_filter=resolve_gpu_filter(
+                    groups_raw,
+                    gpu or None,
+                    spec.rows(groups_raw),
+                    label=spec.slug,
+                ),
+                executors=getattr(args, f"{spec.slug}_executors", None),
+                experiments=args.experiments,
+                no_summary=args.no_summary,
+            )
         )
-
-    if "hpo" in requested:
-        gen_hpo.generate(
-            groups_raw,
-            individual_raw,
-            root_dir,
-            gpu_filter=args.hpo_gpu,
-            executors=args.hpo_executors,
-            no_summary=args.no_summary,
-            experiments=hpo_exps,
-        )
-
-    if "quality" in requested:
-        gen_quality.generate(
-            groups_raw,
-            root_dir,
-            gpu_filter=args.base_gpu,
-            individual_raw=individual_raw,
-        )
-
-    if "ablation" in requested:
-        gen_ablation.generate(
-            groups_raw,
-            individual_raw,
-            root_dir,
-            gpu_filter=args.ablation_gpu,
-            experiments=ablation_exps or None,
-        )
-
-    for name in ("ablation", "quality"):
-        if name not in requested:
-            print(f"  [{name}] not requested — `fugue plots --comparison {name}`")
 
     print(f"Done -> {root_dir}")
+
+
+if __name__ == "__main__":
+    main()
