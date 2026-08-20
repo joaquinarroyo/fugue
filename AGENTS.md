@@ -80,6 +80,11 @@ fugue run --exp all --exec unified_model --ablation --passes 3 --resume
 # --resume skips cells already in master_groups.csv (--since ignores older campaigns),
 # --retries re-runs a failing cell, and a watchdog kills one that stops using CPU *and* GPU.
 
+# Smoke-test every executor without downloading anything (synthetic plugin)
+FUGUE_PLUGINS=scripts/smoke_plugin.py fugue run \
+    --model smoke_net --dataset smoke_clf --k 4 --epochs 1 \
+    --exec seq mp ray unified_model --no-save-results
+
 # Render figures + tables from whatever the CSVs contain (base + HPO by default)
 fugue plots
 fugue plots --lang en   # English labels (default: es)
