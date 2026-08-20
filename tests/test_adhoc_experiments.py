@@ -46,8 +46,18 @@ def test_ensemble_definition_has_the_registry_shape(scratch_runs) -> None:
         "epochs": 2,
         "lr": 0.01,
         "optimizer": "adamw",
+        "task": "classification",
         "committee_size": 4,
     }
+
+
+def test_the_task_reaches_the_definition(scratch_runs) -> None:
+    """Without this the loss is picked by default: a regression run trained
+    against cross-entropy, which fails on the target dtype if you are lucky."""
+    exp = define_adhoc_experiment(
+        _args("--model", "mlp", "--dataset", "cal_housing", "--task", "regression")
+    )
+    assert Registries.RUNS[exp]["task"] == "regression"
 
 
 def test_cv_uses_folds(scratch_runs) -> None:

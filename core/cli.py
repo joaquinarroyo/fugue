@@ -22,6 +22,7 @@ from core.executors import executor_slugs, get_executor, scheduler_choices
 from core.workloads import build_workload, workload_class, workload_slugs
 from helpers import paths
 from helpers.registries import Registries
+from helpers.tasks import task_slugs
 
 if TYPE_CHECKING:
     from core.executors import ExecutionStrategy
@@ -204,11 +205,13 @@ class ExperimentRunner:
                 )
                 print(f"  Saved: {result.get('job_id', 'unknown')}")
 
-        # Print summary
+        # Print summary. Energy comes from NVML and is None on a host without
+        # it — a run that finished should not die in its own summary line.
+        energy = group_metrics.get("energy_group")
         print(f"\n{'=' * 50}")
         print(f"T_group: {group_metrics['T_group']:.2f}s")
         print(f"Throughput: {group_metrics['throughput_group']:.1f} samples/s")
-        print(f"Energy: {group_metrics['energy_group']:.1f} J")
+        print(f"Energy: {energy:.1f} J" if energy is not None else "Energy: n/a")
 
         # Save group-level metrics and master CSVs
         if save_results:
@@ -474,6 +477,12 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help="Committee members / CV folds (HPO takes its count from the search space)",
     )
+    adhoc.add_argument(
+        "--task",
+        choices=task_slugs(),
+        default="classification",
+        help="What the model learns: decides the loss and what 'accuracy' means",
+    )
     adhoc.add_argument("--epochs", type=int, default=5, metavar="N")
     adhoc.add_argument("--batch-size", type=int, default=128, metavar="N")
     adhoc.add_argument("--lr", type=float, default=0.01, metavar="F")
@@ -632,6 +641,7 @@ def define_adhoc_experiment(args) -> str:
         "epochs": args.epochs,
         "lr": args.lr,
         "optimizer": args.optimizer,
+        "task": args.task,
     }
     if args.workload == "multi_model":
         if len(models) != len(datasets):
@@ -675,7 +685,7 @@ def define_adhoc_experiment(args) -> str:
 
 def _adhoc_argv(args) -> list[str]:
     """The ad-hoc flags, so a child process rebuilds the same definition."""
-    argv = ["--name", args.name, "--type", args.workload]
+    argv = ["--name", args.name, "--type", args.workload, "--task", args.task]
     argv += ["--model", *args.model, "--dataset", *args.dataset]
     argv += ["--epochs", str(args.epochs), "--batch-size", str(args.batch_size)]
     argv += ["--lr", str(args.lr), "--optimizer", args.optimizer, "--k", str(args.k)]
