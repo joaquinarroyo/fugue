@@ -57,6 +57,33 @@ def build_workload(slug: str | None) -> WorkloadStrategy:
     return workload_class(slug)()
 
 
+def parse_search_space(tokens: list[str]) -> dict[str, list[Any]]:
+    """``lr=0.1,0.01`` → ``{"lr": [0.1, 0.01]}``, numbers typed as numbers.
+
+    Here rather than in the CLI because the shape of a search space is what
+    HPOWorkload requires, and the workload is what builds its own config from
+    the command line.
+    """
+
+    def _typed(raw: str) -> Any:
+        for cast in (int, float):
+            try:
+                return cast(raw)
+            except ValueError:
+                continue
+        return raw
+
+    space: dict[str, list[Any]] = {}
+    for token in tokens:
+        key, sep, values = token.partition("=")
+        if not sep or not values:
+            raise SystemExit(
+                f"fugue run: --search-space wants KEY=V1,V2, got {token!r}"
+            )
+        space[key] = [_typed(v) for v in values.split(",")]
+    return space
+
+
 class WorkloadStrategy(ABC):
     """Abstract base class for workload generation strategies."""
 
@@ -65,6 +92,11 @@ class WorkloadStrategy(ABC):
     #: ``fugue validate`` asks instead of carrying a table of its own — that
     #: table went stale the moment somebody registered a fifth type.
     required_keys: tuple[str, ...] = ()
+
+    #: Whether this workload takes several models, each paired with its own
+    #: dataset, rather than one of each. The CLI asks for this instead of
+    #: testing for the ``multi_model`` slug.
+    pairs_models_with_datasets: bool = False
 
     @abstractmethod
     def generate_jobs(self, exp_id: str, **kwargs) -> list[JobSpec]:
@@ -95,6 +127,20 @@ class WorkloadStrategy(ABC):
         added by a plugin was worth 0 in both.
         """
         raise NotImplementedError
+
+    @classmethod
+    def adhoc_config(cls, common: dict[str, Any], args: Any) -> dict[str, Any]:
+        """Build a config for this workload from ``fugue run``'s flags.
+
+        ``common`` carries what every workload shares — model, dataset and the
+        training hyperparameters. This adds whatever else the workload needs,
+        which is the same thing ``required_keys`` declares.
+
+        The CLI used to do this with an if-chain over the four built-in slugs,
+        so a fifth workload was accepted by ``--type`` and then handed a config
+        missing its own required keys.
+        """
+        return dict(common)
 
     @classmethod
     def validate(cls, exp_id: str, cfg: dict[str, Any]) -> list[str]:
@@ -184,6 +230,10 @@ class EnsembleWorkload(WorkloadStrategy):
     required_keys = ("committee_size",)
 
     @classmethod
+    def adhoc_config(cls, common: dict[str, Any], args: Any) -> dict[str, Any]:
+        return {**common, "committee_size": args.k}
+
+    @classmethod
     def job_count(cls, cfg: dict[str, Any]) -> int:
         return int(cfg.get("committee_size", 0))
 
@@ -223,6 +273,10 @@ class CVWorkload(WorkloadStrategy):
     """Generate jobs for K-fold cross validation."""
 
     required_keys = ("folds",)
+
+    @classmethod
+    def adhoc_config(cls, common: dict[str, Any], args: Any) -> dict[str, Any]:
+        return {**common, "folds": args.k}
 
     @classmethod
     def job_count(cls, cfg: dict[str, Any]) -> int:
@@ -279,6 +333,25 @@ class MultiModelWorkload(WorkloadStrategy):
     @classmethod
     def job_count(cls, cfg: dict[str, Any]) -> int:
         return len(cfg.get("models") or [])
+
+    pairs_models_with_datasets = True
+
+    @classmethod
+    def adhoc_config(cls, common: dict[str, Any], args: Any) -> dict[str, Any]:
+        models, datasets = args.model, args.dataset
+        if len(models) != len(datasets):
+            raise SystemExit(
+                "fugue run: --type multi_model pairs each --model with a "
+                f"--dataset, got {len(models)} model(s) and "
+                f"{len(datasets)} dataset(s)"
+            )
+        per_entry = {k: v for k, v in common.items() if k not in ("model", "dataset")}
+        return {
+            "models": [
+                {"name": m, "dataset": d, **per_entry}
+                for m, d in zip(models, datasets, strict=True)
+            ]
+        }
 
     @classmethod
     def model_dataset_pairs(cls, cfg: dict[str, Any]) -> list[tuple[Any, Any]]:
@@ -371,6 +444,15 @@ class HPOWorkload(WorkloadStrategy):
     """Generate jobs for hyperparameter optimization."""
 
     required_keys = ("search_space",)
+
+    @classmethod
+    def adhoc_config(cls, common: dict[str, Any], args: Any) -> dict[str, Any]:
+        if not args.search_space:
+            raise SystemExit(
+                "fugue run: --type hpo needs --search-space, e.g. "
+                "--search-space lr=0.1,0.01 batch_size=64,128"
+            )
+        return {**common, "search_space": parse_search_space(args.search_space)}
 
     @classmethod
     def job_count(cls, cfg: dict[str, Any]) -> int:

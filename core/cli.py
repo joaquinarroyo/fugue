@@ -617,28 +617,6 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _parse_search_space(tokens: list[str]) -> dict[str, list[Any]]:
-    """``lr=0.1,0.01`` → ``{"lr": [0.1, 0.01]}``, numbers typed as numbers."""
-
-    def _typed(raw: str) -> Any:
-        for cast in (int, float):
-            try:
-                return cast(raw)
-            except ValueError:
-                continue
-        return raw
-
-    space: dict[str, list[Any]] = {}
-    for token in tokens:
-        key, sep, values = token.partition("=")
-        if not sep or not values:
-            raise SystemExit(
-                f"fugue run: --search-space wants KEY=V1,V2, got {token!r}"
-            )
-        space[key] = [_typed(v) for v in values.split(",")]
-    return space
-
-
 def define_adhoc_experiment(args) -> str:
     """Turn the ad-hoc flags into a registry entry and return its id.
 
@@ -651,44 +629,28 @@ def define_adhoc_experiment(args) -> str:
     if not models or not datasets:
         raise SystemExit("fugue run: an ad-hoc experiment needs --model and --dataset")
 
-    common = {
+    common: dict[str, Any] = {
         "batch_size": args.batch_size,
         "epochs": args.epochs,
         "lr": args.lr,
         "optimizer": args.optimizer,
         "task": args.task,
     }
-    if args.workload == "multi_model":
-        if len(models) != len(datasets):
-            raise SystemExit(
-                "fugue run: --type multi_model pairs each --model with a --dataset, "
-                f"got {len(models)} model(s) and {len(datasets)} dataset(s)"
-            )
-        cfg: dict[str, Any] = {
-            "type": "multi_model",
-            "models": [
-                {"name": m, "dataset": d, **common} for m, d in zip(models, datasets)
-            ],
-        }
-    else:
-        if len(models) > 1 or len(datasets) > 1:
-            raise SystemExit(
-                f"fugue run: --type {args.workload} takes one --model and one "
-                f"--dataset (several are only for --type multi_model)"
-            )
-        cfg = {"type": args.workload, "model": models[0], "dataset": datasets[0]}
-        cfg.update(common)
-        if args.workload == "ensemble":
-            cfg["committee_size"] = args.k
-        elif args.workload == "cv":
-            cfg["folds"] = args.k
-        elif args.workload == "hpo":
-            if not args.search_space:
-                raise SystemExit(
-                    "fugue run: --type hpo needs --search-space, e.g. "
-                    "--search-space lr=0.1,0.01 batch_size=64,128"
-                )
-            cfg["search_space"] = _parse_search_space(args.search_space)
+    # What else the config needs is the workload's business — it is the same
+    # thing its ``required_keys`` declares. Deciding it here with an if-chain
+    # over the built-in slugs meant ``--type`` accepted a registered fifth
+    # workload and then handed it a config missing its own keys.
+    workload = workload_class(args.workload)
+    if not workload.pairs_models_with_datasets and (
+        len(models) > 1 or len(datasets) > 1
+    ):
+        raise SystemExit(
+            f"fugue run: --type {args.workload} takes one --model and one "
+            f"--dataset (several are only for a workload that pairs them)"
+        )
+    if not workload.pairs_models_with_datasets:
+        common = {"model": models[0], "dataset": datasets[0], **common}
+    cfg: dict[str, Any] = {"type": args.workload, **workload.adhoc_config(common, args)}
 
     try:
         Registries.define_experiment(args.name, cfg)

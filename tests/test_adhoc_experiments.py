@@ -13,10 +13,10 @@ import pytest
 
 from core.cli import (
     _adhoc_argv,
-    _parse_search_space,
     build_parser,
     define_adhoc_experiment,
 )
+from core.workloads import parse_search_space
 from helpers.registries import Registries
 
 
@@ -96,7 +96,7 @@ def test_hpo_space_is_parsed_and_typed(scratch_runs) -> None:
 
 def test_search_space_rejects_junk() -> None:
     with pytest.raises(SystemExit, match="KEY=V1,V2"):
-        _parse_search_space(["lr"])
+        parse_search_space(["lr"])
 
 
 def test_multi_model_pairs_models_with_datasets(scratch_runs) -> None:
