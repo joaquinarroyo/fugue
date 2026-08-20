@@ -826,19 +826,29 @@ def gen_hpo_merged_tex(
 
 
 @lru_cache(maxsize=1)
-def _find_tectonic() -> str:
+def _find_tectonic() -> str | None:
+    """The LaTeX engine, or None when this machine has none.
+
+    None rather than an exception: the ``.tex`` fragment is the artifact the
+    thesis includes, and the PDF is a convenience for looking at it. A machine
+    without a TeX toolchain — a GPU box, CI — should still produce the tables.
+    """
     which = shutil.which("tectonic")
     if which:
         return which
     fallback = "/opt/homebrew/bin/tectonic"
-    if Path(fallback).exists():
-        return fallback
-    raise FileNotFoundError("tectonic not found in PATH or /opt/homebrew/bin/")
+    return fallback if Path(fallback).exists() else None
 
 
 def compile_and_clean(tex_path: Path) -> None:
     """Compile *tex_path* with tectonic; on success delete the .tex source."""
     tectonic = _find_tectonic()
+    if tectonic is None:
+        print(
+            f"  [tables] tectonic not installed — {tex_path.name} written, "
+            f"no PDF rendered."
+        )
+        return
     result = subprocess.run(
         [tectonic, tex_path.name],
         cwd=tex_path.parent,
