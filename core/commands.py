@@ -114,6 +114,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"\n{_usage()}", file=sys.stderr)
         return 2
 
+    # Before anything reads a registry. Plugins register models, datasets,
+    # experiments, executors, workloads, tasks, optimizers and
+    # comparisons — and a parser built before they load offers none of
+    # them: `--exec mine` was rejected as an invalid choice while the
+    # module that registers it sat unimported.
+    from helpers.extensions import load_plugins
+
+    load_plugins()
+
     target, _ = _COMMANDS[name]
     module_name, _, attribute = target.partition(":")
     module = importlib.import_module(module_name)

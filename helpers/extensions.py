@@ -34,9 +34,10 @@ import importlib.util
 import os
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
-import torch.nn as nn
+if TYPE_CHECKING:
+    import torch.nn as nn
 
 PLUGINS_ENV = "FUGUE_PLUGINS"
 ENTRY_POINT_GROUP = "fugue.plugins"
@@ -64,7 +65,10 @@ class DatasetBundle(NamedTuple):
 
 
 # A model factory takes the dataset-derived shape info and returns a bare module.
-ModelBuilder = Callable[[int, tuple[int, ...]], nn.Module]
+# Quoted so importing this module costs no torch: every registry calls
+# load_plugins(), and `fugue list` and `figs` must not pay for the
+# training stack just to find out what is registered.
+type ModelBuilder = Callable[[int, tuple[int, ...]], nn.Module]
 # A dataset factory takes a storage root and whether it may hit the network.
 DatasetLoader = Callable[[Path, bool], DatasetBundle]
 
