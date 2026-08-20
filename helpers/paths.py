@@ -80,10 +80,23 @@ def registry_dir() -> Path:
     it. Point ``$FUGUE_REGISTRY_DIR`` at your own directory and the tool reads
     and writes there instead, starting from nothing — better than quietly
     mixing somebody else's measurements into your layout estimates.
+
+    Inside a checkout that is ``<repo>/registry``, so a clone carries the
+    profiles measured for it. Installed as a package it is
+    ``$XDG_DATA_HOME/fugue`` (``~/.local/share/fugue``): writing your
+    measurements next to the code in ``site-packages`` puts them where a
+    reinstall wipes them and where two virtualenvs disagree about what you
+    measured.
     """
-    return _from_env(
-        REGISTRY_DIR_ENV, Path(__file__).resolve().parent.parent / "registry"
-    )
+    raw = os.environ.get(REGISTRY_DIR_ENV, "").strip()
+    if raw:
+        return Path(raw).expanduser().resolve()
+    if (REPO_ROOT / "pyproject.toml").exists():
+        return REPO_ROOT / "registry"
+    xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+    return (
+        Path(xdg).expanduser() if xdg else Path.home() / ".local" / "share"
+    ) / "fugue"
 
 
 def offline() -> bool:

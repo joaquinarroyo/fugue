@@ -23,6 +23,7 @@ from core.executors.registry import (
     parallel_slugs,
     register_executor,
     register_spec,
+    scheduled_slugs,
     scheduler_choices,
     sweep_names,
 )
@@ -65,6 +66,7 @@ __all__ = [
     "parallel_slugs",
     "register_executor",
     "register_spec",
+    "scheduled_slugs",
     "scheduler_choices",
     "sweep_names",
 ]

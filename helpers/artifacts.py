@@ -68,11 +68,10 @@ GROUP_COLUMNS = [
     "vram_peak_mb",
     "timestamp",
     "unn_features",
-    # La GPU en la que corrió el grupo. Vivía sólo en el `env` de
-    # group_summary.json, así que los CSV maestros no permitían separar las
-    # campañas de T4 de las de L4 y `figs.plotter.filter_by_gpu` no tenía por
-    # dónde filtrar: encontraba la columna ausente y devolvía el DataFrame
-    # entero sin avisar.
+    # The GPU the group ran on. It lived only in group_summary.json's `env`,
+    # so the master CSVs could not separate a T4 campaign from an L4 one and
+    # `figs.plotter.filter_by_gpu` had nothing to filter on: it found the
+    # column missing and returned the whole frame without a word.
     "gpu_name",
     # Execution environment, previously only inside group_summary.json. It is
     # the provenance the thesis cites (which CUDA stack, which driver), so it

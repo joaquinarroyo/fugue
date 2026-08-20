@@ -1356,24 +1356,23 @@ def _hand_off_to_stream(
     single_bucket: bool,
     *tensors: torch.Tensor,
 ) -> None:
-    """Ordena el paso de los tensores de entrada al ambient stream del bucket.
+    """Hand the input tensors over to the bucket's ambient stream, in order.
 
-    Las copias host->device se emiten en el stream por defecto (``.to(device,
-    non_blocking=True)``) pero se consumen en ``s.ambient_stream``.  Sin esto
-    hay dos carreras, ambas silenciosas:
+    Host-to-device copies are issued on the default stream (``.to(device,
+    non_blocking=True)`` ) but consumed on ``s.ambient_stream``. Without this
+    there are two races, both silent:
 
-    * **Orden.** El ambient stream puede empezar el forward antes de que la
-      copia asincrónica haya terminado, leyendo memoria a medio escribir.
-    * **Vida útil.** El caching allocator asocia cada bloque al stream donde
-      se reservó.  Al liberarse en el stream por defecto puede reutilizarlo
-      para el batch siguiente mientras el ambient stream todavía lo está
-      leyendo.
+    * **Ordering.** The ambient stream can start the forward before the async
+      copy has finished, reading half-written memory.
+    * **Lifetime.** The caching allocator ties each block to the stream it was
+      reserved on. Freed on the default stream, it can be handed out again for
+      the next batch while the ambient stream is still reading it.
 
-    El daño crece con la cantidad de trabajo concurrente, que es exactamente
-    el patrón observado: LeNet intacto, ResNet-50 destruido.
+    The damage grows with how much work runs concurrently, which is exactly the
+    pattern observed: LeNet untouched, ResNet-50 destroyed.
 
-    El ``wait_stream`` ordena además la escritura de ``epoch_mask`` que hace
-    ``_finish_sub`` en el stream por defecto durante el fetch.
+    ``wait_stream`` also orders the write to ``epoch_mask`` that ``_finish_sub``
+    performs on the default stream during the fetch.
     """
     st = s.ambient_stream
     if st is None or single_bucket:
