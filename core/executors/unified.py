@@ -24,7 +24,6 @@ from __future__ import annotations
 import gc
 import time
 import uuid
-from dataclasses import dataclass
 from typing import Any
 
 import torch
@@ -38,7 +37,7 @@ from torch.func import (  # type: ignore[attr-defined]
 from torch.utils.data import DataLoader
 
 from core.executors.base import ExecutionStrategy
-from core.executors.features import Feature, FeatureSet, Rung, Sweep
+from core.executors.unified_features import UnifiedModelFeatures
 from helpers.hardware import (
     HardwareInfo,
     optimize_cluster_layout,
@@ -55,132 +54,6 @@ from helpers.stacked_optim import (
 from helpers.tasks import get_task
 from helpers.training import JobSpec, TrainingManager
 from helpers.utils import Utils
-
-
-@dataclass(frozen=True)
-class UnifiedModelFeatures:
-    """Ablation flags for the unified-model executor.
-
-    Each flag toggles one extension over the paper-equivalent baseline
-    (Taki et al. 2024).  ``full()`` enables every extension (current
-    default behaviour); ``baseline()`` disables all of them.
-
-    * ``vectorized_fwd`` — for K > 1 homogeneous buckets, use
-      ``torch.vmap`` + ``functional_call`` to dispatch a single batched
-      kernel instead of K sequential Python calls.  When ``False``, falls
-      back to K async CUDA-stream dispatches (original behaviour).
-    * ``streams`` — per-bucket "ambient" CUDA stream in
-      :class:`_BucketState` so different buckets overlap on the GPU
-      (inter-bucket parallelism).  When ``vectorized_fwd`` is ``True``,
-      intra-bucket stream parallelism is handled by vmap instead.
-      Automatically disabled when ``compile=True``.
-    * ``fused_loss`` — one fused CE/MSE kernel over ``(K*B, C)`` instead
-      of K separate ``nn.CrossEntropyLoss`` / ``nn.MSELoss`` calls.  Also
-      a prerequisite for ``torch.compile`` because the (K, B) shape stays
-      constant as sub-models freeze, which CUDA Graph capture requires.
-
-    Inter-bucket scheduling is fixed to **per-epoch round-robin** (paper
-    baseline): bucket 1 runs one full epoch, then bucket 2, … then loop.
-    A sample-normalised batch-level alternative existed in earlier
-    versions but was empirically a no-op across every workload in the
-    ablation sweep and was removed.
-
-    Dataset sharing across sub-models is core to the single-process
-    unified-model approach (and to the paper-equivalent baseline), so it is
-    not toggleable here — both the full and baseline configurations
-    reuse a single dataset instance for sub-models that read the same
-    name.
-    """
-
-    vectorized_fwd: bool = True
-    streams: bool = True
-    fused_loss: bool = True
-
-    @classmethod
-    def full(cls) -> UnifiedModelFeatures:
-        return cls()
-
-    @classmethod
-    def baseline(cls) -> UnifiedModelFeatures:
-        return cls(
-            vectorized_fwd=False,
-            streams=False,
-            fused_loss=False,
-        )
-
-    def to_csv_str(self) -> str:
-        """Compact representation for the master_groups CSV column.
-
-        Built from ``FEATURES`` so the tokens exist once: this string is a
-        data key — every recorded run is filtered by it, and the campaign
-        matches it to decide what ``--resume`` still owes.
-        """
-        return ",".join(
-            f"{f.key}:{int(getattr(self, f.name))}" for f in FEATURES.features
-        )
-
-
-# ── This executor's command line ─────────────────────────────────────────────
-
-#: The ablation ladder, in the order the study walks it. Two mutually
-#: exclusive branches after B — streams and compile cannot be combined, since
-#: CUDA Graph capture disables ambient streams — with fused_loss as the
-#: terminal step of each. It lives here, next to the features it toggles,
-#: rather than in the campaign that spawns the cells: what the rungs are is
-#: this executor's knowledge, that a sweep is one cell per rung is not.
-#: ``figs/gen_ablation.py`` reads the same six signatures back out of the CSV.
-ABLATION = Sweep(
-    name="ablation",
-    help="the six unified-model extension configs, one run each",
-    rungs=(
-        Rung("A: baseline (paper-equivalent)", False, ()),
-        Rung("B: +vmap", False, ("vectorized_fwd",)),
-        Rung("C: +streams", False, ("vectorized_fwd", "streams")),
-        Rung(
-            "C+FL: +streams +fused_loss",
-            False,
-            ("vectorized_fwd", "streams", "fused_loss"),
-        ),
-        Rung("D: +compile", True, ("vectorized_fwd",)),
-        Rung("D+FL: +compile +fused_loss", True, ("vectorized_fwd", "fused_loss")),
-    ),
-)
-
-#: What ``fugue run`` offers for this executor. Generic code walks it without
-#: naming a single one of these features.
-FEATURES = FeatureSet(
-    features=(
-        Feature(
-            name="vectorized_fwd",
-            flag="--enable-vectorized-fwd",
-            key="vf",
-            help="vectorized forward via torch.vmap: one batched kernel for "
-            "K>1 buckets (default: on, off with --unified-model-baseline)",
-        ),
-        Feature(
-            name="streams",
-            flag="--enable-streams",
-            key="s",
-            help="per-bucket ambient CUDA streams for inter-bucket parallelism "
-            "(default: on, off with --unified-model-baseline)",
-        ),
-        Feature(
-            name="fused_loss",
-            flag="--enable-fused-loss",
-            key="fl",
-            help="single fused CE/MSE kernel over (K*B, C) "
-            "(default: on, off with --unified-model-baseline)",
-        ),
-    ),
-    baseline_flag="--unified-model-baseline",
-    baseline_help=(
-        "Disable every unified-model extension (paper-equivalent baseline). "
-        "Individual --enable-* flags can re-activate features one by one."
-    ),
-    sweeps=(ABLATION,),
-    build_target="core.executors.unified:UnifiedModelFeatures",
-)
-
 
 # ---------------------------------------------------------------------------
 # vmap-safe norm replacements
@@ -948,6 +821,11 @@ class _BucketState:
         ref = jobs[0]
         self.features = features
         self.lockstep_path = lockstep_path
+        # The task's batched kernels, resolved here rather than per step: a
+        # bucket trains one task for its whole life, and this loop is the
+        # measurement. StackedTaskOps is a frozen dataclass of module-level
+        # functions, so holding it keeps nothing else alive.
+        self.ops = _stacked_ops(ref.task)
         sub_models: list[nn.Module] = []
         loaders: list[DataLoader] = []
         val_loaders: list[DataLoader] = []
@@ -1429,7 +1307,7 @@ def _run_lockstep(s: _BucketState, device: torch.device) -> None:
     Skips the bucket dispatcher's per-step overhead (closures, epoch_mask,
     try/except iterator reset, ambient stream context) by running a plain
     for-epoch/for-batch loop directly on the existing ``_BucketState``.
-    Reuses ``MultiModel.forward`` and ``_vectorized_loss`` / ``_unfused_loss``
+    Reuses ``MultiModel.forward`` and the bucket's resolved task kernels
     (with mask=None since active_count==K for the full run by construction).
     """
     # Loop kept byte-identical to b0b222d UnifiedTrainerEnsemble.run so the
@@ -1442,7 +1320,7 @@ def _run_lockstep(s: _BucketState, device: torch.device) -> None:
     opt = s.opt_fused
     scaler = s.scaler
     device_type = s.device_type
-    task = ref.task
+    lockstep_loss = s.ops.lockstep_loss
 
     for epoch in range(ref.epochs):
         multi.train()
@@ -1452,12 +1330,12 @@ def _run_lockstep(s: _BucketState, device: torch.device) -> None:
             opt.zero_grad(set_to_none=True)
             if scaler is not None:
                 with torch.amp.autocast(device_type):
-                    total = _multi_loss(multi(x), y, task)
+                    total = lockstep_loss(multi(x), y)
                 scaler.scale(total).backward()
                 scaler.step(opt)
                 scaler.update()
             else:
-                total = _multi_loss(multi(x), y, task)
+                total = lockstep_loss(multi(x), y)
                 total.backward()
                 opt.step()
         for job in s.jobs:
@@ -1523,7 +1401,6 @@ def _step_bucket(
     replay rather than per-sub-model side streams.
     """
     K = len(s.jobs)
-    ref = s.jobs[0]
 
     def _finish_sub(i: int) -> None:
         s.finish_times[i] = time.time() - t0
@@ -1578,8 +1455,8 @@ def _step_bucket(
             # K-replicated copy materialised in Python.
             mask = None if s.active_count == K else s.epoch_mask
             if s.features.fused_loss:
-                return _vectorized_loss(yp, y, mask, ref.task)
-            return _unfused_loss(yp, y, mask, ref.task)
+                return s.ops.fused_loss(yp, y, mask)
+            return s.ops.unfused_loss(yp, y, mask)
 
         def _do_step() -> None:
             s.opt_fused.zero_grad(set_to_none=True)
@@ -1624,8 +1501,8 @@ def _step_bucket(
         def _loss_fn(yp: torch.Tensor) -> torch.Tensor:
             mask = None if s.active_count == K else s.epoch_mask
             if s.features.fused_loss:
-                return _vectorized_loss(yp, Y, mask, ref.task)
-            return _unfused_loss(yp, Y, mask, ref.task)
+                return s.ops.fused_loss(yp, Y, mask)
+            return s.ops.unfused_loss(yp, Y, mask)
 
         def _do_step() -> None:
             s.opt_fused.zero_grad(set_to_none=True)

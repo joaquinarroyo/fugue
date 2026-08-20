@@ -22,8 +22,8 @@ figure and ``fugue list`` do — still costs no import of the executor itself.
 from __future__ import annotations
 
 import argparse
-import importlib
 from dataclasses import dataclass
+from pkgutil import resolve_name
 from typing import Any
 
 
@@ -168,15 +168,20 @@ class FeatureSet:
 
     def build(self, values: dict[str, bool]) -> Any:
         """The object the executor's constructor takes."""
-        module_name, _, attribute = self.build_target.partition(":")
-        return getattr(importlib.import_module(module_name), attribute)(**values)
+        return resolve_name(self.build_target)(**values)
 
     def signature(self, values: dict[str, bool]) -> str:
         """What a run with these settings records in the CSV."""
         return str(self.build(values).to_csv_str())
 
-    def rung_values(self, rung: Rung) -> dict[str, bool]:
-        return {f.name: f.name in rung.enabled for f in self.features}
+    def values_for(self, enabled: tuple[str, ...]) -> dict[str, bool]:
+        """``{feature name: bool}`` for a rung's set of enabled features.
+
+        The join between a sweep rung and both the recorded signature and the
+        child argv, so it exists once: the two have to agree or ``--resume``
+        matches a row the run will not write.
+        """
+        return {f.name: f.name in enabled for f in self.features}
 
     def sweep(self, name: str) -> Sweep | None:
         """The named sweep, or None when this executor does not declare it."""

@@ -321,13 +321,22 @@ def test_a_slug_with_an_underscore_is_escaped() -> None:
     assert gt._tex("50% & more") == r"50\% \& more"
 
 
-def test_a_multi_model_experiment_names_its_shape() -> None:
-    """It carries ``models``/``datasets`` lists, so the three identity columns
-    have nothing single to read and used to come out blank."""
+def test_an_experiment_training_several_pairs_names_its_shape() -> None:
+    """It carries a ``models`` list, so the model and dataset columns have
+    nothing single to read and used to come out blank."""
     cells = gt.exp_cells(
         {"type": "multi_model", "models": [{"name": "mlp"}, {"name": "resnet18"}]}
     )
     assert cells == ("Multi-modelo", "Multi", "Multi")
+
+
+def test_one_pair_is_named_however_its_workload_stores_it() -> None:
+    """A heterogeneous workload with a single entry does train one pair, and
+    naming it beats printing "Multi" over a column that has an answer."""
+    cells = gt.exp_cells(
+        {"type": "multi_model", "models": [{"name": "resnet18", "dataset": "cifar10"}]}
+    )
+    assert cells == ("ResNet-18", "CIFAR-10", "Multi")
 
 
 def test_an_unknown_type_still_renders_as_valid_latex() -> None:
@@ -355,7 +364,14 @@ def _multi_model_agg() -> pd.DataFrame:
 
 
 _MULTI_REG = {
-    "E16": {"type": "multi_model", "models": [{"name": "mlp"}], "size": "mixed"}
+    "E16": {
+        "type": "multi_model",
+        "models": [
+            {"name": "mlp", "dataset": "cifar10"},
+            {"name": "resnet18", "dataset": "cifar100"},
+        ],
+        "size": "mixed",
+    }
 }
 
 
