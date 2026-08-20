@@ -1,190 +1,156 @@
-"""Tests for registry.sim_layouts — the profile-change impact simulator.
+"""Tests for the layout simulator — what a re-profile would do before you commit it.
 
-This is the tool you run before committing new RAM/VRAM profiles, to see how
-many jobs the estimator would grant afterwards. It was at 0% coverage while
-being pure arithmetic, and it is the thing that tells you whether a re-profile
-quietly halves the concurrency of an entire campaign.
+The tool used to carry its own copy of the estimator, and these tests tested
+the copy. That is the failure mode worth guarding now: the simulation has to go
+through the same code the executors go through, or it drifts from what it
+claims to predict while still printing a confident table.
 """
 
 from __future__ import annotations
 
 import pytest
 
+from helpers.hardware import HardwareBudget
 from registry import sim_layouts as sim
 
-# ── Uniform model ────────────────────────────────────────────────────────────
+# A budget with everything stated, so nothing depends on the machine running
+# the suite: CI has no GPU and no MemAvailable to read.
+BOX = HardwareBudget(cpus=8, ram_mb=26500, vram_mb=15000, cuda_context_mb=250)
+
+PROFILE = {
+    "vram_mb": 229.0,
+    "ram_mb": 1318.0,
+    "ram_mb_marginal": 1286.0,
+    "ram_mb_compiled": 1781.0,
+    "ram_mb_ray": 1400.0,
+    "ram_mb_ray_marginal": 1300.0,
+}
 
 
-def test_more_memory_per_job_means_fewer_jobs() -> None:
-    light = sim._estimate_uniform(
-        vram_mb=100, ram_mb=500, num_workers=0, ray_overhead_mb=0
-    )
-    heavy = sim._estimate_uniform(
-        vram_mb=100, ram_mb=5000, num_workers=0, ray_overhead_mb=0
-    )
-    assert heavy <= light
-
-
-def test_more_vram_per_job_means_fewer_jobs() -> None:
-    light = sim._estimate_uniform(
-        vram_mb=100, ram_mb=500, num_workers=0, ray_overhead_mb=0
-    )
-    heavy = sim._estimate_uniform(
-        vram_mb=10_000, ram_mb=500, num_workers=0, ray_overhead_mb=0
-    )
-    assert heavy <= light
-
-
-def test_dataloader_workers_consume_the_budget() -> None:
-    """Each worker is a process with its own RAM cost, so asking for more of
-    them has to reduce how many jobs fit."""
-    none = sim._estimate_uniform(100, 1000, num_workers=0, ray_overhead_mb=0)
-    many = sim._estimate_uniform(100, 1000, num_workers=8, ray_overhead_mb=0)
-    assert many <= none
-
-
-def test_at_least_one_job_is_always_granted() -> None:
-    """Refusing to schedule anything would strand the run; the estimator is a
-    planner, not an admission controller."""
-    assert (
-        sim._estimate_uniform(10**9, 10**9, num_workers=64, ray_overhead_mb=10**9) >= 1
-    )
-
-
-def test_ray_overhead_reduces_capacity() -> None:
-    without = sim._estimate_uniform(100, 1000, 0, ray_overhead_mb=0)
-    with_head = sim._estimate_uniform(100, 1000, 0, ray_overhead_mb=8000)
-    assert with_head <= without
-
-
-# ── Two-value (cold/warm) model ──────────────────────────────────────────────
-
-
-def test_a_cheaper_warm_cost_fits_more_jobs_than_the_uniform_model() -> None:
-    """The whole point of measuring a marginal: only the first process pays the
-    cold page-cache price."""
-    uniform = sim._estimate_uniform(100, 2000, 0, 0)
-    two_value = sim._estimate_two_value(
-        100, ram_first=2000, ram_marginal=200, num_workers=0, ray_overhead_mb=0
-    )
-    assert two_value >= uniform
-
-
-def test_a_marginal_that_is_not_cheaper_falls_back_to_uniform() -> None:
-    """Mirrors hardware.py: a marginal at or above the first cost carries no
-    information, so the simpler model is used rather than a wrong one."""
-    assert sim._estimate_two_value(100, 1000, 1000, 0, 0) == sim._estimate_uniform(
-        100, 1000, 0, 0
-    )
-    assert sim._estimate_two_value(100, 1000, 5000, 0, 0) == sim._estimate_uniform(
-        100, 1000, 0, 0
-    )
-
-
-def test_two_value_grants_one_job_when_even_the_first_does_not_fit() -> None:
-    assert (
-        sim._estimate_two_value(
-            100, ram_first=10**9, ram_marginal=1, num_workers=0, ray_overhead_mb=0
-        )
-        >= 1
-    )
-
-
-# ── Joint optimisation ───────────────────────────────────────────────────────
-
-
-def test_optimiser_returns_a_job_and_worker_plan() -> None:
-    out = sim._optimize_uniform(100, 1000, ray_overhead_mb=0)
-    assert set(out) == {"jobs", "workers"}
-    assert out["jobs"] >= 1
-    assert out["workers"] >= 0
-
-
-def test_optimiser_never_exceeds_the_job_cap() -> None:
-    """Spare headroom must become DataLoader workers, not slots with no job."""
-    out = sim._optimize_uniform(1, 1, ray_overhead_mb=0, max_jobs=3)
-    assert out["jobs"] <= 3
-
-
-def test_optimiser_prefers_more_workers_at_equal_job_count() -> None:
-    """Given two plans that run the same number of jobs, the one that feeds
-    them faster is strictly better."""
-    out = sim._optimize_uniform(1, 1, ray_overhead_mb=0, max_jobs=1)
-    assert out["jobs"] == 1
-    assert out["workers"] >= 1
-
-
-def test_two_value_optimiser_matches_its_estimator() -> None:
-    out = sim._optimize_two_value(100, 2000, 200, ray_overhead_mb=0)
-    direct = sim._estimate_two_value(100, 2000, 200, out["workers"], 0)
-    assert out["jobs"] == direct
-
-
-# ── RAM field selection ──────────────────────────────────────────────────────
-
-
-def test_current_ram_picks_the_plain_field_for_mps() -> None:
-    profile = {"ram_mb": 1000, "ram_mb_compiled": 1500, "ram_mb_ray": 800}
-    assert sim._get_ram_current(profile, "mp", compiled=False) == 1000
-
-
-def test_current_ram_prefers_the_compiled_field_when_compiling() -> None:
-    """torch.compile holds the Inductor cache in RAM, so the compiled figure
-    is the one that bounds concurrency."""
-    profile = {"ram_mb": 1000, "ram_mb_compiled": 1500}
-    assert sim._get_ram_current(profile, "mp", compiled=True) == 1500
-
-
-def test_current_ram_prefers_the_ray_specific_field() -> None:
-    profile = {"ram_mb": 1000, "ram_mb_ray": 800}
-    assert sim._get_ram_current(profile, "ray", compiled=False) == 800
-
-
-def test_ray_compiled_falls_back_through_the_chain() -> None:
-    """Priority: ray+compiled, then compiled, then plain — never skipping to
-    the plain figure while a closer measurement exists."""
-    assert (
-        sim._get_ram_current(
-            {"ram_mb": 1000, "ram_mb_compiled": 1500, "ram_mb_ray_compiled": 1900},
-            "ray",
-            compiled=True,
-        )
-        == 1900
-    )
-    assert (
-        sim._get_ram_current(
-            {"ram_mb": 1000, "ram_mb_compiled": 1500}, "ray", compiled=True
-        )
-        == 1500
-    )
-    assert sim._get_ram_current({"ram_mb": 1000}, "ray", compiled=True) == 1000
-
-
-def test_missing_fields_degrade_to_the_base_measurement() -> None:
-    assert sim._get_ram_current({"ram_mb": 700}, "mp", compiled=False) == 700
-    assert sim._get_ram_current({"ram_mb": 700}, "ray", compiled=False) == 700
-
-
-# ── Layout comparison ────────────────────────────────────────────────────────
-
-
-def test_layouts_are_capped_by_the_job_count() -> None:
-    profile = {"vram_mb": 10, "ram_mb": 10, "ram_mb_ray": 10}
-    for fn in (sim._layout_current_mps, sim._layout_current_ray):
-        out = fn(profile, K=2, compiled=False)
-        assert out["jobs"] <= 2
-
-
-def test_future_layout_uses_the_marginal_when_present(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    profile = {
-        "vram_mb": 100,
-        "ram_mb": 4000,
-        "ram_mb_marginal": 200,
-        "ram_mb_ray": 4000,
-        "ram_mb_ray_marginal": 200,
+def _registry() -> dict:
+    return {
+        "X01": {
+            "type": "ensemble",
+            "model": "ResNet18",
+            "dataset": "CIFAR10",
+            "committee_size": 5,
+        },
+        "X02": {
+            "type": "hpo",
+            "model": "mlp",
+            "dataset": "cal_housing",
+            "search_space": {"lr": [0.1, 0.01], "batch_size": [32, 64, 128]},
+        },
+        "X03": {
+            "type": "multi_model",
+            "models": [
+                {"name": "lenet", "dataset": "mnist"},
+                {"name": "resnet18", "dataset": "cifar10"},
+            ],
+        },
     }
-    future = sim._layout_future_mps(profile, K=64, compiled=False)
-    current = sim._layout_current_mps(profile, K=64, compiled=False)
-    assert future["jobs"] >= current["jobs"]
+
+
+# ── Which experiments are simulated, and with what K ─────────────────────────
+
+
+def test_the_plan_comes_from_the_registry_and_the_workloads() -> None:
+    plan = dict((exp, (key, k)) for exp, key, k in sim.experiment_plan(_registry()))
+    assert plan["X01"] == ("resnet18__cifar10", 5)  # committee_size, lowercased key
+    assert plan["X02"] == ("mlp__cal_housing", 6)  # 2 lrs x 3 batch sizes
+
+
+def test_an_experiment_with_several_pairs_is_left_out_not_guessed() -> None:
+    """A heterogeneous group trains several (model, dataset) pairs at once, so
+    no single profile's change explains what happens to it."""
+    assert "X03" not in {exp for exp, _, _ in sim.experiment_plan(_registry())}
+
+
+def test_an_unregistered_workload_type_is_skipped() -> None:
+    plan = sim.experiment_plan(
+        {"X99": {"type": "quantum", "model": "m", "dataset": "d"}}
+    )
+    assert plan == []
+
+
+# ── The layout itself ────────────────────────────────────────────────────────
+
+
+def test_the_layout_is_capped_by_the_job_count() -> None:
+    layout = sim.layout_for(PROFILE, "mp", K=2, compiled=False, hardware=BOX)
+    assert layout["jobs"] == 2
+
+
+def test_ray_fits_fewer_jobs_than_mps_for_the_same_profile() -> None:
+    """Ray pays a head process, one CUDA context per actor and per-actor
+    overhead; MPS clients share the context. Same numbers, fewer slots."""
+    mps = sim.layout_for(PROFILE, "mp", K=64, compiled=False, hardware=BOX)
+    ray = sim.layout_for(PROFILE, "ray", K=64, compiled=False, hardware=BOX)
+    assert ray["jobs"] < mps["jobs"]
+
+
+def test_a_smaller_box_grants_fewer_jobs() -> None:
+    small = HardwareBudget(cpus=8, ram_mb=4000, vram_mb=15000, cuda_context_mb=250)
+    assert (
+        sim.layout_for(PROFILE, "mp", K=64, compiled=False, hardware=small)["jobs"]
+        < sim.layout_for(PROFILE, "mp", K=64, compiled=False, hardware=BOX)["jobs"]
+    )
+
+
+def test_the_compiled_profile_is_the_one_read_when_compiling() -> None:
+    """ram_mb_compiled is larger, so the compiled layout cannot fit more."""
+    plain = sim.layout_for(PROFILE, "mp", K=64, compiled=False, hardware=BOX)
+    compiled = sim.layout_for(PROFILE, "mp", K=64, compiled=True, hardware=BOX)
+    assert compiled["jobs"] <= plain["jobs"]
+
+
+# ── The comparison ───────────────────────────────────────────────────────────
+
+
+def test_comparing_against_nothing_reports_only_today() -> None:
+    rows = sim.compare(
+        {"resnet18__cifar10": PROFILE}, None, hardware=BOX, registry=_registry()
+    )
+    assert rows and all(row["later"] is None for row in rows)
+    assert {row["executor"] for row in rows} == {"mp", "ray"}
+    assert {row["compile"] for row in rows} == {False, True}
+
+
+def test_cheaper_profiles_grant_more_jobs() -> None:
+    cheap = {**PROFILE, "ram_mb": 300.0, "ram_mb_marginal": 300.0}
+    rows = sim.compare(
+        {"resnet18__cifar10": PROFILE},
+        {"resnet18__cifar10": cheap},
+        hardware=BOX,
+        registry={
+            "X01": {
+                "type": "ensemble",
+                "model": "resnet18",
+                "dataset": "cifar10",
+                "committee_size": 32,
+            }
+        },
+    )
+    assert rows
+    assert any(row["later"]["jobs"] > row["now"]["jobs"] for row in rows)
+
+
+def test_a_pair_missing_from_the_candidate_is_a_gap_not_a_zero() -> None:
+    """A re-profile that skipped a pair must not read as 'unchanged'."""
+    rows = sim.compare(
+        {"resnet18__cifar10": PROFILE}, {}, hardware=BOX, registry=_registry()
+    )
+    assert rows and all(row["later"] is None for row in rows)
+
+
+def test_an_experiment_without_a_profile_is_skipped() -> None:
+    assert sim.compare({}, None, hardware=BOX, registry=_registry()) == []
+
+
+def test_the_table_prints_without_a_gpu(capsys: pytest.CaptureFixture) -> None:
+    rows = sim.compare(
+        {"resnet18__cifar10": PROFILE}, None, hardware=BOX, registry=_registry()
+    )
+    sim._print_table(rows, comparing=False)
+    out = capsys.readouterr().out
+    assert "Exp" in out and "X01" in out

@@ -96,7 +96,7 @@ las opciones de cada uno.
 | `fugue list` | Listar los experimentos disponibles |
 | `fugue validate` | Chequear que cada experimento resuelva, sin entrenar |
 | `fugue profile` | Medir VRAM/RAM por par (modelo, dataset) — una vez por GPU nueva |
-| `fugue simulate` | Ver cómo moverían la concurrencia unos perfiles nuevos |
+| `fugue simulate` | Ver qué layout dan los perfiles de hoy, y qué cambiaría con unos nuevos |
 | `fugue prefetch` | Descargar los datasets antes de medir |
 | `fugue plots` | Generar todas las figuras y tablas LaTeX |
 | `fugue plotter` | Graficar a mano: elegir ejecutores, experimentos, agrupación |
