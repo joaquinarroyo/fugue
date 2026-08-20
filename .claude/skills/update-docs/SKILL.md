@@ -71,7 +71,7 @@ README is for human setup/installation. Update only if:
 - New system packages are required
 - Python version requirement changed
 - Install steps changed
-- A new script was added to `scripts/`
+- A new sub-command was added to `fugue` (see `core/commands.py`)
 
 ### 6. Stage and confirm
 

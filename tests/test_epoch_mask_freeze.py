@@ -28,9 +28,9 @@ from __future__ import annotations
 import pytest
 import torch
 
-from core.executors.unified.executor import MultiModel, _build_bucket_optimizer
-from core.executors.unified.stacked_optim import StackedAdam, StackedSGD, _SlicedStacked
+from core.executors.unified import MultiModel, _build_bucket_optimizer
 from helpers.splitting import SplitSpec
+from helpers.stacked_optim import StackedAdam, StackedSGD, _SlicedStacked
 from helpers.training import JobSpec
 
 K = 3

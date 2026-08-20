@@ -74,8 +74,8 @@ def estimate_max_parallel(
 | `core/cli.py` | CLI parsing, `ExperimentRunner` orchestration |
 | `core/executors/` | `SequentialExecutor`, `MPSExecutor` (+`MPSManager`), `RayExecutor`, `UnifiedModelExecutor` |
 | `core/workloads.py` | `EnsembleWorkload`, `CVWorkload`, `HPOWorkload`, `MultiModelWorkload` |
-| `core/executors/unified/executor.py` | `MultiModel` + the unified trainer |
-| `core/executors/unified/stacked_optim.py` | Optimizers over stacked params, per-sub-model hyperparameters |
+| `core/executors/unified.py` | `MultiModel` + the unified trainer |
+| `helpers/stacked_optim.py` | Optimizers over stacked params, per-sub-model hyperparameters |
 | `helpers/training.py` | `JobSpec`, `train_one()` — the actual training loop |
 | `helpers/artifacts.py` | CSV persistence (`ArtifactManager`) |
 | `helpers/hardware.py` | `GPUMonitor`, `estimate_max_parallel()` |
@@ -118,7 +118,7 @@ Keep side-effect-free utilities in `helpers/utils.py`. If a function touches one
 1. Subclass `ExecutionStrategy` in `experiments/executors.py`
 2. Implement `execute()` with the standard signature
 3. Register it in `experiments/cli.py` (the `--executor` choices list)
-4. Add a shell script in `scripts/` if it needs special env setup (like MPS)
+4. Declare it in the executor registry (`core/executors/registry.py`) — slug, label, colour and capabilities; there is no scripts/ directory and no second place to edit
 
 ### Adding a new Workload
 

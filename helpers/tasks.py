@@ -11,21 +11,37 @@ Now a task declares itself once:
 
     register_task(TaskSpec(slug="mine", criterion=..., prepare=..., evaluate=...))
 
-``stacked_target`` points at the K-sub-model kernels the unified model needs to
-batch this task — loss, fused loss, lockstep loss, one-pass evaluation. Without
-them that executor refuses the task by name instead of guessing; every other
-executor runs it fine.
+``stacked`` carries the K-sub-model kernels the unified model needs to batch the
+task — loss, fused loss, lockstep loss, one-pass evaluation. Training K models
+in one process gives every loss and every metric a second form: not "one output
+against one target" but "(K, B, …) against (B,) or (K, B, …)", and those forms
+differ per task in shape as much as in formula. Without them that executor
+refuses the task by name instead of guessing; every other executor runs it fine.
 """
 
 from __future__ import annotations
 
-import importlib
 from collections.abc import Callable
 from dataclasses import dataclass
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from torch.utils.data import DataLoader
+
+
+@dataclass(frozen=True)
+class StackedTaskOps:
+    """The K-sub-model kernels for one task."""
+
+    #: ``(yp, Y, epoch_mask) -> loss``, K independent calls summed.
+    unfused_loss: Callable[..., torch.Tensor]
+    #: ``(yp, Y, epoch_mask) -> loss``, one call over the stacked batch.
+    fused_loss: Callable[..., torch.Tensor]
+    #: ``(yp, y) -> loss`` with a target shared by every sub-model.
+    lockstep_loss: Callable[..., torch.Tensor]
+    #: ``(multi, loader, device) -> [{"loss", "acc"}, …]``, one entry per model.
+    evaluate: Callable[..., list[dict[str, float]]]
 
 
 @dataclass(frozen=True)
@@ -40,25 +56,23 @@ class TaskSpec:
     #: ``(model, loader, device) -> {"loss": …, "acc": …}``. "acc" is whatever
     #: the task's headline number is: a hit rate, an R², a token accuracy.
     evaluate: Callable[[nn.Module, DataLoader, torch.device], dict[str, float]]
-    #: ``"module:NAME"`` of the K-sub-model kernels the unified model needs
-    #: (see ``core.executors.unified.kernels``), resolved on first use. Empty
-    #: when this task has none, which that executor reports by name.
-    stacked_target: str = ""
+    #: The K-sub-model kernels the unified model needs to batch this task.
+    #: None when it has none, which that executor reports by name.
+    stacked: StackedTaskOps | None = None
 
     @property
     def vectorised(self) -> bool:
         """Whether the unified model can batch K sub-models of this task."""
-        return bool(self.stacked_target)
+        return self.stacked is not None
 
-    def stacked_ops(self):
-        if not self.stacked_target:
+    def stacked_ops(self) -> StackedTaskOps:
+        if self.stacked is None:
             raise ValueError(
                 f"task {self.slug!r} has no vectorised kernels, so the unified "
                 f"model cannot batch it. Run it under another executor, or "
-                f"register them (see core/executors/unified/kernels.py)."
+                f"give the task a StackedTaskOps."
             )
-        module_name, _, attribute = self.stacked_target.partition(":")
-        return getattr(importlib.import_module(module_name), attribute)
+        return self.stacked
 
 
 _TASKS: dict[str, TaskSpec] = {}
@@ -175,13 +189,239 @@ def _evaluate_language_modeling(
     }
 
 
+# ── Batched kernels: the same tasks, K sub-models at a time ─────────────────
+
+
+# ── Classification ───────────────────────────────────────────────────────────
+
+
+def _clf_unfused(yp, Y, epoch_mask):
+    K = yp.shape[0]
+    total = yp.new_zeros(())
+    if Y.dim() == 1:  # ensemble path: one target for every sub-model
+        for i in range(K):
+            total = total + F.cross_entropy(yp[i], Y)
+        return total
+    for i in range(K):
+        li = F.cross_entropy(yp[i], Y[i])
+        if epoch_mask is not None:
+            li = li * epoch_mask[i]
+        total = total + li
+    return total
+
+
+def _clf_fused(yp, Y, epoch_mask):
+    # yp (K, B, C); Y (B,) shared or (K, B) per-sub. The shared case repeats the
+    # target instead of materialising a (K, B) copy — that copy was the gap
+    # against the b0b222d baseline.
+    shared = Y.dim() < yp.dim() - 1
+    n, b, c = yp.shape
+    y_flat = Y.repeat(n) if shared else Y.reshape(n * b)
+    per_sample = F.cross_entropy(yp.reshape(n * b, c), y_flat, reduction="none")
+    loss_per_sub = per_sample.reshape(n, b).mean(dim=-1)
+    if epoch_mask is not None:
+        loss_per_sub = loss_per_sub * epoch_mask
+    return loss_per_sub.sum()
+
+
+def _clf_lockstep(yp, y):
+    n, b, c = yp.shape
+    per_sample = F.cross_entropy(yp.reshape(n * b, c), y.repeat(n), reduction="none")
+    return per_sample.reshape(n, b).mean(dim=-1).sum()
+
+
+def _clf_evaluate(multi, loader, device) -> list[dict[str, float]]:
+    n = multi._K
+    loss_sum = torch.zeros(n, device=device)
+    correct = torch.zeros(n, dtype=torch.long, device=device)
+    total = 0
+    with torch.no_grad():
+        for x, y in loader:
+            x = x.to(device, non_blocking=True)
+            y = y.to(device, non_blocking=True)
+            yp = multi(x)
+            n_, b, c = yp.shape
+            loss_sum += (
+                F.cross_entropy(yp.reshape(n_ * b, c), y.repeat(n_), reduction="none")
+                .reshape(n_, b)
+                .sum(dim=-1)
+            )
+            correct += (yp.argmax(dim=-1) == y.unsqueeze(0)).sum(dim=-1)
+            total += b
+    loss_cpu = loss_sum.cpu()
+    correct_cpu = correct.cpu()
+    return [
+        {
+            "loss": (loss_cpu[i].item() / total) if total > 0 else 0.0,
+            "acc": (correct_cpu[i].item() / total) if total > 0 else 0.0,
+        }
+        for i in range(n)
+    ]
+
+
+# ── Regression ───────────────────────────────────────────────────────────────
+
+
+def _reg_unfused(yp, Y, epoch_mask):
+    K = yp.shape[0]
+    total = yp.new_zeros(())
+    if Y.dim() == 1:
+        for i in range(K):
+            total = total + F.mse_loss(yp[i], Y)
+        return total
+    for i in range(K):
+        li = F.mse_loss(yp[i], Y[i])
+        if epoch_mask is not None:
+            li = li * epoch_mask[i]
+        total = total + li
+    return total
+
+
+def _reg_fused(yp, Y, epoch_mask):
+    shared = Y.dim() < yp.dim() - 1
+    diff = yp - Y.unsqueeze(0) if shared else yp - Y
+    loss_per_sub = (diff * diff).mean(dim=-1)
+    if epoch_mask is not None:
+        loss_per_sub = loss_per_sub * epoch_mask
+    return loss_per_sub.sum()
+
+
+def _reg_lockstep(yp, y):
+    return ((yp - y.unsqueeze(0)) ** 2).mean(dim=-1).sum()
+
+
+def _reg_evaluate(multi, loader, device) -> list[dict[str, float]]:
+    """Streaming R² per sub-model: the total sum of squares needs the mean of
+    every target, so the pass accumulates sums instead of scoring per batch."""
+    n = multi._K
+    ss_res = torch.zeros(n, device=device)
+    y_sum = torch.zeros((), device=device)
+    y_sq_sum = torch.zeros((), device=device)
+    total = 0
+    with torch.no_grad():
+        for x, y in loader:
+            x = x.to(device, non_blocking=True)
+            y = y.to(device, non_blocking=True)
+            yp = multi(x)
+            ss_res += ((yp - y.unsqueeze(0)) ** 2).sum(dim=-1)
+            y_sum += y.sum()
+            y_sq_sum += (y**2).sum()
+            total += x.size(0)
+    ss_res_cpu = ss_res.cpu()
+    mean_y = (y_sum / total).item() if total > 0 else 0.0
+    ss_tot = y_sq_sum.item() - total * (mean_y**2)
+    return [
+        {
+            "loss": (ss_res_cpu[i].item() / total) if total > 0 else 0.0,
+            "acc": (1.0 - ss_res_cpu[i].item() / ss_tot) if ss_tot > 0 else 0.0,
+        }
+        for i in range(n)
+    ]
+
+
+# ── Language modelling ───────────────────────────────────────────────────────
+
+
+def _lm_unfused(yp, Y, epoch_mask):
+    # yp[i]: (B, S, V). Y is (B, S) when the bucket shares a loader, (K, B, S)
+    # otherwise.
+    K = yp.shape[0]
+    total = yp.new_zeros(())
+    y_shared = Y.dim() == 2
+    for i in range(K):
+        yi = Y if y_shared else Y[i]
+        li = F.cross_entropy(yp[i].reshape(-1, yp[i].shape[-1]), yi.reshape(-1))
+        if epoch_mask is not None:
+            li = li * epoch_mask[i]
+        total = total + li
+    return total
+
+
+def _lm_fused(yp, Y, epoch_mask):
+    shared = Y.dim() < yp.dim() - 1
+    n, b, s, c = yp.shape
+    y_flat = Y.reshape(b * s).repeat(n) if shared else Y.reshape(n * b * s)
+    per_sample = F.cross_entropy(yp.reshape(n * b * s, c), y_flat, reduction="none")
+    loss_per_sub = per_sample.reshape(n, b * s).mean(dim=-1)
+    if epoch_mask is not None:
+        loss_per_sub = loss_per_sub * epoch_mask
+    return loss_per_sub.sum()
+
+
+def _lm_lockstep(yp, y):
+    n, b, s, c = yp.shape
+    per_sample = F.cross_entropy(
+        yp.reshape(n * b * s, c), y.reshape(b * s).repeat(n), reduction="none"
+    )
+    return per_sample.reshape(n, b * s).mean(dim=-1).sum()
+
+
+def _lm_evaluate(multi, loader, device) -> list[dict[str, float]]:
+    """Per-token loss and top-1 accuracy for each sub-model.
+
+    Unreachable in the campaign — the one-pass path needs every sub-model to
+    share a loader, and the language-modelling workloads are heterogeneous —
+    but until this existed the classification kernel was what a shared-loader
+    LM bucket would have hit, and its ``n, b, c = yp.shape`` would have raised
+    on a 4-D tensor.
+    """
+    n = multi._K
+    loss_sum = torch.zeros(n, device=device)
+    correct = torch.zeros(n, dtype=torch.long, device=device)
+    total = 0
+    with torch.no_grad():
+        for x, y in loader:
+            x = x.to(device, non_blocking=True)
+            y = y.to(device, non_blocking=True)
+            yp = multi(x)
+            n_, b, s, c = yp.shape
+            y_flat = y.reshape(b * s).repeat(n_)
+            per_sample = F.cross_entropy(
+                yp.reshape(n_ * b * s, c), y_flat, reduction="none"
+            ).reshape(n_, b * s)
+            loss_sum += per_sample.sum(dim=-1)
+            correct += (
+                yp.reshape(n_, b * s, c).argmax(dim=-1) == y.reshape(b * s).unsqueeze(0)
+            ).sum(dim=-1)
+            total += b * s
+    loss_cpu = loss_sum.cpu()
+    correct_cpu = correct.cpu()
+    return [
+        {
+            "loss": (loss_cpu[i].item() / total) if total > 0 else 0.0,
+            "acc": (correct_cpu[i].item() / total) if total > 0 else 0.0,
+        }
+        for i in range(n)
+    ]
+
+
+_CLASSIFICATION_OPS = StackedTaskOps(
+    unfused_loss=_clf_unfused,
+    fused_loss=_clf_fused,
+    lockstep_loss=_clf_lockstep,
+    evaluate=_clf_evaluate,
+)
+_REGRESSION_OPS = StackedTaskOps(
+    unfused_loss=_reg_unfused,
+    fused_loss=_reg_fused,
+    lockstep_loss=_reg_lockstep,
+    evaluate=_reg_evaluate,
+)
+_LANGUAGE_MODELING_OPS = StackedTaskOps(
+    unfused_loss=_lm_unfused,
+    fused_loss=_lm_fused,
+    lockstep_loss=_lm_lockstep,
+    evaluate=_lm_evaluate,
+)
+
+
 register_task(
     TaskSpec(
         slug="classification",
         criterion=nn.CrossEntropyLoss,
         prepare=_identity,
         evaluate=_evaluate_classification,
-        stacked_target="core.executors.unified.kernels:CLASSIFICATION",
+        stacked=_CLASSIFICATION_OPS,
     )
 )
 register_task(
@@ -190,7 +430,7 @@ register_task(
         criterion=nn.MSELoss,
         prepare=_squeeze_last,
         evaluate=_evaluate_regression,
-        stacked_target="core.executors.unified.kernels:REGRESSION",
+        stacked=_REGRESSION_OPS,
     )
 )
 register_task(
@@ -199,6 +439,6 @@ register_task(
         criterion=nn.CrossEntropyLoss,
         prepare=_flatten_tokens,
         evaluate=_evaluate_language_modeling,
-        stacked_target="core.executors.unified.kernels:LANGUAGE_MODELING",
+        stacked=_LANGUAGE_MODELING_OPS,
     )
 )

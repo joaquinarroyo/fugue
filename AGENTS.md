@@ -81,7 +81,7 @@ fugue run --exp all --exec unified_model --ablation --passes 3 --resume
 # --retries re-runs a failing cell, and a watchdog kills one that stops using CPU *and* GPU.
 
 # Smoke-test every executor without downloading anything (synthetic plugin)
-FUGUE_PLUGINS=scripts/smoke_plugin.py fugue run \
+FUGUE_PLUGINS=tests/smoke_plugin.py fugue run \
     --model smoke_net --dataset smoke_clf --k 4 --epochs 1 \
     --exec seq mp ray unified_model --no-save-results
 
@@ -125,13 +125,13 @@ core/commands.py             # `fugue` dispatcher: the sub-command table, the on
 core/cli.py                  # ExperimentRunner + `fugue run` (matrix flags, ad-hoc --model/--dataset)
 core/campaign.py             # Matrix behind a multi-cell `fugue run`: expand, resume, retries, watchdog
 core/executors/registry.py   # Executor specs by slug: class, label, colour, capabilities
-core/executors/              # seq.py, mps.py (+MPSManager), ray.py (+TrainActor, HpoTrainable)
-core/executors/unified/      # Unified-model executor: executor.py (MultiModel + UnifiedTrainer) + stacked_optim.py
+core/executors/              # One file per executor: seq.py, mps.py (+MPSManager), ray.py (+TrainActor, HpoTrainable), unified.py (MultiModel + UnifiedTrainer)
 core/workloads.py            # Workload registry + EnsembleWorkload, CVWorkload, HPOWorkload, MultiModelWorkload
 
 helpers/training.py          # JobSpec (frozen dataclass) + TrainingManager.train_one()
-helpers/tasks.py             # Task registry: loss, output shaping, and what "acc" means
-helpers/optimizers.py        # Optimizer registry: per-job build + stacked build for the unified model
+helpers/tasks.py             # Task registry: loss, output shaping, what "acc" means, and the K-sub-model kernels
+helpers/optimizers.py        # Optimizer registry: per-job build + the stacked build the unified model needs
+helpers/stacked_optim.py     # StackedSGD/StackedAdam: optimizers over stacked params, per-sub-model hyperparameters
 helpers/hardware.py          # GPUMonitor, estimate_max_parallel(), optimize_cluster_layout()
 helpers/artifacts.py         # ArtifactManager: CSV/JSON persistence (+ CSV schema migration)
 helpers/registries.py        # ModelSpec + Registries (experiments, profiles, lookups)
@@ -200,7 +200,7 @@ checks every experiment's model, dataset and profile without touching the GPU.
 
 - **Language**: English only — code, comments, identifiers, string values, log messages
 - **Formatter / linter**: `ruff` (lint + format, replaces black + isort). Config in `pyproject.toml`.
-- **Type checker**: `mypy` over `helpers/`, `core/`, `figs/`, `registry/`, `scripts/`, `tests/`. Heavy ML deps ignored via overrides.
+- **Type checker**: `mypy` over `helpers/`, `core/`, `figs/`, `registry/`, `tests/`. Heavy ML deps ignored via overrides.
 - **Type hints**: required on all new functions; use `from __future__ import annotations`
 - **Dataclasses**: `@dataclass(frozen=True)` for value objects (`JobSpec`, `SplitSpec`, `ModelSpec`)
 - **New executors/workloads**: implement the ABC, register in `cli.py`
