@@ -239,6 +239,13 @@ def _figure(
     the strategies land within 0.1 pp, so the panel was a row of invisible
     marks. That is better stated in one sentence of the text than drawn.
     """
+    if table.empty or "exp_id" not in table.columns:
+        # Nothing to compare against the baseline: results with no sequential
+        # runs, or none that recorded accuracy. Saying so beats an
+        # AttributeError from an empty frame, which is what this did on the
+        # first results set that was not this project's campaign.
+        print(f"  [quality] no comparable runs for {fname} — skipping.")
+        return
     n = len(table.exp_id.unique())
     fig, ax = plt.subplots(figsize=(max(8, n * 0.9), 4.4))
     _draw(ax, table)
