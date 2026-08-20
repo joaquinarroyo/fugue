@@ -112,3 +112,17 @@ def test_get_model_unknown_name_raises() -> None:
 def test_get_dataset_unknown_name_raises() -> None:
     with pytest.raises(ValueError):
         Registries.get_dataset("not_a_dataset")
+
+
+def test_resolve_active_gpu_key_survives_an_empty_profile_file(monkeypatch) -> None:
+    """A fresh checkout has not profiled anything yet, and on a host without
+    CUDA the fallback bucket does not exist either. ``next(iter(...))`` turned
+    that into a bare StopIteration — the last hard profile requirement in a
+    tool whose premise is that profiles are optional."""
+    from helpers import hardware
+
+    def _no_cuda(i: int = 0) -> str:
+        raise RuntimeError("CUDA not available")
+
+    monkeypatch.setattr(hardware.HardwareInfo, "get_gpu_key", _no_cuda)
+    assert Registries._resolve_active_gpu_key({}) == "unknown-gpu"

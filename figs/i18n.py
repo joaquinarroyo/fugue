@@ -36,6 +36,13 @@ _TABLE: dict[str, dict[str, str]] = {
         "size_small_hpo": r"Modelos peque\~{n}os  ($<100$\,MB/\emph{job})",
         "size_medium_hpo": r"Modelos medianos  ($\approx\!230$\,MB/\emph{job})",
         "size_large_hpo": r"Modelos grandes   ($\approx\!450$\,MB/\emph{job})",
+        "size_mixed_base": r"Modelos mixtos",
+        "size_mixed_hpo": r"Modelos mixtos",
+        # A multi-model experiment names its shape: it has no single
+        # model or dataset, so these fill the three identity columns.
+        "multi_model": "Multi-modelo",
+        "multi_dataset": "Multi",
+        "multi_type": "Multi",
         # Column headers
         "col_exp": "Exp.",
         "col_model": "Modelo",
@@ -99,6 +106,13 @@ _TABLE: dict[str, dict[str, str]] = {
         "size_small_hpo": r"Small models  ($<100$\,MB/\emph{job})",
         "size_medium_hpo": r"Medium models  ($\approx\!230$\,MB/\emph{job})",
         "size_large_hpo": r"Large models   ($\approx\!450$\,MB/\emph{job})",
+        "size_mixed_base": r"Mixed models",
+        "size_mixed_hpo": r"Mixed models",
+        # A multi-model experiment names its shape: it has no single
+        # model or dataset, so these fill the three identity columns.
+        "multi_model": "Multi-model",
+        "multi_dataset": "Multi",
+        "multi_type": "Multi",
         # Column headers
         "col_exp": "Exp.",
         "col_model": "Model",

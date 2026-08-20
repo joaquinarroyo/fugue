@@ -199,3 +199,23 @@ def test_listing_survives_an_experiment_that_sweeps_its_hyperparameters(
     assert "Z01" in out
     assert "lr=0.1|0.01" in out
     assert "epochs=3" in out
+
+
+def test_listing_survives_an_experiment_that_names_no_single_model(
+    monkeypatch, capsys
+) -> None:
+    """The other half of the same crash: a plugin workload need not carry a
+    ``model`` or a ``dataset`` at all, and indexing them ended the listing at
+    that experiment."""
+    from core.cli import ExperimentRunner
+    from helpers.registries import Registries
+
+    monkeypatch.setitem(Registries.RUNS, "Z02", {"type": "my_workload", "epochs": 1})
+    monkeypatch.setitem(
+        Registries.RUNS, "Z03", {"type": "ensemble", "model": "mlp", "dataset": "mnist"}
+    )
+    ExperimentRunner.list_experiments()
+
+    out = capsys.readouterr().out
+    assert "Z02" in out
+    assert "Z03" in out  # the listing did not stop at the incomplete one

@@ -348,6 +348,8 @@ class MultiModelWorkload(WorkloadStrategy):
 
 @register_workload("hpo")
 class HPOWorkload(WorkloadStrategy):
+    """Generate jobs for hyperparameter optimization."""
+
     required_keys = ("search_space",)
 
     @classmethod
@@ -357,8 +359,6 @@ class HPOWorkload(WorkloadStrategy):
         for values in (cfg.get("search_space") or {}).values():
             k *= len(values)
         return k
-
-    """Generate jobs for hyperparameter optimization."""
 
     @staticmethod
     def _search_space(

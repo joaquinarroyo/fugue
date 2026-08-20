@@ -17,6 +17,7 @@ from helpers.hardware import (
     GPUMonitor,
     HardwareBudget,
     HardwareInfo,
+    estimate_max_parallel,
     get_available_ram_mb,
     optimize_cluster_layout,
 )
@@ -84,6 +85,7 @@ class RayExecutor(ExecutionStrategy):
         K: int,
         gpu_index: int,
         head_overhead_mb: float,
+        num_workers: int | None = None,
         hardware: HardwareBudget | None = None,
         verbose: bool = True,
     ) -> dict:
@@ -93,6 +95,12 @@ class RayExecutor(ExecutionStrategy):
         Ray do with these profiles" without starting Ray — and answering it
         with a copy of these two calls is how a simulator drifts from the
         thing it simulates.
+
+        ``num_workers`` pins the DataLoader worker count, which is a different
+        question from the one pass 2 answers: it optimises jobs and workers
+        jointly, so its trial count belongs to *its* worker count. Substituting
+        a pinned W into that answer is how a capped run OOMs anyway, so the
+        pinned case re-estimates the trials at W.
         """
         # Pass 1: estimate per-worker overhead using the uncapped hardware max.
         preliminary = optimize_cluster_layout(
@@ -107,6 +115,23 @@ class RayExecutor(ExecutionStrategy):
         total_overhead_mb = (
             head_overhead_mb + preliminary["jobs"] * cls._RAY_WORKER_OVERHEAD_MB
         )
+        if num_workers is not None:
+            budget = hardware or HardwareBudget.measured(gpu_index)
+            jobs = estimate_max_parallel(
+                vram_mb=vram_mb,
+                ram_mb=ram_mb,
+                num_workers=num_workers,
+                gpu_index=gpu_index,
+                ray_overhead_mb=total_overhead_mb,
+                ram_marginal_mb=ram_marginal_mb,
+                verbose=verbose,
+                _cached_ram=budget.ram_mb,
+                _cached_vram=budget.vram_mb,
+                _cached_cpus=budget.cpus,
+                _cuda_context_mb=budget.cuda_context_mb,
+            )
+            return {"jobs": min(jobs, K), "workers": num_workers}
+
         # Pass 2: re-optimise with the full overhead and cap at K, so spare
         # headroom goes to DataLoader workers instead of phantom extra jobs.
         return optimize_cluster_layout(
@@ -170,6 +195,7 @@ class RayExecutor(ExecutionStrategy):
             K=K,
             gpu_index=gpu_index,
             head_overhead_mb=head_overhead_mb,
+            num_workers=self._num_workers,
         )
         eff_parallel, effective_nw = self._apply_overrides(
             final_layout["jobs"], final_layout["workers"]

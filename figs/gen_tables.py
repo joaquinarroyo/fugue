@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import shutil
 import subprocess
 from collections.abc import Sequence
@@ -87,12 +88,42 @@ TYPE_NAMES = {
     "hpo": "HPO",
 }
 
+_TEX_SPECIALS = re.compile(r"([_&%#$])")
+
+
+def _tex(raw: str) -> str:
+    """Escape a registry value so LaTeX survives it.
+
+    Every display map above falls back to the raw registry string, and a slug
+    like ``multi_model`` carries an underscore. Outside math mode that is not a
+    cosmetic problem: it fails the build.
+    """
+    return _TEX_SPECIALS.sub(r"\\\1", raw)
+
+
+def exp_cells(cfg: dict) -> tuple[str, str, str]:
+    """The model / dataset / type columns for one experiment.
+
+    A ``multi_model`` experiment has no single model or dataset — it carries
+    ``models`` and ``datasets`` lists — so it names its shape instead of
+    leaving three columns blank.
+    """
+    if cfg.get("type") == "multi_model":
+        return tt("multi_model"), tt("multi_dataset"), tt("multi_type")
+    model, dataset, tipo = (cfg.get(k, "") for k in ("model", "dataset", "type"))
+    return (
+        MODEL_NAMES.get(model, _tex(model)),
+        DATASET_NAMES.get(dataset, _tex(dataset)),
+        TYPE_NAMES.get(tipo, _tex(tipo)),
+    )
+
 
 def _size_labels_base() -> dict[str, str]:
     return {
         "small": tt("size_small_base"),
         "medium": tt("size_medium_base"),
         "large": tt("size_large_base"),
+        "mixed": tt("size_mixed_base"),
     }
 
 
@@ -101,6 +132,7 @@ def _size_labels_hpo() -> dict[str, str]:
         "small": tt("size_small_hpo"),
         "medium": tt("size_medium_hpo"),
         "large": tt("size_large_hpo"),
+        "mixed": tt("size_mixed_hpo"),
     }
 
 
@@ -118,9 +150,10 @@ BASE_PARALLEL: list[tuple[str, str]] = [
 _SERIES_KEY = {"mp": "mps"}
 
 
-def _build_hpo_series() -> tuple[list[tuple[str, str]], dict[str, str]]:
+def _build_hpo_series() -> tuple[list[tuple[str, str]], dict[str, str], set[str]]:
     series: list[tuple[str, str]] = []
     owner: dict[str, str] = {}
+    scheduled: set[str] = set()
     for spec in executor_specs():
         if spec.baseline:
             continue
@@ -128,23 +161,28 @@ def _build_hpo_series() -> tuple[list[tuple[str, str]], dict[str, str]]:
             for key, label in spec.options.get("scheduler", {}).items():
                 series.append((key, label))
                 owner[key] = spec.slug
+                scheduled.add(key)
         else:
             key = _SERIES_KEY.get(spec.slug, spec.slug)
             series.append((key, spec.label))
             owner[key] = spec.slug
-    return series, owner
+    return series, owner, scheduled
 
 
 # HPO_SERIES: the rows of the HPO table. HPO_SERIES_EXECUTOR maps each series
 # key (as stored in agg_hpo["series"]) back to the executor it came from, so
 # gen_all_plots can drop rows when --executors restricts the active set.
-HPO_SERIES, HPO_SERIES_EXECUTOR = _build_hpo_series()
+HPO_SERIES, HPO_SERIES_EXECUTOR, _SCHEDULER_SERIES = _build_hpo_series()
 
 
 def _hpo_row_label(key: str, display: str) -> str:
-    """Display name for one HPO series row (e.g. ``Ray (FIFO)``, ``MPS``)."""
-    owner = HPO_SERIES_EXECUTOR.get(key, key)
-    if owner != key:  # a scheduler of an executor that has several
+    """Display name for one HPO series row (e.g. ``Ray (FIFO)``, ``MPS``).
+
+    Only a scheduler row names its executor. Testing ``owner != key`` instead
+    labelled MPS as "MPS (MPS)", because its series key is not its slug.
+    """
+    if key in _SCHEDULER_SERIES:
+        owner = HPO_SERIES_EXECUTOR.get(key, key)
         return f"{EXECUTOR_LABELS.get(owner, owner)} ({display})"
     return display
 
@@ -500,16 +538,14 @@ def gen_base_merged_tex(
         exps = grouped[size]
         body.append(
             f"\\multicolumn{{{ncols}}}{{@{{}}l}}"
-            r"{\textit{\small " + size_labels.get(size, size) + r"}} \\"
+            r"{\textit{\small " + size_labels.get(size, _tex(size)) + r"}} \\"
         )
         body.append(r"\addlinespace[2pt]")
 
         alt = False
         for i, exp_id in enumerate(exps):
             cfg = reg.get(exp_id, {})
-            model = MODEL_NAMES.get(cfg.get("model", ""), cfg.get("model", ""))
-            dataset = DATASET_NAMES.get(cfg.get("dataset", ""), cfg.get("dataset", ""))
-            tipo = TYPE_NAMES.get(cfg.get("type", ""), cfg.get("type", ""))
+            model, dataset, tipo = exp_cells(cfg)
             K = get_k(cfg)
 
             # Pull T/U for every (executor, compile) cell.
@@ -556,10 +592,17 @@ def gen_base_merged_tex(
                     Ts = T_seq[c]
                     spd = Ts / T if (T > 0 and not math.isnan(Ts)) else float("nan")
                     if best_per_compile[c] == key:
+                        # Without a baseline there is no speedup to be best at,
+                        # and a highlighted "---" reads as a result.
+                        spd_cell = (
+                            r"\cellcolor{best}" + _cell(fmt_spd(spd), bold=True)
+                            if not math.isnan(spd)
+                            else fmt_spd(spd)
+                        )
                         cells += [
                             r"\cellcolor{best}" + _cell(fmt_T(T), bold=True),
                             r"\cellcolor{best}" + _cell(fmt_util(U), bold=True),
-                            r"\cellcolor{best}" + _cell(fmt_spd(spd), bold=True),
+                            spd_cell,
                         ]
                     else:
                         cells += [fmt_T(T), fmt_util(U), fmt_spd(spd)]
@@ -651,15 +694,14 @@ def gen_hpo_merged_tex(
         exps = size_to_exps[size]
         body.append(
             f"\\multicolumn{{{ncols}}}{{@{{}}l}}"
-            r"{\textit{\small " + size_labels.get(size, size) + r"}} \\"
+            r"{\textit{\small " + size_labels.get(size, _tex(size)) + r"}} \\"
         )
         body.append(r"\addlinespace[2pt]")
 
         alt = False
         for i, exp_id in enumerate(exps):
             cfg = reg.get(exp_id, {})
-            model = MODEL_NAMES.get(cfg.get("model", ""), cfg.get("model", ""))
-            dataset = DATASET_NAMES.get(cfg.get("dataset", ""), cfg.get("dataset", ""))
+            model, dataset, _tipo = exp_cells(cfg)
             K = get_k(cfg)
 
             T_data: dict[str, dict[bool, float]] = {}
@@ -699,10 +741,17 @@ def gen_hpo_merged_tex(
                     Ts = T_seq[c]
                     spd = Ts / T if (T > 0 and not math.isnan(Ts)) else float("nan")
                     if best_per_compile[c] == key:
+                        # Without a baseline there is no speedup to be best at,
+                        # and a highlighted "---" reads as a result.
+                        spd_cell = (
+                            r"\cellcolor{best}" + _cell(fmt_spd(spd), bold=True)
+                            if not math.isnan(spd)
+                            else fmt_spd(spd)
+                        )
                         cells += [
                             r"\cellcolor{best}" + _cell(fmt_T(T), bold=True),
                             r"\cellcolor{best}" + _cell(fmt_util(U), bold=True),
-                            r"\cellcolor{best}" + _cell(fmt_spd(spd), bold=True),
+                            spd_cell,
                         ]
                     else:
                         cells += [fmt_T(T), fmt_util(U), fmt_spd(spd)]
@@ -839,7 +888,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     groups_path = Path(args.runs_dir) / "master_groups.csv"
     individual_path = Path(args.runs_dir) / "master_individual.csv"
     now = pd.Timestamp.now().strftime("%Y-%m-%d_%H-%M-%S")
-    out_dir = Path(f"figs/tables/{now}")
+    out_dir = paths.figs_dir() / "tables" / now
     out_dir.mkdir(parents=True, exist_ok=True)
     print(f"Output → {out_dir}")
 

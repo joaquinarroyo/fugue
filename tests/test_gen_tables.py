@@ -309,3 +309,97 @@ def test_table_output_has_no_unbalanced_braces() -> None:
     tex = gt.gen_base_merged_tex(_agg_for_table(), REG, parallel=[("mp", "MPS")])
     assert tex.count("{") == tex.count("}")
     assert not math.isnan(0)  # guard against an empty assertion block
+
+
+# ── The values that reach LaTeX ──────────────────────────────────────────────
+
+
+def test_a_slug_with_an_underscore_is_escaped() -> None:
+    """Every display map falls back to the raw registry string, and a bare
+    underscore outside math mode does not look odd — it fails the build."""
+    assert gt._tex("multi_model") == r"multi\_model"
+    assert gt._tex("50% & more") == r"50\% \& more"
+
+
+def test_a_multi_model_experiment_names_its_shape() -> None:
+    """It carries ``models``/``datasets`` lists, so the three identity columns
+    have nothing single to read and used to come out blank."""
+    cells = gt.exp_cells(
+        {"type": "multi_model", "models": [{"name": "mlp"}, {"name": "resnet18"}]}
+    )
+    assert cells == ("Multi-modelo", "Multi", "Multi")
+
+
+def test_an_unknown_type_still_renders_as_valid_latex() -> None:
+    model, dataset, tipo = gt.exp_cells(
+        {"type": "my_workload", "model": "my_net", "dataset": "my_data"}
+    )
+    assert (model, dataset, tipo) == (r"my\_net", r"my\_data", r"my\_workload")
+
+
+def _multi_model_agg() -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {
+                "exp_id": "E16",
+                "executor": "mp",
+                "compile": c,
+                "T_group": 100.0,
+                "energy_group": 1000.0,
+                "gpu_util_mean": 50.0,
+                "vram_peak_mb": 1024.0,
+            }
+            for c in (False, True)
+        ]
+    )
+
+
+_MULTI_REG = {
+    "E16": {"type": "multi_model", "models": [{"name": "mlp"}], "size": "mixed"}
+}
+
+
+def test_the_base_table_survives_a_multi_model_experiment() -> None:
+    """The whole failure: E16/E17 joined the base table and every render of it
+    stopped producing a PDF, because ``multi_model`` reached the tabular raw."""
+    tex = gt.gen_base_merged_tex(
+        _multi_model_agg(), _MULTI_REG, parallel=[("mp", "MPS")]
+    )
+    assert "multi_model" not in tex
+    assert "Multi-modelo" in tex
+
+
+def test_an_untranslated_size_heading_does_not_reach_the_document() -> None:
+    tex = gt.gen_base_merged_tex(
+        _multi_model_agg(), _MULTI_REG, parallel=[("mp", "MPS")]
+    )
+    assert r"\textit{\small mixed}" not in tex
+    assert "Modelos mixtos" in tex
+
+
+def test_the_best_cell_is_not_highlighted_when_there_is_no_speedup() -> None:
+    """No baseline row means no speedup to be best at, and a green ``---``
+    reads as a result rather than a missing one."""
+    tex = gt.gen_base_merged_tex(
+        _multi_model_agg(), _MULTI_REG, parallel=[("mp", "MPS")]
+    )
+    assert r"\cellcolor{best}\textbf{---}" not in tex
+
+
+def test_the_best_cell_is_still_highlighted_when_there_is_one() -> None:
+    tex = gt.gen_base_merged_tex(_agg_for_table(), REG, parallel=[("mp", "MPS")])
+    assert r"\cellcolor{best}" in tex
+    assert r"$\times$" in tex
+
+
+# ── HPO row labels ───────────────────────────────────────────────────────────
+
+
+def test_a_scheduler_row_names_the_executor_it_belongs_to() -> None:
+    assert gt._hpo_row_label("asha", "ASHA") == "Ray (ASHA)"
+
+
+def test_an_executor_with_a_single_row_is_not_named_twice() -> None:
+    """MPS's series key ("mps") is not its slug ("mp"), and testing that
+    inequality labelled every MPS row "MPS (MPS)"."""
+    assert gt._hpo_row_label("mps", "MPS") == "MPS"

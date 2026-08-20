@@ -205,7 +205,10 @@ class Registries(metaclass=_RegistriesMeta):
         try:
             gpu_key = HardwareInfo.get_gpu_key()
         except Exception:
-            return next(iter(all_profiles))
+            # No CUDA here (CI, static analysis, docs). Any bucket gives the
+            # callers a valid flat dict; an empty file gives a key that matches
+            # nothing, which reads as "unprofiled" rather than raising.
+            return next(iter(all_profiles), "unknown-gpu")
         if gpu_key not in all_profiles:
             print(
                 f"  [WARN] No RAM/VRAM profiles for GPU {gpu_key!r} "

@@ -147,3 +147,24 @@ def test_a_task_without_a_vectorised_kernel_is_flagged() -> None:
     finally:
         tasks._TASKS.clear()
         tasks._TASKS.update(saved)
+
+
+def test_an_optimizer_is_reachable_under_the_case_it_registered_with() -> None:
+    """Lookup lowercases what it is asked for, so storing the slug verbatim
+    made a capitalised name unreachable under every spelling, its own
+    included — while the error still listed it as registered."""
+    from helpers.optimizers import (
+        _OPTIMIZERS,
+        OptimizerSpec,
+        get_optimizer,
+        register_optimizer,
+    )
+
+    spec = register_optimizer(
+        OptimizerSpec(slug="TestCasedOpt", build=lambda params, lr, **kw: None)
+    )
+    try:
+        assert get_optimizer("TestCasedOpt") is spec
+        assert get_optimizer("testcasedopt") is spec
+    finally:
+        _OPTIMIZERS.pop("testcasedopt", None)

@@ -174,3 +174,77 @@ def test_a_single_unknown_marginal_disables_the_two_value_model(
 def test_heterogeneity_is_detected_from_model_and_dataset() -> None:
     assert RayExecutor._is_heterogeneous([_job(), _job("resnet50", "cifar100")])
     assert not RayExecutor._is_heterogeneous([_job(), _job()])
+
+
+# ── Pinned DataLoader workers ────────────────────────────────────────────────
+
+_BOX = None  # built lazily; helpers.hardware is imported inside the tests
+
+
+def test_pinned_workers_re_estimate_the_trial_count(
+    monkeypatch: pytest.MonkeyPatch, layouts: list[dict[str, Any]]
+) -> None:
+    """The joint optimiser answers "N trials *at W workers*", because each
+    worker costs CPU share and its own RAM. Keeping N and swapping in a
+    different W is how a capped run OOMs anyway — the shared policy in
+    ``ExecutionStrategy._resolve_layout`` re-estimates for exactly that
+    reason, and Ray's profiled path was skipping it."""
+    from helpers.hardware import HardwareBudget
+
+    seen: list[dict[str, Any]] = []
+
+    def fake_estimate(**kwargs: Any) -> int:
+        seen.append(kwargs)
+        return 3
+
+    monkeypatch.setattr(ray_mod, "estimate_max_parallel", fake_estimate)
+    layout = RayExecutor.plan_layout(
+        vram_mb=200.0,
+        ram_mb=800.0,
+        ram_marginal_mb=None,
+        K=8,
+        gpu_index=0,
+        head_overhead_mb=500,
+        num_workers=6,
+        hardware=HardwareBudget(
+            cpus=8, ram_mb=26500, vram_mb=15000, cuda_context_mb=250
+        ),
+    )
+    assert layout == {"jobs": 3, "workers": 6}
+    assert seen[0]["num_workers"] == 6
+    # It still pays the per-worker overhead the first pass discovered.
+    assert seen[0]["ray_overhead_mb"] == pytest.approx(
+        500 + 4 * RayExecutor._RAY_WORKER_OVERHEAD_MB
+    )
+
+
+def test_pinned_workers_cannot_ask_for_more_trials_than_jobs(
+    monkeypatch: pytest.MonkeyPatch, layouts: list[dict[str, Any]]
+) -> None:
+    from helpers.hardware import HardwareBudget
+
+    monkeypatch.setattr(ray_mod, "estimate_max_parallel", lambda **kw: 99)
+    layout = RayExecutor.plan_layout(
+        vram_mb=200.0,
+        ram_mb=800.0,
+        ram_marginal_mb=None,
+        K=2,
+        gpu_index=0,
+        head_overhead_mb=0,
+        num_workers=4,
+        hardware=HardwareBudget(
+            cpus=8, ram_mb=26500, vram_mb=15000, cuda_context_mb=250
+        ),
+    )
+    assert layout["jobs"] == 2
+
+
+def test_without_a_pin_the_layout_is_still_the_joint_optimum(
+    profiles: None, layouts: list[dict[str, Any]]
+) -> None:
+    """The default path must be untouched: two passes, no re-estimation."""
+    eff, nw, _ = RayExecutor()._estimate_parallelism(
+        [_job()] * 6, gpu_index=0, head_overhead_mb=500
+    )
+    assert (eff, nw) == (4, 2)
+    assert len(layouts) == 2

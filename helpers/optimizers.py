@@ -54,9 +54,17 @@ _OPTIMIZERS: dict[str, OptimizerSpec] = {}
 
 
 def register_optimizer(spec: OptimizerSpec) -> OptimizerSpec:
-    if spec.slug in _OPTIMIZERS:
+    """Add an optimizer to the registry, keyed case-insensitively.
+
+    ``get_optimizer`` lowercases what it is asked for — a job config carrying
+    "AdamW" has to reach the same spec as "adamw" — so registration normalises
+    too. Storing the slug verbatim made an optimizer registered under a
+    capitalised name unreachable under every spelling, including its own.
+    """
+    key = spec.slug.lower()
+    if key in _OPTIMIZERS:
         raise ValueError(f"optimizer {spec.slug!r} is already registered")
-    _OPTIMIZERS[spec.slug] = spec
+    _OPTIMIZERS[key] = spec
     return spec
 
 
