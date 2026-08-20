@@ -227,6 +227,23 @@ else
     fi
 fi
 
+# ── Report the LaTeX engine ──────────────────────────────────────────────────
+# Reported, not installed, for the same reason as the driver: it is a large
+# host-specific dependency. And it is not needed to *generate* a table — the
+# .tex fragment is the artifact, produced by string formatting. tectonic only
+# renders the standalone preview PDF beside it.
+echo ""
+echo "🔍 Verifying the LaTeX engine (for table previews)..."
+if command -v tectonic &>/dev/null || [ -x /opt/homebrew/bin/tectonic ]; then
+    echo '✅ tectonic available — fugue tables will render preview PDFs' 
+else
+    echo 'ℹ️  tectonic not found. fugue tables still writes every .tex, which' 
+    echo "   is what the thesis includes; only the preview PDFs are skipped."
+    echo "   To get them:"
+    echo "     macOS:  brew install tectonic"
+    echo "     Linux:  curl -fsSL https://drop-sh.fullyjustified.net | sh"
+fi
+
 echo ""
 echo "🎉 Setup complete."
 echo ""
