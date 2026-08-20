@@ -230,6 +230,8 @@ class ExperimentRunner:
         compile: bool = False,
         scheduler: str = "fifo",
         unn_features=None,
+        max_parallel: int | None = None,
+        num_workers: int | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """
         Run a complete experiment: configure, generate jobs, and execute.
@@ -242,6 +244,8 @@ class ExperimentRunner:
             split_seed: Seed for data splitting
             save_results: Whether to save results to disk
             scheduler: Ray Tune trial scheduler for HPO+ray runs (fifo, asha, median, hyperband)
+            max_parallel: Cap on concurrent units, overriding the estimate
+            num_workers: DataLoader workers per unit, overriding the estimate
 
         Returns:
             Tuple of (results list, group_metrics dict)
@@ -278,15 +282,18 @@ class ExperimentRunner:
                 )
 
         # Set executor strategy
+        limits = {"max_parallel": max_parallel, "num_workers": num_workers}
         match executor_name:
             case "seq":
-                self.set_executor_strategy(SequentialExecutor())
+                self.set_executor_strategy(SequentialExecutor(**limits))
             case "mp":
-                self.set_executor_strategy(MPSExecutor())
+                self.set_executor_strategy(MPSExecutor(**limits))
             case "ray":
-                self.set_executor_strategy(RayExecutor(scheduler=scheduler))
+                self.set_executor_strategy(RayExecutor(scheduler=scheduler, **limits))
             case "unified_model":
-                self.set_executor_strategy(UnifiedModelExecutor(features=unn_features))
+                self.set_executor_strategy(
+                    UnifiedModelExecutor(features=unn_features, **limits)
+                )
             case _:
                 raise ValueError(f"Unknown executor: {executor_name}")
 
@@ -379,14 +386,8 @@ class ExperimentRunner:
         models = set(Registries.available_models())
         datasets = set(Registries.available_datasets())
 
-        # Profiles are per-GPU. On a host whose GPU has no bucket this raises;
-        # that is a real finding, but it must not stop the rest of the checks.
-        profiles: dict[str, dict[str, float]] | None = None
-        profile_note = ""
-        try:
-            profiles = Registries.PROFILES
-        except KeyError as exc:
-            profile_note = str(exc).strip('"')
+        # Profiles are per-GPU, and a card nobody profiled simply has none.
+        profiles = Registries.PROFILES
 
         errors: list[str] = []
         warnings_: list[str] = []
@@ -429,32 +430,30 @@ class ExperimentRunner:
                     errors.append(f"{exp_id}: model {model!r} is not registered")
                 if dataset.lower() not in datasets:
                     errors.append(f"{exp_id}: dataset {dataset!r} is not registered")
-                if profiles is not None:
-                    key = f"{model.lower()}__{dataset.lower()}"
-                    if key not in profiles:
-                        warnings_.append(
-                            f"{exp_id}: no RAM/VRAM profile for {key!r} — run "
-                            f"`fugue profile --filter {key}`"
-                        )
+                key = f"{model.lower()}__{dataset.lower()}"
+                if key not in profiles:
+                    warnings_.append(
+                        f"{exp_id}: no RAM/VRAM profile for {key!r} — it will "
+                        f"run with every job at once unless you pass "
+                        f"--max-parallel. Measure it with "
+                        f"`fugue profile --filter {key}`"
+                    )
 
         total = len(Registries.RUNS)
         print(f"\nValidating {total} experiments ...")
         print(f"  models registered   : {len(models)}")
         print(f"  datasets registered : {len(datasets)}")
-        if profiles is None:
-            print(f"  profiles            : UNAVAILABLE — {profile_note}")
-        else:
-            # On a host with no CUDA the GPU key is a fallback to the first
-            # bucket, so profile warnings below say more about this machine
-            # than about the registry. Make that explicit.
-            from helpers.hardware import HardwareInfo
+        # On a host with no CUDA the GPU key is a fallback to the first bucket,
+        # so profile warnings below say more about this machine than about the
+        # registry. Make that explicit.
+        from helpers.hardware import HardwareInfo
 
-            try:
-                HardwareInfo.get_gpu_key()
-                origin = ""
-            except Exception:
-                origin = " (no CUDA here — fallback bucket; check on the GPU host)"
-            print(f"  profiles for {Registries.GPU_KEY}: {len(profiles)}{origin}")
+        try:
+            HardwareInfo.get_gpu_key()
+            origin = ""
+        except Exception:
+            origin = " (no CUDA here — fallback bucket; check on the GPU host)"
+        print(f"  profiles for {Registries.GPU_KEY}: {len(profiles)}{origin}")
 
         for w in warnings_:
             print(f"  ⚠️  {w}")
@@ -466,7 +465,8 @@ class ExperimentRunner:
             return 1
         if warnings_:
             print(
-                f"\nOK with {len(warnings_)} warning(s) — experiments above cannot run yet."
+                f"\nOK with {len(warnings_)} warning(s) — those experiments run "
+                f"unestimated: every job at once, or whatever --max-parallel says."
             )
             return 0
         print("\n✅ All experiments resolve.")
@@ -496,6 +496,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--gpu", type=int, default=0, help="GPU ID to use (default: 0)")
     p.add_argument("--split-seed", type=int, default=0, help="Seed for data splitting")
+    # Manual layout. Without a RAM/VRAM profile the estimator has nothing to
+    # divide by and runs everything at once; these two are how you walk the
+    # group size down until it fits, instead of profiling first.
+    p.add_argument(
+        "--max-parallel",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Cap concurrent jobs (sub-models for unified_model). Default: estimated from the profile, or all at once when there is none",
+    )
+    p.add_argument(
+        "--num-workers",
+        type=int,
+        default=None,
+        metavar="N",
+        help="DataLoader workers per job. Default: estimated",
+    )
     p.add_argument(
         "--no-save-results", action="store_true", help="Whether to save results to disk"
     )
@@ -581,4 +598,6 @@ def run(argv: Sequence[str] | None = None) -> None:
         compile=args.compile,
         scheduler=args.scheduler,
         unn_features=unn_features,
+        max_parallel=args.max_parallel,
+        num_workers=args.num_workers,
     )

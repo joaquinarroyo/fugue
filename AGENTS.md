@@ -215,6 +215,12 @@ iterates over all feasible DataLoader worker counts, calls `estimate_max_paralle
 selects the config that maximises parallel jobs then DataLoader workers.
 MPSExecutor uses one pass; RayExecutor uses two passes (head overhead → worker overhead).
 
+Profiles are optional. With no profile for a (model, dataset) pair there is no
+memory figure to divide by, so `ExecutionStrategy._resolve_layout()` warns and
+runs every job at once — `--max-parallel N` / `--num-workers N` override the
+layout in that case and in every other. An unprofiled GPU keeps its own key and
+resolves to an empty profile dict; it never borrows another card's numbers.
+
 ## `runs/` layout and CSV schema
 
 A result is a **row**, not a directory. `runs/` holds the two master CSVs plus an

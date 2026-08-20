@@ -45,7 +45,11 @@ from core.stacked_optim import (
     _SlicedStacked,
     per_submodel_tensor,
 )
-from helpers.hardware import HardwareInfo, optimize_cluster_layout
+from helpers.hardware import (
+    HardwareInfo,
+    optimize_cluster_layout,
+    workers_for_concurrency,
+)
 from helpers.registries import Registries
 from helpers.splitting import Splitter
 from helpers.training import JobSpec, TrainingManager
@@ -1739,12 +1743,15 @@ class UnifiedModelExecutor(ExecutionStrategy):
     ``eff_parallel < K``.
     """
 
-    def __init__(self, features=None):
+    def __init__(self, features=None, *, max_parallel=None, num_workers=None):
         """Args:
         features: Ablation flags (``UnifiedModelFeatures``) controlling which
                   unified-model extensions are enabled.  Defaults to ``full()``
                   i.e. every extension on (current production behaviour).
+        max_parallel: Sub-models trained together; the rest wait their turn.
+        num_workers: DataLoader workers per bucket.
         """
+        super().__init__(max_parallel=max_parallel, num_workers=num_workers)
         self._features = (
             features if features is not None else UnifiedModelFeatures.full()
         )
@@ -1782,10 +1789,30 @@ class UnifiedModelExecutor(ExecutionStrategy):
         print(f"  [unified_model] {K_total} jobs → {len(buckets)} bucket(s) {sizes}")
 
         # Per-bucket VRAM: each bucket may reference a different profile.
-        bucket_profiles = [
-            Registries.PROFILES[f"{b[0].model.lower()}__{b[0].dataset}"]
-            for b in buckets
-        ]
+        found = [Registries.profile_for(b[0].model, b[0].dataset) for b in buckets]
+        bucket_profiles = [p for p in found if p is not None]
+
+        # Without every profile there is no VRAM total to compare against the
+        # card, so the fit check below cannot run. Train the lot in one go — or
+        # in chunks of --max-parallel, which is the knob for walking the chunk
+        # size down until it fits instead of measuring first.
+        if len(bucket_profiles) < len(buckets) or self._max_parallel is not None:
+            chunk = self._max_parallel or K_total
+            workers = (
+                self._num_workers
+                if self._num_workers is not None
+                else workers_for_concurrency(1)
+            )
+            if len(bucket_profiles) < len(buckets):
+                print(
+                    f"  [WARN] No profile for this workload: training "
+                    f"{min(chunk, K_total)}/{K_total} sub-models at once, "
+                    f"without a memory check."
+                )
+            for i in range(0, K_total, chunk):
+                plan.append((jobs[i : i + chunk], workers, UnifiedTrainer.run))
+            return self._execute_subgrouped(jobs, gpu_index, seed, plan)
+
         total_vram = sum(
             p["vram_mb"] * len(b) for p, b in zip(bucket_profiles, buckets)
         )
@@ -1802,7 +1829,7 @@ class UnifiedModelExecutor(ExecutionStrategy):
                 gpu_index=gpu_index,
                 max_jobs=1,
             )
-            plan.append((jobs, layout["workers"], UnifiedTrainer.run))
+            plan.append((jobs, self._workers(layout["workers"]), UnifiedTrainer.run))
         else:
             print(
                 f"  [unified_model] all buckets need {total_vram:.0f} MB "
@@ -1815,7 +1842,7 @@ class UnifiedModelExecutor(ExecutionStrategy):
                     gpu_index=gpu_index,
                     max_jobs=1,
                 )
-                plan.append((b, layout_b["workers"], UnifiedTrainer.run))
+                plan.append((b, self._workers(layout_b["workers"]), UnifiedTrainer.run))
 
         return self._execute_subgrouped(jobs, gpu_index, seed, plan)
 

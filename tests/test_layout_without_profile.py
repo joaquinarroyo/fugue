@@ -1,0 +1,91 @@
+"""Running without a RAM/VRAM profile, and overriding the layout by hand.
+
+A profile makes the concurrency estimate *safe*; it is not what makes the tool
+run. With no profile the executors launch everything at once and say so, and
+``--max-parallel`` is the knob for walking that down until it fits.
+"""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from core.executors.base import ExecutionStrategy
+from helpers.hardware import workers_for_concurrency
+from helpers.models import MLP
+from helpers.registries import ModelSpec, Registries
+
+
+class _Strategy(ExecutionStrategy):
+    """Concrete stand-in: only the layout helpers are under test."""
+
+    def execute(self, jobs, gpu_index, seed):  # pragma: no cover - never called
+        raise NotImplementedError
+
+
+def test_no_profile_runs_everything_at_once(capsys: pytest.CaptureFixture) -> None:
+    units, workers = _Strategy()._resolve_layout(
+        K=7, gpu_index=0, vram_mb=None, ram_mb=None
+    )
+    assert units == 7
+    assert workers == workers_for_concurrency(7)
+    assert "without a memory check" in capsys.readouterr().out
+
+
+def test_max_parallel_caps_an_unprofiled_run() -> None:
+    units, _ = _Strategy(max_parallel=2)._resolve_layout(
+        K=7, gpu_index=0, vram_mb=None, ram_mb=None
+    )
+    assert units == 2
+
+
+def test_num_workers_is_honoured_without_a_profile() -> None:
+    _, workers = _Strategy(num_workers=3)._resolve_layout(
+        K=7, gpu_index=0, vram_mb=None, ram_mb=None
+    )
+    assert workers == 3
+
+
+def test_overrides_win_over_an_estimate(capsys: pytest.CaptureFixture) -> None:
+    units, workers = _Strategy(max_parallel=5, num_workers=1)._apply_overrides(2, 8)
+    assert (units, workers) == (5, 1)
+    out = capsys.readouterr().out
+    assert "--max-parallel=5 overrides 2" in out
+    assert "--num-workers=1 overrides 8" in out
+
+
+def test_workers_shrink_as_concurrency_grows() -> None:
+    cpus = os.cpu_count() or 1
+    assert workers_for_concurrency(1) >= workers_for_concurrency(4 * cpus)
+    assert workers_for_concurrency(10**6) == 0
+    # Never more than the CPU model allows: jobs·(0.5 + 0.5·W) <= 2·cpus
+    for units in (1, 2, 3, 8):
+        w = workers_for_concurrency(units)
+        assert units * (0.5 + 0.5 * w) <= 2 * cpus + 1e-9
+
+
+def test_get_model_without_a_profile_returns_unknown_resources(monkeypatch) -> None:
+    monkeypatch.setattr(Registries, "_profiles", {}, raising=False)
+    Registries._unprofiled_warned.clear()
+
+    spec = Registries.get_model(
+        "mlp", n_classes=1, in_shape=(8,), dataset="cal_housing"
+    )
+
+    assert isinstance(spec, ModelSpec)
+    assert spec.vram_mb is None
+    assert spec.ram_mb is None
+    assert isinstance(spec.module, MLP)
+
+
+def test_unprofiled_warning_is_printed_once(
+    monkeypatch, capsys: pytest.CaptureFixture
+) -> None:
+    monkeypatch.setattr(Registries, "_profiles", {}, raising=False)
+    Registries._unprofiled_warned.clear()
+
+    for _ in range(3):
+        Registries.get_model("mlp", n_classes=1, in_shape=(8,), dataset="cal_housing")
+
+    assert capsys.readouterr().out.count("No RAM/VRAM profile for") == 1

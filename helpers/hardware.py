@@ -431,6 +431,23 @@ def optimize_cluster_layout(
     return best
 
 
+def workers_for_concurrency(concurrent_units: int) -> int:
+    """DataLoader workers per unit when no RAM/VRAM profile exists.
+
+    Inverts the CPU term of :func:`estimate_max_parallel`. That function asks
+    "how many units fit given W workers"; here the unit count is already fixed
+    (nothing was measured, so nothing caps it) and the question is the other
+    way round: how many workers still fit under the same CPU model.
+
+        jobs <= cpus·2 / (0.5 + 0.5·W)   =>   W <= 4·cpus/jobs - 1
+
+    Capped at 8: past that, workers stop buying throughput on cached datasets
+    and only cost RAM — which is exactly what cannot be checked here.
+    """
+    cpus = os.cpu_count() or 1
+    return max(0, min(8, math.floor(4 * cpus / max(1, concurrent_units) - 1)))
+
+
 class GPUMonitor:
     """
     Samples GPU utilization, power, and memory using NVML. Captures time series data and computes summary statistics.
