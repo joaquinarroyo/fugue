@@ -25,11 +25,11 @@ numbers cannot be read:
   belong in a sentence.
 
 Outputs in out_dir/:
-  quality_accuracy.png  -- Δ accuracy vs. secuencial, con la banda del baseline
-  quality_loss.png      -- lo mismo para la pérdida, en cambio relativo. La
-                           pérdida es más sensible que la accuracy --marca 7
-                           celdas contra 5-- porque no necesita que una
-                           predicción cambie de lado para moverse.
+  quality_accuracy.png  -- Δ accuracy vs. sequential, over the baseline's band
+  quality_loss.png      -- the same for loss, as a relative change. Loss is
+                           more sensitive than accuracy -- it marks 7 cells
+                           against 5 -- because it moves without a prediction
+                           having to cross to the other side.
 
 Called by ``fugue plots``; not a command of its own:
     fugue plots --comparison quality
@@ -45,6 +45,7 @@ import pandas as pd
 
 from core.executors import baseline_slug, parallel_slugs
 from figs.gen_tables import load_registry
+from figs.i18n import pt
 from figs.plotter import (
     EXECUTOR_COLORS,
     EXECUTOR_LABELS,
@@ -250,7 +251,7 @@ def _figure(
     fig, ax = plt.subplots(figsize=(max(8, n * 0.9), 4.4))
     _draw(ax, table)
     ax.set_ylabel(ylabel)
-    ax.set_xlabel("Experimento")
+    ax.set_xlabel(pt("quality_xlabel"))
     handles, labels = ax.get_legend_handles_labels()
     fig.legend(handles, labels, loc="lower center", ncol=4, fontsize=8, frameon=False)
     fig.suptitle(title)
@@ -285,21 +286,22 @@ def generate(
     reg = deltas(scores[scores.exp_id.isin(regression)], "acc", relative=False)
     for r in reg.itertuples():
         print(
-            f"    [regresión] {r.exp_id} {r.executor:10s} Δ R² = {mean(r.vals):+.3f} pp"
+            f"    [regression] {r.exp_id} {r.executor:10s} "
+            f"Δ R² = {mean(r.vals):+.3f} pp"
         )
 
     out_dir.mkdir(parents=True, exist_ok=True)
     _figure(
         deltas(clf, "acc", relative=False),
-        "Δ accuracy vs. Baseline (pp)",
-        "Invariancia de la calidad frente a la ejecución secuencial",
+        pt("quality_acc_ylabel"),
+        pt("quality_acc_title"),
         out_dir,
         "quality_accuracy.png",
     )
     _figure(
         deltas(clf, "loss", relative=True),
-        "Δ pérdida vs. Baseline (%)",
-        "Invariancia de la pérdida de validación (cambio relativo)",
+        pt("quality_loss_ylabel"),
+        pt("quality_loss_title"),
         out_dir,
         "quality_loss.png",
     )

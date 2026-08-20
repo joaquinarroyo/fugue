@@ -140,6 +140,15 @@ def executor_colors() -> dict[str, str]:
     return {slug: spec.color for slug, spec in _REGISTRY.items()}
 
 
+def scheduled_slugs() -> set[str]:
+    """Executors that pick a scheduler, so a run of theirs carries one.
+
+    Asked instead of testing for ``"ray"``: the figures had three places
+    meaning "this executor has schedulers" and spelling it as one slug.
+    """
+    return {slug for slug, spec in _REGISTRY.items() if spec.supports_scheduler}
+
+
 def default_scheduler(slug: str) -> str:
     """The scheduler this executor uses when nobody names one.
 

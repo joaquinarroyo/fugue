@@ -43,6 +43,7 @@ from core.executors import (
     executor_labels,
     executor_slugs,
     group_metric_slugs,
+    scheduled_slugs,
 )
 from helpers import paths
 
@@ -101,16 +102,16 @@ def extract_gpu_name(df: pd.DataFrame) -> str | None:
 def filter_by_gpu(df: pd.DataFrame, gpu_filter: str | None) -> pd.DataFrame:
     """Return df filtered to gpu_name == gpu_filter, or df unchanged if filter is None.
 
-    Falla si se pide un filtro y la columna no está. Antes devolvía el
-    DataFrame entero en ese caso, así que ``--gpu "Tesla T4"`` mezclaba en
-    silencio las corridas de T4 con las de L4.
+    Raises when a filter is asked for and the column is absent. It used to
+    return the whole frame in that case, so ``--gpu "Tesla T4"`` quietly mixed
+    T4 runs with L4 ones.
     """
     if gpu_filter is None:
         return df
     if "gpu_name" not in df.columns:
         raise ValueError(
-            f"Se pidió filtrar por GPU ({gpu_filter!r}) pero los datos no tienen "
-            "columna 'gpu_name'."
+            f"Asked to filter by GPU ({gpu_filter!r}) but the data has no "
+            "'gpu_name' column."
         )
     out = df[df["gpu_name"] == gpu_filter].copy()
     if out.empty:
@@ -1013,19 +1014,30 @@ def plot_vram(
 # ── Scatter helpers ──────────────────────────────────────────────────────────
 
 
-def _best_ray_scheduler(df: pd.DataFrame) -> pd.DataFrame:
+def _scheduled_rows(df: pd.DataFrame) -> pd.Series:
+    """Rows produced by an executor that schedules, under a named scheduler.
+
+    From the registry rather than ``executor == "ray"``: which executors
+    schedule is something the registry knows, and Ray was simply the only one
+    that did when this was written.
     """
-    For Ray HPO rows (executor == 'ray', non-empty scheduler):
-    keep only the scheduler with the lowest mean T_group per exp_id.
-    All other rows are returned unchanged.
-    """
-    if "scheduler" not in df.columns:
-        return df
-    is_ray_hpo = (
-        (df["executor"] == "ray")
+    return (
+        df["executor"].isin(scheduled_slugs())
         & df["scheduler"].notna()
         & (df["scheduler"].astype(str).str.strip() != "")
     )
+
+
+def _best_scheduler(df: pd.DataFrame) -> pd.DataFrame:
+    """Keep only each experiment's fastest scheduler, per scheduling executor.
+
+    A scheduler that prunes trades accuracy for time on purpose; drawing all
+    four as separate series buried the comparison the figure is about. Rows
+    from executors that do not schedule pass through unchanged.
+    """
+    if "scheduler" not in df.columns:
+        return df
+    is_ray_hpo = _scheduled_rows(df)
     if not is_ray_hpo.any():
         return df
     non_hpo = df[~is_ray_hpo]
@@ -1157,7 +1169,7 @@ def plot_energy_vs_vram(
     """
     from figs.i18n import pt
 
-    grp = _best_ray_scheduler(groups_df.drop(columns=["series_key"], errors="ignore"))
+    grp = _best_scheduler(groups_df.drop(columns=["series_key"], errors="ignore"))
     ind = individual_df.drop(columns=["series_key"], errors="ignore")
 
     vram = build_vram_df(grp, ind, executors)
@@ -1326,7 +1338,7 @@ def plot_scatter_util_vs_time(
         if not individual_df.empty
         else individual_df
     )
-    _grp_scatter = _best_ray_scheduler(_grp_bare)
+    _grp_scatter = _best_scheduler(_grp_bare)
 
     gpu_df = build_gpu_util_df(_grp_scatter, _ind_bare, executors)
     if gpu_df.empty or gpu_df["gpu_util_mean"].isna().all():
@@ -1354,11 +1366,7 @@ def plot_scatter_util_vs_time(
     # Attach the winning scheduler name to Ray HPO rows for point annotation
     if "scheduler" in _grp_scatter.columns:
         sched_info = (
-            _grp_scatter[
-                (_grp_scatter["executor"] == "ray")
-                & _grp_scatter["scheduler"].notna()
-                & (_grp_scatter["scheduler"].astype(str).str.strip() != "")
-            ]
+            _grp_scatter[_scheduled_rows(_grp_scatter)]
             .groupby(["exp_id", "executor"])["scheduler"]
             .first()
             .reset_index()
@@ -1533,12 +1541,12 @@ def plot_scatter_util_vs_time(
         if handle in (_exec_header, _size_header):
             text.set_fontweight("bold")
 
-    # ── Dirección de mejora ───────────────────────────────────────────────
+    # ── Which way is better ───────────────────────────────────────────────
     #
-    # No hay una "zona ideal" en el sentido habitual: la utilización no es un
-    # objetivo, es lo que costó en ocupación llegar al tiempo obtenido. Por eso
-    # se marca abajo-izquierda y no abajo-derecha — a igual tiempo, la
-    # estrategia que ocupa menos el dispositivo deja lugar para más trabajo.
+    # There is no "sweet spot" in the usual sense: utilisation is not a goal,
+    # it is what the time achieved cost in occupancy. So the arrow points to
+    # the bottom left rather than the bottom right — at equal time, the
+    # strategy that occupies the device less leaves room for more work.
     ax.annotate(
         "",
         xy=(0.06, 0.06),

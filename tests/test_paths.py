@@ -75,3 +75,32 @@ def test_offline_flag_parsing(
 def test_offline_defaults_to_false(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(paths.OFFLINE_ENV, raising=False)
     assert paths.offline() is False
+
+
+def test_a_checkout_keeps_the_registry_beside_the_code() -> None:
+    """A clone carries the profiles measured for it."""
+    assert paths.registry_dir() == paths.REPO_ROOT / "registry"
+
+
+def test_an_installed_package_writes_to_the_user_data_dir(
+    monkeypatch, tmp_path
+) -> None:
+    """Installed there is no pyproject.toml above `helpers`, and writing into
+    site-packages puts your measurements where a reinstall wipes them and where
+    two virtualenvs disagree about what you measured."""
+    monkeypatch.delenv(paths.REGISTRY_DIR_ENV, raising=False)
+    monkeypatch.setattr(paths, "REPO_ROOT", tmp_path / "site-packages")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "share"))
+    assert paths.registry_dir() == tmp_path / "share" / "fugue"
+
+
+def test_without_xdg_it_is_the_conventional_place(monkeypatch, tmp_path) -> None:
+    monkeypatch.delenv(paths.REGISTRY_DIR_ENV, raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setattr(paths, "REPO_ROOT", tmp_path / "site-packages")
+    assert paths.registry_dir() == Path.home() / ".local" / "share" / "fugue"
+
+
+def test_the_override_still_wins_either_way(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv(paths.REGISTRY_DIR_ENV, str(tmp_path / "mine"))
+    assert paths.registry_dir() == (tmp_path / "mine").resolve()

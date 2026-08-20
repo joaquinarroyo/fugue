@@ -663,7 +663,7 @@ def gen_ablation_table(
 ) -> str:
     """Generate LaTeX ablation table (rows = experiments + config sub-rows).
 
-    Columns: Exp. | Modelo | Dataset | N | Configuración | T(s) | U(%) | Spd
+    Columns: Exp. | Model | Dataset | N | Configuration | T(s) | U(%) | Spd
     Multi-model experiments (E16/E17) use \\makecell to list all models/datasets.
     Best per experiment = config with lowest T_group.
     """

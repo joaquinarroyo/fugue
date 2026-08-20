@@ -176,6 +176,11 @@ def tt(key: str) -> str:
 
 _PLOT: dict[str, dict[str, str]] = {
     "es": {
+        "quality_xlabel": "Experimento",
+        "quality_acc_ylabel": "Δ accuracy vs. Baseline (pp)",
+        "quality_acc_title": "Invariancia de la calidad frente a la ejecución secuencial",
+        "quality_loss_ylabel": "Δ pérdida vs. Baseline (%)",
+        "quality_loss_title": "Invariancia de la pérdida de validación (cambio relativo)",
         # Size / legend
         "size_small": "Modelos pequeños  (<100 MB/job)",
         "size_medium": "Modelos medianos  (~230 MB/job)",
@@ -244,6 +249,11 @@ _PLOT: dict[str, dict[str, str]] = {
         "gpu_label": "en GPU {name}",
     },
     "en": {
+        "quality_xlabel": "Experiment",
+        "quality_acc_ylabel": "Δ accuracy vs. Baseline (pp)",
+        "quality_acc_title": "Quality is invariant to concurrent execution",
+        "quality_loss_ylabel": "Δ loss vs. Baseline (%)",
+        "quality_loss_title": "Validation loss is invariant (relative change)",
         # Size / legend
         "size_small": "Small models  (<100 MB/job)",
         "size_medium": "Medium models  (~230 MB/job)",
