@@ -14,7 +14,7 @@ import pytest
 
 from figs.gen_ablation import (
     ABLATION_CONFIGS,
-    ABLATION_EXPS,
+    ABLATION_ORDER,
     _build_agg,
     _fmt_spd,
     _fmt_t,
@@ -50,12 +50,30 @@ def test_only_unified_model_rows_with_features_are_ablation_rows() -> None:
     assert len(out) == 3
 
 
-def test_experiments_outside_the_ladder_are_excluded() -> None:
-    """E02 is not an ablation experiment even if it somehow carried features."""
+def test_any_experiment_with_features_counts_as_ablation() -> None:
+    """Carrying a feature signature *is* what makes a row an ablation row.
+
+    It used to also have to be one of six hardcoded ids, so somebody else's
+    ablation of their own experiment drew nothing and said nothing.
+    """
     df = _rows(exp_id=["E16", "E16", "E01", "E02"], unn_features=["vf:0,s:0,fl:0"] * 4)
     out = load_ablation(df)
-    assert set(out["exp_id"]) <= set(ABLATION_EXPS)
-    assert "E02" not in set(out["exp_id"])
+    assert set(out["exp_id"]) == {"E16", "E01", "E02"}
+
+
+def test_experiments_can_still_be_restricted_explicitly() -> None:
+    df = _rows(exp_id=["E16", "E16", "E01", "E02"], unn_features=["vf:0,s:0,fl:0"] * 4)
+    out = load_ablation(df, experiments=["E16"])
+    assert set(out["exp_id"]) == {"E16"}
+
+
+def test_ablation_experiments_puts_the_known_ladder_first() -> None:
+    from figs.gen_ablation import ablation_experiments
+
+    df = _rows(exp_id=["E02", "E01", "E16", "E99"], unn_features=["vf:0,s:0,fl:0"] * 4)
+    order = ablation_experiments(df)
+    assert order[:2] == [e for e in ABLATION_ORDER if e in {"E16", "E01"}]
+    assert set(order) == {"E16", "E01", "E02", "E99"}
 
 
 def test_legacy_batch_rr_token_is_stripped() -> None:

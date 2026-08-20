@@ -1,11 +1,17 @@
 """
-Orchestrator: runs base, HPO, and ablation generators in one pass.
+Orchestrator: renders every figure and table from the master CSVs in one pass.
+
+By default it draws what the results contain: one comparison for the non-HPO
+workloads and one for HPO, over whatever experiments are actually there. The
+two studies specific to this thesis — the unified-model extension ablation and
+the accuracy-parity check — are opt-in, because they answer questions only this
+project asked.
 
 Usage:
     fugue plots
-    fugue plots --comparison base hpo quality
-    fugue plots --comparison ablation --ablation-gpu "Tesla L4"
-    fugue plots --base-gpu "Tesla T4" --ablation-gpu "Tesla L4"
+    fugue plots --comparison base
+    fugue plots --experiments E01 E02 E03
+    fugue plots --comparison ablation --ablation-gpu "NVIDIA L4"
     fugue plots --lang en --no-summary
 """
 
@@ -22,7 +28,13 @@ import figs.gen_base as gen_base
 import figs.gen_hpo as gen_hpo
 import figs.gen_quality as gen_quality
 from figs.i18n import set_lang
-from figs.plotter import load_data, resolve_gpu_filter
+from figs.plotter import (
+    BASE_MODES,
+    HPO_MODES,
+    experiments_for_modes,
+    load_data,
+    resolve_gpu_filter,
+)
 from helpers import paths
 
 
@@ -36,7 +48,17 @@ def main(argv: Sequence[str] | None = None) -> None:
         nargs="+",
         default=["all"],
         metavar="GROUP",
-        help="base, hpo, ablation, quality, all (default: all)",
+        help=(
+            "base, hpo, ablation, quality, all. 'all' means base + hpo; "
+            "ablation and quality are project-specific and must be named"
+        ),
+    )
+    parser.add_argument(
+        "--experiments",
+        nargs="+",
+        default=None,
+        metavar="EXP_ID",
+        help="Restrict every comparison to these experiments (default: whatever the results contain).",
     )
     parser.add_argument(
         "--out-dir",
@@ -114,11 +136,14 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.ablation_gpu == "":
         args.ablation_gpu = None
 
-    # Expand comparison group aliases
+    # Expand comparison group aliases. "all" is the generic pair; ablation and
+    # quality are this project's own studies and only run when asked for by
+    # name, so a fresh set of results does not sprout figures about extensions
+    # nobody ran.
     requested: set[str] = set()
     for c in args.comparison:
         if c == "all":
-            requested.update({"base", "hpo", "ablation", "quality"})
+            requested.update({"base", "hpo"})
         else:
             requested.add(c)
 
@@ -126,32 +151,31 @@ def main(argv: Sequence[str] | None = None) -> None:
     print("Loading data ...")
     groups_raw, individual_raw = load_data(runs_dir)
 
+    # Which experiments each comparison covers comes from the results, not from
+    # a list in the source: an id that nobody ran draws nothing, and one this
+    # repo never heard of still shows up.
+    base_exps = args.experiments or experiments_for_modes(groups_raw, BASE_MODES)
+    hpo_exps = args.experiments or experiments_for_modes(groups_raw, HPO_MODES)
+    ablation_exps = args.experiments or gen_ablation.ablation_experiments(groups_raw)
+
     # Resolve "auto" against the rows each comparison actually draws from, so
     # the choice reflects where that study ran instead of a hardcoded card.
-    if "unn_features" in groups_raw.columns:
-        has_unn = groups_raw["unn_features"].notna() & (
-            groups_raw["unn_features"].astype(str).str.strip() != ""
-        )
-    else:
-        # Predates the column (or a trimmed schema): no ablation rows to find,
-        # and base/hpo must still resolve rather than dying on a KeyError here.
-        has_unn = pd.Series(False, index=groups_raw.index)
     args.base_gpu = resolve_gpu_filter(
         groups_raw,
         args.base_gpu,
-        groups_raw["exp_id"].isin(gen_base.BASE_EXPS),
+        groups_raw["exp_id"].isin(base_exps),
         label="base",
     )
     args.hpo_gpu = resolve_gpu_filter(
         groups_raw,
         args.hpo_gpu,
-        groups_raw["exp_id"].isin(gen_hpo.HPO_EXPS),
+        groups_raw["exp_id"].isin(hpo_exps),
         label="hpo",
     )
     args.ablation_gpu = resolve_gpu_filter(
         groups_raw,
         args.ablation_gpu,
-        groups_raw["exp_id"].isin(gen_ablation.ABLATION_EXPS) & has_unn,
+        groups_raw["exp_id"].isin(ablation_exps),
         label="ablation",
     )
 
@@ -168,6 +192,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             gpu_filter=args.base_gpu,
             executors=args.base_executors,
             no_summary=args.no_summary,
+            experiments=base_exps,
         )
 
     if "hpo" in requested:
@@ -178,6 +203,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             gpu_filter=args.hpo_gpu,
             executors=args.hpo_executors,
             no_summary=args.no_summary,
+            experiments=hpo_exps,
         )
 
     if "quality" in requested:
@@ -194,6 +220,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             individual_raw,
             root_dir,
             gpu_filter=args.ablation_gpu,
+            experiments=ablation_exps or None,
         )
 
     print(f"Done -> {root_dir}")

@@ -29,7 +29,9 @@ from figs.gen_tables import (
     load_registry,
 )
 from figs.plotter import (
+    BASE_MODES,
     add_series_key,
+    experiments_for_modes,
     extract_gpu_name,
     filter_by_gpu,
     make_series_palette,
@@ -38,20 +40,6 @@ from figs.plotter import (
     series_order,
     slice_by_compile,
 )
-
-BASE_EXPS = [
-    "E01",
-    "E02",
-    "E03",
-    "E04",
-    "E05",
-    "E06",
-    "E07",
-    "E08",
-    "E09",
-    "E10",
-    "E11",
-]
 
 DEFAULT_EXECUTORS = ["seq", "mp", "ray", "unified_model"]
 
@@ -80,11 +68,12 @@ def _gen_plots_for_comparison(
     out_dir: Path,
     executors: list[str],
     no_summary: bool,
+    exps: list[str],
 ) -> None:
     """Generate the 8-plot set for one (compile) slice."""
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    gdf, idf = slice_by_compile(groups_raw, individual_raw, BASE_EXPS, compile_)
+    gdf, idf = slice_by_compile(groups_raw, individual_raw, exps, compile_)
     gdf = gdf[gdf["executor"].isin(executors)]
     if not idf.empty:
         idf = idf[idf["executor"].isin(executors)]
@@ -97,7 +86,7 @@ def _gen_plots_for_comparison(
             how="left",
         )
 
-    present_exps = [e for e in BASE_EXPS if e in gdf["exp_id"].unique()]
+    present_exps = [e for e in exps if e in gdf["exp_id"].unique()]
     series_keys = series_order(gdf, executors, group_by)
     series_colors = make_series_palette(series_keys, group_by)
 
@@ -138,6 +127,7 @@ def generate(
     executors: list[str] | None = None,
     comparisons: list[str] | None = None,
     no_summary: bool = False,
+    experiments: list[str] | None = None,
 ) -> None:
     """Generate base comparison plots and table.
 
@@ -158,11 +148,18 @@ def generate(
         Defaults to both.
     no_summary:
         Skip printing the summary table.
+    experiments:
+        Experiment ids to draw. Defaults to every non-HPO experiment present
+        in the results.
     """
     if executors is None:
         executors = DEFAULT_EXECUTORS
     if comparisons is None:
         comparisons = ["nocompile", "compile"]
+    exps = experiments or experiments_for_modes(groups_raw, BASE_MODES)
+    if not exps:
+        print("  [base] No ensemble/CV/multi-model runs in the results — skipping.")
+        return
 
     resolved = _resolve_comparisons(comparisons)
 
@@ -184,6 +181,7 @@ def generate(
             comp_dir,
             executors,
             no_summary,
+            exps,
         )
         print()
 

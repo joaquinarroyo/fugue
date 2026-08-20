@@ -240,6 +240,25 @@ Las columnas que más se usan: `executor`, `compile`, `exp_id`, `T_group`
 El speedup no se guarda: se deriva al graficar, como el `T_group` de `seq` sobre
 el de la estrategia comparada.
 
+### Figuras y tablas
+
+`fugue plots` dibuja lo que hay en los CSV: una comparación para las cargas que
+no son HPO y otra para HPO, sobre los experimentos que efectivamente aparezcan
+—no sobre una lista fija en el código—. `fugue tables` genera sólo las tablas y
+`fugue plotter` deja elegir a mano ejecutores, experimentos y agrupación.
+
+```bash
+fugue plots                                    # todo lo que haya
+fugue plots --comparison base --lang en
+fugue plots --experiments E01 E02 E03          # sólo estos
+fugue plots --comparison ablation              # estudio de extensiones (opt-in)
+fugue plots --comparison quality               # paridad de accuracy (opt-in)
+```
+
+Las dos últimas responden preguntas propias de esta tesina —cuánto aporta cada
+extensión del Modelo Unificado, y si la accuracy se mantiene—, así que hay que
+pedirlas por nombre: no aparecen en el render por defecto.
+
 ## Experimentos
 
 17 experimentos definidos en `registry/experiments.json`, en cuatro familias:

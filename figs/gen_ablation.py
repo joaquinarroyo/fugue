@@ -46,8 +46,24 @@ from figs.plotter import _save, extract_gpu_name, filter_by_gpu
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
-# Ordered for the 3×2 plot grid: heterogeneous arch / heterogeneous bs / homogeneous.
-ABLATION_EXPS = ["E16", "E17", "E15", "E12", "E06", "E01"]
+# Preferred order for the six experiments this study was designed around, laid
+# out as a 3×2 grid: heterogeneous arch / heterogeneous batch size / homogeneous.
+# Which experiments actually get drawn comes from the data — anything else with
+# ablation rows is appended, and the grid grows to fit.
+ABLATION_ORDER = ["E16", "E17", "E15", "E12", "E06", "E01"]
+
+
+def ablation_experiments(groups_df: pd.DataFrame) -> list[str]:
+    """Experiments with ablation rows in the results, preferred order first."""
+    if groups_df.empty or "unn_features" not in groups_df.columns:
+        return []
+    marked = groups_df["unn_features"].notna() & (
+        groups_df["unn_features"].astype(str).str.strip() != ""
+    )
+    present = set(groups_df[marked]["exp_id"].dropna().unique())
+    ordered = [e for e in ABLATION_ORDER if e in present]
+    return ordered + sorted(present - set(ordered))
+
 
 # Canonical config order: (compile, unn_features_string).
 # Must match the exact string produced by UnifiedModelFeatures.to_csv_str().
@@ -115,8 +131,9 @@ _EXP_COLORS: dict[str, str] = {
 def load_ablation(
     groups_df: pd.DataFrame,
     gpu_filter: str | None = None,
+    experiments: list[str] | None = None,
 ) -> pd.DataFrame:
-    """Return ablation rows: non-empty unn_features and exp_id in ABLATION_EXPS.
+    """Return the ablation rows: those with a non-empty ``unn_features``.
 
     Legacy rows (pre-batch_rr removal) include a ``,br:0`` or ``,br:1`` token
     that is stripped here so the query strings in ``ABLATION_CONFIGS`` match
@@ -128,7 +145,9 @@ def load_ablation(
         if "unn_features" in groups_df.columns
         else pd.Series(False, index=groups_df.index)
     )
-    mask = has_unn & groups_df["exp_id"].isin(ABLATION_EXPS)
+    mask = has_unn
+    if experiments is not None:
+        mask = mask & groups_df["exp_id"].isin(experiments)
     df = groups_df[mask].copy()
 
     if "unn_features" in df.columns:
@@ -177,16 +196,60 @@ def gen_ablation_plots(
     out_dir: Path,
     gpu_name: str | None = None,
     _agg: pd.DataFrame | None = None,
+    experiments: list[str] | None = None,
 ) -> None:
     """Generate ablation_throughput.png and ablation_speedup.png into out_dir."""
     out_dir.mkdir(parents=True, exist_ok=True)
     agg = _agg if _agg is not None else _build_agg(agg_df)
-    _plot_throughput(agg, out_dir, gpu_name=gpu_name)
-    _plot_speedup(agg, out_dir, gpu_name=gpu_name)
+    exps = experiments or ablation_experiments(agg_df)
+    if not exps:
+        print("  No ablation rows — skipping plots.")
+        return
+    _plot_throughput(agg, out_dir, exps, gpu_name=gpu_name)
+    _plot_speedup(agg, out_dir, exps, gpu_name=gpu_name)
+
+
+def _draw_family_labels(fig, y_positions: tuple[float, float, float]) -> None:
+    """Name the three row families down the left edge of the canonical grid."""
+    keys = ("ablation_heterogeneous", "ablation_struct_homog", "ablation_pure_homog")
+    for y, key in zip(y_positions, keys):
+        fig.text(
+            0.01,
+            y,
+            pt(key),
+            va="center",
+            ha="left",
+            fontsize=9,
+            fontweight="bold",
+            rotation=90,
+            color="#444444",
+        )
+
+
+def _ablation_grid(exps: list[str], height_per_row: float) -> tuple:
+    """A 2-column grid with as many rows as the experiments need.
+
+    Returns ``(fig, axes_flat, labelled)``. ``labelled`` says whether the three
+    family labels down the left edge apply: they name the rows of the canonical
+    3x2 layout (heterogeneous / structurally homogeneous / purely homogeneous),
+    so on any other set of experiments they would be captions for groups that
+    are not there.
+    """
+    rows = math.ceil(len(exps) / 2)
+    fig, axes = plt.subplots(
+        rows, 2, figsize=(12, height_per_row * rows), squeeze=False
+    )
+    axes_flat = [axes[r][c] for r in range(rows) for c in range(2)]
+    for spare in axes_flat[len(exps) :]:
+        spare.axis("off")
+    return fig, axes_flat, exps == ABLATION_ORDER
 
 
 def _plot_throughput(
-    agg: pd.DataFrame, out_dir: Path, gpu_name: str | None = None
+    agg: pd.DataFrame,
+    out_dir: Path,
+    exps: list[str],
+    gpu_name: str | None = None,
 ) -> None:
     n_configs = len(ABLATION_CONFIG_LABELS)
     # Separator y-positions (midpoint of each inter-group gap).
@@ -194,54 +257,11 @@ def _plot_throughput(
     sep_trunk_streams = 1.25  # midpoint between B(0.7) and C(1.8)
     sep_streams_compile = 3.05  # midpoint between C+FL(2.5) and D(3.6)
 
-    fig, axes = plt.subplots(3, 2, figsize=(12, 12))
-    axes_flat: list[plt.Axes] = [
-        axes[0, 0],
-        axes[0, 1],
-        axes[1, 0],
-        axes[1, 1],
-        axes[2, 0],
-        axes[2, 1],
-    ]
+    fig, axes_flat, labelled = _ablation_grid(exps, height_per_row=4.0)
+    if labelled:
+        _draw_family_labels(fig, (0.83, 0.51, 0.18))
 
-    # Row group labels (outside the subplot area) — 3 categories.
-    from figs.i18n import pt as _pt
-
-    fig.text(
-        0.01,
-        0.83,
-        _pt("ablation_heterogeneous"),
-        va="center",
-        ha="left",
-        fontsize=9,
-        fontweight="bold",
-        rotation=90,
-        color="#444444",
-    )
-    fig.text(
-        0.01,
-        0.51,
-        _pt("ablation_struct_homog"),
-        va="center",
-        ha="left",
-        fontsize=9,
-        fontweight="bold",
-        rotation=90,
-        color="#444444",
-    )
-    fig.text(
-        0.01,
-        0.18,
-        _pt("ablation_pure_homog"),
-        va="center",
-        ha="left",
-        fontsize=9,
-        fontweight="bold",
-        rotation=90,
-        color="#444444",
-    )
-
-    for ax, exp_id in zip(axes_flat, ABLATION_EXPS):
+    for ax, exp_id in zip(axes_flat, exps):
         vals = [_get_throughput(agg, exp_id, i) for i in range(n_configs)]
 
         for i, (val, color) in enumerate(zip(vals, _BRANCH_COLORS)):
@@ -295,7 +315,10 @@ _COLOR_COMPILE = "#D6601D"
 
 
 def _plot_speedup(
-    agg: pd.DataFrame, out_dir: Path, gpu_name: str | None = None
+    agg: pd.DataFrame,
+    out_dir: Path,
+    exps: list[str],
+    gpu_name: str | None = None,
 ) -> None:
     """One subplot per experiment showing the bifurcated speedup ladder.
 
@@ -305,21 +328,13 @@ def _plot_speedup(
 
     X positions: 0=Baseline, 1=Vmap, 2=step (C and D), 3=terminal (C+FL and D+FL).
     """
-    fig, axes = plt.subplots(3, 2, figsize=(12, 13))
-    axes_flat: list[plt.Axes] = [
-        axes[0, 0],
-        axes[0, 1],
-        axes[1, 0],
-        axes[1, 1],
-        axes[2, 0],
-        axes[2, 1],
-    ]
+    fig, axes_flat, _ = _ablation_grid(exps, height_per_row=13 / 3)
 
     x_baseline, x_vmap, x_step, x_terminal = 0, 1, 2, 3
     _COLOR_CFL = "#1A7A1A"  # darker green for C+FL
     _COLOR_DFL = "#D62728"  # red-orange for D+FL
 
-    for ax, exp_id in zip(axes_flat, ABLATION_EXPS):
+    for ax, exp_id in zip(axes_flat, exps):
         vals = [_get_throughput(agg, exp_id, i) for i in range(len(ABLATION_CONFIGS))]
         baseline_v = vals[0]
 
@@ -593,6 +608,7 @@ def gen_ablation_table(
     agg_df: pd.DataFrame,
     out_format: str = "tex",
     _agg: pd.DataFrame | None = None,
+    experiments: list[str] | None = None,
 ) -> str:
     """Generate LaTeX ablation table (rows = experiments + config sub-rows).
 
@@ -602,6 +618,7 @@ def gen_ablation_table(
     """
     agg = _agg if _agg is not None else _build_agg(agg_df)
     reg = load_registry()
+    exps = experiments or ablation_experiments(agg_df)
 
     def get_t(exp: str, cfg: int) -> float:
         return _get_metric(agg, exp, cfg, "T_group")
@@ -610,7 +627,7 @@ def gen_ablation_table(
         return _get_metric(agg, exp, cfg, "gpu_util_mean")
 
     best_cfg: dict[str, int] = {}
-    for exp in ABLATION_EXPS:
+    for exp in exps:
         vals = {i: get_t(exp, i) for i in range(len(ABLATION_CONFIGS))}
         valid = {i: v for i, v in vals.items() if not math.isnan(v)}
         if valid:
@@ -741,6 +758,7 @@ def generate(
     out_dir: Path,
     *,
     gpu_filter: str | None = None,
+    experiments: list[str] | None = None,
 ) -> None:
     """Generate ablation plots and table.
 
@@ -757,23 +775,25 @@ def generate(
     gpu_filter:
         If given, filter ablation rows to gpu_name == gpu_filter.
     """
-    abl_df = load_ablation(groups_raw, gpu_filter=gpu_filter)
+    abl_df = load_ablation(groups_raw, gpu_filter=gpu_filter, experiments=experiments)
     if abl_df.empty:
         gpu_info = f" for {gpu_filter}" if gpu_filter else ""
         print(f"  [ablation] No ablation data found{gpu_info} — skipping.")
         return
 
+    exps = ablation_experiments(abl_df)
     gpu_label = extract_gpu_name(abl_df)
     plot_dir = out_dir / "ablation"
     gpu_info = f" ({gpu_label})" if gpu_label else ""
     print(f"{'=' * 60}")
     print(f"  [ablation] plots + table_ablation{gpu_info}")
+    print(f"  Experiments : {exps}")
     agg = _build_agg(abl_df)
-    gen_ablation_plots(abl_df, plot_dir, gpu_name=gpu_label, _agg=agg)
+    gen_ablation_plots(abl_df, plot_dir, gpu_name=gpu_label, _agg=agg, experiments=exps)
     emit_table(
         out_dir,
         "table_ablation",
-        gen_ablation_table(abl_df, out_format="tex", _agg=agg),
-        gen_ablation_table(abl_df, out_format="pdf", _agg=agg),
+        gen_ablation_table(abl_df, out_format="tex", _agg=agg, experiments=exps),
+        gen_ablation_table(abl_df, out_format="pdf", _agg=agg, experiments=exps),
     )
     print()

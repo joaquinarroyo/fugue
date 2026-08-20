@@ -17,7 +17,11 @@ fugue plots
 fugue plots --lang en   # English labels (default: es)
 ```
 
-Output lands in `figs/<timestamp>/` with four subdirectories, one per comparison.
+Output lands in `figs/<timestamp>/`, one subdirectory per comparison rendered.
+
+By default that is the two generic ones — non-HPO and HPO — over whatever
+experiments the CSVs contain. `ablation` and `quality` answer questions specific
+to this thesis and only run when named: `fugue plots --comparison ablation`.
 
 ---
 
@@ -45,7 +49,8 @@ fugue plots --comparison hpo
 | Flag | Effect |
 |---|---|
 | `--lang es\|en` | Output language for all labels, titles, axis names (default: `es`) |
-| `--comparison N…` | Restrict to one or more comparisons (1–4, or `base`/`hpo`/`all`) |
+| `--comparison N…` | Which comparisons to render: `base`, `hpo`, `all` (= base + hpo), plus the opt-in `ablation` and `quality` |
+| `--experiments E01 E02` | Restrict every comparison to these experiments (default: all present in the data) |
 | `--executors seq mp ray unified_model` | Override which executors appear (default: all four) |
 | `--runs-dir PATH` | Path to master CSVs (default: `runs/`) |
 | `--no-summary` | Skip printing the terminal summary table |

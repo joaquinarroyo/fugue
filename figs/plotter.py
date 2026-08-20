@@ -62,6 +62,26 @@ EXECUTOR_LABELS = {
 _GROUP_GPU_EXECUTORS = {"mp", "ray", "unified_model"}
 
 
+# Workload modes that share a comparison. Ensemble and CV differ in what the
+# jobs are, not in how they are compared: same executors, same metrics, one
+# figure. HPO gets its own because Ray's schedulers only exist there.
+BASE_MODES = ("ensemble", "cv", "multi_model")
+HPO_MODES = ("hpo",)
+
+
+def experiments_for_modes(groups_df: pd.DataFrame, modes: Sequence[str]) -> list[str]:
+    """Experiment ids present in the results whose workload mode is in ``modes``.
+
+    Derived rather than listed: a hardcoded ``["E01", …, "E11"]`` is a claim
+    about one registry, and it goes stale the moment somebody adds an
+    experiment of their own — silently, by leaving it out of every figure.
+    """
+    if groups_df.empty or "mode" not in groups_df.columns:
+        return []
+    rows = groups_df[groups_df["mode"].isin(modes)]
+    return sorted(rows["exp_id"].dropna().unique())
+
+
 # ── Data loading ─────────────────────────────────────────────────────────────
 
 
