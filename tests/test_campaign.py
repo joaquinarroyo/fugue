@@ -69,8 +69,11 @@ def test_schedulers_only_expand_for_ray(monkeypatch) -> None:
     """Sweeping schedulers over seq would run the same configuration twice."""
     monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["E12"])
     cells = campaign.expand(_args(executor=["seq", "ray"], scheduler=["fifo", "asha"]))
+    # seq records no scheduler at all — which is what every seq/mp/unified row
+    # in the master CSV already holds. Handing it "fifo" was a literal from the
+    # one executor that happens to schedule.
     assert [(c.executor, c.scheduler) for c in cells] == [
-        ("seq", "fifo"),
+        ("seq", ""),
         ("ray", "fifo"),
         ("ray", "asha"),
     ]

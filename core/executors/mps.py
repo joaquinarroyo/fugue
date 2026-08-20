@@ -15,7 +15,6 @@ from typing import Any
 
 from core.executors.base import ExecutionStrategy
 from helpers.hardware import GPUMonitor
-from helpers.registries import Registries
 from helpers.training import JobSpec, TrainingManager
 
 # nvidia-cuda-mps-server may live in /usr/sbin which is not always in PATH
@@ -104,27 +103,8 @@ class MPSExecutor(ExecutionStrategy):
 
         # Jointly optimise parallel jobs and DataLoader workers for this hardware
         K = len(jobs)
-        found = [Registries.profile_for(j.model, j.dataset) for j in jobs]
-        profiles = [p for p in found if p is not None]
-        vram_per_job: float | None = None
-        ram_per_job: float | None = None
-        ram_marginal: float | None = None
-        if len(profiles) == len(jobs):
-            # Use the heaviest per-job profile as a conservative slot cost; the
-            # estimator picks max_parallel under that assumption, and lighter
-            # jobs simply leave VRAM/RAM headroom unused at runtime.
-            vram_per_job = max(p["vram_mb"] for p in profiles)
-            ram_per_job = max(
-                MPSExecutor._mps_ram(p, jobs[0].compile) for p in profiles
-            )
-            marginals = [
-                MPSExecutor._mps_ram_marginal(p, jobs[0].compile) for p in profiles
-            ]
-            ram_marginal = (
-                max(m for m in marginals if m is not None)
-                if all(m is not None for m in marginals)
-                else None
-            )
+        budget = self.profile_budget(jobs)
+        vram_per_job, ram_per_job, ram_marginal = budget or (None, None, None)
         eff_parallel, effective_nw = self._resolve_layout(
             K=K,
             gpu_index=gpu_index,

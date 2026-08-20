@@ -28,14 +28,15 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from core.executors import ExecutionStrategy, RayExecutor
+from core.executors import baseline_slug, get_executor, parallel_slugs
 from core.workloads import workload_class
-from helpers.hardware import HardwareBudget, optimize_cluster_layout
+from helpers.hardware import HardwareBudget
 from helpers.registries import Registries
 
 #: Ray's fixed head cost (``ray.init()`` plus dashboard). The executor measures
@@ -105,30 +106,28 @@ def layout_for(
 ) -> dict[str, int]:
     """The layout the estimator would grant for one profile under one executor.
 
-    The RAM field is picked by the executor's own helpers, so a profile written
-    for compiled Ray is read the way Ray reads it rather than the way this file
-    guesses.
+    Asked of the executor rather than decided here. A profile written for
+    compiled Ray is read the way Ray reads it, and Ray's two-pass head cost is
+    Ray's business — this used to be ``if executor == "ray"`` reaching into
+    private statics on the base class, so the unified model and any executor
+    somebody else registers could not be simulated at all.
     """
-    vram_mb = profile["vram_mb"]
-    if executor == "ray":
-        return RayExecutor.plan_layout(
-            vram_mb=vram_mb,
-            ram_mb=ExecutionStrategy._ray_ram(profile, compiled),
-            ram_marginal_mb=ExecutionStrategy._ray_ram_marginal(profile, compiled),
-            K=K,
-            gpu_index=gpu_index,
-            head_overhead_mb=ray_head_mb,
-            hardware=hardware,
-            verbose=False,
-        )
-    return optimize_cluster_layout(
-        vram_mb=vram_mb,
-        ram_mb=ExecutionStrategy._mps_ram(profile, compiled),
-        ram_marginal_mb=ExecutionStrategy._mps_ram_marginal(profile, compiled),
+    cls = get_executor(executor).load()
+    kwargs: dict[str, Any] = {}
+    if executor == baseline_slug():
+        # One job at a time: there is no layout to estimate.
+        return {"jobs": 1, "workers": 0}
+    if "head_overhead_mb" in inspect.signature(cls.plan_layout).parameters:
+        kwargs["head_overhead_mb"] = ray_head_mb
+    return cls.plan_layout(
+        vram_mb=profile["vram_mb"],
+        ram_mb=cls.ram_first(profile, compiled),
+        ram_marginal_mb=cls.ram_marginal(profile, compiled),
+        K=K,
         gpu_index=gpu_index,
-        max_jobs=K,
         hardware=hardware,
         verbose=False,
+        **kwargs,
     )
 
 
@@ -137,14 +136,23 @@ def compare(
     candidate: dict[str, dict[str, float]] | None = None,
     *,
     hardware: HardwareBudget,
-    executors: Sequence[str] = ("mp", "ray"),
+    executors: Sequence[str] | None = None,
     gpu_index: int = 0,
     ray_head_mb: float = DEFAULT_RAY_HEAD_MB,
     registry: dict[str, Any] | None = None,
+    plan: list[tuple[str, str, int]] | None = None,
 ) -> list[dict[str, Any]]:
-    """One row per (experiment, executor, compile), with both layouts."""
+    """One row per (experiment, executor, compile), with both layouts.
+
+    ``plan`` overrides what to plan for, which is how a pair that belongs to no
+    experiment gets simulated: you can run it ad hoc and profile it ad hoc, so
+    refusing to plan for it was the odd one out.
+    """
+    # Every executor that runs more than one job at a time, from the registry:
+    # naming two of them here left the unified model out of its own simulator.
+    executors = executors if executors is not None else parallel_slugs()
     rows: list[dict[str, Any]] = []
-    for exp_id, key, K in experiment_plan(registry):
+    for exp_id, key, K in plan if plan is not None else experiment_plan(registry):
         now = current.get(key)
         if now is None:
             continue
@@ -188,7 +196,10 @@ def compare(
 
 
 def _print_table(rows: list[dict[str, Any]], comparing: bool) -> None:
-    header = "{:<5} {:<5} {:<6} {:>3}  {:>5} {:>5}".format(
+    # The executor column is as wide as the widest slug: a fixed 5 truncated
+    # every executor whose name is longer than "ray".
+    w = max((len(r["executor"]) for r in rows), default=5)
+    header = ("{:<5} {:<" + str(w) + "} {:<6} {:>3}  {:>5} {:>5}").format(
         "Exp", "Exec", "Comp", "K", "Jobs", "Work"
     )
     if comparing:
@@ -199,7 +210,7 @@ def _print_table(rows: list[dict[str, Any]], comparing: bool) -> None:
     changed = 0
     for row in rows:
         now = row["now"]
-        line = "{:<5} {:<5} {:<6} {:>3}  {:>5} {:>5}".format(
+        line = ("{:<5} {:<" + str(w) + "} {:<6} {:>3}  {:>5} {:>5}").format(
             row["exp_id"],
             row["executor"],
             "yes" if row["compile"] else "no",
@@ -254,6 +265,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         metavar="MB",
         help="VRAM per CUDA context, which Ray actors each pay. Default: measured on this GPU",
     )
+    adhoc = parser.add_argument_group("a pair that is in no experiment")
+    adhoc.add_argument("--model", type=str, default=None, help="Model name.")
+    adhoc.add_argument("--dataset", type=str, default=None, help="Dataset name.")
+    adhoc.add_argument(
+        "--k",
+        type=int,
+        default=4,
+        help="How many jobs to plan for (default: 4).",
+    )
     parser.add_argument(
         "--ray-head-mb",
         type=float,
@@ -298,15 +318,31 @@ def main(argv: Sequence[str] | None = None) -> None:
         print(f"Against      : {args.against} ({len(candidate)} measured)")
     print()
 
+    if bool(args.model) != bool(args.dataset):
+        raise SystemExit("fugue simulate: --model and --dataset go together")
+
+    plan = None
+    if args.model:
+        key = f"{args.model.lower()}__{args.dataset.lower()}"
+        if key not in current:
+            raise SystemExit(
+                f"fugue simulate: no profile for {key!r}. Measure it with "
+                f"`fugue profile --model {args.model} --dataset {args.dataset}`."
+            )
+        plan = [("adhoc", key, args.k)]
+
     rows = compare(
         current,
         candidate,
         hardware=hardware,
         gpu_index=args.gpu,
         ray_head_mb=args.ray_head_mb,
+        plan=plan,
     )
     if not rows:
         raise SystemExit(
-            "fugue simulate: no experiment has a profile to simulate against."
+            "fugue simulate: no experiment has a profile to simulate against. "
+            "To plan for a pair that is in no experiment, name it: "
+            "`fugue simulate --model M --dataset D`."
         )
     _print_table(rows, comparing=candidate is not None)

@@ -27,7 +27,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from core.executors import get_executor
+from core.executors import default_scheduler, get_executor
 from helpers import paths
 
 _EXP_ID = re.compile(r"^E?(\d+)$")
@@ -91,7 +91,9 @@ class Cell:
     exp: str
     executor: str
     compile: bool
-    scheduler: str = "fifo"
+    #: Empty for an executor that does not schedule. Resolved from the
+    #: executor at expansion, never defaulted to one scheduler's name.
+    scheduler: str = ""
     features: tuple[str, ...] | None = None  # the features a sweep rung turns on
     label: str = ""
     #: What this cell will write to ``unn_features``. Empty for executors that
@@ -175,7 +177,11 @@ def expand(args) -> list[Cell]:
             # and a sweep only for the executor that declares it: expanding
             # either elsewhere produces duplicate runs of one configuration.
             spec = get_executor(executor)
-            schedulers = args.scheduler if spec.supports_scheduler else ["fifo"]
+            schedulers = (
+                args.scheduler or [default_scheduler(executor)]
+                if spec.supports_scheduler
+                else [""]
+            )
             fs = spec.features()
             sweep = fs.sweep(args.sweep) if (fs and args.sweep) else None
             signature = fs.signature(fs.values(args)) if fs is not None else ""
