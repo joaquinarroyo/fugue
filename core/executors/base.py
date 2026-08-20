@@ -139,9 +139,16 @@ class ExecutionStrategy(ABC):
         eff_parallel: int,
         effective_nw: int,
         compile: bool = False,
-        scheduler: str | None = None,
+        **recorded: Any,
     ) -> dict[str, Any]:
-        """Build the group-level metrics dict from a completed parallel run."""
+        """Build the group-level metrics dict from a completed parallel run.
+
+        ``recorded`` carries whatever the executor declares in its spec's
+        ``records`` — Ray's scheduler, the unified model's feature signature.
+        This used to take ``scheduler`` by name, so the shared builder knew a
+        concept only one executor has, and a second executor with a column of
+        its own had to assign it onto the returned dict afterwards.
+        """
         total_samples = sum(r.get("total_samples", 0) for r in results)
         throughput_group = total_samples / T_group if T_group > 0 else 0.0
         return {
@@ -158,7 +165,7 @@ class ExecutionStrategy(ABC):
             "compile": compile,
             "max_parallel": eff_parallel,
             "num_workers": effective_nw,
-            "scheduler": scheduler,
+            **recorded,
         }
 
     @staticmethod

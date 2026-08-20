@@ -167,7 +167,7 @@ tres extensiones que se pueden apagar de a una para estudios de ablación:
 
 Vienen las tres activadas. `--unified-model-baseline` las apaga —configuración
 equivalente al paper— y después se reactivan de a una. La combinación efectiva
-queda persistida en la columna `unn_features` (p. ej. `vf:1,s:1,fl:0`).
+queda persistida en la columna `features` (p. ej. `vf:1,s:1,fl:0`).
 
 Para medirlas de a una, `--sweep ablation` corre las seis configuraciones
 canónicas (baseline → vmap → dos ramas terminales, streams y compile, cada una

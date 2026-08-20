@@ -1,7 +1,7 @@
 """
 Unified-model ablation study: plots + LaTeX table.
 
-Ablation rows are identified by non-empty unn_features column (ablation runs only).
+Ablation rows are identified by non-empty features column (ablation runs only).
 Optionally filter by GPU name (e.g. "Tesla L4") to isolate runs on a specific device.
 
 Output (placed in out_dir passed by caller):
@@ -58,7 +58,7 @@ ABLATION_ORDER = ["E16", "E17", "E15", "E12", "E06", "E01"]
 def ablation_experiments(groups_df: pd.DataFrame) -> list[str]:
     """Experiments that were actually swept, preferred order first.
 
-    The test is "has the baseline rung", not "has a ``unn_features``
+    The test is "has the baseline rung", not "has a ``features``
     signature": the unified model records a signature on *every* run, so that
     weaker test makes the entire campaign look like an ablation study. Nor is
     "more than one configuration" enough — a production pass run with and
@@ -68,14 +68,14 @@ def ablation_experiments(groups_df: pd.DataFrame) -> list[str]:
     extension off. It is also the rung the figure measures every speedup
     against, so an experiment without it has nothing to plot anyway.
     """
-    needed = {"unn_features", "compile", "exp_id"}
+    needed = {"features", "compile", "exp_id"}
     if groups_df.empty or needed - set(groups_df.columns):
         return []
     compiled_baseline, baseline_features = ABLATION_CONFIGS[0]
     df = groups_df.copy()
-    df["unn_features"] = _strip_legacy_tokens(df["unn_features"])
+    df["features"] = _strip_legacy_tokens(df["features"])
     swept = df[
-        (df["unn_features"] == baseline_features)
+        (df["features"] == baseline_features)
         & (df["compile"].astype(bool) == compiled_baseline)
     ]
     present = set(swept["exp_id"].dropna().unique())
@@ -88,7 +88,7 @@ def _strip_legacy_tokens(features: pd.Series) -> pd.Series:
     return features.fillna("").astype(str).str.replace(r",br:[01]", "", regex=True)
 
 
-# Canonical config order: (compile, unn_features_string), asked of the
+# Canonical config order: (compile, features_string), asked of the
 # executor that runs it rather than transcribed. These strings are what the
 # CSV is filtered by, so a copy that drifts empties every figure below without
 # failing anything.
@@ -188,9 +188,8 @@ def load_ablation(
     both old and new rows uniformly.
     """
     has_unn = (
-        groups_df["unn_features"].notna()
-        & (groups_df["unn_features"].astype(str) != "")
-        if "unn_features" in groups_df.columns
+        groups_df["features"].notna() & (groups_df["features"].astype(str) != "")
+        if "features" in groups_df.columns
         else pd.Series(False, index=groups_df.index)
     )
     if experiments is None:
@@ -198,8 +197,8 @@ def load_ablation(
     mask = has_unn & groups_df["exp_id"].isin(experiments)
     df = groups_df[mask].copy()
 
-    if "unn_features" in df.columns:
-        df["unn_features"] = _strip_legacy_tokens(df["unn_features"])
+    if "features" in df.columns:
+        df["features"] = _strip_legacy_tokens(df["features"])
 
     df = filter_by_gpu(df, gpu_filter)
 
@@ -215,7 +214,7 @@ def _get_metric(agg: pd.DataFrame, exp_id: str, config_idx: int, col: str) -> fl
     r = agg[
         (agg["exp_id"] == exp_id)
         & (agg["compile"] == compile_)
-        & (agg["unn_features"] == features)
+        & (agg["features"] == features)
     ]
     if r.empty:
         return float("nan")
@@ -227,11 +226,11 @@ def _get_throughput(agg: pd.DataFrame, exp_id: str, config_idx: int) -> float:
 
 
 def _build_agg(df: pd.DataFrame) -> pd.DataFrame:
-    """Aggregate multiple runs of the same (exp_id, compile, unn_features)."""
+    """Aggregate multiple runs of the same (exp_id, compile, features)."""
     cols = ["throughput_group", "T_group", "gpu_util_mean"]
     if "vram_peak_mb" in df.columns:
         cols.append("vram_peak_mb")
-    return df.groupby(["exp_id", "compile", "unn_features"])[cols].mean().reset_index()
+    return df.groupby(["exp_id", "compile", "features"])[cols].mean().reset_index()
 
 
 # ── Plots ─────────────────────────────────────────────────────────────────────
@@ -861,10 +860,10 @@ def rows(groups_raw: pd.DataFrame) -> pd.Series:
     experiments also ran under seq/mp/ray, often on another card, and counting
     those picks the wrong GPU and then filters the whole study away.
     """
-    if "unn_features" not in groups_raw.columns:
+    if "features" not in groups_raw.columns:
         return pd.Series(False, index=groups_raw.index)
-    has_signature = groups_raw["unn_features"].notna() & (
-        groups_raw["unn_features"].astype(str).str.strip() != ""
+    has_signature = groups_raw["features"].notna() & (
+        groups_raw["features"].astype(str).str.strip() != ""
     )
     return groups_raw["exp_id"].isin(ablation_experiments(groups_raw)) & has_signature
 

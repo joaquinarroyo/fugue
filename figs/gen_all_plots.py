@@ -10,7 +10,7 @@ What can be drawn comes from :mod:`figs.comparisons`, including the per-
 comparison ``--<slug>-gpu`` and ``--<slug>-executors`` flags. This used to be
 an if-chain over four names, each with a call signature of its own and a flag
 written out by hand — and the ablation's row filter lived here, which meant the
-generic entry point knew what a ``unn_features`` signature was.
+generic entry point knew what a ``features`` signature was.
 
 Usage:
     fugue plots

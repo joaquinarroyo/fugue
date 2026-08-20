@@ -153,11 +153,11 @@ def test_append_group_creates_with_header(runs_tmp: Path) -> None:
     assert rows[0]["group_id"] == "g1"
 
 
-def test_append_group_default_unn_features_blank(runs_tmp: Path) -> None:
+def test_append_group_default_features_blank(runs_tmp: Path) -> None:
     ArtifactManager.append_group(_group_metrics())
     with (runs_tmp / "master_groups.csv").open() as f:
         rows = list(csv.DictReader(f))
-    assert rows[0]["unn_features"] == ""
+    assert rows[0]["features"] == ""
 
 
 def test_append_upgrades_an_older_header_instead_of_misaligning(

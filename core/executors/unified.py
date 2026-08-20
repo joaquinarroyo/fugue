@@ -1752,9 +1752,11 @@ class UnifiedModelExecutor(ExecutionStrategy):
             K_eff,
             num_workers,
             compile=all_jobs[0].compile,
+            # Which extensions were on, so a later read can compare full
+            # against baseline against one-feature runs without the flags that
+            # produced them. Declared in this executor's spec as ``records``;
+            # it used to be assigned onto the dict afterwards, which is a
+            # mechanism no other executor could reach.
+            features=self._features.to_csv_str(),
         )
-        # Ablation provenance: tag the group row with the feature config so
-        # downstream analysis can compare full vs baseline vs single-feature
-        # runs without needing the CLI flags.
-        metrics["unn_features"] = self._features.to_csv_str()
         return results, metrics

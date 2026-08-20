@@ -3,7 +3,7 @@
 ``gen_all_plots`` used to name its four comparisons in an if-chain, each with a
 call signature of its own, a ``--<name>-gpu`` flag written out by hand, and — in
 the ablation's case — its row filter spelled out in the driver, which meant the
-generic entry point knew what a ``unn_features`` signature was. A fifth
+generic entry point knew what a ``features`` signature was. A fifth
 comparison meant editing the parser, the chain and the filter block.
 
 A comparison declares itself here instead:

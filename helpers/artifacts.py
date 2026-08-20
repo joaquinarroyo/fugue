@@ -48,7 +48,11 @@ INDIVIDUAL_COLUMNS = [
     "amp",
 ]
 
-GROUP_COLUMNS = [
+#: What every group row has, whatever ran it. The columns an executor records
+#: for itself — Ray's scheduler, the unified model's feature signature — are
+#: spliced in from the registry below rather than written out here: a column
+#: only one executor can produce does not belong in a list everybody reads.
+_SHARED_GROUP_COLUMNS = [
     "group_id",
     "exp_id",
     "executor",
@@ -58,7 +62,6 @@ GROUP_COLUMNS = [
     "K",
     "max_parallel",
     "num_workers",
-    "scheduler",
     "T_group",
     "total_samples",
     "throughput_group",
@@ -67,7 +70,6 @@ GROUP_COLUMNS = [
     "gpu_util_max",
     "vram_peak_mb",
     "timestamp",
-    "unn_features",
     # The GPU the group ran on. It lived only in group_summary.json's `env`,
     # so the master CSVs could not separate a T4 campaign from an L4 one and
     # `figs.plotter.filter_by_gpu` had nothing to filter on: it found the
@@ -85,6 +87,20 @@ GROUP_COLUMNS = [
     "cpu_model",
     "cpu_cores",
 ]
+
+
+def _group_columns() -> list[str]:
+    """The group schema: the shared columns, with each executor's own after
+    the layout it chose and before the measurements it produced."""
+    from core.executors import recorded_columns
+
+    cut = _SHARED_GROUP_COLUMNS.index("T_group")
+    return (
+        _SHARED_GROUP_COLUMNS[:cut] + recorded_columns() + _SHARED_GROUP_COLUMNS[cut:]
+    )
+
+
+GROUP_COLUMNS = _group_columns()
 
 
 def _sync_header(path: Path, columns: list[str]) -> list[str]:
@@ -265,7 +281,6 @@ class ArtifactManager:
             "K": group_metrics.get("K"),
             "max_parallel": group_metrics.get("max_parallel"),
             "num_workers": group_metrics.get("num_workers"),
-            "scheduler": group_metrics.get("scheduler"),
             "T_group": group_metrics.get("T_group"),
             "total_samples": group_metrics.get("total_samples"),
             "throughput_group": group_metrics.get("throughput_group"),
@@ -274,10 +289,16 @@ class ArtifactManager:
             "gpu_util_max": group_metrics.get("gpu_util_max"),
             "vram_peak_mb": group_metrics.get("vram_peak_mb"),
             "timestamp": group_metrics.get("timestamp"),
-            # Only populated for unified_model runs; empty string for other executors
-            # so the column stays human-readable in spreadsheets.
-            "unn_features": group_metrics.get("unn_features", ""),
         }
+        # Whatever the executor that ran this declared it records. An empty
+        # string for the executors that record nothing, so the column stays
+        # readable in a spreadsheet. Naming those columns here meant the writer
+        # knew which executor produces which — and a column somebody else's
+        # executor records had nowhere to land.
+        from core.executors import recorded_columns
+
+        for column in recorded_columns():
+            row[column] = group_metrics.get(column) or ""
         env = individual_results[0].get("env", {}) if individual_results else {}
         for field in (
             "gpu_name",
