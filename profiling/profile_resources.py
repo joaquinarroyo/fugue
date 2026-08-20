@@ -1011,7 +1011,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
 
     all_profiles[gpu_key] = profiles
-    with open(args.output, "w") as f:
+    # The directory may not exist yet: it holds what you define and measure,
+    # and measuring is often the first thing that puts anything in it.
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with output_path.open("w") as f:
         json.dump(all_profiles, f, indent=2)
 
     print(f"\nSaved: {args.output} (under key {gpu_key!r})")
