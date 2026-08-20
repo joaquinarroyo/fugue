@@ -96,7 +96,7 @@ class Cell:
     scheduler: str = ""
     features: tuple[str, ...] | None = None  # the features a sweep rung turns on
     label: str = ""
-    #: What this cell will write to ``unn_features``. Empty for executors that
+    #: What this cell will write to ``features``. Empty for executors that
     #: do not record one. Resume compares against it, so it has to be what the
     #: run *will* record and not what an ablation rung happens to look like:
     #: every unified-model run writes a signature, not just the ablation ones.
@@ -104,7 +104,7 @@ class Cell:
 
     @property
     def features_csv(self) -> str:
-        """The ``unn_features`` signature this cell will write, for resume.
+        """The ``features`` signature this cell will write, for resume.
 
         Asked of the executor rather than assembled here: the tokens and their
         order are its business, and a second copy of them is a copy that can
@@ -215,7 +215,7 @@ def expand(args) -> list[Cell]:
 def done_count(cell: Cell, since: str, groups_csv: Path | None = None) -> int:
     """How many runs of this cell are already recorded.
 
-    Parsed with :mod:`csv`, not by splitting on commas: ``unn_features`` is a
+    Parsed with :mod:`csv`, not by splitting on commas: ``features`` is a
     quoted field that contains commas (``"vf:1,s:0,fl:0"``), so an awk-style
     split shifts every column after it and the comparison silently never
     matches. That bug made resume a no-op for a whole campaign, and it failed
@@ -235,7 +235,7 @@ def done_count(cell: Cell, since: str, groups_csv: Path | None = None) -> int:
                     and row["executor"] == cell.executor
                     and row["compile"] == str(cell.compile)
                     and row.get("timestamp", "") >= since
-                    and row.get("unn_features", "") == expected
+                    and row.get("features", "") == expected
                     and (not scheduled or row.get("scheduler") == cell.scheduler)
                 ):
                     n += 1

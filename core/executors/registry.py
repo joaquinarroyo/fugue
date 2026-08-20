@@ -62,6 +62,12 @@ class ExecutorSpec:
     #: Resolved only when someone asks for it, so building the table stays as
     #: cheap as reading a label.
     features_target: str = ""
+    #: Columns this executor writes into ``master_groups.csv`` beyond the ones
+    #: every run has. Declared here so the schema is the union of what the
+    #: registered executors record — ``scheduler`` and the feature signature
+    #: used to be written out by hand in ``helpers.artifacts``, which is how a
+    #: column nobody else can produce ends up in everybody's header.
+    records: tuple[str, ...] = ()
     options: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -138,6 +144,14 @@ def executor_labels() -> dict[str, str]:
 
 def executor_colors() -> dict[str, str]:
     return {slug: spec.color for slug, spec in _REGISTRY.items()}
+
+
+def recorded_columns() -> list[str]:
+    """Every extra column the registered executors write, in registry order."""
+    columns: list[str] = []
+    for spec in _REGISTRY.values():
+        columns += [c for c in spec.records if c not in columns]
+    return columns
 
 
 def scheduled_slugs() -> set[str]:
@@ -255,6 +269,7 @@ register_spec(
         color="#C44E52",
         target="core.executors.ray:RayExecutor",
         supports_scheduler=True,
+        records=("scheduler",),
         options={
             "scheduler": {
                 "fifo": "FIFO",
@@ -272,5 +287,6 @@ register_spec(
         color="#DD8452",
         target="core.executors.unified:UnifiedModelExecutor",
         features_target="core.executors.unified_features:FEATURES",
+        records=("features",),
     )
 )

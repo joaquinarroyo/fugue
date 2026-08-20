@@ -475,6 +475,8 @@ class RayExecutor(ExecutionStrategy):
                 eff_parallel,
                 effective_nw,
                 compile=jobs[0].compile if jobs else False,
+                # Declared in this executor's spec as ``records``; only a run
+                # that schedules trials has one to report.
                 scheduler=self._scheduler if exp_type == "hpo" else None,
             )
             return results, group_metrics

@@ -1,7 +1,7 @@
 """Tests for the data half of figs.studies.ablation.
 
 The ablation ladder (A → B → C/C+FL and B → D → D+FL) is selected by matching
-the exact ``unn_features`` string each run recorded. A mismatch there does not
+the exact ``features`` string each run recorded. A mismatch there does not
 raise: the row silently drops out and the figure shows a gap, or worse, a
 neighbouring config's number.
 """
@@ -31,7 +31,7 @@ def _rows(**over) -> pd.DataFrame:
         "exp_id": ["E16", "E16", "E01", "E02"],
         "executor": ["unified_model"] * 3 + ["mp"],
         "compile": [False, False, False, False],
-        "unn_features": ["vf:0,s:0,fl:0", "vf:1,s:0,fl:0", "vf:1,s:1,fl:0", ""],
+        "features": ["vf:0,s:0,fl:0", "vf:1,s:0,fl:0", "vf:1,s:1,fl:0", ""],
         "throughput_group": [100.0, 200.0, 300.0, 400.0],
         "T_group": [10.0, 5.0, 3.0, 2.0],
         "gpu_util_mean": [50.0, 60.0, 70.0, 80.0],
@@ -47,7 +47,7 @@ def _rows(**over) -> pd.DataFrame:
 
 def test_only_rows_with_features_are_ablation_rows() -> None:
     out = load_ablation(_rows(exp_id=["E16"] * 3 + ["E02"]))
-    assert "" not in set(out["unn_features"])
+    assert "" not in set(out["features"])
     assert len(out) == 3
 
 
@@ -55,7 +55,7 @@ def test_any_swept_experiment_counts_no_matter_its_id() -> None:
     """Being swept is what makes an experiment part of the ablation, not being
     one of six hardcoded ids: somebody else's ablation of their own experiment
     used to draw nothing and say nothing."""
-    df = _rows(exp_id=["E42", "E42", "E01", "E02"], unn_features=["vf:0,s:0,fl:0"] * 4)
+    df = _rows(exp_id=["E42", "E42", "E01", "E02"], features=["vf:0,s:0,fl:0"] * 4)
     out = load_ablation(df)
     assert set(out["exp_id"]) == {"E42", "E01", "E02"}
 
@@ -68,14 +68,14 @@ def test_a_production_run_is_not_an_ablation() -> None:
     df = _rows(
         exp_id=["E02", "E02", "E03", "E03"],
         compile=[False, True, False, True],
-        unn_features=["vf:1,s:1,fl:1", "vf:1,s:0,fl:1"] * 2,
+        features=["vf:1,s:1,fl:1", "vf:1,s:0,fl:1"] * 2,
     )
     assert ablation_experiments(df) == []
     assert load_ablation(df).empty
 
 
 def test_experiments_can_still_be_restricted_explicitly() -> None:
-    df = _rows(exp_id=["E16", "E16", "E01", "E02"], unn_features=["vf:0,s:0,fl:0"] * 4)
+    df = _rows(exp_id=["E16", "E16", "E01", "E02"], features=["vf:0,s:0,fl:0"] * 4)
     out = load_ablation(df, experiments=["E16"])
     assert set(out["exp_id"]) == {"E16"}
 
@@ -83,7 +83,7 @@ def test_experiments_can_still_be_restricted_explicitly() -> None:
 def test_ablation_experiments_puts_the_known_ladder_first() -> None:
     from figs.studies.ablation import ablation_experiments
 
-    df = _rows(exp_id=["E02", "E01", "E16", "E99"], unn_features=["vf:0,s:0,fl:0"] * 4)
+    df = _rows(exp_id=["E02", "E01", "E16", "E99"], features=["vf:0,s:0,fl:0"] * 4)
     order = ablation_experiments(df)
     assert order[:2] == [e for e in ABLATION_ORDER if e in {"E16", "E01"}]
     assert set(order) == {"E16", "E01", "E02", "E99"}
@@ -94,12 +94,12 @@ def test_legacy_batch_rr_token_is_stripped() -> None:
     in place, every legacy run would fail to match and vanish from the figure."""
     df = _rows(
         exp_id=["E16"] * 4,
-        unn_features=["vf:1,s:0,fl:0,br:0", "vf:1,s:1,fl:1,br:1", "vf:0,s:0,fl:0", ""],
+        features=["vf:1,s:0,fl:0,br:0", "vf:1,s:1,fl:1,br:1", "vf:0,s:0,fl:0", ""],
     )
     out = load_ablation(df)
-    assert "vf:1,s:0,fl:0" in set(out["unn_features"])
-    assert "vf:1,s:1,fl:1" in set(out["unn_features"])
-    assert not any("br:" in f for f in out["unn_features"])
+    assert "vf:1,s:0,fl:0" in set(out["features"])
+    assert "vf:1,s:1,fl:1" in set(out["features"])
+    assert not any("br:" in f for f in out["features"])
 
 
 def test_gpu_filter_is_applied() -> None:
@@ -110,7 +110,7 @@ def test_gpu_filter_is_applied() -> None:
 
 
 def test_missing_features_column_yields_nothing() -> None:
-    df = _rows().drop(columns=["unn_features"])
+    df = _rows().drop(columns=["features"])
     assert load_ablation(df).empty
 
 
@@ -122,7 +122,7 @@ def test_repeated_runs_of_a_config_are_averaged() -> None:
         {
             "exp_id": ["E16", "E16"],
             "compile": [False, False],
-            "unn_features": ["vf:1,s:0,fl:0"] * 2,
+            "features": ["vf:1,s:0,fl:0"] * 2,
             "throughput_group": [100.0, 300.0],
             "T_group": [10.0, 20.0],
             "gpu_util_mean": [50.0, 70.0],

@@ -121,7 +121,7 @@ def _write_groups(tmp_path, rows: list[dict[str, str]]):
     import csv
 
     path = tmp_path / "master_groups.csv"
-    fields = ["exp_id", "executor", "compile", "scheduler", "timestamp", "unn_features"]
+    fields = ["exp_id", "executor", "compile", "scheduler", "timestamp", "features"]
     with open(path, "w", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=fields)
         writer.writeheader()
@@ -130,7 +130,7 @@ def _write_groups(tmp_path, rows: list[dict[str, str]]):
 
 
 def test_done_count_reads_quoted_feature_signatures(tmp_path) -> None:
-    """``unn_features`` contains commas; splitting on them shifts every column
+    """``features`` contains commas; splitting on them shifts every column
     after it, which is how resume silently stopped skipping anything."""
     path = _write_groups(
         tmp_path,
@@ -141,7 +141,7 @@ def test_done_count_reads_quoted_feature_signatures(tmp_path) -> None:
                 "compile": "False",
                 "scheduler": "",
                 "timestamp": "20260812_130000",
-                "unn_features": "vf:1,s:1,fl:0",
+                "features": "vf:1,s:1,fl:0",
             }
         ],
     )
@@ -159,7 +159,7 @@ def test_done_count_respects_the_cutoff(tmp_path) -> None:
                 "compile": "True",
                 "scheduler": "",
                 "timestamp": "20260101_000000",
-                "unn_features": "",
+                "features": "",
             }
         ],
     )
@@ -178,7 +178,7 @@ def test_done_count_separates_ray_schedulers(tmp_path) -> None:
                 "compile": "False",
                 "scheduler": "asha",
                 "timestamp": "20260812_130000",
-                "unn_features": "",
+                "features": "",
             }
         ],
     )
@@ -205,7 +205,7 @@ def test_resume_matches_the_signature_a_plain_run_will_write(tmp_path) -> None:
                 "compile": "False",
                 "scheduler": "",
                 "timestamp": "20260812_130000",
-                "unn_features": "vf:1,s:1,fl:1",
+                "features": "vf:1,s:1,fl:1",
             }
         ],
     )

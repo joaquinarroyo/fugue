@@ -3,7 +3,7 @@
 The driver used to name its four comparisons in an if-chain, each with a call
 signature of its own and a ``--<name>-gpu`` flag written out by hand. Worse,
 the ablation's row filter lived there, so the generic entry point knew what a
-``unn_features`` signature was — and a fifth comparison meant editing the
+``features`` signature was — and a fifth comparison meant editing the
 parser, the chain and the filter block.
 """
 
@@ -32,7 +32,7 @@ def _groups() -> pd.DataFrame:
             ],
             "executor": ["seq", "mp", "ray", "seq", "unified_model", "unified_model"],
             "compile": [False, False, False, False, False, False],
-            "unn_features": ["", "", "", "", "vf:0,s:0,fl:0", "vf:1,s:1,fl:1"],
+            "features": ["", "", "", "", "vf:0,s:0,fl:0", "vf:1,s:1,fl:1"],
             "gpu_name": [
                 "Tesla T4",
                 "Tesla T4",
@@ -93,7 +93,7 @@ def test_a_comparison_without_a_filter_draws_from_everything() -> None:
 
 
 def test_the_ablation_survives_results_that_have_no_signature_column() -> None:
-    df = _groups().drop(columns=["unn_features"])
+    df = _groups().drop(columns=["features"])
     assert not cmp.get_comparison("ablation").rows(df).any()
 
 

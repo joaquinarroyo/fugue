@@ -44,14 +44,14 @@ optional GPU time series, which is the one artifact with more than one row per j
 | `gpu_util_max` | Peak GPU utilization % |
 | `vram_peak_mb` | Peak VRAM usage (MB) |
 | `timestamp` | ISO datetime of the run |
-| `unn_features` | Unified-model ablation config flags (e.g. `vf:1,s:1,fl:0`); legacy rows may include a trailing `,br:0`/`,br:1` token, stripped automatically by `figs.gen_ablation.load_ablation`; empty for non-ablation rows |
+| `features` | Unified-model ablation config flags (e.g. `vf:1,s:1,fl:0`); legacy rows may include a trailing `,br:0`/`,br:1` token, stripped automatically by `figs.studies.ablation.load_ablation`; empty for non-ablation rows |
 | `gpu_name` | GPU the group ran on (e.g. `"Tesla T4"`, `"NVIDIA L4"`) |
 | `torch_version`, `cuda_version`, `nv_driver_version` | Stack the run used — the provenance the thesis cites |
 | `gpu_vram_total_mb`, `cpu_model`, `cpu_cores` | Rest of the execution environment |
 
 > **`seq` GPU util quirk**: Sequential executor monitors per-job (stored in `master_individual.csv`), not at group level. `plotter.py` handles this automatically by averaging individual rows.
 
-> **Ablation rows**: Identified by non-empty `unn_features`. E01 and E06 have both original T4 rows (empty `unn_features`) and L4 ablation rows (with `unn_features`). Filter by `gpu_name` to separate them.
+> **Ablation rows**: Identified by non-empty `features`. E01 and E06 have both original T4 rows (empty `features`) and L4 ablation rows (with `features`). Filter by `gpu_name` to separate them.
 
 ## Generating Plots and Tables
 
@@ -118,7 +118,7 @@ fugue plots --comparison base --base-gpu "Tesla T4"
 # HPO only (E12–E15)
 fugue plots --comparison hpo --hpo-gpu "Tesla T4"
 
-# Ablation only (E16, E17, E15, E12, E06, E01 with unn_features set)
+# Ablation only (E16, E17, E15, E12, E06, E01 with features set)
 fugue plots --comparison ablation --ablation-gpu "NVIDIA L4"
 fugue plots --comparison ablation --lang en
 ```
@@ -171,12 +171,12 @@ Spd = T_Baseline / T_config (within the unified model only).
 
 ## Ablation Config Reference
 
-The 5 unified-model ablation configurations (identified by `unn_features` + `compile`).
+The 5 unified-model ablation configurations (identified by `features` + `compile`).
 Layout is a tree: A → B, then two mutually exclusive branches.
 Streams and compile are mutually exclusive (compile auto-disables streams).
 C vs C+FL and D vs D+FL each isolate the contribution of fused_loss within their branch.
 
-| Config label | compile | unn_features | Branch |
+| Config label | compile | features | Branch |
 |---|---|---|---|
 | A (Baseline)    | False | `vf:0,s:0,fl:0` | root |
 | B (+Vmap)       | False | `vf:1,s:0,fl:0` | root |
@@ -200,9 +200,9 @@ t4_only = filter_by_gpu(groups, "Tesla T4")
 l4_only = filter_by_gpu(groups, "NVIDIA L4")
 ```
 
-Ablation rows are always identified by non-empty `unn_features`:
+Ablation rows are always identified by non-empty `features`:
 ```python
-ablation = groups[groups["unn_features"].notna() & (groups["unn_features"] != "")]
+ablation = groups[groups["features"].notna() & (groups["features"] != "")]
 ```
 
 ## Key Derived Metrics
@@ -232,7 +232,7 @@ seq_util = (indiv[indiv.executor == "seq"]
 - **GPU util increase**: concurrency keeps the GPU busier
 - **High VRAM peak**: approaching saturation; `max_parallel` may have been constrained
 - **max_parallel < K**: jobs were batched — not all ran simultaneously
-- **unn_features empty**: not an ablation run (original T4 baseline)
+- **features empty**: not an ablation run (original T4 baseline)
 - **Ablation +Streams large gain on E17**: inter-bucket CUDA stream parallelism effective for heterogeneous NLP+CV workloads
 - **Ablation +FusedOpt. gain on E06**: fused optimizer reduces kernel launch overhead for many small models (K=15)
 
