@@ -54,7 +54,7 @@ class SequentialExecutor(ExecutionStrategy):
             "throughput_group": throughput_group,
             "energy_group": energy_group,
             "K": len(jobs),
-            "executor": "seq",
+            "executor": self.slug,
             "compile": jobs[0].compile if jobs else False,
             "num_workers": effective_nw,
         }

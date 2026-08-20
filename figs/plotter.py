@@ -1448,9 +1448,12 @@ def plot_scatter_util_vs_time(
             edgecolors="#666666" if is_best else "white",
             linewidths=0.9 if is_best else 0.5,
         )
-        # Label seq, the best executor, and any Ray HPO point (to show scheduler)
+        # Label the baseline, the best executor, and any scheduled point (so
+        # the scheduler that produced it is readable).
         sched = row.get("scheduler", "")
-        is_ray_hpo = exc == "ray" and isinstance(sched, str) and sched.strip()
+        is_ray_hpo = (
+            exc in scheduled_slugs() and isinstance(sched, str) and bool(sched.strip())
+        )
         if exc == BASELINE or is_best or is_ray_hpo:
             ann_label = f"{row['exp_id']} ({sched})" if is_ray_hpo else row["exp_id"]
             t = ax.text(

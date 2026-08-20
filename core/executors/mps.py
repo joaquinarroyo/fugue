@@ -186,7 +186,7 @@ class MPSExecutor(ExecutionStrategy):
 
             group_metrics = self._build_group_metrics(
                 group_id,
-                "mp",
+                self.slug,
                 results,
                 T_group,
                 K,

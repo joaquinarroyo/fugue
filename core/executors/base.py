@@ -188,6 +188,18 @@ class ExecutionStrategy(ABC):
     # the slug and reach into these as private statics, which meant a plugin
     # executor could not be simulated at all.
 
+    @property
+    def slug(self) -> str:
+        """The slug this executor is registered under.
+
+        It is the value of the ``executor`` column, the prefix of every group
+        id, and what ``--exec`` accepts — one string, asked for rather than
+        repeated in each executor.
+        """
+        from core.executors.registry import slug_for
+
+        return slug_for(type(self))
+
     def new_group_id(self) -> str:
         """A fresh id for one group of jobs, prefixed with this executor.
 
@@ -196,9 +208,7 @@ class ExecutionStrategy(ABC):
         the one that got renamed kept the old spelling in its ids long after
         the column and the CLI had moved on.
         """
-        from core.executors.registry import slug_for
-
-        return f"{slug_for(type(self))}_{uuid.uuid4().hex[:8]}"
+        return f"{self.slug}_{uuid.uuid4().hex[:8]}"
 
     @classmethod
     def ram_first(cls, profile: dict, compiled: bool) -> float:

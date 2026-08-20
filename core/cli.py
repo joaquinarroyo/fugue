@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", "/tmp/fugue_inductor")
 
 from core.executors import (
+    baseline_slug,
     executor_slugs,
     feature_specs,
     get_executor,
@@ -475,9 +476,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--exec",
         dest="executor",
         nargs="+",
-        default=["seq"],
+        default=[baseline_slug()],
         choices=executor_slugs(),
-        help="Execution strategies to run (default: seq)",
+        help=f"Execution strategies to run (default: {baseline_slug()})",
     )
     # Describing a run instead of naming one. Everything downstream reads the
     # experiment out of the registry, so these flags build a definition and put

@@ -98,6 +98,11 @@ class WorkloadStrategy(ABC):
     #: testing for the ``multi_model`` slug.
     pairs_models_with_datasets: bool = False
 
+    #: Whether its jobs are trials of one search, so an executor that can
+    #: schedule them should. Asked instead of testing for the ``hpo`` slug,
+    #: which is how one executor came to name a workload.
+    uses_trial_scheduler: bool = False
+
     @abstractmethod
     def generate_jobs(self, exp_id: str, **kwargs) -> list[JobSpec]:
         """
@@ -444,6 +449,7 @@ class HPOWorkload(WorkloadStrategy):
     """Generate jobs for hyperparameter optimization."""
 
     required_keys = ("search_space",)
+    uses_trial_scheduler = True
 
     @classmethod
     def adhoc_config(cls, common: dict[str, Any], args: Any) -> dict[str, Any]:
