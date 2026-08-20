@@ -28,8 +28,8 @@ from __future__ import annotations
 import pytest
 import torch
 
-from core.stacked_optim import StackedAdam, StackedSGD, _SlicedStacked
-from core.unified_model import MultiModel, _build_bucket_optimizer
+from core.executors.unified.executor import MultiModel, _build_bucket_optimizer
+from core.executors.unified.stacked_optim import StackedAdam, StackedSGD, _SlicedStacked
 from helpers.splitting import SplitSpec
 from helpers.training import JobSpec
 

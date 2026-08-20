@@ -274,9 +274,25 @@ Van de cargas mínimas —un MLP sobre CalHousing, donde manda el overhead de
 scheduling— a cargas que saturan la placa: E16 y E17 replican los grupos del
 paper UnifiedNN, y E17 necesita ≥ 24 GB de VRAM (no entra en una T4).
 
-`fugue list` los imprime con sus hiperparámetros. Para agregar uno propio
-alcanza con editar `experiments.json` —o apuntar `FUGUE_REGISTRY_DIR` a una
-copia— y perfilar el par (modelo, dataset) nuevo.
+`fugue list` los imprime con sus hiperparámetros.
+
+### Correr algo que no está en el registro
+
+No hace falta definir un experimento para probar uno: `fugue run` acepta la
+descripción directa, arma la definición en memoria y corre.
+
+```bash
+fugue run --model resnet18 --dataset cifar10 --k 5 --epochs 10 --exec mp
+fugue run --model mlp --dataset cal_housing --type cv --k 5 --exec seq
+fugue run --model resnet18 --dataset cifar10 --type hpo \
+          --search-space lr=0.1,0.01 batch_size=64,128 --exec ray
+fugue run --type multi_model --model lenet resnet18 --dataset mnist cifar10
+```
+
+El id que queda registrado en los CSV es `adhoc` salvo que pases `--name`. Los
+resultados son filas como cualquier otra: mismo esquema, mismas figuras. Para
+que algo quede fijo sí conviene escribirlo en `experiments.json` —o apuntar
+`FUGUE_REGISTRY_DIR` a una copia propia—.
 
 Antes de una corrida larga conviene precargar los datasets:
 
@@ -284,10 +300,13 @@ Antes de una corrida larga conviene precargar los datasets:
 fugue prefetch   # mnist + cifar10 + cifar100 + cal_housing (~350 MB)
 ```
 
-## Extender: modelos y datasets propios
+## Extender
 
-Modelos y datasets son tablas nombre → factory. El código externo usa los mismos
-decoradores que los built-in y nunca importa el core:
+Todo lo que la herramienta conoce vive en un registro y se declara con un
+decorador: modelos, datasets, tipos de workload y ejecutores. El código externo
+usa los mismos decoradores que los built-in y nunca importa el core.
+
+### Modelos y datasets
 
 ```python
 # my_lab/extras.py
@@ -309,6 +328,37 @@ fugue profile --filter my_net__my_data   # opcional: sin esto no se estima la co
 
 Un paquete instalado puede declarar un entry point `fugue.plugins` en lugar de
 usar la variable de entorno.
+
+### Ejecutores y tipos de workload
+
+Un ejecutor se declara una vez, con su slug, y el resto pregunta: el slug es lo
+que acepta `--exec`, lo que se guarda en la columna `executor` del CSV, y de
+dónde salen el color y la etiqueta de las figuras y tablas.
+
+```python
+from core.executors import ExecutionStrategy, register_executor
+
+@register_executor("mine", label="Mío", color="#8172B2")
+class MyExecutor(ExecutionStrategy):
+    def execute(self, jobs, gpu_index, seed):
+        ...                               # -> (results, group_metrics)
+```
+
+Un tipo de workload —cómo se expande un experimento en jobs— se registra igual,
+bajo el valor que después lleva el campo `type` del experimento:
+
+```python
+from core.workloads import WorkloadStrategy, register_workload
+
+@register_workload("my_sweep")
+class MySweep(WorkloadStrategy):
+    def generate_jobs(self, exp_id, **kwargs):
+        ...                               # -> [JobSpec, ...]
+```
+
+Los flags declarativos de un ejecutor (`supports_scheduler`,
+`supports_ablation`, `baseline`, `group_gpu_metrics`) son lo que evita el
+`if executor == "ray"` repartido por el código.
 
 ## Desarrollo
 

@@ -114,8 +114,60 @@ def test_seed_and_split_seed_independent() -> None:
     assert args.split_seed == 99
 
 
-def test_exp_is_required() -> None:
-    # Listing and validating are their own sub-commands (`fugue list`,
-    # `fugue validate`), so `fugue run` has nothing to do without --exp.
-    with pytest.raises(SystemExit):
-        build_parser().parse_args([])
+def test_a_run_needs_an_experiment_named_or_described() -> None:
+    """Listing and validating are their own sub-commands, so `fugue run` with
+    neither --exp nor a description has nothing to do."""
+    from core.cli import run
+
+    with pytest.raises(SystemExit, match="--exp"):
+        run([])
+
+
+def test_naming_and_describing_an_experiment_at_once_is_refused() -> None:
+    from core.cli import run
+
+    with pytest.raises(SystemExit, match="pick one or the other"):
+        run(["--exp", "E01", "--model", "mlp", "--dataset", "cal_housing"])
+
+
+def test_a_reversed_range_is_refused_not_crashed() -> None:
+    """`known[4:2]` is empty, and indexing cells[0] on that raised IndexError."""
+    from core.cli import run
+
+    with pytest.raises(SystemExit, match="selected no experiments"):
+        run(["--exp", "E05:E02"])
+
+
+def test_since_without_resume_is_refused() -> None:
+    from core.cli import run
+
+    with pytest.raises(SystemExit, match="--since only means something"):
+        run(["--exp", "E01", "--since", "20260812_120000"])
+
+
+def test_feature_flags_travel_to_the_child_cells() -> None:
+    """A matrix spawns a process per cell; without forwarding these, a run of
+    --unified-model-baseline silently trains with every extension on."""
+    from core.cli import _feature_argv
+
+    args = build_parser().parse_args(
+        [
+            "--exp",
+            "E01",
+            "--unified-model-baseline",
+            "--enable-streams",
+            "--no-enable-fused-loss",
+        ]
+    )
+    assert _feature_argv(args) == [
+        "--unified-model-baseline",
+        "--enable-streams",
+        "--no-enable-fused-loss",
+    ]
+
+
+def test_counts_must_be_positive() -> None:
+    parse = build_parser().parse_args
+    for flag in ("--max-parallel", "--passes", "--retries"):
+        with pytest.raises(SystemExit):
+            parse(["--exp", "E01", flag, "0"])

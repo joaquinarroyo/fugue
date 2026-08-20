@@ -221,6 +221,24 @@ class Registries(metaclass=_RegistriesMeta):
     )
 
     @staticmethod
+    def define_experiment(exp_id: str, config: dict[str, Any]) -> dict[str, Any]:
+        """Add an experiment definition for this process only.
+
+        Everything downstream reads experiments out of ``RUNS``, so a run that
+        was described on the command line rather than written into
+        ``experiments.json`` only has to land here first. Nothing is persisted:
+        the definition lives as long as the process does, and the results it
+        writes carry ``exp_id`` like any other run.
+        """
+        if exp_id in Registries.RUNS:
+            raise ValueError(
+                f"experiment {exp_id!r} is already defined in the registry; "
+                f"pass --name to give this one an id of its own"
+            )
+        Registries.RUNS[exp_id] = config
+        return config
+
+    @staticmethod
     def available_models() -> list[str]:
         """Names accepted by :meth:`build_module`, plugins included."""
         return available_models()

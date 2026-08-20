@@ -1,0 +1,196 @@
+"""The executor registry: slug → how to build it, and how to show it.
+
+Four slugs used to be spelled out in a dozen places — the ``--exec`` choices, a
+``match`` in the runner, the campaign's "does this one take a scheduler", the
+colour and label maps in ``figs/``, the executor lists of every table. Adding a
+fifth meant finding all of them, and missing one failed quietly: an executor
+that runs but never appears in a figure, or a legend entry with no colour.
+
+Now an executor declares itself once:
+
+    @register_executor("mine", label="Mine", color="#8172B2")
+    class MyExecutor(ExecutionStrategy):
+        ...
+
+and everything else asks this module. Plugins loaded through ``$FUGUE_PLUGINS``
+(see ``helpers.extensions``) can register their own the same way.
+
+Built-ins are registered lazily, by import path: reading the table must not
+import torch, so that ``fugue plots`` and ``fugue list`` stay cheap.
+
+The slug is also the value written to the ``executor`` column of the master
+CSVs. It is a data key, not a display string: renaming one orphans every run
+already recorded under the old name.
+"""
+
+from __future__ import annotations
+
+import importlib
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from core.executors.base import ExecutionStrategy
+
+_UNKNOWN_COLOR = "#7F7F7F"
+
+
+@dataclass(frozen=True)
+class ExecutorSpec:
+    """Everything the rest of the project needs to know about an executor."""
+
+    slug: str
+    label: str
+    color: str = _UNKNOWN_COLOR
+    #: ``"module:Class"``, resolved on first use. Empty when a class was given.
+    target: str = ""
+    cls: type | None = None
+    #: The reference the speedup is computed against. Exactly one executor.
+    baseline: bool = False
+    #: GPU metrics come from a group-level device monitor rather than per job.
+    #: False only for the executor that runs one job at a time.
+    group_gpu_metrics: bool = True
+    #: Accepts ``--scheduler``; sweeping it for anything else duplicates runs.
+    supports_scheduler: bool = False
+    #: Has toggleable extensions, so ``--ablation`` has configs to sweep.
+    supports_ablation: bool = False
+    options: dict[str, Any] = field(default_factory=dict)
+
+    def load(self) -> type:
+        """The executor class, imported on first use."""
+        if self.cls is not None:
+            return self.cls
+        module_name, _, attribute = self.target.partition(":")
+        return getattr(importlib.import_module(module_name), attribute)
+
+
+_REGISTRY: dict[str, ExecutorSpec] = {}
+
+
+def register_spec(spec: ExecutorSpec) -> ExecutorSpec:
+    """Add a spec to the registry, rejecting a slug that is already taken."""
+    if spec.slug in _REGISTRY:
+        raise ValueError(f"executor slug {spec.slug!r} is already registered")
+    _REGISTRY[spec.slug] = spec
+    return spec
+
+
+def register_executor(slug: str, *, label: str, color: str = _UNKNOWN_COLOR, **flags):
+    """Class decorator registering an executor under ``slug``.
+
+    The slug is what ``--exec`` accepts and what lands in the ``executor``
+    column of the results.
+    """
+
+    def wrap(cls: type) -> type:
+        register_spec(
+            ExecutorSpec(slug=slug, label=label, color=color, cls=cls, **flags)
+        )
+        return cls
+
+    return wrap
+
+
+def get_executor(slug: str) -> ExecutorSpec:
+    if slug not in _REGISTRY:
+        known = ", ".join(executor_slugs())
+        raise ValueError(f"unknown executor {slug!r}. Registered: {known}")
+    return _REGISTRY[slug]
+
+
+def executor_slugs() -> list[str]:
+    """Registration order — which is also the order figures draw series in."""
+    return list(_REGISTRY)
+
+
+def executor_specs() -> list[ExecutorSpec]:
+    return list(_REGISTRY.values())
+
+
+def executor_labels() -> dict[str, str]:
+    return {slug: spec.label for slug, spec in _REGISTRY.items()}
+
+
+def executor_colors() -> dict[str, str]:
+    return {slug: spec.color for slug, spec in _REGISTRY.items()}
+
+
+def baseline_slug() -> str:
+    """The executor speedups are measured against."""
+    for spec in _REGISTRY.values():
+        if spec.baseline:
+            return spec.slug
+    raise RuntimeError("no executor is registered as the baseline")
+
+
+def parallel_slugs() -> list[str]:
+    """Every executor except the baseline."""
+    return [slug for slug, spec in _REGISTRY.items() if not spec.baseline]
+
+
+def group_metric_slugs() -> set[str]:
+    """Executors whose GPU metrics are sampled per group, not per job."""
+    return {slug for slug, spec in _REGISTRY.items() if spec.group_gpu_metrics}
+
+
+def build_executor(
+    slug: str,
+    *,
+    scheduler: str | None = None,
+    features: Any = None,
+    max_parallel: int | None = None,
+    num_workers: int | None = None,
+) -> ExecutionStrategy:
+    """Instantiate an executor, passing only what its spec says it takes."""
+    spec = get_executor(slug)
+    kwargs: dict[str, Any] = {
+        "max_parallel": max_parallel,
+        "num_workers": num_workers,
+    }
+    if spec.supports_scheduler and scheduler is not None:
+        kwargs["scheduler"] = scheduler
+    if spec.supports_ablation and features is not None:
+        kwargs["features"] = features
+    return spec.load()(**kwargs)
+
+
+# ── Built-ins ────────────────────────────────────────────────────────────────
+# Registered by import path so that reading the table costs nothing. Order
+# matters: it is the order series appear in every figure and table.
+
+register_spec(
+    ExecutorSpec(
+        slug="seq",
+        label="Baseline",
+        color="#4C72B0",
+        target="core.executors.seq:SequentialExecutor",
+        baseline=True,
+        group_gpu_metrics=False,
+    )
+)
+register_spec(
+    ExecutorSpec(
+        slug="mp",
+        label="MPS",
+        color="#55A868",
+        target="core.executors.mps:MPSExecutor",
+    )
+)
+register_spec(
+    ExecutorSpec(
+        slug="ray",
+        label="Ray",
+        color="#C44E52",
+        target="core.executors.ray:RayExecutor",
+        supports_scheduler=True,
+    )
+)
+register_spec(
+    ExecutorSpec(
+        slug="unified_model",
+        label="Modelo Unificado",
+        color="#DD8452",
+        target="core.executors.unified:UnifiedModelExecutor",
+        supports_ablation=True,
+    )
+)

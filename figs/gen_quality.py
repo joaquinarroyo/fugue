@@ -43,18 +43,17 @@ from statistics import mean, stdev
 import matplotlib.pyplot as plt
 import pandas as pd
 
+from core.executors import baseline_slug, parallel_slugs
 from figs.plotter import (
     EXECUTOR_COLORS,
     EXECUTOR_LABELS,
     _save,
     filter_by_gpu,
 )
-from helpers import paths
 
-RUNS = paths.runs_dir()
 # Regression workloads: 'accuracy' is R² there, not a hit rate.
 REGRESSION_EXPS = ("E05", "E06")
-COMPARED = ("mp", "ray", "unified_model")
+COMPARED = tuple(parallel_slugs())
 # Half-width of the baseline band, in standard deviations. Two, not one:
 # under normal noise a ±1σ band leaves about a third of the points outside by
 # construction, so a mark for "outside the band" would carry no information --
@@ -129,11 +128,11 @@ def deltas(df: pd.DataFrame, column: str, relative: bool) -> pd.DataFrame:
     """
     out = []
     for exp_id, sub in df.groupby("exp_id"):
-        seq = sub[sub.executor == "seq"][column].tolist()
+        seq = sub[sub.executor == baseline_slug()][column].tolist()
         if len(seq) < 2:
             continue
         base = mean(seq)
-        for ex in ("seq", *COMPARED):
+        for ex in (baseline_slug(), *COMPARED):
             vals = sub[sub.executor == ex][column].tolist()
             if not vals:
                 continue
@@ -157,7 +156,7 @@ def _draw(ax: plt.Axes, table: pd.DataFrame) -> None:
     x = list(range(len(exps)))
     by = {(r.exp_id, r.executor): r.vals for r in table.itertuples()}
 
-    band = [BAND_SIGMAS * stdev(by[(e, "seq")]) for e in exps]
+    band = [BAND_SIGMAS * stdev(by[(e, baseline_slug())]) for e in exps]
     # Pad both ends by half a step: with ``step="mid"`` the first and last
     # steps start *at* their point, so without this the leftmost and rightmost
     # experiments end up with the band covering only half their slot.

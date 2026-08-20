@@ -54,15 +54,36 @@ ABLATION_ORDER = ["E16", "E17", "E15", "E12", "E06", "E01"]
 
 
 def ablation_experiments(groups_df: pd.DataFrame) -> list[str]:
-    """Experiments with ablation rows in the results, preferred order first."""
-    if groups_df.empty or "unn_features" not in groups_df.columns:
+    """Experiments that were actually swept, preferred order first.
+
+    The test is "has the baseline rung", not "has a ``unn_features``
+    signature": the unified model records a signature on *every* run, so that
+    weaker test makes the entire campaign look like an ablation study. Nor is
+    "more than one configuration" enough — a production pass run with and
+    without ``--compile`` writes exactly the C+FL and D+FL signatures.
+
+    What only a sweep produces is the paper-equivalent baseline, every
+    extension off. It is also the rung the figure measures every speedup
+    against, so an experiment without it has nothing to plot anyway.
+    """
+    needed = {"unn_features", "compile", "exp_id"}
+    if groups_df.empty or needed - set(groups_df.columns):
         return []
-    marked = groups_df["unn_features"].notna() & (
-        groups_df["unn_features"].astype(str).str.strip() != ""
-    )
-    present = set(groups_df[marked]["exp_id"].dropna().unique())
+    compiled_baseline, baseline_features = ABLATION_CONFIGS[0]
+    df = groups_df.copy()
+    df["unn_features"] = _strip_legacy_tokens(df["unn_features"])
+    swept = df[
+        (df["unn_features"] == baseline_features)
+        & (df["compile"].astype(bool) == compiled_baseline)
+    ]
+    present = set(swept["exp_id"].dropna().unique())
     ordered = [e for e in ABLATION_ORDER if e in present]
     return ordered + sorted(present - set(ordered))
+
+
+def _strip_legacy_tokens(features: pd.Series) -> pd.Series:
+    """Drop the ``,br:0`` / ``,br:1`` token old rows carry (batch_rr, removed)."""
+    return features.fillna("").astype(str).str.replace(r",br:[01]", "", regex=True)
 
 
 # Canonical config order: (compile, unn_features_string).
@@ -133,7 +154,12 @@ def load_ablation(
     gpu_filter: str | None = None,
     experiments: list[str] | None = None,
 ) -> pd.DataFrame:
-    """Return the ablation rows: those with a non-empty ``unn_features``.
+    """Return the rows of the ablation: swept experiments, with a signature.
+
+    ``experiments`` defaults to whatever the results show was actually swept
+    (see :func:`ablation_experiments`) — filtering only on "has a signature"
+    would pull in every production unified-model run, since those record one
+    too.
 
     Legacy rows (pre-batch_rr removal) include a ``,br:0`` or ``,br:1`` token
     that is stripped here so the query strings in ``ABLATION_CONFIGS`` match
@@ -145,15 +171,13 @@ def load_ablation(
         if "unn_features" in groups_df.columns
         else pd.Series(False, index=groups_df.index)
     )
-    mask = has_unn
-    if experiments is not None:
-        mask = mask & groups_df["exp_id"].isin(experiments)
+    if experiments is None:
+        experiments = ablation_experiments(groups_df)
+    mask = has_unn & groups_df["exp_id"].isin(experiments)
     df = groups_df[mask].copy()
 
     if "unn_features" in df.columns:
-        df["unn_features"] = (
-            df["unn_features"].astype(str).str.replace(r",br:[01]", "", regex=True)
-        )
+        df["unn_features"] = _strip_legacy_tokens(df["unn_features"])
 
     df = filter_by_gpu(df, gpu_filter)
 
@@ -542,11 +566,30 @@ def _fmt_u(val: float) -> str:
     return f"{val:.1f}"
 
 
+# The families the canonical six fall into, used as table sub-headings. An
+# experiment nobody classified is not left out of the table: it lands in the
+# "other" group below.
 _ABLATION_GROUPS: list[tuple[str, list[str]]] = [
     ("ablation_heterogeneous", ["E16", "E17"]),
     ("ablation_struct_homog", ["E15", "E12"]),
     ("ablation_pure_homog", ["E06", "E01"]),
 ]
+
+
+def _table_groups(exps: list[str]) -> list[tuple[str, list[str]]]:
+    """Group the experiments to be drawn, keeping the known families first."""
+    grouped: list[tuple[str, list[str]]] = []
+    classified: set[str] = set()
+    for key, members in _ABLATION_GROUPS:
+        rows = [e for e in exps if e in members]
+        classified.update(rows)
+        if rows:
+            grouped.append((key, rows))
+    rest = [e for e in exps if e not in classified]
+    if rest:
+        grouped.append(("ablation_other", rest))
+    return grouped
+
 
 _MODEL_NAMES: dict[str, str] = {
     **_BASE_MODEL_NAMES,
@@ -671,14 +714,15 @@ def gen_ablation_table(
         r"\midrule",
     ]
 
-    for g_idx, (group_key, exps) in enumerate(_ABLATION_GROUPS):
+    groups = _table_groups(exps)
+    for g_idx, (group_key, group_exps) in enumerate(groups):
         body.append(
             f"\\multicolumn{{{ncols}}}{{@{{}}l}}"
             r"{\textit{\small " + tt(group_key) + r"}} \\"
         )
         body.append(r"\addlinespace[2pt]")
 
-        for e_idx, exp in enumerate(exps):
+        for e_idx, exp in enumerate(group_exps):
             modelo_cell, dataset_cell, n_str, tipo_cell = _exp_cells(reg, exp)
             t_base = get_t(exp, 0)
             for cfg_idx, cfg_label in enumerate(ABLATION_CONFIG_LABELS):
@@ -713,10 +757,10 @@ def gen_ablation_table(
                     )
                 body.append(row)
 
-            if e_idx < len(exps) - 1:
+            if e_idx < len(group_exps) - 1:
                 body.append(r"\addlinespace[2pt]")
 
-        if g_idx < len(_ABLATION_GROUPS) - 1:
+        if g_idx < len(groups) - 1:
             body.append(r"\midrule")
 
     footnote_lines = "\n".join(f.detail for f in _MULTI_MODEL_FOOTNOTES.values())

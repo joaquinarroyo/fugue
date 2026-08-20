@@ -1,4 +1,4 @@
-"""CPU-testable parts of core.unified_model.
+"""CPU-testable parts of core.executors.unified.
 
 The vmap kernels and CUDA graphs need a device, but the decisions around them
 do not: which jobs may share a fused forward, what the ablation flags encode,
@@ -16,7 +16,7 @@ import pytest
 import torch
 import torch.nn as nn
 
-from core.unified_model import (
+from core.executors.unified.executor import (
     Float32BatchNorm1d,
     Float32BatchNorm2d,
     Float32LayerNorm,

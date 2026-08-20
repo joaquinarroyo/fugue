@@ -172,10 +172,19 @@ def main(argv: Sequence[str] | None = None) -> None:
         groups_raw["exp_id"].isin(hpo_exps),
         label="hpo",
     )
+    # The ablation mask has to be the ablation *rows*, not every row of those
+    # experiments: they also ran under seq/mp/ray on another card, and counting
+    # those picks the wrong GPU and then filters the whole study away.
+    if "unn_features" in groups_raw.columns:
+        has_unn = groups_raw["unn_features"].notna() & (
+            groups_raw["unn_features"].astype(str).str.strip() != ""
+        )
+    else:
+        has_unn = pd.Series(False, index=groups_raw.index)
     args.ablation_gpu = resolve_gpu_filter(
         groups_raw,
         args.ablation_gpu,
-        groups_raw["exp_id"].isin(ablation_exps),
+        groups_raw["exp_id"].isin(ablation_exps) & has_unn,
         label="ablation",
     )
 
@@ -222,5 +231,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             gpu_filter=args.ablation_gpu,
             experiments=ablation_exps or None,
         )
+
+    for name in ("ablation", "quality"):
+        if name not in requested:
+            print(f"  [{name}] not requested — `fugue plots --comparison {name}`")
 
     print(f"Done -> {root_dir}")

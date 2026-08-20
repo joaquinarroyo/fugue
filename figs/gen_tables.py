@@ -28,9 +28,22 @@ from pathlib import Path
 
 import pandas as pd
 
+from core.executors import (
+    baseline_slug,
+    executor_specs,
+    get_executor,
+    parallel_slugs,
+)
 from figs.i18n import set_lang, tt  # noqa: F401  (set_lang re-exported for callers)
-from figs.plotter import EXECUTOR_LABELS
+from figs.plotter import BASE_MODES, EXECUTOR_LABELS
 from helpers import paths
+
+
+def _baseline_row() -> tuple[str, str]:
+    """The reference row every table opens with."""
+    slug = baseline_slug()
+    return slug, EXECUTOR_LABELS.get(slug, slug)
+
 
 # ── Experiment ordering ───────────────────────────────────────────────────────
 
@@ -82,38 +95,52 @@ CASE2_SIZE = {"E12": "medium", "E13": "large", "E14": "small", "E15": "small"}
 
 # ── Executor extension points ─────────────────────────────────────────────────
 
+# One row per parallel executor, in registry order.
 BASE_PARALLEL: list[tuple[str, str]] = [
-    ("mp", "MPS"),
-    ("ray", "Ray"),
-    ("unified_model", "Modelo Unificado"),
+    (spec.slug, spec.label) for spec in executor_specs() if not spec.baseline
 ]
 
-HPO_SERIES: list[tuple[str, str]] = [
-    ("mps", "MPS"),
+# An executor that schedules trials contributes one series per scheduler; every
+# other parallel executor contributes one.
+_RAY_SERIES = [
     ("fifo", "FIFO"),
     ("asha", "ASHA"),
     ("median", "Median"),
     ("hyperband", "HB"),
-    ("unified_model", "Modelo Unificado"),
 ]
+# The series key doubles as an i18n lookup (``series_<key>``). "mps" predates
+# the "mp" slug and the legend string is registered under that spelling.
+_SERIES_KEY = {"mp": "mps"}
 
-# Maps each HPO series key (as stored in agg_hpo["series"]) to the executor
-# name it comes from.  Used by gen_all_plots to filter table rows when
-# --executors restricts which executors are active.
-HPO_SERIES_EXECUTOR: dict[str, str] = {
-    "mps": "mp",
-    "fifo": "ray",
-    "asha": "ray",
-    "median": "ray",
-    "hyperband": "ray",
-    "unified_model": "unified_model",
-}
+
+def _build_hpo_series() -> tuple[list[tuple[str, str]], dict[str, str]]:
+    series: list[tuple[str, str]] = []
+    owner: dict[str, str] = {}
+    for spec in executor_specs():
+        if spec.baseline:
+            continue
+        if spec.supports_scheduler:
+            for key, label in _RAY_SERIES:
+                series.append((key, label))
+                owner[key] = spec.slug
+        else:
+            key = _SERIES_KEY.get(spec.slug, spec.slug)
+            series.append((key, spec.label))
+            owner[key] = spec.slug
+    return series, owner
+
+
+# HPO_SERIES: the rows of the HPO table. HPO_SERIES_EXECUTOR maps each series
+# key (as stored in agg_hpo["series"]) back to the executor it came from, so
+# gen_all_plots can drop rows when --executors restricts the active set.
+HPO_SERIES, HPO_SERIES_EXECUTOR = _build_hpo_series()
 
 
 def _hpo_row_label(key: str, display: str) -> str:
     """Display name for one HPO series row (e.g. ``Ray (FIFO)``, ``MPS``)."""
-    if HPO_SERIES_EXECUTOR.get(key, key) == "ray":
-        return f"Ray ({display})"
+    owner = HPO_SERIES_EXECUTOR.get(key, key)
+    if owner != key:  # a scheduler of an executor that has several
+        return f"{EXECUTOR_LABELS.get(owner, owner)} ({display})"
     return display
 
 
@@ -275,7 +302,7 @@ def _seq_util_from_individual(
     """
     if individual is None or individual.empty:
         return pd.DataFrame(columns=["exp_id", "compile", "gpu_util_mean"])
-    sub = individual[individual["executor"] == "seq"].copy()
+    sub = individual[individual["executor"] == baseline_slug()].copy()
     if sub.empty or "gpu_util_mean" not in sub.columns:
         return pd.DataFrame(columns=["exp_id", "compile", "gpu_util_mean"])
     sub["w"] = sub.get("total_time_s", pd.Series(1.0, index=sub.index)).fillna(1.0)
@@ -303,15 +330,15 @@ def load_base(
     individual: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Ensemble + CV rows for seq and all BASE_PARALLEL executors."""
-    all_execs = ["seq"] + [key for key, _ in BASE_PARALLEL]
+    all_execs = [baseline_slug()] + [key for key, _ in BASE_PARALLEL]
     df = (
         groups_path
         if isinstance(groups_path, pd.DataFrame)
         else pd.read_csv(groups_path)
     )
-    sub = df[
-        df["executor"].isin(all_execs) & df["mode"].isin(["ensemble", "cv"])
-    ].copy()
+    # Same mode set the base figures use, or the table and the figure beside it
+    # would disagree about which experiments the comparison covers.
+    sub = df[df["executor"].isin(all_execs) & df["mode"].isin(BASE_MODES)].copy()
     agg = (
         sub.groupby(["exp_id", "executor", "compile"])
         .agg(
@@ -327,7 +354,7 @@ def load_base(
         agg = agg.merge(
             seq_util, on=["exp_id", "compile"], how="left", suffixes=("", "_ind")
         )
-        seq_mask = agg["executor"] == "seq"
+        seq_mask = agg["executor"] == baseline_slug()
         agg.loc[seq_mask, "gpu_util_mean"] = agg.loc[seq_mask, "gpu_util_mean_ind"]
         agg = agg.drop(columns=["gpu_util_mean_ind"])
     return agg
@@ -338,8 +365,7 @@ def load_hpo(
     individual: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """HPO rows: seq + MPS + all Ray schedulers + non-Ray HPO executors."""
-    extra_execs = {HPO_SERIES_EXECUTOR[k] for k, _ in HPO_SERIES} - {"mp", "ray"}
-    all_execs = ["seq", "mp", "ray"] + sorted(extra_execs)
+    all_execs = [baseline_slug()] + parallel_slugs()
     df = (
         groups_path
         if isinstance(groups_path, pd.DataFrame)
@@ -348,13 +374,17 @@ def load_hpo(
     sub = df[df["executor"].isin(all_execs) & (df["mode"] == "hpo")].copy()
 
     def _series(row: pd.Series) -> str:
-        if row["executor"] == "seq":
-            return "seq"
-        if row["executor"] == "mp":
-            return "mps"
-        if row["executor"] == "ray":
-            return row["scheduler"]
-        return row["executor"]  # e.g. "unified_model"
+        try:
+            spec = get_executor(row["executor"])
+        except ValueError:
+            # A results file from a checkout that had an executor this one does
+            # not: keep the raw value rather than dropping the row silently.
+            return str(row["executor"])
+        if spec.baseline:
+            return spec.slug
+        if spec.supports_scheduler:
+            return str(row["scheduler"])
+        return _SERIES_KEY.get(spec.slug, spec.slug)
 
     sub["series"] = sub.apply(_series, axis=1)
     agg = (
@@ -372,7 +402,7 @@ def load_hpo(
         agg = agg.merge(
             seq_util, on=["exp_id", "compile"], how="left", suffixes=("", "_ind")
         )
-        seq_mask = agg["series"] == "seq"
+        seq_mask = agg["series"] == baseline_slug()
         agg.loc[seq_mask, "gpu_util_mean"] = agg.loc[seq_mask, "gpu_util_mean_ind"]
         agg = agg.drop(columns=["gpu_util_mean_ind"])
     return agg
@@ -425,7 +455,7 @@ def gen_base_merged_tex(
     if parallel is None:
         parallel = BASE_PARALLEL
 
-    all_execs: list[tuple[str, str]] = [("seq", "Baseline")] + list(parallel)
+    all_execs: list[tuple[str, str]] = [_baseline_row()] + list(parallel)
     n_info = 5  # Exp, Modelo, Dataset, Tipo, N
     n_label = 1  # Executor
     n_data = 6  # T,U,Spd × 2 compile variants
@@ -491,7 +521,7 @@ def gen_base_merged_tex(
                 }
 
             # Seq baseline for each compile axis (fall back nocompile→compile).
-            T_seq = {c: T_data["seq"][c] for c in (False, True)}
+            T_seq = {c: T_data[baseline_slug()][c] for c in (False, True)}
             if math.isnan(T_seq[True]):
                 T_seq[True] = T_seq[False]
 
@@ -511,7 +541,7 @@ def gen_base_merged_tex(
                 )
                 exec_label = (
                     r"\textbf{" + name + r"}"
-                    if (key in best_keys and key != "seq")
+                    if (key in best_keys and key != baseline_slug())
                     else name
                 )
 
@@ -519,7 +549,7 @@ def gen_base_merged_tex(
                 for c in (False, True):
                     T = T_data[key][c]
                     U = U_data[key][c]
-                    if key == "seq":
+                    if key == baseline_slug():
                         cells += [fmt_T(T), fmt_util(U), "---"]
                         continue
                     Ts = T_seq[c]
@@ -574,7 +604,7 @@ def gen_hpo_merged_tex(
     if hpo_series is None:
         hpo_series = HPO_SERIES
 
-    all_rows: list[tuple[str, str]] = [("seq", "Baseline")] + [
+    all_rows: list[tuple[str, str]] = [_baseline_row()] + [
         (key, _hpo_row_label(key, name)) for key, name in hpo_series
     ]
     n_info = 4  # Exp, Modelo, Dataset, N
@@ -644,7 +674,7 @@ def gen_hpo_merged_tex(
                     c: get(exp_id, key, c, "gpu_util_mean") for c in (False, True)
                 }
 
-            T_seq = {c: T_data["seq"][c] for c in (False, True)}
+            T_seq = {c: T_data[baseline_slug()][c] for c in (False, True)}
             if math.isnan(T_seq[True]):
                 T_seq[True] = T_seq[False]
 
@@ -659,7 +689,7 @@ def gen_hpo_merged_tex(
                 info = [exp_id, model, dataset, str(K)] if j == 0 else ["", "", "", ""]
                 exec_label = (
                     r"\textbf{" + name + r"}"
-                    if (key in best_keys and key != "seq")
+                    if (key in best_keys and key != baseline_slug())
                     else name
                 )
 
@@ -667,7 +697,7 @@ def gen_hpo_merged_tex(
                 for c in (False, True):
                     T = T_data[key][c]
                     U = U_data[key][c]
-                    if key == "seq":
+                    if key == baseline_slug():
                         cells += [fmt_T(T), fmt_util(U), "---"]
                         continue
                     Ts = T_seq[c]

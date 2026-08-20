@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from core.executors import executor_slugs
 from figs.gen_tables import (
     HPO_SERIES,
     HPO_SERIES_EXECUTOR,
@@ -42,7 +43,7 @@ from figs.plotter import (
     slice_by_compile,
 )
 
-DEFAULT_EXECUTORS = ["seq", "mp", "ray", "unified_model"]
+DEFAULT_EXECUTORS = executor_slugs()
 
 # Maps alias/number -> (subfolder_name, compile_, group_by)
 _COMPARISON_DEFS: dict[str, tuple[str, bool, list[str]]] = {

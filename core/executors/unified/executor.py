@@ -38,7 +38,7 @@ from torch.func import (  # type: ignore[attr-defined]
 from torch.utils.data import DataLoader
 
 from core.executors.base import ExecutionStrategy
-from core.stacked_optim import (
+from core.executors.unified.stacked_optim import (
     NON_VECTORISABLE_FLAGS,
     StackedAdam,
     StackedSGD,
@@ -642,7 +642,7 @@ def _build_stacked_optimizer(
     Only reached from the vmap path when the jobs do not agree on ``lr`` or
     ``optimizer_kwargs`` -- in practice, HPO sweeping a numeric hyperparameter.
     Each such value becomes a length-K vector broadcast over the stacking
-    dimension; see ``core.stacked_optim``.
+    dimension; see ``core.executors.unified.stacked_optim``.
 
     Flags that change the update rule rather than scale it cannot be
     vectorised, so a bucket whose jobs disagree on them is rejected outright
@@ -1792,25 +1792,48 @@ class UnifiedModelExecutor(ExecutionStrategy):
         found = [Registries.profile_for(b[0].model, b[0].dataset) for b in buckets]
         bucket_profiles = [p for p in found if p is not None]
 
+        profiled = len(bucket_profiles) == len(buckets)
+
         # Without every profile there is no VRAM total to compare against the
         # card, so the fit check below cannot run. Train the lot in one go — or
         # in chunks of --max-parallel, which is the knob for walking the chunk
         # size down until it fits instead of measuring first.
-        if len(bucket_profiles) < len(buckets) or self._max_parallel is not None:
+        if not profiled:
             chunk = self._max_parallel or K_total
-            workers = (
-                self._num_workers
-                if self._num_workers is not None
-                else workers_for_concurrency(1)
+            workers = self._workers(workers_for_concurrency(1))
+            print(
+                f"  [WARN] No profile for this workload: training "
+                f"{min(chunk, K_total)}/{K_total} sub-models at once, "
+                f"without a memory check."
             )
-            if len(bucket_profiles) < len(buckets):
-                print(
-                    f"  [WARN] No profile for this workload: training "
-                    f"{min(chunk, K_total)}/{K_total} sub-models at once, "
-                    f"without a memory check."
-                )
             for i in range(0, K_total, chunk):
                 plan.append((jobs[i : i + chunk], workers, UnifiedTrainer.run))
+            return self._execute_subgrouped(jobs, gpu_index, seed, plan)
+
+        if self._max_parallel is not None:
+            # Profiles exist, so each chunk still gets its worker count from the
+            # measured numbers; only how many sub-models share a process is
+            # overridden. Chunking by job index cuts across buckets, which is
+            # harmless: the trainer re-buckets whatever it is handed.
+            chunk = self._max_parallel
+            print(f"  [unified_model] --max-parallel={chunk}: chunking {K_total} jobs")
+            for i in range(0, K_total, chunk):
+                sub = jobs[i : i + chunk]
+                sub_profiles = [
+                    Registries.profile_for(j.model, j.dataset) or {} for j in sub
+                ]
+                layout_c = optimize_cluster_layout(
+                    vram_mb=sum(p.get("vram_mb", 0.0) for p in sub_profiles),
+                    ram_mb=max(
+                        ExecutionStrategy._mps_ram(p, sub[0].compile)
+                        for p in sub_profiles
+                    ),
+                    gpu_index=gpu_index,
+                    max_jobs=1,
+                )
+                plan.append(
+                    (sub, self._workers(layout_c["workers"]), UnifiedTrainer.run)
+                )
             return self._execute_subgrouped(jobs, gpu_index, seed, plan)
 
         total_vram = sum(

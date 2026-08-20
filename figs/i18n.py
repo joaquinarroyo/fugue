@@ -87,6 +87,7 @@ _TABLE: dict[str, dict[str, str]] = {
         "ablation_heterogeneous": "Heterogéneos",
         "ablation_struct_homog": "Homogéneos estructurales",
         "ablation_pure_homog": "Homogéneos puros",
+        "ablation_other": "Otros",
     },
     "en": {
         "babel_lang": "english",
@@ -149,6 +150,7 @@ _TABLE: dict[str, dict[str, str]] = {
         "ablation_heterogeneous": "Heterogeneous",
         "ablation_struct_homog": "Structurally homogeneous",
         "ablation_pure_homog": "Purely homogeneous",
+        "ablation_other": "Other",
     },
 }
 
@@ -222,6 +224,7 @@ _PLOT: dict[str, dict[str, str]] = {
         "ablation_heterogeneous": "Heterog\u00e9neos",
         "ablation_struct_homog": "Homog\u00e9neos estructurales",
         "ablation_pure_homog": "Homog\u00e9neos puros",
+        "ablation_other": "Otros",
         "branch_trunk": "Tronco",
         "branch_streams": "Rama: Streams",
         "branch_compile": "Rama: Compile",
@@ -289,6 +292,7 @@ _PLOT: dict[str, dict[str, str]] = {
         "ablation_heterogeneous": "Heterogeneous",
         "ablation_struct_homog": "Structurally homogeneous",
         "ablation_pure_homog": "Purely homogeneous",
+        "ablation_other": "Other",
         "branch_trunk": "Trunk",
         "branch_streams": "Branch: Streams",
         "branch_compile": "Branch: Compile",

@@ -1,4 +1,13 @@
-"""Workload generators for benchmark experiments."""
+"""Workload generators for benchmark experiments.
+
+A workload turns one experiment definition into the list of jobs that will be
+run concurrently: committee members, CV folds, HPO trials, a heterogeneous
+group. Which one an experiment uses is its ``type`` field, and the mapping from
+that string to a class lives in the registry below rather than in a ``match``
+in the runner — so a plugin can add a workload type without editing the core,
+the CLI can list the types it accepts, and ``fugue validate`` can check a type
+against what is actually registered.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +18,32 @@ from typing import Any
 from helpers.registries import Registries
 from helpers.splitting import SplitSpec
 from helpers.training import JobSpec
+
+_WORKLOADS: dict[str, type[WorkloadStrategy]] = {}
+
+
+def register_workload(slug: str):
+    """Class decorator registering a workload under the ``type`` it handles."""
+
+    def wrap(cls: type[WorkloadStrategy]) -> type[WorkloadStrategy]:
+        if slug in _WORKLOADS:
+            raise ValueError(f"workload type {slug!r} is already registered")
+        _WORKLOADS[slug] = cls
+        return cls
+
+    return wrap
+
+
+def workload_slugs() -> list[str]:
+    """The ``type`` values experiments may declare, in registration order."""
+    return list(_WORKLOADS)
+
+
+def build_workload(slug: str | None) -> WorkloadStrategy:
+    if slug not in _WORKLOADS:
+        known = ", ".join(workload_slugs())
+        raise ValueError(f"unknown workload type {slug!r}. Registered: {known}")
+    return _WORKLOADS[slug]()
 
 
 class WorkloadStrategy(ABC):
@@ -89,6 +124,7 @@ class WorkloadStrategy(ABC):
         )
 
 
+@register_workload("ensemble")
 class EnsembleWorkload(WorkloadStrategy):
     """Generate jobs for ensemble / QBC runs."""
 
@@ -120,6 +156,7 @@ class EnsembleWorkload(WorkloadStrategy):
         ]
 
 
+@register_workload("cv")
 class CVWorkload(WorkloadStrategy):
     """Generate jobs for K-fold cross validation."""
 
@@ -154,6 +191,7 @@ class CVWorkload(WorkloadStrategy):
         ]
 
 
+@register_workload("multi_model")
 class MultiModelWorkload(WorkloadStrategy):
     """Generate jobs for heterogeneous multi-model training.
 
@@ -229,6 +267,7 @@ class MultiModelWorkload(WorkloadStrategy):
         return jobs
 
 
+@register_workload("hpo")
 class HPOWorkload(WorkloadStrategy):
     """Generate jobs for hyperparameter optimization."""
 

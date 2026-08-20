@@ -1,4 +1,4 @@
-"""Tests for core.stacked_optim — per-sub-model hyperparameters over stacked params.
+"""Tests for core.executors.unified.stacked_optim — per-sub-model hyperparameters over stacked params.
 
 The contract is exactness: training K stacked sub-models with their own
 learning rates must land on the same weights as training K separate models with
@@ -15,7 +15,11 @@ from __future__ import annotations
 import pytest
 import torch
 
-from core.stacked_optim import StackedAdam, StackedSGD, per_submodel_tensor
+from core.executors.unified.stacked_optim import (
+    StackedAdam,
+    StackedSGD,
+    per_submodel_tensor,
+)
 
 K = 3
 N_FEATURES = 4

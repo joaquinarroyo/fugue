@@ -21,6 +21,7 @@ from figs.gen_ablation import (
     _fmt_u,
     _get_metric,
     _get_throughput,
+    ablation_experiments,
     load_ablation,
 )
 
@@ -44,21 +45,33 @@ def _rows(**over) -> pd.DataFrame:
 # ── Row selection ────────────────────────────────────────────────────────────
 
 
-def test_only_unified_model_rows_with_features_are_ablation_rows() -> None:
-    out = load_ablation(_rows())
+def test_only_rows_with_features_are_ablation_rows() -> None:
+    out = load_ablation(_rows(exp_id=["E16"] * 3 + ["E02"]))
     assert "" not in set(out["unn_features"])
     assert len(out) == 3
 
 
-def test_any_experiment_with_features_counts_as_ablation() -> None:
-    """Carrying a feature signature *is* what makes a row an ablation row.
-
-    It used to also have to be one of six hardcoded ids, so somebody else's
-    ablation of their own experiment drew nothing and said nothing.
-    """
-    df = _rows(exp_id=["E16", "E16", "E01", "E02"], unn_features=["vf:0,s:0,fl:0"] * 4)
+def test_any_swept_experiment_counts_no_matter_its_id() -> None:
+    """Being swept is what makes an experiment part of the ablation, not being
+    one of six hardcoded ids: somebody else's ablation of their own experiment
+    used to draw nothing and say nothing."""
+    df = _rows(exp_id=["E42", "E42", "E01", "E02"], unn_features=["vf:0,s:0,fl:0"] * 4)
     out = load_ablation(df)
-    assert set(out["exp_id"]) == {"E16", "E01", "E02"}
+    assert set(out["exp_id"]) == {"E42", "E01", "E02"}
+
+
+def test_a_production_run_is_not_an_ablation() -> None:
+    """Every unified-model run records a signature, and a campaign run with and
+    without --compile records exactly the C+FL and D+FL ones. Reading that as an
+    ablation turns the whole campaign into a 17-experiment 'study' with four of
+    six rungs empty. The baseline rung is what only a sweep produces."""
+    df = _rows(
+        exp_id=["E02", "E02", "E03", "E03"],
+        compile=[False, True, False, True],
+        unn_features=["vf:1,s:1,fl:1", "vf:1,s:0,fl:1"] * 2,
+    )
+    assert ablation_experiments(df) == []
+    assert load_ablation(df).empty
 
 
 def test_experiments_can_still_be_restricted_explicitly() -> None:
@@ -80,7 +93,8 @@ def test_legacy_batch_rr_token_is_stripped() -> None:
     """Old rows carry a ``,br:0`` the current config strings do not have; left
     in place, every legacy run would fail to match and vanish from the figure."""
     df = _rows(
-        unn_features=["vf:1,s:0,fl:0,br:0", "vf:1,s:1,fl:1,br:1", "vf:0,s:0,fl:0", ""]
+        exp_id=["E16"] * 4,
+        unn_features=["vf:1,s:0,fl:0,br:0", "vf:1,s:1,fl:1,br:1", "vf:0,s:0,fl:0", ""],
     )
     out = load_ablation(df)
     assert "vf:1,s:0,fl:0" in set(out["unn_features"])

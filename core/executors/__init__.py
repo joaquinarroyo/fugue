@@ -1,41 +1,62 @@
-"""Execution strategies package."""
+"""Execution strategies: the registry, and the four built-in executors.
 
-from core.executors.base import ExecutionStrategy
-from core.executors.mps import MPSExecutor
-from core.executors.ray import RayExecutor
-from core.executors.seq import SequentialExecutor
+Every name here is imported lazily. Reading the registry — which is what the
+CLI does to list ``--exec`` choices, and what ``figs/`` does for labels and
+colours — must not drag in torch, and importing one executor must not import
+the other three (Ray in particular is expensive and optional).
+"""
 
-# UnifiedModelExecutor lives in core.unified_model (which imports ExecutionStrategy from
-# this package). Expose it lazily via __getattr__ to avoid the circular import
-# that an eager `from core.unified_model import UnifiedModelExecutor` would trigger.
+from __future__ import annotations
+
+from core.executors.registry import (
+    ExecutorSpec,
+    baseline_slug,
+    build_executor,
+    executor_colors,
+    executor_labels,
+    executor_slugs,
+    executor_specs,
+    get_executor,
+    group_metric_slugs,
+    parallel_slugs,
+    register_executor,
+    register_spec,
+)
+
+_LAZY = {
+    "ExecutionStrategy": "core.executors.base:ExecutionStrategy",
+    "SequentialExecutor": "core.executors.seq:SequentialExecutor",
+    "MPSExecutor": "core.executors.mps:MPSExecutor",
+    "RayExecutor": "core.executors.ray:RayExecutor",
+    "UnifiedModelExecutor": "core.executors.unified:UnifiedModelExecutor",
+}
 
 
 def __getattr__(name: str):
-    if name == "UnifiedModelExecutor":
-        from core.unified_model import UnifiedModelExecutor
+    import importlib
 
-        return UnifiedModelExecutor
+    if name in _LAZY:
+        module_name, _, attribute = _LAZY[name].partition(":")
+        return getattr(importlib.import_module(module_name), attribute)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-# Backward-compat aliases for tests that import helpers directly
-_vram_fits = ExecutionStrategy._vram_fits
-_is_heterogeneous = ExecutionStrategy._is_heterogeneous
-_mps_ram = ExecutionStrategy._mps_ram
-_mps_ram_marginal = ExecutionStrategy._mps_ram_marginal
-_ray_ram = ExecutionStrategy._ray_ram
-_ray_ram_marginal = ExecutionStrategy._ray_ram_marginal
-
 __all__ = [
     "ExecutionStrategy",
-    "SequentialExecutor",
+    "ExecutorSpec",
     "MPSExecutor",
     "RayExecutor",
+    "SequentialExecutor",
     "UnifiedModelExecutor",
-    "_vram_fits",
-    "_is_heterogeneous",
-    "_mps_ram",
-    "_mps_ram_marginal",
-    "_ray_ram",
-    "_ray_ram_marginal",
+    "baseline_slug",
+    "build_executor",
+    "executor_colors",
+    "executor_labels",
+    "executor_slugs",
+    "executor_specs",
+    "get_executor",
+    "group_metric_slugs",
+    "parallel_slugs",
+    "register_executor",
+    "register_spec",
 ]

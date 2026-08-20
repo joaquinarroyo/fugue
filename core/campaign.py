@@ -27,6 +27,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from core.executors import get_executor
 from helpers import paths
 
 # Ablation ladder for the unified model: (label, compile, enable-flags).
@@ -61,7 +62,14 @@ def parse_selection(tokens: list[str], known: list[str]) -> list[str]:
     index = {e: i for i, e in enumerate(known)}
 
     def _resolve(token: str) -> str:
-        m = _EXP_ID.match(token.strip().upper())
+        raw = token.strip()
+        # An id the registry has, spelled exactly: ids are not required to look
+        # like E07 — a plugin registry, or an ad-hoc run named on the command
+        # line, can call them whatever it likes.
+        for candidate in (raw, raw.upper()):
+            if candidate in index:
+                return candidate
+        m = _EXP_ID.match(raw.upper())
         if not m:
             raise SystemExit(f"fugue run: cannot read experiment {token!r}")
         exp = f"E{int(m.group(1)):02d}"
@@ -99,14 +107,19 @@ class Cell:
     executor: str
     compile: bool
     scheduler: str = "fifo"
-    features: tuple[str, ...] | None = None  # None = executor default
+    features: tuple[str, ...] | None = None  # an ablation rung, if any
     label: str = ""
+    #: What this cell will write to ``unn_features``. Empty for executors that
+    #: do not record one. Resume compares against it, so it has to be what the
+    #: run *will* record and not what an ablation rung happens to look like:
+    #: every unified-model run writes a signature, not just the ablation ones.
+    signature: str = ""
 
     @property
     def features_csv(self) -> str:
         """The ``unn_features`` signature this cell will write, for resume."""
         if self.features is None:
-            return ""
+            return self.signature
         flags = {"vectorized_fwd": "vf", "streams": "s", "fused_loss": "fl"}
         return ",".join(
             f"{short}:{int(name in self.features)}" for name, short in flags.items()
@@ -116,7 +129,7 @@ class Cell:
         bits = [self.exp, self.executor]
         if self.compile:
             bits.append("compile")
-        if self.executor == "ray":
+        if get_executor(self.executor).supports_scheduler:
             bits.append(self.scheduler)
         if self.label:
             bits.append(self.label)
@@ -127,7 +140,7 @@ class Cell:
         argv = ["--exp", self.exp, "--exec", self.executor, *shared]
         if self.compile:
             argv.append("--compile")
-        if self.executor == "ray":
+        if get_executor(self.executor).supports_scheduler:
             argv += ["--scheduler", self.scheduler]
         if self.features is not None:
             argv.append("--unified-model-baseline")
@@ -149,8 +162,13 @@ class Matrix:
     watchdog_strikes: int = 3
 
 
-def expand(args) -> list[Cell]:
-    """Cartesian product of the selectors, in registry order."""
+def expand(args, signature: str = "") -> list[Cell]:
+    """Cartesian product of the selectors, in registry order.
+
+    ``signature`` is the ``unn_features`` string the resolved feature flags will
+    record; it rides along so ``--resume`` compares a cell against what it is
+    actually going to write.
+    """
     from helpers.registries import Registries
 
     exps = parse_selection(args.exp, list(Registries.RUNS))
@@ -162,16 +180,25 @@ def expand(args) -> list[Cell]:
             # Schedulers only mean something for Ray, and the ablation ladder
             # only for the unified model: expanding either elsewhere would
             # produce duplicate runs of the same configuration.
-            schedulers = args.scheduler if executor == "ray" else ["fifo"]
+            spec = get_executor(executor)
+            schedulers = args.scheduler if spec.supports_scheduler else ["fifo"]
             for scheduler in schedulers:
-                if args.ablation and executor == "unified_model":
+                if args.ablation and spec.supports_ablation:
                     for label, compiled, flags in ABLATION_MATRIX:
                         cells.append(
                             Cell(exp, executor, compiled, scheduler, flags, label)
                         )
                     continue
                 for compiled in compile_modes:
-                    cells.append(Cell(exp, executor, compiled, scheduler))
+                    cells.append(
+                        Cell(
+                            exp,
+                            executor,
+                            compiled,
+                            scheduler,
+                            signature=signature if spec.supports_ablation else "",
+                        )
+                    )
     return cells
 
 
@@ -196,7 +223,8 @@ def done_count(cell: Cell, since: str, groups_csv: Path | None = None) -> int:
                     and row.get("timestamp", "") >= since
                     and row.get("unn_features", "") == cell.features_csv
                     and (
-                        cell.executor != "ray" or row.get("scheduler") == cell.scheduler
+                        not get_executor(cell.executor).supports_scheduler
+                        or row.get("scheduler") == cell.scheduler
                     )
                 ):
                     n += 1
@@ -275,6 +303,17 @@ def run_matrix(matrix: Matrix) -> int:
     would throw away everything queued behind it — but it is remembered and
     reported at the end, and the exit code reflects it.
     """
+    if matrix.resume and not matrix.since and any(c.features for c in matrix.cells):
+        # An ablation rung records the same signature a plain run of the same
+        # configuration does, so resume cannot tell them apart by looking at a
+        # row. The campaign scripts carried a cutoff for exactly this.
+        print(
+            "  [WARN] --resume without --since: earlier runs that happen to share "
+            "a rung's feature signature will count as done. Pass --since "
+            "<timestamp> to only count this campaign's rows.",
+            file=sys.stderr,
+        )
+
     total = len(matrix.cells) * matrix.passes
     print(
         f"\n{'=' * 70}\n"
@@ -308,10 +347,22 @@ def run_matrix(matrix: Matrix) -> int:
                 *cell.argv(matrix.shared),
             ]
             for attempt in range(1, matrix.retries + 1):
+                # Own session so the watchdog can kill the cell and everything
+                # it spawned; the KeyboardInterrupt handler below is what keeps
+                # Ctrl-C from leaving that session running with the GPU held.
                 proc = subprocess.Popen(argv, start_new_session=True)
-                code = _wait_with_watchdog(
-                    proc, matrix.watchdog_interval, matrix.watchdog_strikes
-                )
+                try:
+                    code = _wait_with_watchdog(
+                        proc, matrix.watchdog_interval, matrix.watchdog_strikes
+                    )
+                except KeyboardInterrupt:
+                    print(
+                        "\n  interrupted — stopping the running cell", file=sys.stderr
+                    )
+                    with contextlib.suppress(Exception):
+                        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                    proc.wait()
+                    raise
                 if code == 0:
                     break
                 print(
