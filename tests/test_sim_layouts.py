@@ -154,3 +154,56 @@ def test_the_table_prints_without_a_gpu(capsys: pytest.CaptureFixture) -> None:
     sim._print_table(rows, comparing=False)
     out = capsys.readouterr().out
     assert "Exp" in out and "X01" in out
+
+
+# ── Hardware that is not this machine ────────────────────────────────────────
+
+
+def test_planning_a_hypothetical_box_does_not_need_a_local_gpu(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``fugue simulate --cpus 8 --ram 26500 --vram 15000`` is this module's own
+    usage line, and asking an absent GPU what a CUDA context costs raised."""
+    import helpers.hardware as hw
+
+    def no_nvml(gpu_index: int = 0) -> float:
+        raise RuntimeError("No module named 'pynvml'")
+
+    monkeypatch.setattr(hw, "get_cuda_context_mb", no_nvml)
+    assert sim.cuda_context_mb(0) == sim.FALLBACK_CUDA_CONTEXT_MB
+    assert "--cuda-context-mb" in capsys.readouterr().out
+
+
+def test_a_measured_context_wins_over_the_assumption(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import helpers.hardware as hw
+
+    monkeypatch.setattr(hw, "get_cuda_context_mb", lambda gpu_index=0: 314.0)
+    assert sim.cuda_context_mb(0) == 314.0
+
+
+def test_a_workload_that_cannot_count_its_jobs_drops_out() -> None:
+    """``job_count`` raises NotImplementedError by default, so a plugin
+    workload that never overrode it ended the simulation instead of sitting
+    it out."""
+    from core.workloads import _WORKLOADS, WorkloadStrategy, register_workload
+
+    @register_workload("uncountable_for_test")
+    class _Uncountable(WorkloadStrategy):
+        """A workload that never learned to count itself."""
+
+        def generate_jobs(self, exp_id: str, **kwargs):  # pragma: no cover
+            return []
+
+    try:
+        reg = _registry()
+        expected = [exp for exp, _, _ in sim.experiment_plan(reg)]
+        reg["X99"] = {
+            "type": "uncountable_for_test",
+            "model": "mlp",
+            "dataset": "mnist",
+        }
+        assert [exp for exp, _, _ in sim.experiment_plan(reg)] == expected
+    finally:
+        _WORKLOADS.pop("uncountable_for_test", None)

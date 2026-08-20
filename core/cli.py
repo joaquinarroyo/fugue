@@ -319,10 +319,18 @@ class ExperimentRunner:
         for k, v in Registries.RUNS.items():
             if v.get("type") == "multi_model":
                 entries = v.get("models", [])
-                summary = ", ".join(f"{e['name']}/{e['dataset']}" for e in entries)
-                print(f"\n{k}: [{summary}] ({v['type']})")
+                summary = ", ".join(
+                    f"{e.get('name', '?')}/{e.get('dataset', '?')}" for e in entries
+                )
+                print(f"\n{k}: [{summary}] (multi_model)")
             else:
-                print(f"\n{k}: {v['dataset']} + {v['model']} ({v['type']})")
+                # A plugin workload need not carry a single model or dataset.
+                # Listing is for reading, so an absent field prints as absent
+                # instead of ending the listing at that experiment.
+                print(
+                    f"\n{k}: {v.get('dataset', '?')} + {v.get('model', '?')} "
+                    f"({v.get('type', '?')})"
+                )
                 # A sweep declares its hyperparameters in the search space and
                 # may carry none at the top level. Indexing them directly meant
                 # `fugue list` died on the first HPO experiment and printed

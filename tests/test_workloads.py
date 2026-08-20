@@ -196,3 +196,12 @@ def test_multi_model_entry_missing_name_or_dataset_raises(monkeypatch) -> None:
 def test_multi_model_propagates_compile_flag() -> None:
     jobs = MultiModelWorkload().generate_jobs("E16", compile=True)
     assert all(j.compile is True for j in jobs)
+
+
+def test_every_workload_documents_itself() -> None:
+    """HPOWorkload's docstring had drifted below a method, which makes it a
+    no-op string expression and leaves the class undocumented."""
+    from core.workloads import workload_class, workload_slugs
+
+    for slug in workload_slugs():
+        assert workload_class(slug).__doc__, f"workload {slug!r} has no docstring"

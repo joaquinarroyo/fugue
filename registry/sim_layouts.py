@@ -42,6 +42,27 @@ from helpers.registries import Registries
 #: it at runtime; here it is an assumption, so it is a flag.
 DEFAULT_RAY_HEAD_MB = 400.0
 
+#: What one CUDA context costs when the GPU cannot be asked. Planning for a
+#: machine you are not sitting in front of is the point of the overrides, and
+#: on a host without NVML the measurement raises — so this is the stated
+#: assumption it falls back to, announced when used.
+FALLBACK_CUDA_CONTEXT_MB = 250.0
+
+
+def cuda_context_mb(gpu_index: int) -> float:
+    """Measured VRAM cost of one CUDA context, or a stated assumption."""
+    from helpers.hardware import get_cuda_context_mb
+
+    try:
+        return get_cuda_context_mb(gpu_index)
+    except Exception as exc:  # no NVML, no GPU, no driver
+        print(
+            f"note: cannot measure the CUDA context on GPU {gpu_index} ({exc}).\n"
+            f"      Assuming {FALLBACK_CUDA_CONTEXT_MB:.0f} MB; "
+            f"pass --cuda-context-mb to state your own."
+        )
+        return FALLBACK_CUDA_CONTEXT_MB
+
 
 def experiment_plan(
     registry: dict[str, Any] | None = None,
@@ -56,16 +77,19 @@ def experiment_plan(
     for exp_id, cfg in runs.items():
         try:
             workload = workload_class(cfg.get("type"))
-        except ValueError:
+            pairs = workload.model_dataset_pairs(cfg)
+            jobs = workload.job_count(cfg)
+        except (ValueError, NotImplementedError):
+            # An unknown type, or a workload that never taught anyone to count
+            # its jobs: it drops out of the simulation instead of ending it.
             continue
-        pairs = workload.model_dataset_pairs(cfg)
         if len(pairs) != 1:
             continue
         model, dataset = pairs[0]
         if not model or not dataset:
             continue
         key = f"{model.lower()}__{dataset.lower()}"
-        plan.append((exp_id, key, workload.job_count(cfg)))
+        plan.append((exp_id, key, jobs))
     return plan
 
 
@@ -244,7 +268,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         cpus=args.cpus or measured.cpus,
         ram_mb=args.ram if args.ram is not None else measured.ram_mb,
         vram_mb=args.vram if args.vram is not None else measured.vram_mb,
-        cuda_context_mb=args.cuda_context_mb,
+        cuda_context_mb=(
+            args.cuda_context_mb
+            if args.cuda_context_mb is not None
+            else cuda_context_mb(args.gpu)
+        ),
     )
 
     current = Registries.PROFILES
