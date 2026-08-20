@@ -323,9 +323,19 @@ class ExperimentRunner:
                 print(f"\n{k}: [{summary}] ({v['type']})")
             else:
                 print(f"\n{k}: {v['dataset']} + {v['model']} ({v['type']})")
-                print(
-                    f"   batch_size={v['batch_size']}, epochs={v['epochs']}, lr={v['lr']}"
-                )
+                # A sweep declares its hyperparameters in the search space and
+                # may carry none at the top level. Indexing them directly meant
+                # `fugue list` died on the first HPO experiment and printed
+                # nothing about the ones after it.
+                space = v.get("search_space") or {}
+                fields = []
+                for key in ("batch_size", "epochs", "lr"):
+                    if v.get(key) is not None:
+                        fields.append(f"{key}={v[key]}")
+                    elif key in space:
+                        swept = "|".join(str(x) for x in space[key])
+                        fields.append(f"{key}={swept}")
+                print(f"   {', '.join(fields) if fields else 'no hyperparameters'}")
 
     @staticmethod
     def validate_experiments() -> int:
