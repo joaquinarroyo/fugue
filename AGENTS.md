@@ -118,8 +118,8 @@ to validate its own shape, which is what `fugue validate` asks.
 
 Key files:
 ```
-registry/experiments.json    # E01–E17 definitions (E16–E17 = UnifiedNN paper workloads)
-registry/ram_profiles.json   # Empirical VRAM/RAM per (model, dataset) at max batch size
+helpers/experiments.py       # The built-in catalogue: E01–E17 (E16–E17 = UnifiedNN paper workloads)
+registry/                    # Yours, not the tool's: experiments.json you write, ram_profiles.json `fugue profile` measures
 
 core/commands.py             # `fugue` dispatcher: the sub-command table, the only entry point
 core/cli.py                  # ExperimentRunner + `fugue run` (matrix flags, ad-hoc --model/--dataset)
@@ -163,7 +163,7 @@ runs somewhere other than the original GCP VM without editing code.
 |---|---|---|
 | `FUGUE_DATA_DIR` | `<repo>/data` | Reuse datasets already on disk |
 | `FUGUE_RUNS_DIR` | `<repo>/runs` | Where results and master CSVs are written |
-| `FUGUE_REGISTRY_DIR` | `<repo>/registry` | Where `experiments.json` / `ram_profiles.json` live |
+| `FUGUE_REGISTRY_DIR` | `<repo>/registry` | Where what *you* define and measure is stored — starts empty, never searched past |
 | `FUGUE_FIGS_DIR` | `<repo>/figs` | Root for each render's timestamped output directory |
 | `FUGUE_OFFLINE` | unset | Truthy: never download; loaders fail naming the path expected |
 | `FUGUE_PLUGINS` | unset | Comma-separated modules or `.py` files registering extra models/datasets |
@@ -193,7 +193,7 @@ Installed packages can declare a `fugue.plugins` entry point instead.
 A new (model, dataset) pair needs a profile before it can be scheduled:
 `fugue profile --filter my_net__my_data`.
 
-Always run `fugue validate` after editing `registry/experiments.json`: it
+Always run `fugue validate` after adding an experiment, in `helpers/experiments.py` or your own `registry/experiments.json`: it
 checks every experiment's model, dataset and profile without touching the GPU.
 
 ## Code conventions

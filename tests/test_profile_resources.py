@@ -1,4 +1,4 @@
-"""Tests for the parts of registry.profile_resources that need no GPU.
+"""Tests for the parts of profiling.profile_resources that need no GPU.
 
 The module was at 0% coverage because profiling itself runs real training
 loops and reads NVML. But the decisions around that — which (model, dataset)
@@ -12,7 +12,7 @@ from __future__ import annotations
 import pytest
 
 from helpers.registries import Registries
-from registry.profile_resources import (
+from profiling.profile_resources import (
     _compute_marginal_costs,
     build_profile_configs,
 )
@@ -23,7 +23,7 @@ from registry.profile_resources import (
 def test_every_experiment_pair_is_covered(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         Registries,
-        "RUNS",
+        "_runs",
         {
             "E01": {
                 "type": "ensemble",
@@ -52,7 +52,7 @@ def test_a_repeated_pair_is_profiled_once(monkeypatch: pytest.MonkeyPatch) -> No
     """Profiling is expensive; two experiments on the same pair share a profile."""
     monkeypatch.setattr(
         Registries,
-        "RUNS",
+        "_runs",
         {
             "E01": {
                 "type": "ensemble",
@@ -83,7 +83,7 @@ def test_a_repeated_pair_keeps_the_largest_batch_size(
     profiling at 64 and then running at 128 would understate VRAM."""
     monkeypatch.setattr(
         Registries,
-        "RUNS",
+        "_runs",
         {
             "E01": {
                 "type": "ensemble",
@@ -113,7 +113,7 @@ def test_multi_model_experiments_expand_to_one_config_per_member(
     own profile or the heterogeneous workloads cannot be scheduled."""
     monkeypatch.setattr(
         Registries,
-        "RUNS",
+        "_runs",
         {
             "E16": {
                 "type": "multi_model",
@@ -144,7 +144,7 @@ def test_configs_carry_what_the_profiler_needs_to_train(
 ) -> None:
     monkeypatch.setattr(
         Registries,
-        "RUNS",
+        "_runs",
         {
             "E01": {
                 "type": "ensemble",

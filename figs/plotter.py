@@ -27,7 +27,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import json
 from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
@@ -1115,8 +1114,9 @@ def _size_labels() -> dict[str, str]:
 @lru_cache(maxsize=1)
 def _exp_size_map() -> dict[str, str]:
     """exp_id -> size, from the registry. Fallback only; see :func:`exp_sizes`."""
-    with open(paths.registry_dir() / "experiments.json") as f:
-        return {eid: cfg.get("size", "?") for eid, cfg in json.load(f).items()}
+    from helpers.experiments import catalogue
+
+    return {eid: cfg.get("size", "?") for eid, cfg in catalogue().items()}
 
 
 def _get_exp_size(exp_id: str) -> str:

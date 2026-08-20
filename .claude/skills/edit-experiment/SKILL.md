@@ -7,7 +7,7 @@ description: How to add, modify, or extend experiments in the Tesina benchmark p
 
 ## Adding or Modifying an Experiment
 
-Experiments are defined in `registry/experiments.json`. Each entry is keyed by ID (e.g., `"E16"`).
+The 17 that ship are defined in `helpers/experiments.py` (`BUILTIN`); your own go in `registry/experiments.json`, which is merged over them. Either way an entry is keyed by ID (e.g., `"E16"`) and has the same shape.
 
 ### Common fields (all experiments)
 

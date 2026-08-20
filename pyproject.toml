@@ -61,18 +61,16 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-include = ["helpers*", "core*", "registry*", "figs*"]
+include = ["helpers*", "core*", "profiling*", "figs*"]
 exclude = ["tests*", "docs*", "runs*", "data*", "venv*"]
 
-# experiments.json and ram_profiles.json are read at import time by
-# helpers.registries. Without this, a non-editable `pip install .` ships the
-# registry package's .py files but not its JSON, so importing anything raises
-# FileNotFoundError and all three console scripts are dead on arrival.
-[tool.setuptools.package-data]
-registry = ["*.json"]
+# No package-data: the catalogue that ships is code (helpers/experiments.py),
+# and `registry/` holds only what a user defines or measures for themselves.
+# It used to be a JSON shipped inside the package, which meant adding an
+# experiment was an edit inside an installed distribution.
 
 [tool.coverage.run]
-source = ["core", "helpers", "figs", "registry"]
+source = ["core", "helpers", "figs", "profiling"]
 omit = ["*/__init__.py"]
 
 [tool.coverage.report]
@@ -125,7 +123,7 @@ ignore = [
 "tests/*" = ["B011"]  # asserts in tests are fine
 # Module-level warnings/logging filter must precede heavy imports.
 "helpers/registries.py" = ["E402"]
-"registry/profile_resources.py" = ["E402"]
+"profiling/profile_resources.py" = ["E402"]
 # Pins TORCHINDUCTOR_CACHE_DIR before torch is imported (via helpers.registries).
 "core/cli.py" = ["E402"]
 # Pandas boolean masks intentionally use `==`/`!=` against True/False (not `is`).
@@ -133,7 +131,7 @@ ignore = [
 "figs/gen_all_plots.py" = ["E712", "E701"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["helpers", "core", "registry", "figs"]
+known-first-party = ["helpers", "core", "profiling", "figs"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -141,7 +139,7 @@ indent-style = "space"
 
 [tool.mypy]
 python_version = "3.12"
-files = ["helpers", "core", "figs", "registry", "tests"]
+files = ["helpers", "core", "figs", "profiling", "tests"]
 exclude = ['^\.claude/', '^venv/', '^\.venv/', '^runs/', '^data/', '^docs/']
 warn_return_any = false
 warn_unused_configs = true

@@ -212,7 +212,7 @@ la máquina original sin tocar código.
 |----------|---------|----------|
 | `FUGUE_DATA_DIR` | `<repo>/data` | Reusar datasets ya descargados |
 | `FUGUE_RUNS_DIR` | `<repo>/runs` | Dónde se escriben los CSV de resultados |
-| `FUGUE_REGISTRY_DIR` | `<repo>/registry` | Dónde viven `experiments.json` y `ram_profiles.json` — permite definir experimentos propios sin editar el checkout |
+| `FUGUE_REGISTRY_DIR` | `<repo>/registry` | Dónde se guarda lo que *vos* definís y medís. Arranca vacía; apuntala a otro lado y el tool lee y escribe ahí, empezando de cero |
 | `FUGUE_FIGS_DIR` | `<repo>/figs` | Raíz de los renders de figuras |
 | `FUGUE_OFFLINE` | sin definir | Si es truthy no se descarga nada: cada loader falla nombrando la ruta que esperaba |
 | `FUGUE_PLUGINS` | sin definir | Módulos o archivos `.py` que registran modelos/datasets extra |
@@ -264,7 +264,7 @@ pedirlas por nombre: no aparecen en el render por defecto.
 
 ## Experimentos
 
-17 experimentos definidos en `registry/experiments.json`, en cuatro familias:
+17 experimentos vienen con la herramienta (`helpers/experiments.py`), en cuatro familias:
 
 | Familia | IDs | Qué paraleliza | K |
 |---------|-----|----------------|---|

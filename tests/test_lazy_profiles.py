@@ -2,7 +2,7 @@
 
 The behaviour under test is a startup deadlock: ``GPU_KEY``/``PROFILES`` used
 to be evaluated in the class body, so on a GPU absent from ``ram_profiles.json``
-merely *importing* ``helpers.registries`` raised.  ``registry.profile_resources``
+merely *importing* ``helpers.registries`` raised.  ``profiling.profile_resources``
 imports it too, so the profiler the error told you to run could not start, and
 the framework was unusable on any unprofiled GPU with no way out.
 """
@@ -45,7 +45,7 @@ def _run_with_fake_gpu(gpu_key: str, body: str) -> subprocess.CompletedProcess[s
 def test_importing_on_an_unprofiled_gpu_succeeds() -> None:
     result = _run_with_fake_gpu(
         "nvidia-a100",
-        "import helpers.registries, core.cli, registry.profile_resources\n"
+        "import helpers.registries, core.cli, profiling.profile_resources\n"
         "print('imported')\n",
     )
     assert result.returncode == 0, result.stderr
@@ -56,7 +56,7 @@ def test_the_profiler_can_run_on_an_unprofiled_gpu() -> None:
     """The command the error message recommends must actually be reachable."""
     result = _run_with_fake_gpu(
         "nvidia-a100",
-        "from registry.profile_resources import main\n"
+        "from profiling.profile_resources import main\n"
         "print('profiler entry point reachable')\n",
     )
     assert result.returncode == 0, result.stderr

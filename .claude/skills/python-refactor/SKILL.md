@@ -87,7 +87,7 @@ def estimate_max_parallel(
 | `helpers/splitting.py` | `SplitSpec`, `make_split()` |
 | `helpers/utils.py` | Seeds, timestamps, `mkdir`, misc |
 | `figs/plotter.py` | All visualization — reads master CSVs |
-| `registry/experiments.json` | Experiment definitions (E01–E17) |
+| `helpers/experiments.py` | The built-in experiment catalogue (E01–E17) |
 
 **Rule of thumb**: if logic touches GPU hardware → `helpers/hardware.py`; if it transforms training data splits → `helpers/splitting.py`; if it defines what to train → `registry/` or `workloads.py`.
 
@@ -124,7 +124,7 @@ Keep side-effect-free utilities in `helpers/utils.py`. If a function touches one
 
 1. Subclass the workload ABC in `experiments/workloads.py`
 2. Implement `build_jobs() -> list[JobSpec]`
-3. Add a new `type` value to `registry/experiments.json` entries
+3. Add a new `type` value to the experiment entries
 4. Register the type in `experiments/cli.py` dispatch
 
 ### Splitting a large function
