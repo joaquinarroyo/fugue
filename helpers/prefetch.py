@@ -2,8 +2,8 @@
 
 Typical use on a fresh VM:
 
-    fugue prefetch          # E01-E15 (the base campaign)
-    fugue prefetch --full   # + E16/E17 (the ablation)
+    fugue prefetch                 # every dataset the experiments name
+    fugue prefetch --exp E01:E15   # only what those need
 
 Datasets go to ``./data/`` and are reused through ``Registries.get_dataset()``.
 
@@ -34,9 +34,42 @@ from pathlib import Path
 from helpers import paths
 from helpers.registries import Registries
 
-DATASETS_BASE = ["mnist", "cifar10", "cifar100", "cal_housing"]
-DATASETS_E16_E17 = ["imagenette", "wikitext", "sst2"]
-DATASETS_OPTIONAL = ["flowers102"]
+#: Registered datasets no experiment mentions. Nothing needs them; they are
+#: here so `--all` can warm a machine completely.
+DATASETS_UNUSED = ["flowers102"]
+
+
+def datasets_for(selection: list[str] | None = None) -> list[str]:
+    """Every dataset the experiments name, in catalogue order.
+
+    Read off the experiments rather than written out here. Two literal lists
+    used to say it — one of them named after a pair of experiment ids — so a
+    dataset of your own was never prefetched, and somebody who does not use
+    CIFAR downloaded 340 MB of it anyway.
+    """
+    from core.workloads import workload_class
+    from helpers.registries import Registries
+
+    chosen = None
+    if selection:
+        from core.campaign import parse_selection
+
+        # The same selector syntax as `fugue run`: ids, ranges, lists, all.
+        chosen = set(parse_selection(list(selection), list(Registries.RUNS)))
+
+    wanted: list[str] = []
+    for exp_id, cfg in Registries.RUNS.items():
+        if chosen is not None and exp_id not in chosen:
+            continue
+        try:
+            pairs = workload_class(cfg.get("type")).model_dataset_pairs(cfg)
+        except (ValueError, NotImplementedError):
+            continue
+        for _, dataset in pairs:
+            if dataset and dataset not in wanted:
+                wanted.append(dataset)
+    return wanted
+
 
 # Tarballs served by cs.toronto.edu, with the official MD5 — the same one
 # torchvision checks.
@@ -103,14 +136,17 @@ def _fetch_cifar_tarballs(root: Path) -> None:
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--full",
-        action="store_true",
-        help="Include the E16/E17 datasets (imagenette, wikitext, sst2).",
+        "--exp",
+        nargs="+",
+        default=None,
+        metavar="EXP_ID",
+        help="Only the datasets these experiments use (default: all of them).",
     )
     parser.add_argument(
         "--all",
         action="store_true",
-        help="Also include the optional ones (flowers102).",
+        help=f"Also fetch registered datasets no experiment uses "
+        f"({', '.join(DATASETS_UNUSED)}).",
     )
     # Has to match what the loaders resolve: with a CWD-relative './data'
     # here and $FUGUE_DATA_DIR there, prefetch downloads to a place nobody
@@ -123,16 +159,19 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     root = Path(args.root)
-    targets = list(DATASETS_BASE)
-    if args.full:
-        targets += DATASETS_E16_E17
+    targets = datasets_for(args.exp)
     if args.all:
-        targets += DATASETS_E16_E17 + DATASETS_OPTIONAL
-    targets = list(dict.fromkeys(targets))
+        targets += [d for d in DATASETS_UNUSED if d not in targets]
+    if not targets:
+        raise SystemExit(
+            "fugue prefetch: no experiment names a dataset to fetch."
+            + (f" Selected: {' '.join(args.exp)}" if args.exp else "")
+        )
 
-    print("CIFAR tarballs (slow mirror, fetched in parallel)")
-    print("-" * 60)
-    _fetch_cifar_tarballs(root)
+    if any(t.startswith("cifar") for t in targets):
+        print("CIFAR tarballs (slow mirror, fetched in parallel)")
+        print("-" * 60)
+        _fetch_cifar_tarballs(root)
 
     print()
     print(f"Prefetching {len(targets)} datasets into {root}/")

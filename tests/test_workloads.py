@@ -205,3 +205,54 @@ def test_every_workload_documents_itself() -> None:
 
     for slug in workload_slugs():
         assert workload_class(slug).__doc__, f"workload {slug!r} has no docstring"
+
+
+# ── A workload builds its own ad-hoc config ──────────────────────────────────
+
+
+def test_each_workload_adds_what_its_required_keys_declare() -> None:
+    """The CLI used to decide this with an if-chain over the four built-in
+    slugs, so ``--type`` accepted a registered fifth workload and then handed
+    it a config missing its own keys."""
+    import argparse
+
+    from core.workloads import workload_class, workload_slugs
+
+    args = argparse.Namespace(
+        k=7,
+        search_space=["lr=0.1,0.01"],
+        model=["m1", "m2"],
+        dataset=["d1", "d2"],
+    )
+    # What the CLI puts in `common` for every workload.
+    common = {
+        "model": "m1",
+        "dataset": "d1",
+        "batch_size": 32,
+        "epochs": 1,
+        "lr": 0.01,
+    }
+
+    for slug in workload_slugs():
+        cls = workload_class(slug)
+        cfg = {"type": slug, **cls.adhoc_config(common, args)}
+        assert not cls.validate("X01", cfg), f"{slug}: {cls.validate('X01', cfg)}"
+
+
+def test_a_workload_that_pairs_models_says_so_rather_than_being_named() -> None:
+    from core.workloads import workload_class
+
+    assert workload_class("multi_model").pairs_models_with_datasets
+    assert not workload_class("ensemble").pairs_models_with_datasets
+
+
+def test_an_hpo_config_without_a_search_space_is_refused() -> None:
+    import argparse
+
+    import pytest as _pytest
+
+    from core.workloads import workload_class
+
+    args = argparse.Namespace(k=3, search_space=None, model=["m"], dataset=["d"])
+    with _pytest.raises(SystemExit, match="--search-space"):
+        workload_class("hpo").adhoc_config({"model": "m", "dataset": "d"}, args)
