@@ -15,13 +15,13 @@ source venv/bin/activate
 fugue validate
 
 # Sequential baseline (all experiments)
-fugue campaign baseline
+fugue run --exp all --exec seq
 
 # Specific experiments with MPS (e.g., E01 and E03)
-fugue campaign parallel 1 3
+fugue run --exp E01 E03 --exec mp
 
-# Ray executor
-fugue campaign ray 1
+# Ray executor, one experiment
+fugue run --exp E01 --exec ray
 ```
 
 ## CLI Interface
@@ -47,20 +47,28 @@ Flags:
 
 ## Campaigns
 
-`fugue campaign <name>` runs a whole family of experiments through the bash
-script of the same name in `scripts/`.
+There are no campaign scripts: `fugue run` takes several of everything and runs
+the product as a matrix, one subprocess per cell (cold inductor cache, clean
+CUDA context — the same reason the bash scripts looped over process launches).
 
-| Campaign | Executor | Usage |
-|----------|----------|-------|
-| `baseline` | `seq` | `fugue campaign baseline [selection] [--compile]` |
-| `parallel` | `mp` | `fugue campaign parallel [selection] [--compile]` |
-| `ray` | `ray` | `fugue campaign ray [selection] [--compile]` |
-| `hpo-ray` | `ray` | `fugue campaign hpo-ray [--schedulers …] [--compile-modes …]` |
-| `unified-model` | `unified_model` | `fugue campaign unified-model [selection]` |
-| `ablation` | `unified_model` | `fugue campaign ablation [A,B,C,D,E,F]` |
+| Want | Command |
+|------|---------|
+| Sequential baseline | `fugue run --exp all --exec seq` |
+| MPS over a range | `fugue run --exp E08:E10 --exec mp` |
+| Every executor at once | `fugue run --exp E01 --exec seq mp ray unified_model` |
+| HPO scheduler sweep | `fugue run --exp E12:E15 --exec ray --scheduler fifo asha --compile both` |
+| Unified-model ablation | `fugue run --exp all --exec unified_model --ablation --passes 3 --resume` |
 
-Selection is `8:` (E08 onwards), `8:10` (inclusive range) or `1,4,5` (a list);
-with no selection they run all of E01–E15.
+Selection accepts ids (`E01 E03`), inclusive ranges (`E08:E10`, `E08:`, `:E05`),
+lists (`1,4,5`) and `all`.
+
+| Flag | What it does |
+|------|--------------|
+| `--passes N` | Repeat the whole matrix N times |
+| `--resume` | Skip cells already recorded in `master_groups.csv` (counted per pass) |
+| `--since TS` | With `--resume`, only rows at or after `TS` count as done |
+| `--retries N` | Attempts per cell before moving on |
+| `--ablation` | Sweep the six unified-model extension configs |
 
 ## What Gets Generated
 

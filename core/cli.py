@@ -481,15 +481,19 @@ def build_parser() -> argparse.ArgumentParser:
     """
     p = argparse.ArgumentParser(prog="fugue run", description="Run one experiment")
     p.add_argument(
-        "--exp", type=str, required=True, help="Experiment ID to run (e.g., E01)"
+        "--exp",
+        nargs="+",
+        required=True,
+        metavar="SELECTION",
+        help="Experiments: ids (E01 E03), an inclusive range (E08:E10, E08:), or all",
     )
     p.add_argument(
         "--exec",
         dest="executor",
-        type=str,
-        default="seq",
+        nargs="+",
+        default=["seq"],
         choices=["seq", "mp", "ray", "unified_model"],
-        help="Execution strategy",
+        help="Execution strategies to run (default: seq)",
     )
     p.add_argument(
         "--seed", type=int, default=42, help="Random seed for reproducibility"
@@ -518,16 +522,50 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--compile",
-        action="store_true",
-        default=False,
-        help="Apply torch.compile to models (T4 kernel fusion, requires PyTorch 2.0+)",
+        nargs="?",
+        const="on",
+        default="off",
+        choices=["off", "on", "both"],
+        help="torch.compile: off (default), on, or both — 'both' runs each cell twice",
     )
     p.add_argument(
         "--scheduler",
-        type=str,
-        default="fifo",
+        nargs="+",
+        default=["fifo"],
         choices=["fifo", "asha", "median", "hyperband"],
-        help="Ray Tune trial scheduler for HPO+ray runs (default: fifo)",
+        help="Ray Tune trial schedulers for HPO+ray runs (default: fifo)",
+    )
+    # Matrix controls. Everything above selects cells; these say how to run them.
+    p.add_argument(
+        "--passes",
+        type=int,
+        default=1,
+        metavar="N",
+        help="Repeat the whole matrix N times (default: 1)",
+    )
+    p.add_argument(
+        "--retries",
+        type=int,
+        default=1,
+        metavar="N",
+        help="Attempts per cell before giving up on it (default: 1)",
+    )
+    p.add_argument(
+        "--resume",
+        action="store_true",
+        help="Skip cells already recorded in master_groups.csv (per pass)",
+    )
+    p.add_argument(
+        "--since",
+        type=str,
+        default="",
+        metavar="TIMESTAMP",
+        help="With --resume, only rows at or after this timestamp count as done (e.g. 20260812_120000)",
+    )
+    p.add_argument(
+        "--ablation",
+        action="store_true",
+        help="Sweep the six unified-model extension configs instead of one run",
     )
     # Unified-model ablation flags.  Master switch flips all enable-* defaults to
     # False; individual --enable-*/--no-enable-* still override.  Each flag
@@ -559,9 +597,41 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def run(argv: Sequence[str] | None = None) -> None:
-    """Run one experiment — the ``fugue run`` sub-command."""
+def run(argv: Sequence[str] | None = None) -> int:
+    """Run one experiment, or a whole matrix of them — ``fugue run``.
+
+    One cell runs here, in this process. More than one — several experiments,
+    executors, compile modes, ablation configs, or repeated passes — goes to
+    ``core.campaign``, which spawns a fresh process per cell for the same
+    reason the shell scripts did: every measurement in this project assumes a
+    cold TorchInductor cache and a clean CUDA context.
+    """
+    from core import campaign
+
     args = build_parser().parse_args(argv)
+
+    cells = campaign.expand(args)
+    if len(cells) > 1 or args.passes > 1 or args.resume:
+        shared = ["--seed", str(args.seed), "--gpu", str(args.gpu)]
+        shared += ["--split-seed", str(args.split_seed)]
+        if args.no_save_results:
+            shared.append("--no-save-results")
+        if args.max_parallel is not None:
+            shared += ["--max-parallel", str(args.max_parallel)]
+        if args.num_workers is not None:
+            shared += ["--num-workers", str(args.num_workers)]
+        return campaign.run_matrix(
+            campaign.Matrix(
+                cells=cells,
+                passes=args.passes,
+                retries=args.retries,
+                resume=args.resume,
+                since=args.since,
+                shared=shared,
+            )
+        )
+
+    cell = cells[0]
 
     # Resolve unified-model ablation features. Start from dataclass defaults
     # (UnifiedModelFeatures()) or baseline (all-off) when --unified-model-baseline
@@ -583,21 +653,22 @@ def run(argv: Sequence[str] | None = None) -> None:
     if args.enable_fused_loss is not None:
         overrides["fused_loss"] = args.enable_fused_loss
     unn_features = replace(base, **overrides) if overrides else base
-    if args.executor == "unified_model":
+    if cell.executor == "unified_model":
         print(f"  [unified_model/features] {unn_features.to_csv_str()}")
 
     # Create runner and execute experiment
     runner = ExperimentRunner()
     runner.run(
-        exp_id=args.exp,
-        executor_name=args.executor,
+        exp_id=cell.exp,
+        executor_name=cell.executor,
         gpu_index=args.gpu,
         seed=args.seed,
         split_seed=args.split_seed,
         save_results=not args.no_save_results,
-        compile=args.compile,
-        scheduler=args.scheduler,
+        compile=cell.compile,
+        scheduler=cell.scheduler,
         unn_features=unn_features,
         max_parallel=args.max_parallel,
         num_workers=args.num_workers,
     )
+    return 0

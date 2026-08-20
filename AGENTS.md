@@ -28,7 +28,7 @@ experiments. Orient help accordingly:
 **All experiments and pytest runs happen on a remote GCP VM with a real GPU** — typically a **T4 (16 GB)** for E01–E16, or an **L4 (24 GB)** when reproducing the UnifiedNN paper workloads (E16–E17). The L4 shares the Ada Lovelace architecture and 24 GB VRAM with the RTX 4090 used in Taki et al. 2024, making it the closest reproduction target available on GCP.
 
 **If you are running on a machine without an NVIDIA GPU (e.g. local macOS dev box):**
-- ❌ **Do NOT run experiments** (`fugue run ...`, `fugue campaign ...`) — they require CUDA and will fail or fall back to CPU producing meaningless wall-clock data.
+- ❌ **Do NOT run experiments** (`fugue run ...`) — they require CUDA and will fail or fall back to CPU producing meaningless wall-clock data.
 - ❌ **Do NOT run `pytest tests/`** — most tests import `torch` and depend on real GPU profiling paths. CI runs them on Linux + CPU torch wheels; that's the supported test environment.
 - ❌ **Do NOT run `fugue profile`** — the profiler reads from NVML and runs real training loops.
 - ✅ **Do** run `ruff check .`, `ruff format .`, `mypy` — these are pure static analysis and work anywhere.
@@ -70,23 +70,15 @@ fugue run --exp E01 --exec mp --compile
 # Run an HPO experiment with a Ray Tune scheduler
 fugue run --exp E12 --exec ray --scheduler asha
 
-# Run all experiments (sequential baseline)
-fugue campaign baseline
+# A matrix of runs: the product of the selectors, one subprocess per cell
+fugue run --exp E01:E15 --exec seq                    # sequential baseline, all of them
+fugue run --exp E01:E15 --exec mp ray                 # MPS and Ray
+fugue run --exp E12:E15 --exec ray --scheduler fifo asha --compile both
+fugue run --exp all --exec unified_model --ablation --passes 3 --resume
 
-# Run all experiments (MPS parallel)
-fugue campaign parallel
-
-# Run all experiments (Ray)
-fugue campaign ray
-
-# Run HPO experiments only with Ray, sweeping schedulers/compile modes
-fugue campaign hpo-ray
-
-# Run all experiments (unified model — single-process / shared CUDA context)
-fugue campaign unified-model
-
-# Ablation of the unified-model extensions (6 experiments × 6 configs)
-fugue campaign ablation
+# Selection: ids (E01 E03), inclusive ranges (E08:E10, E08:, :E05), lists (1,4,5), all.
+# --resume skips cells already in master_groups.csv (--since ignores older campaigns),
+# --retries re-runs a failing cell, and a watchdog kills one that stops using CPU *and* GPU.
 
 # Generate all plots + tables (4 comparisons, structured output)
 fugue plots
@@ -113,6 +105,7 @@ registry/ram_profiles.json   # Empirical VRAM/RAM per (model, dataset) at max ba
 
 core/commands.py             # `fugue` dispatcher: the sub-command table, the only entry point
 core/cli.py                  # ExperimentRunner + `fugue run` (--compile, --scheduler)
+core/campaign.py             # Matrix behind a multi-cell `fugue run`: expand, resume, retries, watchdog
 core/executors/              # SequentialExecutor, MPSExecutor (+MPSManager), RayExecutor (+TrainActor, HpoTrainable), UnifiedModelExecutor
 core/workloads.py            # EnsembleWorkload, CVWorkload, HPOWorkload
 core/unified_model.py        # Unified-model backend: MultiModel + UnifiedTrainer

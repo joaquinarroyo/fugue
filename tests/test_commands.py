@@ -37,14 +37,14 @@ def test_help_succeeds(capsys: pytest.CaptureFixture) -> None:
     assert commands.main(["--help"]) == 0
     out = capsys.readouterr().out
     assert "usage: fugue <command>" in out
-    assert "campaign" in out
+    assert "prefetch" in out
 
 
 def test_unknown_command_suggests_the_closest_one(
     capsys: pytest.CaptureFixture,
 ) -> None:
-    assert commands.main(["campain"]) == 2
-    assert "Did you mean `fugue campaign`?" in capsys.readouterr().err
+    assert commands.main(["validat"]) == 2
+    assert "Did you mean `fugue validate`?" in capsys.readouterr().err
 
 
 def test_bare_flag_says_a_command_comes_first(capsys: pytest.CaptureFixture) -> None:
@@ -67,31 +67,3 @@ def test_exit_code_comes_from_the_sub_command(monkeypatch: pytest.MonkeyPatch) -
 def test_commands_without_options_reject_arguments() -> None:
     with pytest.raises(SystemExit):
         commands._list(["--all"])
-
-
-def test_campaign_runs_the_matching_script(monkeypatch: pytest.MonkeyPatch) -> None:
-    called: list[list[str]] = []
-
-    def fake_call(cmd: list[str]) -> int:
-        called.append(cmd)
-        return 0
-
-    monkeypatch.setattr(commands.subprocess, "call", fake_call)
-
-    assert commands._campaign(["ablation", "A,B"]) == 0
-
-    (cmd,) = called
-    assert cmd[0] == "bash"
-    assert cmd[1].endswith("scripts/run_ablation.sh")
-    assert cmd[2:] == ["A,B"]
-
-
-def test_campaign_rejects_an_unknown_name() -> None:
-    with pytest.raises(SystemExit, match="unknown campaign"):
-        commands._campaign(["everything"])
-
-
-def test_every_campaign_script_exists() -> None:
-    for name, script in commands._CAMPAIGNS.items():
-        path = commands.paths.REPO_ROOT / "scripts" / script
-        assert path.exists(), f"campaign {name} points at a missing {path}"

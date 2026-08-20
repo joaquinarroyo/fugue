@@ -13,18 +13,38 @@ from core.cli import build_parser
 
 def test_minimal_invocation_parses() -> None:
     args = build_parser().parse_args(["--exp", "E01"])
-    assert args.exp == "E01"
-    assert args.executor == "seq"  # default
-    assert args.compile is False  # default
-    assert args.scheduler == "fifo"  # default
+    assert args.exp == ["E01"]
+    assert args.executor == ["seq"]  # default
+    assert args.compile == "off"  # default
+    assert args.scheduler == ["fifo"]  # default
     assert args.seed == 42
     assert args.gpu == 0
+    assert args.passes == 1
+
+
+def test_selectors_take_several_values() -> None:
+    args = build_parser().parse_args(
+        [
+            "--exp",
+            "E01",
+            "E03:E05",
+            "--exec",
+            "seq",
+            "mp",
+            "--scheduler",
+            "fifo",
+            "asha",
+        ]
+    )
+    assert args.exp == ["E01", "E03:E05"]
+    assert args.executor == ["seq", "mp"]
+    assert args.scheduler == ["fifo", "asha"]
 
 
 def test_executor_choices_accepted() -> None:
     for exec_name in ("seq", "mp", "ray", "unified_model"):
         args = build_parser().parse_args(["--exp", "E01", "--exec", exec_name])
-        assert args.executor == exec_name
+        assert args.executor == [exec_name]
 
 
 def test_invalid_executor_rejected() -> None:
@@ -37,7 +57,7 @@ def test_scheduler_choices_accepted() -> None:
         args = build_parser().parse_args(
             ["--exp", "E12", "--exec", "ray", "--scheduler", sched]
         )
-        assert args.scheduler == sched
+        assert args.scheduler == [sched]
 
 
 def test_invalid_scheduler_rejected() -> None:
@@ -45,9 +65,13 @@ def test_invalid_scheduler_rejected() -> None:
         build_parser().parse_args(["--exp", "E12", "--scheduler", "lottery"])
 
 
-def test_compile_is_boolean_flag() -> None:
-    args = build_parser().parse_args(["--exp", "E01", "--compile"])
-    assert args.compile is True
+def test_compile_is_off_on_or_both() -> None:
+    parse = build_parser().parse_args
+    assert parse(["--exp", "E01"]).compile == "off"
+    assert parse(["--exp", "E01", "--compile"]).compile == "on"
+    assert parse(["--exp", "E01", "--compile", "both"]).compile == "both"
+    with pytest.raises(SystemExit):
+        parse(["--exp", "E01", "--compile", "maybe"])
 
 
 def test_unified_model_baseline_flag() -> None:
