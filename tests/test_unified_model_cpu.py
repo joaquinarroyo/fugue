@@ -68,7 +68,7 @@ def test_csv_string_is_the_key_the_ablation_matches_on() -> None:
 
 
 def test_csv_string_round_trips_through_the_ladder_definition() -> None:
-    from figs.gen_ablation import ABLATION_CONFIGS
+    from figs.studies.ablation import ABLATION_CONFIGS
 
     emitted = {
         UnifiedModelFeatures(vectorized_fwd=vf, streams=s, fused_loss=fl).to_csv_str()

@@ -849,3 +849,32 @@ def generate(
         gen_ablation_table(abl_df, out_format="pdf", _agg=agg, experiments=exps),
     )
     print()
+
+
+# ── This study's place in `fugue plots` ──────────────────────────────────────
+
+
+def rows(groups_raw: pd.DataFrame) -> pd.Series:
+    """The rows this study draws from, for resolving ``--ablation-gpu auto``.
+
+    The ablation *rows*, not every row of those experiments: the same
+    experiments also ran under seq/mp/ray, often on another card, and counting
+    those picks the wrong GPU and then filters the whole study away.
+    """
+    if "unn_features" not in groups_raw.columns:
+        return pd.Series(False, index=groups_raw.index)
+    has_signature = groups_raw["unn_features"].notna() & (
+        groups_raw["unn_features"].astype(str).str.strip() != ""
+    )
+    return groups_raw["exp_id"].isin(ablation_experiments(groups_raw)) & has_signature
+
+
+def generate_comparison(ctx) -> None:
+    """Entry point for the comparison registry."""
+    generate(
+        ctx.groups,
+        ctx.individual,
+        ctx.out_dir,
+        gpu_filter=ctx.gpu_filter,
+        experiments=ctx.experiments or None,
+    )

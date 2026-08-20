@@ -142,15 +142,16 @@ helpers/paths.py             # data/runs dirs + offline flag, all env-overridabl
 helpers/splitting.py         # SplitSpec + make_split()
 helpers/utils.py             # Shared utilities
 
-registry/profile_resources.py  # Empirical VRAM/RAM profiler — writes ram_profiles.json
-registry/sim_layouts.py        # `fugue simulate`: runs the real estimator over two profile sets and diffs the layouts
+profiling/profile_resources.py # Empirical VRAM/RAM profiler — writes ram_profiles.json
+profiling/sim_layouts.py       # `fugue simulate`: runs the real estimator over two profile sets and diffs the layouts
 
 figs/plotter.py              # Plot functions — reads master CSVs
 figs/gen_tables.py           # LaTeX table generators (dynamic columns)
-figs/gen_base.py             # Non-HPO comparison plots + table (experiments derived from the data)
-figs/gen_hpo.py              # HPO comparison plots + table (experiments derived from the data)
-figs/gen_ablation.py         # Unified-model ablation plots + table (opt-in: --comparison ablation)
-figs/gen_all_plots.py        # Master script: plots + tables → figs/{timestamp}/{approach}/
+figs/comparisons.py          # What `fugue plots` can draw: each declares its rows, its flags and whether `all` includes it
+figs/gen_comparison.py       # The generic comparison: executors over a set of runs, with and without compile
+figs/gen_quality.py          # Accuracy/loss parity (opt-in: --comparison quality)
+figs/studies/ablation.py     # A study, not general reporting: one executor's feature ladder (opt-in: --comparison ablation)
+figs/gen_all_plots.py        # Master script: walks the registry → figs/{timestamp}/{comparison}/
 figs/i18n.py                 # String registry: pt(key) for plots, tt(key) for LaTeX; set_lang("es"|"en")
 ```
 

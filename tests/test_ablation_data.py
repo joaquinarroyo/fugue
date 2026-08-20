@@ -1,4 +1,4 @@
-"""Tests for the data half of figs.gen_ablation.
+"""Tests for the data half of figs.studies.ablation.
 
 The ablation ladder (A → B → C/C+FL and B → D → D+FL) is selected by matching
 the exact ``unn_features`` string each run recorded. A mismatch there does not
@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from figs.gen_ablation import (
+from figs.studies.ablation import (
     ABLATION_CONFIGS,
     ABLATION_ORDER,
     _build_agg,
@@ -81,7 +81,7 @@ def test_experiments_can_still_be_restricted_explicitly() -> None:
 
 
 def test_ablation_experiments_puts_the_known_ladder_first() -> None:
-    from figs.gen_ablation import ablation_experiments
+    from figs.studies.ablation import ablation_experiments
 
     df = _rows(exp_id=["E02", "E01", "E16", "E99"], unn_features=["vf:0,s:0,fl:0"] * 4)
     order = ablation_experiments(df)
