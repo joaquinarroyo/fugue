@@ -18,7 +18,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import json
 import math
 import re
 import shutil
@@ -340,9 +339,9 @@ def load_registry(path: str | None = None) -> dict:
     from the registry would relabel historical runs with today's config the
     moment an experiment is edited.
     """
-    target = Path(path) if path else paths.registry_dir() / "experiments.json"
-    with open(target) as f:
-        return json.load(f)
+    from helpers.experiments import catalogue
+
+    return catalogue(path)
 
 
 def get_k(cfg: dict) -> int:

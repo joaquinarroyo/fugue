@@ -14,7 +14,7 @@ without editing any code.
 Environment variables:
     FUGUE_DATA_DIR      Where datasets are read from / downloaded to.
     FUGUE_RUNS_DIR      Where run artifacts and the master CSVs are written.
-    FUGUE_REGISTRY_DIR  Where experiments.json / ram_profiles.json live.
+    FUGUE_REGISTRY_DIR  Where your own experiments and measured profiles live.
     FUGUE_OFFLINE       Truthy disables every dataset download.
 """
 
@@ -67,12 +67,19 @@ def figs_dir() -> Path:
 
 
 def registry_dir() -> Path:
-    """Directory holding ``experiments.json`` and ``ram_profiles.json``.
+    """Where what *you* define and measure is stored, and nowhere else.
 
-    Override with ``$FUGUE_REGISTRY_DIR`` to keep your own experiment
-    definitions and measured profiles outside the checkout — otherwise adding
-    an experiment for a plugin model means editing a file inside an installed
-    package.
+    Two files, both optional and both starting absent: ``experiments.json``
+    with experiments of your own, and ``ram_profiles.json`` with what `fugue
+    profile` measured on your GPUs. The catalogue that ships is code
+    (:mod:`helpers.experiments`), so this directory holds only what the
+    installation itself did not come with.
+
+    It is a single home, not the first place to look: nothing searches
+    elsewhere when a file is absent, it reads as empty and the writers create
+    it. Point ``$FUGUE_REGISTRY_DIR`` at your own directory and the tool reads
+    and writes there instead, starting from nothing — better than quietly
+    mixing somebody else's measurements into your layout estimates.
     """
     return _from_env(
         REGISTRY_DIR_ENV, Path(__file__).resolve().parent.parent / "registry"

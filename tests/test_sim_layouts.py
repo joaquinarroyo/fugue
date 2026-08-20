@@ -11,7 +11,7 @@ from __future__ import annotations
 import pytest
 
 from helpers.hardware import HardwareBudget
-from registry import sim_layouts as sim
+from profiling import sim_layouts as sim
 
 # A budget with everything stated, so nothing depends on the machine running
 # the suite: CI has no GPU and no MemAvailable to read.

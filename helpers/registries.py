@@ -122,6 +122,31 @@ class _RegistriesMeta(type):
 
     _gpu_key: str | None = None
     _profiles: dict[str, dict[str, float]] | None = None
+    _runs: dict[str, dict[str, Any]] | None = None
+
+    @property
+    def RUNS(cls) -> dict[str, dict[str, Any]]:
+        """Every experiment that can be run, by id.
+
+        What ships (:data:`helpers.experiments.BUILTIN`), plus what a plugin
+        registered, plus whatever the user's own ``experiments.json`` adds —
+        in that order, so a definition of theirs under an id that already
+        exists wins, and says so.
+
+        Resolved on first read rather than at import: a plugin loaded after
+        this module would otherwise define experiments nobody ever sees.
+        """
+        if cls._runs is None:
+            from helpers.experiments import catalogue, registered, stored
+
+            for exp_id in sorted(set(stored()) & set(registered())):
+                print(
+                    f"  [WARN] {exp_id} redefined by your experiments.json, "
+                    f"overriding the built-in one. Recorded runs under that id "
+                    f"describe the definition that was in place when they ran."
+                )
+            cls._runs = catalogue()
+        return cls._runs
 
     @property
     def GPU_KEY(cls) -> str:
@@ -146,14 +171,20 @@ class _RegistriesMeta(type):
         cls._gpu_key = None
         cls._profiles = None
 
+    def reset_runs_cache(cls) -> None:
+        """Forget the resolved experiments. Used by tests that swap the file."""
+        cls._runs = None
+
 
 class Registries(metaclass=_RegistriesMeta):
     """
     Central registry for experiment configurations, resource profiles, models and datasets.
 
-    RUNS: Experiment definitions loaded from ``registry/experiments.json``.
-        Each entry describes dataset, model, type ('ensemble', 'cv', 'hpo',
-        'multi_model'), training hyperparameters and free-form notes.
+    RUNS: Every experiment that can be run — the built-in catalogue in
+        :mod:`helpers.experiments`, plus anything a plugin registered or the
+        user's own ``experiments.json`` adds. Each entry describes dataset,
+        model, type ('ensemble', 'cv', 'hpo', 'multi_model'), training
+        hyperparameters and free-form notes.
 
     ALL_PROFILES: Every measured resource profile, nested by GPU slug and then
         by ``model__dataset``.
@@ -169,18 +200,22 @@ class Registries(metaclass=_RegistriesMeta):
 
     @staticmethod
     def _load_json(filename: str) -> dict[str, Any]:
-        """
-        Load a JSON file from the registry directory.
+        """Load one of the stored registries, or start from nothing.
 
-        Args:
-            filename: Name of the JSON file to load
+        A missing file is the ordinary state of a fresh directory — nobody has
+        defined an experiment or measured a profile yet — so it reads as empty
+        and the writers create it. Raising instead meant that pointing
+        ``$FUGUE_REGISTRY_DIR`` somewhere new made the tool refuse to start,
+        rather than letting you build the file up from there.
 
-        Returns:
-            Dictionary containing the parsed JSON data
+        There is no search: what is not in :func:`paths.registry_dir` does not
+        exist. Falling back to a copy inside the package would quietly train
+        against experiment definitions the caller thought they had replaced.
         """
         p = paths.registry_dir() / filename
         if not p.exists():
-            raise FileNotFoundError(f"Registry JSON not found: {p}")
+            print(f"  [WARN] no {filename} in {p.parent} — starting empty.")
+            return {}
         with p.open("r", encoding="utf-8") as fh:
             return json.load(fh)
 
@@ -218,7 +253,6 @@ class Registries(metaclass=_RegistriesMeta):
             )
         return gpu_key
 
-    RUNS: dict[str, dict[str, Any]] = _load_json("experiments.json")
     ALL_PROFILES: dict[str, dict[str, dict[str, float]]] = _load_json(
         "ram_profiles.json"
     )

@@ -42,7 +42,7 @@ def test_hpo_hyperparameters_may_live_in_the_search_space(
     """
     monkeypatch.setattr(
         Registries,
-        "RUNS",
+        "_runs",
         {
             "X01": {
                 "dataset": "cifar10",
@@ -57,21 +57,21 @@ def test_hpo_hyperparameters_may_live_in_the_search_space(
 
 def test_unknown_model_is_an_error(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
     cfg = _valid_ensemble() | {"model": "resnet9999"}
-    monkeypatch.setattr(Registries, "RUNS", {"X01": cfg})
+    monkeypatch.setattr(Registries, "_runs", {"X01": cfg}, raising=False)
     assert ExperimentRunner.validate_experiments() == 1
     assert "resnet9999" in capsys.readouterr().out
 
 
 def test_unknown_dataset_is_an_error(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
     cfg = _valid_ensemble() | {"dataset": "not_a_dataset"}
-    monkeypatch.setattr(Registries, "RUNS", {"X01": cfg})
+    monkeypatch.setattr(Registries, "_runs", {"X01": cfg}, raising=False)
     assert ExperimentRunner.validate_experiments() == 1
     assert "not_a_dataset" in capsys.readouterr().out
 
 
 def test_unknown_type_is_an_error(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
     cfg = _valid_ensemble() | {"type": "teleportation"}
-    monkeypatch.setattr(Registries, "RUNS", {"X01": cfg})
+    monkeypatch.setattr(Registries, "_runs", {"X01": cfg}, raising=False)
     assert ExperimentRunner.validate_experiments() == 1
     assert "teleportation" in capsys.readouterr().out
 
@@ -82,7 +82,7 @@ def test_missing_training_keys_are_reported_together(
     cfg = _valid_ensemble()
     del cfg["epochs"]
     del cfg["lr"]
-    monkeypatch.setattr(Registries, "RUNS", {"X01": cfg})
+    monkeypatch.setattr(Registries, "_runs", {"X01": cfg}, raising=False)
     assert ExperimentRunner.validate_experiments() == 1
     out = capsys.readouterr().out
     assert "epochs" in out and "lr" in out
@@ -93,7 +93,7 @@ def test_ensemble_without_committee_size_is_an_error(
 ) -> None:
     cfg = _valid_ensemble()
     del cfg["committee_size"]
-    monkeypatch.setattr(Registries, "RUNS", {"X01": cfg})
+    monkeypatch.setattr(Registries, "_runs", {"X01": cfg}, raising=False)
     assert ExperimentRunner.validate_experiments() == 1
     assert "committee_size" in capsys.readouterr().out
 
@@ -101,7 +101,7 @@ def test_ensemble_without_committee_size_is_an_error(
 def test_cv_without_folds_is_an_error(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
     cfg = _valid_ensemble() | {"type": "cv"}
     del cfg["committee_size"]
-    monkeypatch.setattr(Registries, "RUNS", {"X01": cfg})
+    monkeypatch.setattr(Registries, "_runs", {"X01": cfg}, raising=False)
     assert ExperimentRunner.validate_experiments() == 1
     assert "folds" in capsys.readouterr().out
 
@@ -122,7 +122,7 @@ def test_multi_model_entry_missing_a_key_is_an_error(
             {"name": "lenet", "dataset": "mnist", "batch_size": 64},  # no epochs/lr
         ],
     }
-    monkeypatch.setattr(Registries, "RUNS", {"X01": cfg})
+    monkeypatch.setattr(Registries, "_runs", {"X01": cfg}, raising=False)
     assert ExperimentRunner.validate_experiments() == 1
     out = capsys.readouterr().out
     assert "models[1]" in out
@@ -134,7 +134,7 @@ def test_missing_profile_is_a_warning_not_an_error(
     """An unprofiled pair blocks that experiment but is not a registry defect —
     it is fixed by running the profiler, so it must not fail the whole check."""
     cfg = _valid_ensemble() | {"model": "vgg16_cbam", "dataset": "imagenette"}
-    monkeypatch.setattr(Registries, "RUNS", {"X01": cfg})
+    monkeypatch.setattr(Registries, "_runs", {"X01": cfg}, raising=False)
     # Patch on Registries, NOT on type(Registries): the metaclass property does
     # `cls._profiles = ...` with cls=Registries, so after the first read the
     # class carries its own attribute and it shadows the metaclass one forever.

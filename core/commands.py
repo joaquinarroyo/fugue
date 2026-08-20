@@ -33,11 +33,11 @@ _COMMANDS: dict[str, tuple[str, str]] = {
         "Check every experiment resolves: models, datasets, profiles",
     ),
     "profile": (
-        "registry.profile_resources:main",
+        "profiling.profile_resources:main",
         "Measure VRAM/RAM profiles on the active GPU",
     ),
     "simulate": (
-        "registry.sim_layouts:main",
+        "profiling.sim_layouts:main",
         "Show how new profiles would move the computed layout",
     ),
     "prefetch": ("helpers.prefetch:main", "Download datasets before a run"),
