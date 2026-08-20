@@ -10,7 +10,6 @@ import queue as _queue
 import shutil
 import subprocess
 import time
-import uuid
 from typing import Any
 
 from core.executors.base import ExecutionStrategy
@@ -93,7 +92,7 @@ class MPSExecutor(ExecutionStrategy):
         """
         if not jobs:
             raise ValueError("No jobs to execute")
-        group_id = f"mp_{uuid.uuid4().hex[:8]}"
+        group_id = self.new_group_id()
         mps_was_started = False
 
         if MPSManager.start(gpu_index=gpu_index):

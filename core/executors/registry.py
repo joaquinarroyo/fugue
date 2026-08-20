@@ -146,6 +146,21 @@ def executor_colors() -> dict[str, str]:
     return {slug: spec.color for slug, spec in _REGISTRY.items()}
 
 
+def slug_for(cls: type) -> str:
+    """The slug an executor class is registered under.
+
+    Matched by import path, so asking costs no import of the other executors.
+    Each executor used to spell its own slug out as the prefix of every group
+    id it wrote, and the copies drifted: the unified model still wrote "unn_",
+    the name it had before the rename.
+    """
+    target = f"{cls.__module__}:{cls.__qualname__}"
+    for slug, spec in _REGISTRY.items():
+        if spec.cls is cls or spec.target == target:
+            return slug
+    return cls.__name__.lower()
+
+
 def recorded_columns() -> list[str]:
     """Every extra column the registered executors write, in registry order."""
     columns: list[str] = []

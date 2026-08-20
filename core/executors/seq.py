@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import time
-import uuid
 from typing import Any
 
 from core.executors.base import ExecutionStrategy
@@ -31,7 +30,7 @@ class SequentialExecutor(ExecutionStrategy):
         Returns:
             Tuple of (results list, group_metrics dict)
         """
-        group_id = f"seq_{uuid.uuid4().hex[:8]}"
+        group_id = self.new_group_id()
         # One job at a time, so there is nothing to lay out: --max-parallel has
         # no meaning here and only --num-workers changes anything.
         effective_nw = self._workers(os.cpu_count() or 0)

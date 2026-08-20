@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from abc import ABC, abstractmethod
 from typing import Any
 
@@ -186,6 +187,18 @@ class ExecutionStrategy(ABC):
     # itself, so the layout simulator can ask any of them — it used to branch on
     # the slug and reach into these as private statics, which meant a plugin
     # executor could not be simulated at all.
+
+    def new_group_id(self) -> str:
+        """A fresh id for one group of jobs, prefixed with this executor.
+
+        The prefix is the registered slug, so a group id says which executor
+        wrote it without a lookup. Each executor used to spell its own out, and
+        the one that got renamed kept the old spelling in its ids long after
+        the column and the CLI had moved on.
+        """
+        from core.executors.registry import slug_for
+
+        return f"{slug_for(type(self))}_{uuid.uuid4().hex[:8]}"
 
     @classmethod
     def ram_first(cls, profile: dict, compiled: bool) -> float:
