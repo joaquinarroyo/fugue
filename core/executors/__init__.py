@@ -21,6 +21,7 @@ from core.executors.registry import (
     parallel_slugs,
     register_executor,
     register_spec,
+    scheduler_choices,
 )
 
 _LAZY = {
@@ -59,4 +60,5 @@ __all__ = [
     "parallel_slugs",
     "register_executor",
     "register_spec",
+    "scheduler_choices",
 ]

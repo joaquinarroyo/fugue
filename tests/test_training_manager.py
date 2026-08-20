@@ -72,7 +72,7 @@ def test_optimizer_name_is_case_insensitive() -> None:
 def test_an_unknown_optimizer_fails_loudly() -> None:
     """Silently falling back would make an HPO sweep report results for an
     optimizer it never used."""
-    with pytest.raises(ValueError, match="Unsupported optimizer"):
+    with pytest.raises(ValueError, match="unknown optimizer 'lion'"):
         TrainingManager._make_optimizer_scaler_crit(
             _job(optimizer="lion"), nn.Linear(2, 2), CPU
         )

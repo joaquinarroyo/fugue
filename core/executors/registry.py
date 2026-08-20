@@ -51,6 +51,8 @@ class ExecutorSpec:
     #: False only for the executor that runs one job at a time.
     group_gpu_metrics: bool = True
     #: Accepts ``--scheduler``; sweeping it for anything else duplicates runs.
+    #: The choices themselves live in ``options["scheduler"]`` — slug to display
+    #: name — so the CLI, the tables and the legend all read one list.
     supports_scheduler: bool = False
     #: Has toggleable extensions, so ``--ablation`` has configs to sweep.
     supports_ablation: bool = False
@@ -113,6 +115,15 @@ def executor_labels() -> dict[str, str]:
 
 def executor_colors() -> dict[str, str]:
     return {slug: spec.color for slug, spec in _REGISTRY.items()}
+
+
+def scheduler_choices() -> dict[str, str]:
+    """Scheduler slug → display name, across every executor that takes one."""
+    choices: dict[str, str] = {}
+    for spec in _REGISTRY.values():
+        if spec.supports_scheduler:
+            choices.update(spec.options.get("scheduler", {}))
+    return choices
 
 
 def baseline_slug() -> str:
@@ -183,6 +194,14 @@ register_spec(
         color="#C44E52",
         target="core.executors.ray:RayExecutor",
         supports_scheduler=True,
+        options={
+            "scheduler": {
+                "fifo": "FIFO",
+                "asha": "ASHA",
+                "median": "Median",
+                "hyperband": "HB",
+            }
+        },
     )
 )
 register_spec(

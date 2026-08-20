@@ -360,6 +360,41 @@ Los flags declarativos de un ejecutor (`supports_scheduler`,
 `supports_ablation`, `baseline`, `group_gpu_metrics`) son lo que evita el
 `if executor == "ray"` repartido por el código.
 
+### Tasks y optimizadores
+
+Una task define su loss, cómo se le da forma a la salida antes de esa loss, y
+qué número reporta como "accuracy" —una tasa de aciertos, un R², una accuracy
+por token—:
+
+```python
+from helpers.tasks import TaskSpec, register_task
+
+register_task(TaskSpec(
+    slug="my_task",
+    criterion=MyLoss,
+    prepare=lambda out, y: (out, y),
+    evaluate=lambda model, loader, device: {"loss": ..., "acc": ...},
+))
+```
+
+Un optimizador se registra con sus **dos** implementaciones, porque el proyecto
+lo construye dos veces: una por job (torch común) y otra apilada sobre K
+sub-modelos en el Modelo Unificado. Registrarlas juntas es lo que impide que
+exista para tres ejecutores y falte en el cuarto:
+
+```python
+from helpers.optimizers import OptimizerSpec, register_optimizer
+
+register_optimizer(OptimizerSpec(
+    slug="lion",
+    build=lambda params, lr, **kw: Lion(params, lr=lr, **kw),
+    stacked_target="my_lab.stacked:build_stacked_lion",   # opcional
+))
+```
+
+Sin `stacked_target`, el Modelo Unificado rechaza ese optimizador por nombre en
+vez de adivinar. Lo mismo con una task sin kernel vectorizado.
+
 ## Desarrollo
 
 ```bash

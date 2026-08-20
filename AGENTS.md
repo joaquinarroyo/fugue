@@ -104,6 +104,13 @@ are all a plugin needs, and `--exec` / experiment `type` values are read back
 out of those registries. An executor's slug is also its value in the `executor`
 column of the results, so renaming one orphans the runs recorded under it.
 
+Same shape for the smaller domains: `helpers/tasks.py` (loss + output shaping +
+metric, with a `vectorised` flag the unified model checks before batching) and
+`helpers/optimizers.py` (per-job builder plus the stacked one, registered
+together so an optimizer cannot exist for three executors and be missing in the
+fourth). A workload declares the config keys it needs (`required_keys`) and how
+to validate its own shape, which is what `fugue validate` asks.
+
 Key files:
 ```
 registry/experiments.json    # E01–E17 definitions (E16–E17 = UnifiedNN paper workloads)
@@ -118,6 +125,8 @@ core/executors/unified/      # Unified-model executor: executor.py (MultiModel +
 core/workloads.py            # Workload registry + EnsembleWorkload, CVWorkload, HPOWorkload, MultiModelWorkload
 
 helpers/training.py          # JobSpec (frozen dataclass) + TrainingManager.train_one()
+helpers/tasks.py             # Task registry: loss, output shaping, and what "acc" means
+helpers/optimizers.py        # Optimizer registry: per-job build + stacked build for the unified model
 helpers/hardware.py          # GPUMonitor, estimate_max_parallel(), optimize_cluster_layout()
 helpers/artifacts.py         # ArtifactManager: CSV/JSON persistence (+ CSV schema migration)
 helpers/registries.py        # ModelSpec + Registries (experiments, profiles, lookups)

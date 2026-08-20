@@ -44,6 +44,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 from core.executors import baseline_slug, parallel_slugs
+from figs.gen_tables import load_registry
 from figs.plotter import (
     EXECUTOR_COLORS,
     EXECUTOR_LABELS,
@@ -51,8 +52,26 @@ from figs.plotter import (
     filter_by_gpu,
 )
 
-# Regression workloads: 'accuracy' is R² there, not a hit rate.
-REGRESSION_EXPS = ("E05", "E06")
+
+def regression_experiments(reg: dict | None = None) -> set[str]:
+    """Experiments whose 'accuracy' is an R², not a hit rate.
+
+    Read off each definition's ``task`` instead of a literal pair of ids: which
+    experiments regress is a property of what they train, and the two lists
+    diverge the moment somebody adds one.
+    """
+    registry = reg if reg is not None else load_registry()
+    return {
+        exp_id
+        for exp_id, cfg in registry.items()
+        if cfg.get("task") == "regression"
+        or (
+            cfg.get("models")
+            and all(e.get("task") == "regression" for e in cfg["models"])
+        )
+    }
+
+
 COMPARED = tuple(parallel_slugs())
 # Half-width of the baseline band, in standard deviations. Two, not one:
 # under normal noise a ±1σ band leaves about a third of the points outside by
@@ -251,11 +270,12 @@ def generate(
     df = df[(df.executor != "ray") | df.scheduler.isna() | (df.scheduler == "fifo")]
     scores = collect(df, individual_raw)
 
-    clf = scores[~scores.exp_id.isin(REGRESSION_EXPS)]
+    regression = regression_experiments()
+    clf = scores[~scores.exp_id.isin(regression)]
 
     # Reported in the text rather than plotted: with a bit-reproducible
     # baseline these are a row of invisible marks.
-    reg = deltas(scores[scores.exp_id.isin(REGRESSION_EXPS)], "acc", relative=False)
+    reg = deltas(scores[scores.exp_id.isin(regression)], "acc", relative=False)
     for r in reg.itertuples():
         print(
             f"    [regresión] {r.exp_id} {r.executor:10s} Δ R² = {mean(r.vals):+.3f} pp"

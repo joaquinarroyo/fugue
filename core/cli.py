@@ -18,8 +18,8 @@ from typing import TYPE_CHECKING, Any
 # warmup is measured cold and repeated runs stay comparable.
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", "/tmp/fugue_inductor")
 
-from core.executors import executor_slugs, get_executor
-from core.workloads import build_workload, workload_slugs
+from core.executors import executor_slugs, get_executor, scheduler_choices
+from core.workloads import build_workload, workload_class, workload_slugs
 from helpers import paths
 from helpers.registries import Registries
 
@@ -345,17 +345,6 @@ class ExperimentRunner:
         dataset registered (plugins included), and a RAM/VRAM profile present
         for each (model, dataset) pair on this machine's GPU.
         """
-        known_types = {"ensemble", "cv", "hpo", "multi_model"}
-        # Mirrors what the workload strategies actually demand at job-generation
-        # time (core/workloads.py): the training triple, plus the one key that
-        # decides how many jobs a workload expands into.
-        per_type_extra = {
-            "ensemble": ("committee_size",),
-            "cv": ("folds",),
-            "hpo": ("search_space",),
-            "multi_model": (),
-        }
-
         models = set(Registries.available_models())
         datasets = set(Registries.available_datasets())
 
@@ -366,37 +355,17 @@ class ExperimentRunner:
         warnings_: list[str] = []
 
         for exp_id, cfg in Registries.RUNS.items():
-            exp_type = cfg.get("type")
-            if exp_type not in known_types:
-                errors.append(
-                    f"{exp_id}: unknown type {exp_type!r} (expected {sorted(known_types)})"
-                )
+            try:
+                workload = workload_class(cfg.get("type"))
+            except ValueError as exc:
+                errors.append(f"{exp_id}: {exc}")
                 continue
 
-            if exp_type == "multi_model":
-                entries = cfg.get("models") or []
-                if not entries:
-                    errors.append(f"{exp_id}: type 'multi_model' but no 'models' list")
-                    continue
-                pairs = [(e.get("name"), e.get("dataset")) for e in entries]
-                for i, entry in enumerate(entries):
-                    for key in ("name", "dataset", "batch_size", "epochs", "lr"):
-                        if key not in entry:
-                            errors.append(f"{exp_id}: models[{i}] missing {key!r}")
-            else:
-                missing = [k for k in ("dataset", "model") if k not in cfg]
-                missing += [k for k in per_type_extra[exp_type] if not cfg.get(k)]
-                # batch_size/epochs/lr may come from the top level or, for HPO,
-                # from the search space that overrides them per trial.
-                space = cfg.get("search_space") or {}
-                for key in ("batch_size", "epochs", "lr"):
-                    if not cfg.get(key) and not space.get(key):
-                        missing.append(key)
-                if missing:
-                    errors.append(f"{exp_id}: missing {sorted(set(missing))}")
-                pairs = [(cfg.get("model"), cfg.get("dataset"))]
+            # What a definition must contain is the workload's business, and
+            # each one answers for its own shape.
+            errors += workload.validate(exp_id, cfg)
 
-            for model, dataset in pairs:
+            for model, dataset in workload.model_dataset_pairs(cfg):
                 if not model or not dataset:
                     continue
                 if model.lower() not in models:
@@ -559,8 +528,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--scheduler",
         nargs="+",
         default=["fifo"],
-        choices=["fifo", "asha", "median", "hyperband"],
-        help="Ray Tune trial schedulers for HPO+ray runs (default: fifo)",
+        choices=list(scheduler_choices()),
+        help="Trial schedulers, for executors that take one (default: fifo)",
     )
     # Matrix controls. Everything above selects cells; these say how to run them.
     p.add_argument(
