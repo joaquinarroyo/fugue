@@ -52,7 +52,7 @@ All fields are loaded via `ModelSpec._KNOWN_FIELDS` filter. Executors read direc
 
 ---
 
-## Profiler (`registry/profile_resources.py`)
+## Profiler (`profiling/profile_resources.py`)
 
 ### Three profiling strategies
 

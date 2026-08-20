@@ -83,7 +83,7 @@ To add a new profile: run the model once with `seq` executor, note the `vram_pea
 1. Define the `nn.Module` in `helpers/registries.py` (or import it).
 2. Register it in the `get_model()` function, returning a `ModelSpec` with `vram_mb` and `ram_mb`.
 3. Add empirical profiles to `registry/ram_profiles.json` for each dataset it will use.
-4. Add experiment entries in `registry/experiments.json`.
+4. Add experiment entries — to `helpers/experiments.py` if they ship with the tool, or to your own `registry/experiments.json`, which is merged over the built-ins.
 
 ## Adding a New Dataset
 
@@ -112,11 +112,11 @@ The framework uses the Strategy pattern. To add a new executor:
 
 2. Register in `experiments/cli.py`.
 
-3. Add any new experiment-level fields to `registry/experiments.json` entries that use this workload.
+3. Add any new experiment-level fields to the entries that use this workload, and declare them in the workload's `required_keys` so `fugue validate` checks for them.
 
 ## Checklist When Adding an Experiment
 
-- [ ] Entry added to `registry/experiments.json` with correct `type`, `size`, and workload-specific fields
+- [ ] Entry added (built-in or your own file) with correct `type`, `size`, and workload-specific fields
 - [ ] `registry/ram_profiles.json` has a profile for the `(model, dataset)` pair
 - [ ] `size` field is correct (check VRAM against classification table)
 - [ ] Tested with `run_sanity_check.sh` or a 1-epoch manual run before committing

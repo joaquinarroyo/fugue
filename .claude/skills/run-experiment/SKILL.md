@@ -57,7 +57,7 @@ CUDA context — the same reason the bash scripts looped over process launches).
 | MPS over a range | `fugue run --exp E08:E10 --exec mp` |
 | Every executor at once | `fugue run --exp E01 --exec seq mp ray unified_model` |
 | HPO scheduler sweep | `fugue run --exp E12:E15 --exec ray --scheduler fifo asha --compile both` |
-| Unified-model ablation | `fugue run --exp all --exec unified_model --ablation --passes 3 --resume` |
+| Unified-model ablation | `fugue run --exp all --exec unified_model --sweep ablation --passes 3 --resume` |
 
 Selection accepts ids (`E01 E03`), inclusive ranges (`E08:E10`, `E08:`, `:E05`),
 lists (`1,4,5`) and `all`.
@@ -68,7 +68,7 @@ lists (`1,4,5`) and `all`.
 | `--resume` | Skip cells already recorded in `master_groups.csv` (counted per pass) |
 | `--since TS` | With `--resume`, only rows at or after `TS` count as done |
 | `--retries N` | Attempts per cell before moving on |
-| `--ablation` | Sweep the six unified-model extension configs |
+| `--sweep ablation` | Walk the six unified-model extension configs, one run per rung. Declared by the executor, so `fugue run --help` lists whatever sweeps the registered executors offer |
 
 ## What Gets Generated
 
@@ -109,7 +109,7 @@ nvidia-smi dmon -s u
 
 ## CUDA MPS (for `mp` executor)
 
-The `mp` executor automatically manages the MPS daemon via `helpers/mps.py`. If a run fails mid-way, the daemon may still be running:
+The `mp` executor automatically manages the MPS daemon via `core/executors/mps.py`. If a run fails mid-way, the daemon may still be running:
 
 ```bash
 # Check
@@ -121,7 +121,7 @@ nvidia-cuda-mps-control -d quit
 
 ## Common Issues
 
-**VRAM OOM**: Reduce `batch_size` in `registry/experiments.json` for the experiment, or check `registry/ram_profiles.json` — the empirical profile may be outdated.
+**VRAM OOM**: Reduce `batch_size` for the experiment (in `helpers/experiments.py` if it ships, or your own `registry/experiments.json`), or check the measured profile in `registry/ram_profiles.json` — the empirical profile may be outdated.
 
 **Ray actor timeout**: Ray executor is still in active development. Check logs in `runs/E{ID}/` for stack traces.
 
