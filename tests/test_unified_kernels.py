@@ -18,7 +18,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
-from core.executors.unified.executor import (
+from core.executors.unified import (
     MultiModel,
     _evaluate_per_model,
     _multi_loss,

@@ -15,13 +15,13 @@ so the feedback can be worked through comment by comment.
 source venv/bin/activate
 
 # Markdown grouped by page (default)
-python scripts/read_pdf_annots.py thesis/src/main.pdf
+python .claude/skills/pdf-annotations/read_pdf_annots.py thesis/src/main.pdf
 
 # JSON, for programmatic filtering
-python scripts/read_pdf_annots.py thesis/src/main.pdf --json
+python .claude/skills/pdf-annotations/read_pdf_annots.py thesis/src/main.pdf --json
 
 # Write to a file instead of stdout (useful for long review passes)
-python scripts/read_pdf_annots.py thesis/src/main.pdf -o /tmp/annots.md
+python .claude/skills/pdf-annotations/read_pdf_annots.py thesis/src/main.pdf -o /tmp/annots.md
 ```
 
 Output per annotation: page number, kind, the **highlighted text** (`>` quote) and the

@@ -38,13 +38,6 @@ from torch.func import (  # type: ignore[attr-defined]
 from torch.utils.data import DataLoader
 
 from core.executors.base import ExecutionStrategy
-from core.executors.unified.stacked_optim import (
-    NON_VECTORISABLE_FLAGS,
-    StackedAdam,
-    StackedSGD,
-    _SlicedStacked,
-    per_submodel_tensor,
-)
 from helpers.hardware import (
     HardwareInfo,
     optimize_cluster_layout,
@@ -53,6 +46,11 @@ from helpers.hardware import (
 from helpers.optimizers import get_optimizer
 from helpers.registries import Registries
 from helpers.splitting import Splitter
+from helpers.stacked_optim import (
+    NON_VECTORISABLE_FLAGS,
+    _SlicedStacked,
+    per_submodel_tensor,
+)
 from helpers.tasks import get_task
 from helpers.training import JobSpec, TrainingManager
 from helpers.utils import Utils
@@ -649,7 +647,7 @@ def _build_stacked_optimizer(
     Only reached from the vmap path when the jobs do not agree on ``lr`` or
     ``optimizer_kwargs`` -- in practice, HPO sweeping a numeric hyperparameter.
     Each such value becomes a length-K vector broadcast over the stacking
-    dimension; see ``core.executors.unified.stacked_optim``.
+    dimension; see ``helpers.stacked_optim``.
 
     Flags that change the update rule rather than scale it cannot be
     vectorised, so a bucket whose jobs disagree on them is rejected outright
@@ -696,38 +694,6 @@ def _build_stacked_optimizer(
         kwargs_per_job=kwargs_per_job,
         device=device,
         dtype=dtype,
-    )
-
-
-def build_stacked_sgd(*, params, lr, vec, kwargs_per_job, **_) -> torch.optim.Optimizer:
-    """SGD over stacked parameters, with a per-sub-model lr/momentum/decay."""
-    return StackedSGD(
-        params,
-        lr=lr,
-        momentum=vec("momentum", 0.0),
-        weight_decay=vec("weight_decay", 0.0),
-        # Scalars: they change the update rule rather than scale it, and a
-        # bucket that disagrees on them was rejected above.
-        dampening=float(kwargs_per_job[0].get("dampening", 0.0)),
-        nesterov=bool(kwargs_per_job[0].get("nesterov", False)),
-    )
-
-
-def build_stacked_adam(
-    *, name, params, lr, vec, kwargs_per_job, device, dtype
-) -> torch.optim.Optimizer:
-    """Adam/AdamW over stacked parameters. torch defaults: Adam decays nothing,
-    AdamW decays 1e-2, and that difference is the whole of ``decoupled``."""
-    decoupled = name == "adamw"
-    betas = [kw.get("betas", (0.9, 0.999)) for kw in kwargs_per_job]
-    return StackedAdam(
-        params,
-        lr=lr,
-        beta1=per_submodel_tensor([float(b[0]) for b in betas], device, dtype),
-        beta2=per_submodel_tensor([float(b[1]) for b in betas], device, dtype),
-        eps=vec("eps", 1e-8),
-        weight_decay=vec("weight_decay", 1e-2 if decoupled else 0.0),
-        decoupled=decoupled,
     )
 
 
@@ -844,7 +810,7 @@ def _unfused_loss(
     """Paper-equivalent unfused loss: K independent loss calls, summed.
 
     Used when ``UnifiedModelFeatures.fused_loss=False``. The per-task formula
-    lives in ``core.executors.unified.kernels``; what differs between tasks is
+    lives in ``helpers.tasks``; what differs between tasks is
     the shape of ``Y`` as much as the loss.
     """
     return _stacked_ops(task).unfused_loss(yp, Y, epoch_mask)

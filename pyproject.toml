@@ -62,7 +62,7 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["helpers*", "core*", "registry*", "figs*"]
-exclude = ["tests*", "docs*", "runs*", "data*", "scripts*", "venv*"]
+exclude = ["tests*", "docs*", "runs*", "data*", "venv*"]
 
 # experiments.json and ram_profiles.json are read at import time by
 # helpers.registries. Without this, a non-editable `pip install .` ships the
@@ -133,7 +133,7 @@ ignore = [
 "figs/gen_all_plots.py" = ["E712", "E701"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["helpers", "core", "registry", "figs", "scripts"]
+known-first-party = ["helpers", "core", "registry", "figs"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -141,7 +141,7 @@ indent-style = "space"
 
 [tool.mypy]
 python_version = "3.12"
-files = ["helpers", "core", "figs", "registry", "scripts", "tests"]
+files = ["helpers", "core", "figs", "registry", "tests"]
 exclude = ['^\.claude/', '^venv/', '^\.venv/', '^runs/', '^data/', '^docs/']
 warn_return_any = false
 warn_unused_configs = true

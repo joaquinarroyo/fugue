@@ -7,7 +7,7 @@ exercises the plugin path itself.
 
 On a GPU host, one command covers the four executors:
 
-    FUGUE_PLUGINS=scripts/smoke_plugin.py fugue run \\
+    FUGUE_PLUGINS=tests/smoke_plugin.py fugue run \\
         --model smoke_net --dataset smoke_clf --k 4 --epochs 1 \\
         --exec seq mp ray unified_model --no-save-results
 
@@ -17,7 +17,7 @@ measurement and has no business in the results file.
 The regression dataset is there because the loss, the metric and the batched
 kernels all take a different path for it:
 
-    FUGUE_PLUGINS=scripts/smoke_plugin.py fugue run \\
+    FUGUE_PLUGINS=tests/smoke_plugin.py fugue run \\
         --model smoke_net --dataset smoke_reg --task regression \\
         --type cv --k 3 --epochs 1 --exec unified_model --no-save-results
 """

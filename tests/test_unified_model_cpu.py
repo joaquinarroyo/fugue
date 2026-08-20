@@ -16,7 +16,7 @@ import pytest
 import torch
 import torch.nn as nn
 
-from core.executors.unified.executor import (
+from core.executors.unified import (
     Float32BatchNorm1d,
     Float32BatchNorm2d,
     Float32LayerNorm,
