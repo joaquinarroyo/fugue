@@ -63,17 +63,15 @@ def test_the_profiler_can_run_on_an_unprofiled_gpu() -> None:
     assert "reachable" in result.stdout
 
 
-def test_reading_profiles_on_an_unprofiled_gpu_raises_with_guidance() -> None:
+def test_reading_profiles_on_an_unprofiled_gpu_warns_and_returns_nothing() -> None:
+    """No profiles is a warning, not a wall: the run goes ahead unestimated."""
     result = _run_with_fake_gpu(
         "nvidia-a100",
         "from helpers.registries import Registries\n"
-        "try:\n"
-        "    Registries.PROFILES\n"
-        "except KeyError as exc:\n"
-        "    print('RAISED', exc)\n",
+        "print('PROFILES', Registries.PROFILES)\n",
     )
     assert result.returncode == 0, result.stderr
-    assert "RAISED" in result.stdout
+    assert "PROFILES {}" in result.stdout
     assert "nvidia-a100" in result.stdout
     assert "fugue profile" in result.stdout
 

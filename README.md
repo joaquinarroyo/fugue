@@ -108,7 +108,7 @@ Flujo típico:
 ```bash
 fugue list                         # qué experimentos hay
 fugue validate                     # que resuelvan modelos, datasets y perfiles
-fugue profile                      # perfilar la GPU actual (~30-60 min, una sola vez)
+fugue profile                      # opcional: perfilar la GPU (~30-60 min, una sola vez)
 
 fugue run --exp E01 --exec seq     # baseline
 fugue run --exp E01 --exec mp      # MPS
@@ -128,12 +128,29 @@ Flags principales de `fugue run`:
 | `--scheduler` | `fifo` | Scheduler de Ray Tune (sólo aplica a HPO con `--exec ray`) |
 | `--seed` / `--split-seed` | 42 / 0 | Semilla de entrenamiento y de partición |
 | `--gpu` | 0 | Índice de GPU |
+| `--max-parallel` | estimado | Cuántos jobs a la vez (sub-modelos en `unified_model`) |
+| `--num-workers` | estimado | Workers de DataLoader por job |
 
-La concurrencia —cuántos jobs simultáneos y cuántos workers de DataLoader— no se
-configura a mano: se estima a partir de los perfiles de VRAM/RAM y de los cores
-del host, y queda registrada en la columna `max_parallel` del CSV de grupos. Por
-eso `fugue profile` es obligatorio en una GPU nueva: sin perfiles no hay
-estimación.
+### Concurrencia: estimada, o a mano
+
+Cuántos jobs corren a la vez y con cuántos workers de DataLoader se estima a
+partir de los perfiles de VRAM/RAM medidos y de los cores del host, y queda
+registrado en la columna `max_parallel` del CSV de grupos.
+
+**El perfil es opcional.** Si no hay uno para ese par (modelo, dataset) —GPU
+recién estrenada, modelo propio— no hay nada por qué dividir la memoria, así que
+fugue avisa y lanza todos los jobs juntos. Puede entrar, o puede dar OOM: no hay
+chequeo posible sin haber medido antes. Ahí entra `--max-parallel`, que fija el
+tamaño del grupo a mano y permite ir bajándolo hasta que entre:
+
+```bash
+fugue run --exp E02 --exec mp                    # los 7 juntos, sin red de seguridad
+fugue run --exp E02 --exec mp --max-parallel 3   # de a 3
+```
+
+`fugue profile` sigue siendo lo que convierte esa prueba y error en una
+estimación: una vez medido el par, la concurrencia sale sola y `--max-parallel`
+pasa a ser innecesario.
 
 ### Modelo Unificado
 
@@ -256,7 +273,7 @@ def load(root, download):
 
 ```bash
 FUGUE_PLUGINS=my_lab.extras fugue validate
-fugue profile --filter my_net__my_data   # perfil obligatorio
+fugue profile --filter my_net__my_data   # opcional: sin esto no se estima la concurrencia
 ```
 
 Un paquete instalado puede declarar un entry point `fugue.plugins` en lugar de

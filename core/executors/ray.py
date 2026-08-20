@@ -57,11 +57,20 @@ class RayExecutor(ExecutionStrategy):
         os.environ["RAY_ROTATION_MAX_BYTES"] = "1000"
         os.environ["RAY_ROTATION_BACKUP_COUNT"] = "0"
 
-    def __init__(self, scheduler: str = "fifo") -> None:
+    def __init__(
+        self,
+        scheduler: str = "fifo",
+        *,
+        max_parallel: int | None = None,
+        num_workers: int | None = None,
+    ) -> None:
         """Args:
         scheduler: Ray Tune trial scheduler for HPO runs.
                    Supported values: fifo, asha, median, hyperband.
+        max_parallel: Concurrent trials, overriding the estimate.
+        num_workers: DataLoader workers per trial, overriding the estimate.
         """
+        super().__init__(max_parallel=max_parallel, num_workers=num_workers)
         self._scheduler = scheduler
 
     def _estimate_parallelism(
@@ -81,27 +90,31 @@ class RayExecutor(ExecutionStrategy):
         conservative slot cost; lighter jobs leave headroom unused at runtime.
         """
         K = len(jobs)
-        if RayExecutor._is_heterogeneous(jobs):
-            profiles = [
-                Registries.PROFILES[f"{j.model.lower()}__{j.dataset}"] for j in jobs
-            ]
-            vram_per_job = max(p["vram_mb"] for p in profiles)
-            ram_per_job = max(
-                RayExecutor._ray_ram(p, jobs[0].compile) for p in profiles
+        found = [Registries.profile_for(j.model, j.dataset) for j in jobs]
+        profiles = [p for p in found if p is not None]
+        if len(profiles) < len(jobs):
+            # Unprofiled workload: nothing to divide the memory by. Fall back to
+            # the shared policy (everything at once, or whatever --max-parallel
+            # says) and give Ray a CPU share consistent with that.
+            eff_parallel, effective_nw = self._resolve_layout(
+                K=K, gpu_index=gpu_index, vram_mb=None, ram_mb=None
             )
-            marginals = [
-                RayExecutor._ray_ram_marginal(p, jobs[0].compile) for p in profiles
-            ]
-            ram_marginal = (
-                max(m for m in marginals if m is not None)
-                if all(m is not None for m in marginals)
-                else None
+            return (
+                eff_parallel,
+                effective_nw,
+                max(1, (os.cpu_count() or 4) // eff_parallel),
             )
-        else:
-            profile = Registries.PROFILES[f"{jobs[0].model.lower()}__{jobs[0].dataset}"]
-            vram_per_job = profile["vram_mb"]
-            ram_per_job = RayExecutor._ray_ram(profile, jobs[0].compile)
-            ram_marginal = RayExecutor._ray_ram_marginal(profile, jobs[0].compile)
+
+        vram_per_job = max(p["vram_mb"] for p in profiles)
+        ram_per_job = max(RayExecutor._ray_ram(p, jobs[0].compile) for p in profiles)
+        marginals = [
+            RayExecutor._ray_ram_marginal(p, jobs[0].compile) for p in profiles
+        ]
+        ram_marginal = (
+            max(m for m in marginals if m is not None)
+            if all(m is not None for m in marginals)
+            else None
+        )
 
         # Pass 1: estimate per-worker overhead using uncapped hardware max
         preliminary_layout = optimize_cluster_layout(
@@ -124,8 +137,9 @@ class RayExecutor(ExecutionStrategy):
             max_jobs=K,
             ram_marginal_mb=ram_marginal,
         )
-        eff_parallel = final_layout["jobs"]
-        effective_nw = final_layout["workers"]
+        eff_parallel, effective_nw = self._apply_overrides(
+            final_layout["jobs"], final_layout["workers"]
+        )
         cpu_per_trial = max(1, (os.cpu_count() or 4) // eff_parallel)
         return eff_parallel, effective_nw, cpu_per_trial
 

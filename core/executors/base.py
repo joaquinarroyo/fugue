@@ -5,12 +5,89 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Any
 
-from helpers.hardware import get_free_vram_mb
+from helpers.hardware import (
+    get_free_vram_mb,
+    optimize_cluster_layout,
+    workers_for_concurrency,
+)
 from helpers.training import JobSpec
 
 
 class ExecutionStrategy(ABC):
     """Abstract base class for execution strategies."""
+
+    def __init__(
+        self,
+        *,
+        max_parallel: int | None = None,
+        num_workers: int | None = None,
+    ) -> None:
+        """Args:
+        max_parallel: Hard cap on concurrent units, overriding the estimate.
+        num_workers: DataLoader workers per unit, overriding the estimate.
+        """
+        self._max_parallel = max_parallel
+        self._num_workers = num_workers
+
+    def _resolve_layout(
+        self,
+        *,
+        K: int,
+        gpu_index: int,
+        vram_mb: float | None,
+        ram_mb: float | None,
+        ram_marginal_mb: float | None = None,
+        ray_overhead_mb: float = 0.0,
+    ) -> tuple[int, int]:
+        """Return ``(concurrent_units, num_workers)`` for this group.
+
+        Three ways to get there, in order of precedence:
+
+        1. What the user passed (``--max-parallel`` / ``--num-workers``). An
+           explicit number always wins — it is the knob for tuning a layout by
+           hand on hardware nobody profiled.
+        2. The estimate from the measured profile, when there is one.
+        3. Everything at once. Without a profile there is no VRAM or RAM figure
+           to divide by, and inventing one would be worse than admitting it:
+           the run launches all K units and either fits or OOMs, which is the
+           signal to lower ``--max-parallel`` (or profile the pair).
+        """
+        if vram_mb is None or ram_mb is None:
+            units = self._max_parallel or K
+            workers = (
+                self._num_workers
+                if self._num_workers is not None
+                else workers_for_concurrency(units)
+            )
+            print(
+                f"  [WARN] No profile for this workload: running {units}/{K} units "
+                f"at once with {workers} workers, without a memory check."
+            )
+            return units, workers
+
+        layout = optimize_cluster_layout(
+            vram_mb=vram_mb,
+            ram_mb=ram_mb,
+            gpu_index=gpu_index,
+            max_jobs=K,
+            ram_marginal_mb=ram_marginal_mb,
+            ray_overhead_mb=ray_overhead_mb,
+        )
+        return self._apply_overrides(layout["jobs"], layout["workers"])
+
+    def _workers(self, estimated: int) -> int:
+        """``--num-workers`` if the user set it, the estimate otherwise."""
+        return self._num_workers if self._num_workers is not None else estimated
+
+    def _apply_overrides(self, units: int, workers: int) -> tuple[int, int]:
+        """Let explicit CLI numbers win over an estimate, saying so when they do."""
+        if self._max_parallel is not None and self._max_parallel != units:
+            print(f"  [INFO] --max-parallel={self._max_parallel} overrides {units}")
+            units = self._max_parallel
+        if self._num_workers is not None and self._num_workers != workers:
+            print(f"  [INFO] --num-workers={self._num_workers} overrides {workers}")
+            workers = self._num_workers
+        return units, workers
 
     @abstractmethod
     def execute(

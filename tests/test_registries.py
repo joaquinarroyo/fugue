@@ -70,9 +70,10 @@ def test_resolve_active_gpu_key_falls_back_when_no_cuda(monkeypatch) -> None:
     assert Registries._resolve_active_gpu_key(fake_profiles) == "nvidia-t4"
 
 
-def test_resolve_active_gpu_key_raises_on_unknown_gpu(monkeypatch) -> None:
-    """If the active GPU has no profile bucket, fail loudly — silently using
-    another GPU's profiles would produce wrong concurrency estimates.
+def test_resolve_active_gpu_key_keeps_an_unprofiled_gpu(monkeypatch, capsys) -> None:
+    """An unprofiled GPU keeps its own key — which resolves to no profiles at
+    all. It never borrows another card's numbers: that would produce a wrong
+    concurrency estimate instead of an absent one.
     """
     from helpers import hardware
 
@@ -80,8 +81,8 @@ def test_resolve_active_gpu_key_raises_on_unknown_gpu(monkeypatch) -> None:
     fake_profiles: dict[str, dict[str, dict[str, float]]] = {
         "nvidia-t4": {"x__y": {"vram_mb": 1.0, "ram_mb": 1.0}}
     }
-    with pytest.raises(KeyError, match="nvidia-h100"):
-        Registries._resolve_active_gpu_key(fake_profiles)
+    assert Registries._resolve_active_gpu_key(fake_profiles) == "nvidia-h100"
+    assert "nvidia-h100" in capsys.readouterr().out
 
 
 def test_modelspec_wraps_module_and_carries_profile() -> None:

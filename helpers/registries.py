@@ -68,8 +68,8 @@ class ModelSpec(nn.Module):
         self,
         module: nn.Module,
         *,
-        vram_mb: float,
-        ram_mb: float,
+        vram_mb: float | None = None,
+        ram_mb: float | None = None,
         ram_mb_marginal: float | None = None,
         ram_mb_compiled: float | None = None,
         ram_mb_marginal_compiled: float | None = None,
@@ -132,9 +132,13 @@ class _RegistriesMeta(type):
 
     @property
     def PROFILES(cls) -> dict[str, dict[str, float]]:
-        """Resource profiles for the active GPU, keyed ``model__dataset``."""
+        """Resource profiles for the active GPU, keyed ``model__dataset``.
+
+        Empty when this GPU was never profiled — a missing profile costs
+        accuracy in the concurrency estimate, not the ability to run.
+        """
         if cls._profiles is None:
-            cls._profiles = cls.ALL_PROFILES[cls.GPU_KEY]  # type: ignore[attr-defined]
+            cls._profiles = cls.ALL_PROFILES.get(cls.GPU_KEY, {})  # type: ignore[attr-defined]
         return cls._profiles
 
     def reset_profile_cache(cls) -> None:
@@ -191,9 +195,10 @@ class Registries(metaclass=_RegistriesMeta):
         falls back to the first GPU bucket in the JSON so non-GPU contexts
         (CI, static analysis, docs builds) still get a valid flat dict.
 
-        Raises rather than falling back when CUDA reports a GPU that has no
-        bucket: scheduling an A100 with a T4's memory numbers would silently
-        produce a wrong concurrency layout.
+        A GPU with no bucket keeps its own key, which resolves to an empty
+        profile dict. It never falls back to another card's numbers:
+        scheduling an A100 with a T4's memory measurements would silently
+        produce a wrong concurrency layout, which is worse than having none.
         """
         from helpers.hardware import HardwareInfo
 
@@ -202,10 +207,11 @@ class Registries(metaclass=_RegistriesMeta):
         except Exception:
             return next(iter(all_profiles))
         if gpu_key not in all_profiles:
-            available = list(all_profiles)
-            raise KeyError(
-                f"No RAM/VRAM profiles for GPU {gpu_key!r}. Profiled GPUs: {available}. "
-                f"Generate them with: fugue profile"
+            print(
+                f"  [WARN] No RAM/VRAM profiles for GPU {gpu_key!r} "
+                f"(profiled: {list(all_profiles)}). Concurrency cannot be "
+                f"estimated; runs will launch every job at once unless you pass "
+                f"--max-parallel. Measure them with `fugue profile`."
             )
         return gpu_key
 
@@ -238,21 +244,42 @@ class Registries(metaclass=_RegistriesMeta):
     ) -> ModelSpec:
         """Create a ModelSpec (model + resource profile) by name.
 
-        Requires a RAM/VRAM profile for this GPU. Use ``build_module()`` when
-        the profile is not yet available (e.g. during profiling).
+        An unprofiled (model, dataset) still returns a ModelSpec, with every
+        resource field left as ``None``. The concurrency estimator reads those
+        fields; with none to read it stops estimating and the executors run
+        every job at once. Profiling is what makes the layout safe, not what
+        makes the tool work.
         """
         key = name.lower()
         profile_key = f"{key}__{dataset.lower()}"
-        profile = Registries.PROFILES.get(profile_key)
+        profile = Registries.profile_for(name, dataset)
         if profile is None:
-            raise ValueError(
-                f"No RAM/VRAM profile for '{profile_key}' on GPU '{Registries.GPU_KEY}'. "
-                f"Run: fugue profile --filter {profile_key}\n"
-                f"Profiled on this GPU: {list(Registries.PROFILES.keys())}"
-            )
+            Registries._warn_unprofiled(profile_key)
         module = Registries.build_module(name, n_classes, in_shape)
-        spec_fields = {k: v for k, v in profile.items() if k in ModelSpec._KNOWN_FIELDS}
+        spec_fields = {
+            k: v for k, v in (profile or {}).items() if k in ModelSpec._KNOWN_FIELDS
+        }
         return ModelSpec(module, **spec_fields)
+
+    _unprofiled_warned: set[str] = set()
+
+    @staticmethod
+    def _warn_unprofiled(profile_key: str) -> None:
+        """Warn once per (model, dataset) that its resource profile is missing."""
+        if profile_key in Registries._unprofiled_warned:
+            return
+        Registries._unprofiled_warned.add(profile_key)
+        print(
+            f"  [WARN] No RAM/VRAM profile for {profile_key!r} on GPU "
+            f"{Registries.GPU_KEY!r}: concurrency will not be estimated. "
+            f"Cap it by hand with --max-parallel, or measure the profile with "
+            f"`fugue profile --filter {profile_key}`."
+        )
+
+    @staticmethod
+    def profile_for(model: str, dataset: str) -> dict[str, float] | None:
+        """Resource profile for a (model, dataset) pair, or None if unmeasured."""
+        return Registries.PROFILES.get(f"{model.lower()}__{dataset.lower()}")
 
     @staticmethod
     def get_dataset(

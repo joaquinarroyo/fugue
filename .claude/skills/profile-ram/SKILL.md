@@ -10,6 +10,10 @@ description: How to profile, read, update, and validate RAM/VRAM profiles in the
 RAM profiles are empirical measurements of the host-memory cost per training job, stored in `registry/ram_profiles.json`.
 Each profile is keyed by `"{model}__{dataset}"` and carries executor-specific fields used by `optimize_cluster_layout()` to decide how many jobs can run in parallel.
 
+They are optional: an unprofiled pair runs with every job launched at once and a
+warning, and `--max-parallel N` caps that by hand. Profiling is what turns that
+trial and error into an estimate — it is not what makes a run possible.
+
 ---
 
 ## Profile fields

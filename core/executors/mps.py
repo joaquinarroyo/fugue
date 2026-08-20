@@ -14,7 +14,7 @@ import uuid
 from typing import Any
 
 from core.executors.base import ExecutionStrategy
-from helpers.hardware import GPUMonitor, optimize_cluster_layout
+from helpers.hardware import GPUMonitor
 from helpers.registries import Registries
 from helpers.training import JobSpec, TrainingManager
 
@@ -104,13 +104,15 @@ class MPSExecutor(ExecutionStrategy):
 
         # Jointly optimise parallel jobs and DataLoader workers for this hardware
         K = len(jobs)
-        if MPSExecutor._is_heterogeneous(jobs):
+        found = [Registries.profile_for(j.model, j.dataset) for j in jobs]
+        profiles = [p for p in found if p is not None]
+        vram_per_job: float | None = None
+        ram_per_job: float | None = None
+        ram_marginal: float | None = None
+        if len(profiles) == len(jobs):
             # Use the heaviest per-job profile as a conservative slot cost; the
             # estimator picks max_parallel under that assumption, and lighter
             # jobs simply leave VRAM/RAM headroom unused at runtime.
-            profiles = [
-                Registries.PROFILES[f"{j.model.lower()}__{j.dataset}"] for j in jobs
-            ]
             vram_per_job = max(p["vram_mb"] for p in profiles)
             ram_per_job = max(
                 MPSExecutor._mps_ram(p, jobs[0].compile) for p in profiles
@@ -123,20 +125,13 @@ class MPSExecutor(ExecutionStrategy):
                 if all(m is not None for m in marginals)
                 else None
             )
-        else:
-            profile = Registries.PROFILES[f"{jobs[0].model.lower()}__{jobs[0].dataset}"]
-            vram_per_job = profile["vram_mb"]
-            ram_per_job = MPSExecutor._mps_ram(profile, jobs[0].compile)
-            ram_marginal = MPSExecutor._mps_ram_marginal(profile, jobs[0].compile)
-        layout = optimize_cluster_layout(
+        eff_parallel, effective_nw = self._resolve_layout(
+            K=K,
+            gpu_index=gpu_index,
             vram_mb=vram_per_job,
             ram_mb=ram_per_job,
-            gpu_index=gpu_index,
-            max_jobs=K,
             ram_marginal_mb=ram_marginal,
         )
-        eff_parallel = layout["jobs"]
-        effective_nw = layout["workers"]
         if eff_parallel < K:
             print(f"  [INFO] Pooling {K} jobs with max_parallel={eff_parallel}")
 
