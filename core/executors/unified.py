@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import gc
 import time
-import uuid
 from typing import Any
 
 import torch
@@ -1710,7 +1709,7 @@ class UnifiedModelExecutor(ExecutionStrategy):
         """
         from helpers.hardware import GPUMonitor
 
-        group_id = f"unn_{uuid.uuid4().hex[:8]}"
+        group_id = self.new_group_id()
         K_total = len(all_jobs)
 
         group_mon = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)

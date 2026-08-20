@@ -414,7 +414,7 @@ class RayExecutor(ExecutionStrategy):
         if not jobs:
             raise ValueError("No jobs to execute")
 
-        group_id = f"ray_{uuid.uuid4().hex[:8]}"
+        group_id = self.new_group_id()
         K = len(jobs)
 
         _ram_before_mb = get_available_ram_mb()
