@@ -62,15 +62,15 @@ def test_an_optimizer_without_a_stacked_form_says_so() -> None:
 
 def test_prepare_reshapes_what_each_loss_expects() -> None:
     out, y = torch.randn(4, 3), torch.randint(0, 3, (4,))
-    assert get_task("classification").prepare(out, y)[0].shape == (4, 3)
+    assert tuple(get_task("classification").prepare(out, y)[0].shape) == (4, 3)
 
     reg_out, reg_y = torch.randn(4, 1), torch.randn(4)
     prepared, target = get_task("regression").prepare(reg_out, reg_y)
-    assert prepared.shape == (4,) and target.shape == (4,)
+    assert tuple(prepared.shape) == (4,) and tuple(target.shape) == (4,)
 
     lm_out, lm_y = torch.randn(2, 5, 7), torch.randint(0, 7, (2, 5))
     flat_out, flat_y = get_task("language_modeling").prepare(lm_out, lm_y)
-    assert flat_out.shape == (10, 7) and flat_y.shape == (10,)
+    assert tuple(flat_out.shape) == (10, 7) and tuple(flat_y.shape) == (10,)
 
 
 def test_criterion_and_prepare_agree_on_the_loss() -> None:

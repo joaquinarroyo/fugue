@@ -11,21 +11,21 @@ Now a task declares itself once:
 
     register_task(TaskSpec(slug="mine", criterion=..., prepare=..., evaluate=...))
 
-``vectorised`` says whether the unified model knows how to batch K sub-models of
-this task in one kernel. It is False for anything registered from outside, and
-the executor refuses such a task with a message instead of guessing.
+``stacked_target`` points at the K-sub-model kernels the unified model needs to
+batch this task — loss, fused loss, lockstep loss, one-pass evaluation. Without
+them that executor refuses the task by name instead of guessing; every other
+executor runs it fine.
 """
 
 from __future__ import annotations
 
+import importlib
 from collections.abc import Callable
 from dataclasses import dataclass
 
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
-
-Tensor = torch.Tensor
 
 
 @dataclass(frozen=True)
@@ -36,12 +36,29 @@ class TaskSpec:
     #: The loss module, built fresh per job.
     criterion: Callable[[], nn.Module]
     #: ``(output, target) -> (output, target)`` reshaped for that loss.
-    prepare: Callable[[Tensor, Tensor], tuple[Tensor, Tensor]]
+    prepare: Callable[[torch.Tensor, torch.Tensor], tuple[torch.Tensor, torch.Tensor]]
     #: ``(model, loader, device) -> {"loss": …, "acc": …}``. "acc" is whatever
     #: the task's headline number is: a hit rate, an R², a token accuracy.
     evaluate: Callable[[nn.Module, DataLoader, torch.device], dict[str, float]]
-    #: The unified model has a K-sub-model kernel for it.
-    vectorised: bool = False
+    #: ``"module:NAME"`` of the K-sub-model kernels the unified model needs
+    #: (see ``core.executors.unified.kernels``), resolved on first use. Empty
+    #: when this task has none, which that executor reports by name.
+    stacked_target: str = ""
+
+    @property
+    def vectorised(self) -> bool:
+        """Whether the unified model can batch K sub-models of this task."""
+        return bool(self.stacked_target)
+
+    def stacked_ops(self):
+        if not self.stacked_target:
+            raise ValueError(
+                f"task {self.slug!r} has no vectorised kernels, so the unified "
+                f"model cannot batch it. Run it under another executor, or "
+                f"register them (see core/executors/unified/kernels.py)."
+            )
+        module_name, _, attribute = self.stacked_target.partition(":")
+        return getattr(importlib.import_module(module_name), attribute)
 
 
 _TASKS: dict[str, TaskSpec] = {}
@@ -68,17 +85,21 @@ def task_slugs() -> list[str]:
 # ── Built-ins ────────────────────────────────────────────────────────────────
 
 
-def _identity(out: Tensor, y: Tensor) -> tuple[Tensor, Tensor]:
+def _identity(out: torch.Tensor, y: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     return out, y
 
 
-def _flatten_tokens(out: Tensor, y: Tensor) -> tuple[Tensor, Tensor]:
+def _flatten_tokens(
+    out: torch.Tensor, y: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
     """``(B, S, V)`` logits and ``(B, S)`` targets → flat ``(B·S, V)``/``(B·S,)``."""
     b, s, v = out.shape
     return out.reshape(b * s, v), y.reshape(b * s)
 
 
-def _squeeze_last(out: Tensor, y: Tensor) -> tuple[Tensor, Tensor]:
+def _squeeze_last(
+    out: torch.Tensor, y: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
     return out.squeeze(-1), y
 
 
@@ -160,7 +181,7 @@ register_task(
         criterion=nn.CrossEntropyLoss,
         prepare=_identity,
         evaluate=_evaluate_classification,
-        vectorised=True,
+        stacked_target="core.executors.unified.kernels:CLASSIFICATION",
     )
 )
 register_task(
@@ -169,7 +190,7 @@ register_task(
         criterion=nn.MSELoss,
         prepare=_squeeze_last,
         evaluate=_evaluate_regression,
-        vectorised=True,
+        stacked_target="core.executors.unified.kernels:REGRESSION",
     )
 )
 register_task(
@@ -178,6 +199,6 @@ register_task(
         criterion=nn.CrossEntropyLoss,
         prepare=_flatten_tokens,
         evaluate=_evaluate_language_modeling,
-        vectorised=True,
+        stacked_target="core.executors.unified.kernels:LANGUAGE_MODELING",
     )
 )

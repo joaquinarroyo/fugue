@@ -122,6 +122,7 @@ Flags principales de `fugue run`:
 | Flag | Default | Qué hace |
 |------|---------|----------|
 | `--exp E01` | obligatorio | Experimentos: ids, rangos (`E08:E10`), listas (`1,4,5`) o `all` |
+| `--task` | `classification` | Qué aprende el modelo: decide la loss y qué mide "accuracy" (sólo ad-hoc) |
 | `--exec` | `seq` | Estrategias: `seq`, `mp`, `ray`, `unified_model` (acepta varias) |
 | `--compile` | off | `off`, `on` o `both` (corre cada celda sin y con `torch.compile`) |
 | `--scheduler` | `fifo` | Schedulers de Ray Tune (acepta varios; sólo aplica a `--exec ray`) |
@@ -283,7 +284,7 @@ descripción directa, arma la definición en memoria y corre.
 
 ```bash
 fugue run --model resnet18 --dataset cifar10 --k 5 --epochs 10 --exec mp
-fugue run --model mlp --dataset cal_housing --type cv --k 5 --exec seq
+fugue run --model mlp --dataset cal_housing --task regression --type cv --k 5
 fugue run --model resnet18 --dataset cifar10 --type hpo \
           --search-space lr=0.1,0.01 batch_size=64,128 --exec ray
 fugue run --type multi_model --model lenet resnet18 --dataset mnist cifar10

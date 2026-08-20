@@ -634,6 +634,11 @@ def _setup_device(gpu_index: int) -> tuple[torch.device, str]:
     return device, device_type
 
 
+def _stacked_ops(task: str):
+    """The K-sub-model kernels for ``task``, or a refusal naming it."""
+    return get_task(task).stacked_ops()
+
+
 def _build_stacked_optimizer(
     jobs: list[JobSpec],
     multi: MultiModel,
@@ -836,48 +841,13 @@ def _unfused_loss(
     epoch_mask: torch.Tensor | None,
     task: str,
 ) -> torch.Tensor:
-    """Paper-equivalent unfused loss: K independent CE/MSE calls summed.
+    """Paper-equivalent unfused loss: K independent loss calls, summed.
 
-    Used when ``UnifiedModelFeatures.fused_loss=False``.  ``Y`` shape:
-    ``(K, B)`` for the homogeneous trainer (per-sub-model targets),
-    ``(B,)`` for the ensemble trainer (shared target).  ``epoch_mask``
-    is honoured only when provided and non-trivial (homogeneous path).
+    Used when ``UnifiedModelFeatures.fused_loss=False``. The per-task formula
+    lives in ``core.executors.unified.kernels``; what differs between tasks is
+    the shape of ``Y`` as much as the loss.
     """
-    K = yp.shape[0]
-    total = yp.new_zeros(())
-    if Y.dim() == 1:
-        # Ensemble path: shared target across all sub-models.
-        if task == "regression":
-            for i in range(K):
-                total = total + F.mse_loss(yp[i], Y)
-        else:
-            for i in range(K):
-                total = total + F.cross_entropy(yp[i], Y)
-        return total
-    # Homogeneous path: per-sub-model target, optional mask.
-    if task == "regression":
-        for i in range(K):
-            li = F.mse_loss(yp[i], Y[i])
-            if epoch_mask is not None:
-                li = li * epoch_mask[i]
-            total = total + li
-    elif task == "language_modeling":
-        # yp[i]: (B, seq_len, vocab_size)
-        # Y: (B, seq_len) when shared_loader (multi_model), (K, B, seq_len) otherwise
-        y_shared = Y.dim() == 2
-        for i in range(K):
-            yi = Y if y_shared else Y[i]
-            li = F.cross_entropy(yp[i].reshape(-1, yp[i].shape[-1]), yi.reshape(-1))
-            if epoch_mask is not None:
-                li = li * epoch_mask[i]
-            total = total + li
-    else:
-        for i in range(K):
-            li = F.cross_entropy(yp[i], Y[i])
-            if epoch_mask is not None:
-                li = li * epoch_mask[i]
-            total = total + li
-    return total
+    return _stacked_ops(task).unfused_loss(yp, Y, epoch_mask)
 
 
 def _homogeneity_key(job: JobSpec) -> tuple:
@@ -1322,65 +1292,15 @@ def _evaluate_per_model(
     device: torch.device,
     task: str,
 ) -> list[dict[str, float]]:
-    """Evaluate all K sub-models in one loader pass via the streamed forward.
+    """Score all K sub-models in one loader pass via the streamed forward.
 
-    Restored from b0b222d.  Replaces K sequential ``_evaluate`` calls (K full
-    loader passes) with a single pass that drives ``multi(x)`` once per batch
-    and accumulates per-model losses / hits on-device, avoiding K-1 redundant
-    data iterations.  For ENS K=7 on CIFAR-10 this collapses eval from ~22 s
-    to ~3 s.
+    Replaces K sequential ``_evaluate`` calls (K full loader passes) with a
+    single pass that drives ``multi(x)`` once per batch and accumulates
+    per-model numbers on-device. For ENS K=7 on CIFAR-10 this collapses eval
+    from ~22 s to ~3 s.
     """
     multi.eval()
-    n = multi._K
-    if task == "regression":
-        ss_res = torch.zeros(n, device=device)
-        y_sum = torch.zeros((), device=device)
-        y_sq_sum = torch.zeros((), device=device)
-        total = 0
-        with torch.no_grad():
-            for x, y in loader:
-                x = x.to(device, non_blocking=True)
-                y = y.to(device, non_blocking=True)
-                yp = multi(x)
-                ss_res += ((yp - y.unsqueeze(0)) ** 2).sum(dim=-1)
-                y_sum += y.sum()
-                y_sq_sum += (y**2).sum()
-                total += x.size(0)
-        ss_res_cpu = ss_res.cpu()
-        mean_y = (y_sum / total).item() if total > 0 else 0.0
-        ss_tot = y_sq_sum.item() - total * (mean_y**2)
-        return [
-            {
-                "loss": (ss_res_cpu[i].item() / total) if total > 0 else 0.0,
-                "acc": (1.0 - ss_res_cpu[i].item() / ss_tot) if ss_tot > 0 else 0.0,
-            }
-            for i in range(n)
-        ]
-    loss_sum = torch.zeros(n, device=device)
-    correct = torch.zeros(n, dtype=torch.long, device=device)
-    total = 0
-    with torch.no_grad():
-        for x, y in loader:
-            x = x.to(device, non_blocking=True)
-            y = y.to(device, non_blocking=True)
-            yp = multi(x)
-            n_, b, c = yp.shape
-            loss_sum += (
-                F.cross_entropy(yp.reshape(n_ * b, c), y.repeat(n_), reduction="none")
-                .reshape(n_, b)
-                .sum(dim=-1)
-            )
-            correct += (yp.argmax(dim=-1) == y.unsqueeze(0)).sum(dim=-1)
-            total += b
-    loss_cpu = loss_sum.cpu()
-    correct_cpu = correct.cpu()
-    return [
-        {
-            "loss": (loss_cpu[i].item() / total) if total > 0 else 0.0,
-            "acc": (correct_cpu[i].item() / total) if total > 0 else 0.0,
-        }
-        for i in range(n)
-    ]
+    return _stacked_ops(task).evaluate(multi, loader, device)
 
 
 def _finalize(
@@ -1516,16 +1436,8 @@ def _run_lockstep(s: _BucketState, device: torch.device) -> None:
 
 
 def _multi_loss(yp: torch.Tensor, y: torch.Tensor, task: str) -> torch.Tensor:
-    """Inline equivalent of b0b222d MultiLoss.forward — fast-path lockstep.
-
-    yp: (K, B, C) classification or (K, B) regression.  y: (B,) — shared
-    target across the K sub-models (ensemble path only).
-    """
-    if task == "regression":
-        return ((yp - y.unsqueeze(0)) ** 2).mean(dim=-1).sum()
-    n, b, c = yp.shape
-    per_sample = F.cross_entropy(yp.reshape(n * b, c), y.repeat(n), reduction="none")
-    return per_sample.reshape(n, b).mean(dim=-1).sum()
+    """Lockstep fast path: one target shared by the K sub-models (ensemble)."""
+    return _stacked_ops(task).lockstep_loss(yp, y)
 
 
 def _hand_off_to_stream(
@@ -1711,45 +1623,15 @@ def _vectorized_loss(
     epoch_mask: torch.Tensor | None,
     task: str,
 ) -> torch.Tensor:
-    """Sum-of-mean per-sub-model loss in one fused kernel call.
+    """The same sum-of-means as ``_unfused_loss``, in one kernel call.
 
-    One ``cross_entropy`` over ``(K*B, C)`` for classification; one
-    elementwise MSE over ``(K, B)`` for regression.
-
-    ``Y`` may be per-sub-model — shape ``(K, B)`` for the homogeneous path
-    — or shared across sub-models — shape ``(B,)`` for the ensemble path.
-    The shared case fast-paths via ``y.repeat(K)`` instead of materialising
-    a ``(K, B)`` copy (the bottleneck identified vs the b0b222d baseline).
-
-    ``epoch_mask=None`` skips the per-sub-model multiply (the common case
-    while all sub-models are still active).  When non-None, finished
-    sub-models' contributions are zero-masked.
+    ``Y`` may be per-sub-model — ``(K, B)`` on the homogeneous path — or shared
+    across sub-models — ``(B,)`` on the ensemble one; the shared case repeats
+    the target rather than materialising a ``(K, B)`` copy. ``epoch_mask=None``
+    skips the per-sub-model multiply, which is the common case while every
+    sub-model is still training.
     """
-    shared = Y.dim() < yp.dim() - 1  # heuristic: Y missing the K-dim
-    if task == "regression":
-        # yp: (K, B); Y: (B,) shared OR (K, B) per-sub
-        diff = yp - Y.unsqueeze(0) if shared else yp - Y
-        loss_per_sub = (diff * diff).mean(dim=-1)
-        if epoch_mask is not None:
-            loss_per_sub = loss_per_sub * epoch_mask
-        return loss_per_sub.sum()
-    if task == "language_modeling":
-        # yp: (K, B, seq_len, vocab_size); Y: (B, seq_len) shared OR (K, B, seq_len)
-        n, b, s, c = yp.shape
-        y_flat = Y.reshape(b * s).repeat(n) if shared else Y.reshape(n * b * s)
-        per_sample = F.cross_entropy(yp.reshape(n * b * s, c), y_flat, reduction="none")
-        loss_per_sub = per_sample.reshape(n, b * s).mean(dim=-1)
-        if epoch_mask is not None:
-            loss_per_sub = loss_per_sub * epoch_mask
-        return loss_per_sub.sum()
-    # Classification: yp (K, B, C); Y (B,) shared OR (K, B) per-sub
-    n, b, c = yp.shape
-    y_flat = Y.repeat(n) if shared else Y.reshape(n * b)
-    per_sample = F.cross_entropy(yp.reshape(n * b, c), y_flat, reduction="none")
-    loss_per_sub = per_sample.reshape(n, b).mean(dim=-1)
-    if epoch_mask is not None:
-        loss_per_sub = loss_per_sub * epoch_mask
-    return loss_per_sub.sum()
+    return _stacked_ops(task).fused_loss(yp, Y, epoch_mask)
 
 
 class UnifiedModelExecutor(ExecutionStrategy):
