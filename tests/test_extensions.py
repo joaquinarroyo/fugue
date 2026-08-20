@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -162,3 +164,45 @@ def test_empty_plugins_env_is_ignored(
     monkeypatch.setenv(extensions.PLUGINS_ENV, "")
     extensions._plugins_loaded = False
     assert available_models()  # built-ins still there, no exception
+
+
+def test_a_plugin_file_is_imported_once_even_if_something_imports_it_by_name(
+    tmp_path, monkeypatch
+) -> None:
+    """A plugin that registers an executor names its own class as an import
+    target. Resolving that target imported the file a second time, under a
+    second module object, and every registration ran again — the registries
+    reject a slug that is taken, so the plugin became unloadable on the next
+    command. Found by installing the package and writing one.
+    """
+    import sys
+
+    from helpers import extensions
+
+    plugin = tmp_path / "counted_plugin.py"
+    plugin.write_text(
+        "\n".join(
+            [
+                "import os",
+                "os.environ['FUGUE_PLUGIN_LOADS'] = str(",
+                "    int(os.environ.get('FUGUE_PLUGIN_LOADS', '0')) + 1)",
+            ]
+        )
+    )
+    monkeypatch.setenv("FUGUE_PLUGIN_LOADS", "0")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setenv(extensions.PLUGINS_ENV, str(plugin))
+    monkeypatch.setattr(extensions, "_plugins_loaded", False)
+    sys.modules.pop("counted_plugin", None)
+
+    try:
+        extensions.load_plugins(force=True)
+        # What resolving an import target does, and what used to load the
+        # file a second time.
+        importlib.import_module("counted_plugin")
+
+        extensions.load_plugins(force=True)
+        assert os.environ["FUGUE_PLUGIN_LOADS"] == "1"
+    finally:
+        sys.modules.pop("counted_plugin", None)
+        extensions._plugins_loaded = False

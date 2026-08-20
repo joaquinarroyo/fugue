@@ -902,6 +902,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
 
     configs = select_configs(args)
+    if not torch.cuda.is_available():
+        raise SystemExit(
+            "fugue profile: measuring what a workload costs needs a CUDA GPU — "
+            "it reads VRAM and host RAM while the model actually trains. "
+            "Without one, run unprofiled: every job at once, or cap it with "
+            "--max-parallel."
+        )
     gpu_name = torch.cuda.get_device_name(args.gpu)
     gpu_key = HardwareInfo.get_gpu_key(args.gpu)
 

@@ -89,7 +89,7 @@ def test_an_installed_package_writes_to_the_user_data_dir(
     site-packages puts your measurements where a reinstall wipes them and where
     two virtualenvs disagree about what you measured."""
     monkeypatch.delenv(paths.REGISTRY_DIR_ENV, raising=False)
-    monkeypatch.setattr(paths, "REPO_ROOT", tmp_path / "site-packages")
+    monkeypatch.setattr(paths, "IN_CHECKOUT", False)
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "share"))
     assert paths.registry_dir() == tmp_path / "share" / "fugue"
 
@@ -97,10 +97,56 @@ def test_an_installed_package_writes_to_the_user_data_dir(
 def test_without_xdg_it_is_the_conventional_place(monkeypatch, tmp_path) -> None:
     monkeypatch.delenv(paths.REGISTRY_DIR_ENV, raising=False)
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
-    monkeypatch.setattr(paths, "REPO_ROOT", tmp_path / "site-packages")
+    monkeypatch.setattr(paths, "IN_CHECKOUT", False)
     assert paths.registry_dir() == Path.home() / ".local" / "share" / "fugue"
 
 
 def test_the_override_still_wins_either_way(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv(paths.REGISTRY_DIR_ENV, str(tmp_path / "mine"))
     assert paths.registry_dir() == (tmp_path / "mine").resolve()
+
+
+# ── Installed, nothing may land next to the code ─────────────────────────────
+
+
+def test_an_installed_package_never_writes_into_site_packages(
+    monkeypatch, tmp_path
+) -> None:
+    """Found by installing the package and running it from another folder:
+    three of the four roots resolved to site-packages, where a reinstall wipes
+    them and two virtualenvs disagree about what you measured."""
+    monkeypatch.setattr(paths, "IN_CHECKOUT", False)
+    monkeypatch.setattr(paths, "_CWD", tmp_path / "work")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "share"))
+    for var in (
+        paths.DATA_DIR_ENV,
+        paths.RUNS_DIR_ENV,
+        paths.FIGS_DIR_ENV,
+        paths.REGISTRY_DIR_ENV,
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    assert paths.runs_dir() == tmp_path / "work" / "runs"
+    assert paths.figs_dir() == tmp_path / "work" / "figs"
+    assert paths.data_dir() == tmp_path / "cache" / "fugue" / "data"
+    assert paths.registry_dir() == tmp_path / "share" / "fugue"
+
+    for resolved in (paths.runs_dir(), paths.figs_dir(), paths.data_dir()):
+        assert "site-packages" not in str(resolved)
+
+
+def test_a_checkout_keeps_everything_beside_itself(monkeypatch) -> None:
+    """A clone carries its own results, datasets and profiles."""
+    monkeypatch.setattr(paths, "IN_CHECKOUT", True)
+    for var in (paths.DATA_DIR_ENV, paths.RUNS_DIR_ENV, paths.FIGS_DIR_ENV):
+        monkeypatch.delenv(var, raising=False)
+    assert paths.runs_dir() == paths.REPO_ROOT / "runs"
+    assert paths.data_dir() == paths.REPO_ROOT / "data"
+    assert paths.figs_dir() == paths.REPO_ROOT / "figs"
+
+
+def test_the_working_directory_is_pinned_at_import() -> None:
+    """Ray Tune chdirs per trial; a default recomputed later would send one
+    trial's results somewhere else."""
+    assert paths._CWD.is_absolute()
