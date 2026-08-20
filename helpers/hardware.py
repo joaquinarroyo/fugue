@@ -8,6 +8,7 @@ import re
 import resource
 import threading
 import time
+from dataclasses import dataclass
 from typing import Any
 
 import torch
@@ -250,6 +251,7 @@ def estimate_max_parallel(
     _cached_vram: float | None = None,
     _cached_cpus: int | None = None,
     ram_marginal_mb: float | None = None,
+    _cuda_context_mb: float | None = None,
 ) -> int:
     (
         """
@@ -342,7 +344,12 @@ def estimate_max_parallel(
     if free_vram is not None:
         usable_vram = free_vram * vram_safety
         # Ray actors each create an independent CUDA context; MPS shares one.
-        ctx_overhead = get_cuda_context_mb(gpu_index) if ray_overhead_mb > 0 else 0
+        if ray_overhead_mb <= 0:
+            ctx_overhead: float = 0.0
+        elif _cuda_context_mb is not None:
+            ctx_overhead = _cuda_context_mb
+        else:
+            ctx_overhead = get_cuda_context_mb(gpu_index)
         vram_per_job = vram_mb + ctx_overhead
         vram_limit = max(1, math.floor(usable_vram / vram_per_job))
         limits.append(vram_limit)
@@ -363,6 +370,37 @@ def estimate_max_parallel(
     return result
 
 
+@dataclass(frozen=True)
+class HardwareBudget:
+    """What a layout gets to spend: cores, host RAM, free VRAM.
+
+    Measured from the running machine by default. It exists as a value so the
+    same estimator can answer for hardware you are not sitting in front of —
+    which is the whole of what ``fugue simulate`` needs from it.
+    """
+
+    cpus: int
+    ram_mb: float | None
+    vram_mb: float | None
+    #: VRAM one independent CUDA context costs (Ray actors pay it, MPS clients
+    #: share one). None means "measure it", which needs the GPU: planning for a
+    #: machine you are not on has to state it instead.
+    cuda_context_mb: float | None = None
+
+    @classmethod
+    def measured(cls, gpu_index: int = 0) -> HardwareBudget:
+        return cls(
+            cpus=os.cpu_count() or 1,
+            ram_mb=get_available_ram_mb(),
+            vram_mb=get_free_vram_mb(gpu_index),
+        )
+
+    def describe(self) -> str:
+        ram = f"{self.ram_mb:.0f} MB" if self.ram_mb is not None else "unknown"
+        vram = f"{self.vram_mb:.0f} MB" if self.vram_mb is not None else "unknown"
+        return f"{self.cpus} cores, {ram} RAM, {vram} free VRAM"
+
+
 def optimize_cluster_layout(
     vram_mb: float,
     ram_mb: float,
@@ -370,6 +408,8 @@ def optimize_cluster_layout(
     ray_overhead_mb: float = 0.0,
     max_jobs: int | None = None,
     ram_marginal_mb: float | None = None,
+    hardware: HardwareBudget | None = None,
+    verbose: bool = True,
 ) -> dict:
     """
     Find the optimal (concurrent_units, num_workers) layout for the current hardware.
@@ -393,16 +433,22 @@ def optimize_cluster_layout(
             group). When set, the search re-optimises worker count for this cap so that
             spare RAM/CPU headroom is allocated to DataLoader workers instead of being
             wasted on phantom extra units.
+        hardware: Budget to plan against. Defaults to what this machine reports.
+            Passing one is how ``fugue simulate`` asks "what layout would these
+            profiles give on that box" without having to be on it — and why the
+            simulator does not need its own copy of this function.
 
     Returns:
         Dict with keys ``"jobs"`` (int — concurrent units) and ``"workers"`` (int).
         The ``"jobs"`` key is preserved for backward compatibility with the
         master CSV schema and existing executor call sites.
     """
-    # Cache hardware readings once — they don't change within the sweep loop.
-    _cached_cpus = os.cpu_count() or 1
-    _cached_ram = get_available_ram_mb()
-    _cached_vram = get_free_vram_mb(gpu_index)
+    # Read the hardware once — it does not change within the sweep loop.
+    budget = hardware or HardwareBudget.measured(gpu_index)
+    _cached_cpus = budget.cpus
+    _cached_ram = budget.ram_mb
+    _cached_vram = budget.vram_mb
+    _cuda_context_mb = budget.cuda_context_mb
 
     best: dict = {"jobs": 1, "workers": 0}
 
@@ -418,6 +464,7 @@ def optimize_cluster_layout(
             _cached_vram=_cached_vram,
             _cached_cpus=_cached_cpus,
             ram_marginal_mb=ram_marginal_mb,
+            _cuda_context_mb=_cuda_context_mb,
         )
         effective = min(max_jobs, hw_jobs) if max_jobs is not None else hw_jobs
         if effective > best["jobs"] or (
@@ -425,9 +472,10 @@ def optimize_cluster_layout(
         ):
             best = {"jobs": effective, "workers": w}
 
-    print(
-        f"  [AUTO] optimize_cluster_layout -> parallel={best['jobs']}, workers={best['workers']}"
-    )
+    if verbose:
+        print(
+            f"  [AUTO] optimize_cluster_layout -> parallel={best['jobs']}, workers={best['workers']}"
+        )
     return best
 
 

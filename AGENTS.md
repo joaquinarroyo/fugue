@@ -59,7 +59,7 @@ cd thesis/src && tectonic -X compile main.tex   # -> thesis/src/main.pdf
 fugue list                       # experiments
 fugue validate                   # check every experiment resolves, before burning GPU
 fugue profile --filter <m>__<d>  # measure a (model, dataset) RAM/VRAM profile
-fugue simulate                   # what new profiles would do to the layout
+fugue simulate --against new.json  # what those profiles would do to the layout
 fugue prefetch                   # download datasets before measuring
 fugue plots                      # all figures + tables
 fugue tables                     # LaTeX tables only
@@ -143,7 +143,7 @@ helpers/splitting.py         # SplitSpec + make_split()
 helpers/utils.py             # Shared utilities
 
 registry/profile_resources.py  # Empirical VRAM/RAM profiler — writes ram_profiles.json
-registry/sim_layouts.py        # Simulate cluster layout impact of profile changes
+registry/sim_layouts.py        # `fugue simulate`: runs the real estimator over two profile sets and diffs the layouts
 
 figs/plotter.py              # Plot functions — reads master CSVs
 figs/gen_tables.py           # LaTeX table generators (dynamic columns)
@@ -289,5 +289,5 @@ user level so it is not vendored per project.
 | `pytorch-patterns` | PyTorch practices for training pipelines, plus this project's benchmark-reproducibility controls |
 | `run-experiment` | Running/monitoring/debugging experiments (GPU-only — on the VM) |
 | `edit-experiment` | Adding or modifying experiments/registry |
-| `profile-ram` | Re-profiling `ram_profiles.json`, simulating layout with `sim_layouts.py` |
+| `profile-ram` | Re-profiling `ram_profiles.json`, simulating layout with `fugue simulate` |
 | `vm-bootstrap` | Levantar la VM de GCP con GPU desde cero, y operarla durante una campaña |

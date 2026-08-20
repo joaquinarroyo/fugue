@@ -1,6 +1,6 @@
 ---
 name: profile-ram
-description: How to profile, read, update, and validate RAM/VRAM profiles in the Tesina project. Use this skill when re-running the profiler, interpreting ram_profiles.json, checking what RAM fields each executor uses, simulating how profile changes affect computed layouts (sim_layouts.py), or debugging why max_parallel changed after a re-profile. Triggers on "perfilar RAM", "re-profile", "actualizar perfiles", "ram_profiles", "sim_layouts", "simular layouts", "cuánta RAM usa", or questions about executor-specific memory overhead.
+description: How to profile, read, update, and validate RAM/VRAM profiles in the Tesina project. Use this skill when re-running the profiler, interpreting ram_profiles.json, checking what RAM fields each executor uses, simulating how profile changes affect computed layouts (fugue simulate), or debugging why max_parallel changed after a re-profile. Triggers on "perfilar RAM", "re-profile", "actualizar perfiles", "ram_profiles", "fugue simulate", "simular layouts", "cuánta RAM usa", or questions about executor-specific memory overhead.
 ---
 
 # RAM Profiling
@@ -103,22 +103,28 @@ ram_mb_ray_marginal_compiled = None  # always
 
 ---
 
-## Simulating layout impact (`registry/sim_layouts.py`)
+## Simulating layout impact (`fugue simulate`)
 
 ```bash
-source venv/bin/activate
-python registry/sim_layouts.py
+fugue simulate                            # what today's profiles give on this box
+fugue simulate --against /tmp/new.json    # what a candidate set would change
 ```
 
-Compares `current_profiles` (single-process, uniform model) vs `future_profiles` (N-process, two-value model). Output shows `Cur_J` vs `Fut_J` and `dJ` for each experiment.
+Runs the real estimator — the same `optimize_cluster_layout` the executors call
+— over both profile sets and prints `Jobs`/`Work` now, `Jobs'`/`Work'` after,
+and `dJ`, per (experiment, executor, compile). A pair missing from the candidate
+file prints `---`, not a zero: a gap in a re-profile is not an unchanged layout.
+
+Nothing is hardcoded: profiles come from `ram_profiles.json`, experiments and K
+from the registry and the workloads, hardware from the machine. To ask about a
+different box, state it: `--cpus 8 --ram 26500 --vram 15000 --cuda-context-mb 250`.
 
 ### Workflow: re-profile → simulate → commit
 
 ```
-1. sudo venv/bin/fugue profile [--filter KEY] [--n N]
-2. Update future_profiles in registry/sim_layouts.py with new values
-3. python registry/sim_layouts.py   # review dJ
-4. Commit ram_profiles.json + sim_layouts.py
+1. sudo venv/bin/fugue profile [--filter KEY] [--n N] --output /tmp/new.json
+2. fugue simulate --against /tmp/new.json     # review dJ before adopting them
+3. Copy /tmp/new.json over registry/ram_profiles.json and commit it
 ```
 
 ---

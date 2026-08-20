@@ -278,18 +278,13 @@ def load_registry(path: str | None = None) -> dict:
 
 
 def get_k(cfg: dict) -> int:
-    t = cfg.get("type", "")
-    if t == "ensemble":
-        return int(cfg.get("committee_size", 0))
-    if t == "cv":
-        return int(cfg.get("folds", 0))
-    if t == "hpo":
-        ss = cfg.get("search_space", {})
-        k = 1
-        for v in ss.values():
-            k *= len(v)
-        return k
-    return 0
+    """How many jobs the experiment expands into — the workload knows."""
+    from core.workloads import workload_class
+
+    try:
+        return workload_class(cfg.get("type")).job_count(cfg)
+    except (ValueError, NotImplementedError):
+        return 0
 
 
 # ── Data loading ──────────────────────────────────────────────────────────────

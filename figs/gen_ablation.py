@@ -653,12 +653,7 @@ def _exp_cells(reg: dict, exp_id: str) -> tuple[str, str, str, str]:
         return f"Multi-modelo{marker}", "Multi", str(len(models)), "---"
     model = _MODEL_NAMES.get(cfg.get("model", ""), cfg.get("model", "---"))
     dataset = _DATASET_NAMES.get(cfg.get("dataset", ""), cfg.get("dataset", "---"))
-    if cfg.get("type") == "hpo" and "search_space" in cfg:
-        k: int | str = 1
-        for vals in cfg["search_space"].values():
-            k *= len(vals)
-    else:
-        k = cfg.get("committee_size") or cfg.get("folds") or "---"
+    k: int | str = get_k(cfg) or "---"
     tipo = TYPE_NAMES.get(cfg.get("type", ""), "---")
     return model, dataset, str(k), tipo
 

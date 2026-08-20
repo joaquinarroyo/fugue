@@ -15,6 +15,7 @@ from torch.utils.data import DataLoader
 from core.executors.base import ExecutionStrategy
 from helpers.hardware import (
     GPUMonitor,
+    HardwareBudget,
     HardwareInfo,
     get_available_ram_mb,
     optimize_cluster_layout,
@@ -73,6 +74,52 @@ class RayExecutor(ExecutionStrategy):
         super().__init__(max_parallel=max_parallel, num_workers=num_workers)
         self._scheduler = scheduler
 
+    @classmethod
+    def plan_layout(
+        cls,
+        *,
+        vram_mb: float,
+        ram_mb: float,
+        ram_marginal_mb: float | None,
+        K: int,
+        gpu_index: int,
+        head_overhead_mb: float,
+        hardware: HardwareBudget | None = None,
+        verbose: bool = True,
+    ) -> dict:
+        """Ray's two-pass layout: head overhead first, then per-actor overhead.
+
+        A classmethod because the layout simulator has to answer "what would
+        Ray do with these profiles" without starting Ray — and answering it
+        with a copy of these two calls is how a simulator drifts from the
+        thing it simulates.
+        """
+        # Pass 1: estimate per-worker overhead using the uncapped hardware max.
+        preliminary = optimize_cluster_layout(
+            vram_mb=vram_mb,
+            ram_mb=ram_mb,
+            gpu_index=gpu_index,
+            ray_overhead_mb=head_overhead_mb,
+            ram_marginal_mb=ram_marginal_mb,
+            hardware=hardware,
+            verbose=verbose,
+        )
+        total_overhead_mb = (
+            head_overhead_mb + preliminary["jobs"] * cls._RAY_WORKER_OVERHEAD_MB
+        )
+        # Pass 2: re-optimise with the full overhead and cap at K, so spare
+        # headroom goes to DataLoader workers instead of phantom extra jobs.
+        return optimize_cluster_layout(
+            vram_mb=vram_mb,
+            ram_mb=ram_mb,
+            gpu_index=gpu_index,
+            ray_overhead_mb=total_overhead_mb,
+            max_jobs=K,
+            ram_marginal_mb=ram_marginal_mb,
+            hardware=hardware,
+            verbose=verbose,
+        )
+
     def _estimate_parallelism(
         self,
         jobs: list[JobSpec],
@@ -116,26 +163,13 @@ class RayExecutor(ExecutionStrategy):
             else None
         )
 
-        # Pass 1: estimate per-worker overhead using uncapped hardware max
-        preliminary_layout = optimize_cluster_layout(
+        final_layout = self.plan_layout(
             vram_mb=vram_per_job,
             ram_mb=ram_per_job,
-            gpu_index=gpu_index,
-            ray_overhead_mb=head_overhead_mb,
             ram_marginal_mb=ram_marginal,
-        )
-        total_overhead_mb = (
-            head_overhead_mb + preliminary_layout["jobs"] * self._RAY_WORKER_OVERHEAD_MB
-        )
-        # Pass 2: re-optimise with full overhead and cap at K so spare headroom
-        # goes to DataLoader workers instead of phantom extra jobs
-        final_layout = optimize_cluster_layout(
-            vram_mb=vram_per_job,
-            ram_mb=ram_per_job,
+            K=K,
             gpu_index=gpu_index,
-            ray_overhead_mb=total_overhead_mb,
-            max_jobs=K,
-            ram_marginal_mb=ram_marginal,
+            head_overhead_mb=head_overhead_mb,
         )
         eff_parallel, effective_nw = self._apply_overrides(
             final_layout["jobs"], final_layout["workers"]

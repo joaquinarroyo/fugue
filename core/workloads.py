@@ -80,6 +80,17 @@ class WorkloadStrategy(ABC):
         return [(cfg.get("model"), cfg.get("dataset"))]
 
     @classmethod
+    def job_count(cls, cfg: dict[str, Any]) -> int:
+        """How many jobs this experiment expands into, without building them.
+
+        The layout simulator and the tables both need K, and neither wants to
+        pay for job generation to get it. Asking the workload keeps the answer
+        in one place: it was computed by hand in two others, and a workload
+        added by a plugin was worth 0 in both.
+        """
+        raise NotImplementedError
+
+    @classmethod
     def validate(cls, exp_id: str, cfg: dict[str, Any]) -> list[str]:
         """Problems with this experiment definition, as human-readable lines."""
         missing = [k for k in ("dataset", "model") if k not in cfg]
@@ -162,6 +173,10 @@ class EnsembleWorkload(WorkloadStrategy):
 
     required_keys = ("committee_size",)
 
+    @classmethod
+    def job_count(cls, cfg: dict[str, Any]) -> int:
+        return int(cfg.get("committee_size", 0))
+
     def generate_jobs(self, exp_id: str, **kwargs) -> list[JobSpec]:
         """
         Generate jobs for ensemble committee. Each member uses the same fixed split (full training set).
@@ -195,6 +210,10 @@ class CVWorkload(WorkloadStrategy):
     """Generate jobs for K-fold cross validation."""
 
     required_keys = ("folds",)
+
+    @classmethod
+    def job_count(cls, cfg: dict[str, Any]) -> int:
+        return int(cfg.get("folds", 0))
 
     def generate_jobs(self, exp_id: str, **kwargs) -> list[JobSpec]:
         """
@@ -240,6 +259,10 @@ class MultiModelWorkload(WorkloadStrategy):
     #: Its shape is a list, not the usual single (model, dataset), so both
     #: validation hooks are overridden rather than configured.
     _ENTRY_KEYS = ("name", "dataset", "batch_size", "epochs", "lr")
+
+    @classmethod
+    def job_count(cls, cfg: dict[str, Any]) -> int:
+        return len(cfg.get("models") or [])
 
     @classmethod
     def model_dataset_pairs(cls, cfg: dict[str, Any]) -> list[tuple[Any, Any]]:
@@ -326,6 +349,14 @@ class MultiModelWorkload(WorkloadStrategy):
 @register_workload("hpo")
 class HPOWorkload(WorkloadStrategy):
     required_keys = ("search_space",)
+
+    @classmethod
+    def job_count(cls, cfg: dict[str, Any]) -> int:
+        """The size of the grid: one trial per combination."""
+        k = 1
+        for values in (cfg.get("search_space") or {}).values():
+            k *= len(values)
+        return k
 
     """Generate jobs for hyperparameter optimization."""
 
