@@ -16,6 +16,26 @@ import pytest
 
 from core.executors import mps as mps_mod
 from core.executors.mps import MPSManager
+from helpers import hardware
+
+
+class _FakeNvml:
+    """Just enough NVML to answer a compute-mode query."""
+
+    def __init__(self, mode: int) -> None:
+        self._mode = mode
+
+    def nvmlDeviceGetHandleByIndex(self, index: int) -> object:  # noqa: N802
+        return object()
+
+    def nvmlDeviceGetComputeMode(self, handle: object) -> int:  # noqa: N802
+        return self._mode
+
+    def nvmlSystemGetDriverVersion(self) -> str:  # noqa: N802
+        return "610.57.04"
+
+    def nvmlDeviceGetMemoryInfo(self, handle: object) -> object:  # noqa: N802
+        raise RuntimeError("not needed by these tests")
 
 
 class _Result:
@@ -183,3 +203,51 @@ def test_ensure_path_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PATH", "/usr/bin:/usr/sbin")
     MPSManager._ensure_path()
     assert os.environ["PATH"].count("/usr/sbin") == 1
+
+
+# ── Compute mode ─────────────────────────────────────────────────────────────
+
+
+def test_compute_mode_is_none_when_nvml_cannot_answer(monkeypatch) -> None:
+    """No GPU, no NVML, no crash: the caller must be able to warn instead."""
+    monkeypatch.setattr(hardware, "_NVML_OK", False)
+    assert hardware.gpu_compute_mode(0) is None
+
+
+def test_compute_mode_maps_the_nvml_constant(monkeypatch) -> None:
+    monkeypatch.setattr(hardware, "_NVML_OK", True)
+    monkeypatch.setattr(
+        hardware, "pynvml", _FakeNvml(mode=3), raising=False
+    )  # EXCLUSIVE_PROCESS
+    assert hardware.gpu_compute_mode(0) == "EXCLUSIVE_PROCESS"
+
+
+def test_env_info_records_the_compute_mode(monkeypatch) -> None:
+    """The point of the whole thing: a run can never be silently mislabelled."""
+    monkeypatch.setattr(hardware, "_NVML_OK", True)
+    monkeypatch.setattr(hardware, "pynvml", _FakeNvml(mode=0), raising=False)
+    assert hardware.HardwareInfo.get_env_info()["gpu_compute_mode"] == "DEFAULT"
+
+
+def test_set_compute_mode_falls_back_to_non_interactive_sudo(monkeypatch) -> None:
+    """A plain nvidia-smi fails without root; sudo -n must never prompt."""
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        rc = 0 if cmd[0] == "sudo" else 1
+        return subprocess.CompletedProcess(cmd, rc, "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert MPSManager.set_compute_mode(0, "EXCLUSIVE_PROCESS") is True
+    assert calls[0][0] == "nvidia-smi"
+    assert calls[1][:2] == ["sudo", "-n"]
+
+
+def test_set_compute_mode_gives_up_instead_of_raising(monkeypatch) -> None:
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "no permission"),
+    )
+    assert MPSManager.set_compute_mode(0, "EXCLUSIVE_PROCESS") is False

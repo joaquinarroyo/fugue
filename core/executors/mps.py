@@ -95,6 +95,34 @@ class MPSExecutor(ExecutionStrategy):
         group_id = self.new_group_id()
         mps_was_started = False
 
+        # MPS wants the GPU in EXCLUSIVE_PROCESS: that is what forces every
+        # client through the server. Under DEFAULT, a client that cannot reach
+        # it silently gets its own context and runs time-sliced — the run
+        # finishes, looks plausible, and lands in the CSV labelled as MPS.
+        previous_mode = MPSManager.compute_mode(gpu_index)
+        mode_changed = False
+        if previous_mode is None:
+            print(
+                "Warning: could not read the GPU compute mode; if it is not "
+                "EXCLUSIVE_PROCESS, clients that fail to reach the MPS server "
+                "will fall back to time-slicing without saying so."
+            )
+        elif previous_mode != "EXCLUSIVE_PROCESS":
+            if MPSManager.set_compute_mode(gpu_index, "EXCLUSIVE_PROCESS"):
+                mode_changed = True
+                print(
+                    f"GPU {gpu_index} compute mode: {previous_mode} -> "
+                    "EXCLUSIVE_PROCESS (restored on exit)"
+                )
+            else:
+                print(
+                    f"Warning: GPU {gpu_index} is in {previous_mode} and it "
+                    "could not be set to EXCLUSIVE_PROCESS (needs root). The "
+                    "run continues, but a client that fails to reach the MPS "
+                    "server will fall back to time-slicing silently. The mode "
+                    "in effect is recorded in gpu_compute_mode."
+                )
+
         if MPSManager.start(gpu_index=gpu_index):
             mps_was_started = True
         else:
@@ -199,6 +227,17 @@ class MPSExecutor(ExecutionStrategy):
         finally:
             if mps_was_started:
                 MPSManager.stop()
+            # Leaving the GPU in EXCLUSIVE_PROCESS would break the next run of
+            # any executor that opens one context per worker.
+            if mode_changed and previous_mode:
+                if MPSManager.set_compute_mode(gpu_index, previous_mode):
+                    print(f"GPU {gpu_index} compute mode restored to {previous_mode}")
+                else:
+                    print(
+                        f"Warning: GPU {gpu_index} could not be restored to "
+                        f"{previous_mode} and is still in EXCLUSIVE_PROCESS. "
+                        f"Run: nvidia-smi -i {gpu_index} -c {previous_mode}"
+                    )
 
 
 class MPSManager:
@@ -217,6 +256,48 @@ class MPSManager:
         path = os.environ.get("PATH", "")
         if _MPS_SBIN not in path.split(os.pathsep):
             os.environ["PATH"] = f"{_MPS_SBIN}{os.pathsep}{path}"
+
+    @staticmethod
+    def compute_mode(gpu_index: int = 0) -> str | None:
+        """
+        Read the GPU's compute mode.
+
+        Args:
+            gpu_index: CUDA device index to query
+
+        Returns:
+            One of ``DEFAULT``, ``EXCLUSIVE_PROCESS``, ``PROHIBITED``, or None
+            when it cannot be read
+        """
+        from helpers.hardware import gpu_compute_mode
+
+        return gpu_compute_mode(gpu_index)
+
+    @staticmethod
+    def set_compute_mode(gpu_index: int, mode: str) -> bool:
+        """
+        Set the GPU's compute mode.
+
+        This is machine-global and needs root, so it is attempted plainly first
+        and then through a non-interactive sudo — never an interactive one,
+        which would hang a batch run on a password prompt.
+
+        Args:
+            gpu_index: CUDA device index to change
+            mode: Target mode, e.g. ``EXCLUSIVE_PROCESS`` or ``DEFAULT``
+
+        Returns:
+            True if the mode was set, False otherwise
+        """
+        base = ["nvidia-smi", "-i", str(gpu_index), "-c", mode]
+        for cmd in (base, ["sudo", "-n", *base]):
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+                if r.returncode == 0:
+                    return True
+            except Exception:
+                continue
+        return False
 
     @staticmethod
     def is_running() -> bool:

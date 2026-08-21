@@ -19,6 +19,7 @@ from helpers.hardware import (
     HardwareInfo,
     estimate_max_parallel,
     get_available_ram_mb,
+    gpu_compute_mode,
     optimize_cluster_layout,
 )
 from helpers.registries import Registries
@@ -429,6 +430,16 @@ class RayExecutor(ExecutionStrategy):
 
         if not jobs:
             raise ValueError("No jobs to execute")
+
+        # Ray opens one CUDA context per worker, which EXCLUSIVE_PROCESS
+        # forbids. A GPU left in that mode by an interrupted MPS run fails
+        # here in a way that looks like a bug in this executor.
+        if gpu_compute_mode(gpu_index) == "EXCLUSIVE_PROCESS":
+            print(
+                f"Warning: GPU {gpu_index} is in EXCLUSIVE_PROCESS, which lets "
+                "only one process hold a CUDA context. Ray workers will fail "
+                f"to start. Run: nvidia-smi -i {gpu_index} -c DEFAULT"
+            )
 
         group_id = self.new_group_id()
         K = len(jobs)

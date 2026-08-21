@@ -31,6 +31,37 @@ except Exception:
         _NVML_OK = False
 
 
+# NVML compute modes. Which one the GPU is in decides whether several
+# processes can hold a CUDA context at once, so it belongs in the environment
+# recorded next to every measurement: an `mp` run whose clients failed to reach
+# the MPS server looks identical in the CSV unless this is written down.
+_COMPUTE_MODES: dict[int, str] = {
+    0: "DEFAULT",
+    1: "EXCLUSIVE_THREAD",
+    2: "PROHIBITED",
+    3: "EXCLUSIVE_PROCESS",
+}
+
+
+def gpu_compute_mode(gpu_index: int = 0) -> str | None:
+    """
+    Read the compute mode of a GPU.
+
+    Args:
+        gpu_index: CUDA device index to query
+
+    Returns:
+        The mode name, or None when NVML is unavailable or the query fails
+    """
+    if not _NVML_OK:
+        return None
+    try:
+        handle = pynvml.nvmlDeviceGetHandleByIndex(gpu_index)
+        return _COMPUTE_MODES.get(pynvml.nvmlDeviceGetComputeMode(handle), "UNKNOWN")
+    except Exception:
+        return None
+
+
 class HardwareInfo:
     """
     Environment metadata helpers for torch, CUDA, and NVML.
@@ -67,6 +98,8 @@ class HardwareInfo:
             info["gpu_name"] = None
 
         if _NVML_OK:
+            info["gpu_compute_mode"] = gpu_compute_mode(gpu_index)
+
             try:
                 drv = pynvml.nvmlSystemGetDriverVersion()
                 if isinstance(drv, (bytes, bytearray)):
@@ -83,6 +116,7 @@ class HardwareInfo:
             except Exception:
                 info["gpu_vram_total_mb"] = None
         else:
+            info["gpu_compute_mode"] = None
             info["nv_driver_version"] = None
             info["gpu_vram_total_mb"] = None
 
