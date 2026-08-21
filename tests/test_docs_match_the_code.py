@@ -45,7 +45,7 @@ USER_DATA = "registry/"
 #: five documents routed people to an ``experiments/`` package that the
 #: refactor had deleted: a path is invisible to a prefix list precisely when
 #: the prefix is the thing that stopped existing.
-_PATH = re.compile(r"`([\w][\w.-]*(?:/[\w.-]+)+/?)`")
+_PATH = re.compile(r"`([\w.][\w.-]*(?:/[\w.-]+)+/?)`")
 
 #: What a documented path ends in when it names something in the tree.
 _SOURCE_SUFFIXES = (
@@ -77,12 +77,22 @@ _COMMAND = re.compile(r"`fugue ([a-z][a-z-]*)")
 #: skill for as long as this only looked at one of them.
 _ANY_FLAGS = re.compile(r"`fugue ([a-z][a-z-]*) ([^`]*)`")
 #: And most examples are not inline at all: they live in fenced blocks.
-_FENCE = re.compile(r"```(?:bash|sh|console)?\n(.*?)```", re.S)
+_FENCE = re.compile(r"```([\w+-]*)\n(.*?)```", re.S)
+_SHELL = ("", "bash", "sh", "console", "shell")
 _FENCED_CALL = re.compile(r"^\s*(?:\$ )?fugue ([a-z][a-z-]*)([^\n#]*)", re.M)
 
 
 def _docs() -> list[tuple[Path, str]]:
     return [(d, d.read_text()) for d in DOCS if d.exists()]
+
+
+def _fugue_calls(text: str) -> list[tuple[str, str]]:
+    """Every ``fugue <cmd> <rest>`` a document shows, inline or in a block."""
+    calls = [(m.group(1), m.group(2)) for m in _ANY_FLAGS.finditer(text)]
+    for lang, body in _FENCE.findall(text):
+        if lang.lower() in _SHELL:
+            calls += [(m.group(1), m.group(2)) for m in _FENCED_CALL.finditer(body)]
+    return calls
 
 
 def _is_a_path_claim(raw: str) -> bool:
@@ -122,7 +132,12 @@ def test_every_command_the_docs_show_is_real() -> None:
     known = set(_COMMANDS)
     unknown = []
     for doc, text in _docs():
-        for cmd in {m.group(1) for m in _COMMAND.finditer(text)}:
+        # Fenced calls too: `plotter`, `prefetch`, `tables`, `list` and
+        # `validate` appear only inside code blocks, where a backtick-anchored
+        # regex never looked — rename one and nothing would notice.
+        shown = {m.group(1) for m in _COMMAND.finditer(text)}
+        shown |= {cmd for cmd, _ in _fugue_calls(text)}
+        for cmd in shown:
             if cmd not in known:
                 unknown.append(f"{doc.relative_to(REPO)} → fugue {cmd}")
     assert not unknown, "commands shown that do not exist:\n" + "\n".join(unknown)
@@ -143,15 +158,14 @@ def test_every_flag_the_examples_use_is_accepted() -> None:
 
     unknown = []
     for doc, text in _docs():
-        calls = [(m.group(1), m.group(2)) for m in _ANY_FLAGS.finditer(text)]
-        for block in _FENCE.findall(text):
-            calls += [(m.group(1), m.group(2)) for m in _FENCED_CALL.finditer(block)]
-        for command, rest in calls:
+        for command, rest in _fugue_calls(text):
             if command not in _COMMANDS:
                 continue  # the sub-command test owns that failure
             help_text = _help(command)
             for flag in re.findall(r"(--[a-z][\w-]*)", rest):
-                if flag not in help_text:
+                # Substring would accept `--enable`, which argparse rejects as
+                # ambiguous against --enable-vectorized-fwd and its siblings.
+                if not re.search(rf"{re.escape(flag)}\b", help_text):
                     unknown.append(f"{doc.relative_to(REPO)} → fugue {command} {flag}")
     assert not unknown, "flags shown that the parser rejects:\n" + "\n".join(unknown)
 

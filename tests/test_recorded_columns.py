@@ -110,6 +110,10 @@ def test_the_recorded_campaign_still_parses_under_the_new_schema() -> None:
     with path.open(newline="") as fh:
         rows = list(csv.DictReader(fh))
     assert rows, "the campaign is empty"
-    assert set(rows[0]) == set(GROUP_COLUMNS)
+    # Subset, not equality: the schema is allowed to grow, and _sync_header
+    # migrates the file on the next append. What must never happen is a
+    # recorded column vanishing from the schema, which would leave the
+    # campaign holding data no reader knows how to name.
+    assert set(rows[0]) <= set(GROUP_COLUMNS), set(rows[0]) - set(GROUP_COLUMNS)
     signatures = {r["features"] for r in rows if r["features"]}
     assert "vf:0,s:0,fl:0" in signatures  # the ablation's baseline rung

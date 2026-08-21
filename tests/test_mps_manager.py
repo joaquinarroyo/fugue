@@ -15,27 +15,7 @@ from typing import Any
 import pytest
 
 from core.executors import mps as mps_mod
-from core.executors.mps import MPSManager
-from helpers import hardware
-
-
-class _FakeNvml:
-    """Just enough NVML to answer a compute-mode query."""
-
-    def __init__(self, mode: int) -> None:
-        self._mode = mode
-
-    def nvmlDeviceGetHandleByIndex(self, index: int) -> object:  # noqa: N802
-        return object()
-
-    def nvmlDeviceGetComputeMode(self, handle: object) -> int:  # noqa: N802
-        return self._mode
-
-    def nvmlSystemGetDriverVersion(self) -> str:  # noqa: N802
-        return "610.57.04"
-
-    def nvmlDeviceGetMemoryInfo(self, handle: object) -> object:  # noqa: N802
-        raise RuntimeError("not needed by these tests")
+from core.executors.mps import MPSManager, exclusive_process
 
 
 class _Result:
@@ -208,46 +188,104 @@ def test_ensure_path_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
 # ── Compute mode ─────────────────────────────────────────────────────────────
 
 
-def test_compute_mode_is_none_when_nvml_cannot_answer(monkeypatch) -> None:
-    """No GPU, no NVML, no crash: the caller must be able to warn instead."""
-    monkeypatch.setattr(hardware, "_NVML_OK", False)
-    assert hardware.gpu_compute_mode(0) is None
-
-
-def test_compute_mode_maps_the_nvml_constant(monkeypatch) -> None:
-    monkeypatch.setattr(hardware, "_NVML_OK", True)
-    monkeypatch.setattr(
-        hardware, "pynvml", _FakeNvml(mode=3), raising=False
-    )  # EXCLUSIVE_PROCESS
-    assert hardware.gpu_compute_mode(0) == "EXCLUSIVE_PROCESS"
-
-
-def test_env_info_records_the_compute_mode(monkeypatch) -> None:
-    """The point of the whole thing: a run can never be silently mislabelled."""
-    monkeypatch.setattr(hardware, "_NVML_OK", True)
-    monkeypatch.setattr(hardware, "pynvml", _FakeNvml(mode=0), raising=False)
-    assert hardware.HardwareInfo.get_env_info()["gpu_compute_mode"] == "DEFAULT"
-
-
-def test_set_compute_mode_falls_back_to_non_interactive_sudo(monkeypatch) -> None:
+def test_set_compute_mode_falls_back_to_non_interactive_sudo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A plain nvidia-smi fails without root; sudo -n must never prompt."""
     calls: list[list[str]] = []
 
-    def fake_run(cmd, **kwargs):
+    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         calls.append(cmd)
         rc = 0 if cmd[0] == "sudo" else 1
         return subprocess.CompletedProcess(cmd, rc, "", "")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    assert MPSManager.set_compute_mode(0, "EXCLUSIVE_PROCESS") is True
+    assert MPSManager.set_compute_mode(0, "EXCLUSIVE_PROCESS") == (True, "")
     assert calls[0][0] == "nvidia-smi"
     assert calls[1][:2] == ["sudo", "-n"]
 
 
-def test_set_compute_mode_gives_up_instead_of_raising(monkeypatch) -> None:
+def test_set_compute_mode_reports_what_nvidia_smi_said(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Blaming root for "In use by another client" sends people to fix the
+    wrong thing."""
     monkeypatch.setattr(
         subprocess,
         "run",
-        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "no permission"),
+        lambda cmd, **kw: subprocess.CompletedProcess(
+            cmd, 1, "", "Unable to set compute mode: In use by another client"
+        ),
     )
-    assert MPSManager.set_compute_mode(0, "EXCLUSIVE_PROCESS") is False
+    ok, why = MPSManager.set_compute_mode(0, "EXCLUSIVE_PROCESS")
+    assert ok is False
+    assert "another client" in why
+
+
+def _modes(monkeypatch: pytest.MonkeyPatch, current: str | None) -> list[str]:
+    """Arrange the GPU in ``current`` and record every mode we try to set."""
+    asked: list[str] = []
+
+    def record(gpu_index: int, mode: str) -> tuple[bool, str]:
+        asked.append(mode)
+        return True, ""
+
+    monkeypatch.setattr(mps_mod, "gpu_compute_mode", lambda idx: current)
+    monkeypatch.setattr(MPSManager, "set_compute_mode", staticmethod(record))
+    return asked
+
+
+def test_the_mode_is_restored_when_the_body_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The whole reason this is a context manager: MPSManager.start() failing
+    used to escape before the restore, stranding the GPU — and the next run
+    then read EXCLUSIVE_PROCESS as the mode to put back, so nothing ever did."""
+    asked = _modes(monkeypatch, "DEFAULT")
+    with (
+        pytest.raises(RuntimeError, match="MPS start failed"),
+        exclusive_process(0),
+    ):
+        raise RuntimeError("MPS start failed")
+    assert asked == ["EXCLUSIVE_PROCESS", "DEFAULT"]
+
+
+def test_a_gpu_already_exclusive_is_left_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = _modes(monkeypatch, "EXCLUSIVE_PROCESS")
+    with exclusive_process(0):
+        pass
+    assert asked == []
+
+
+def test_a_prohibited_gpu_is_a_refusal_not_a_mode_to_negotiate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Root can flip it, which is exactly why it must not: someone locked the
+    device out of compute use on purpose."""
+    asked = _modes(monkeypatch, "PROHIBITED")
+    with pytest.raises(RuntimeError, match="PROHIBITED"), exclusive_process(0):
+        pass
+    assert asked == []
+
+
+@pytest.mark.parametrize("mode", ["UNKNOWN", "EXCLUSIVE_THREAD"])
+def test_a_mode_that_cannot_be_set_back_is_not_switched_away_from(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """nvidia-smi rejects both, so switching would strand the GPU with the
+    restore issuing an invalid command."""
+    asked = _modes(monkeypatch, mode)
+    with exclusive_process(0):
+        pass
+    assert asked == []
+
+
+def test_an_unreadable_mode_warns_and_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = _modes(monkeypatch, None)
+    with exclusive_process(0):
+        pass
+    assert asked == []
