@@ -8,7 +8,8 @@ description: How to profile, read, update, and validate RAM/VRAM profiles in the
 ## Overview
 
 RAM profiles are empirical measurements of the host-memory cost per training job, stored in `registry/ram_profiles.json`.
-Each profile is keyed by `"{model}__{dataset}"` and carries executor-specific fields used by `optimize_cluster_layout()` to decide how many jobs can run in parallel.
+The file is nested two levels deep: the GPU slug first (`nvidia-t4`, `nvidia-l4`, … — see `HardwareInfo.get_gpu_key()`), then `"{model}__{dataset}"`. `Registries.PROFILES` resolves the active card's bucket and hands back that flat dict, so an entry written at the top level never resolves, and a card with no bucket gets an empty one rather than another card's numbers.
+Each profile carries executor-specific fields used by `optimize_cluster_layout()` to decide how many jobs can run in parallel.
 
 They are optional: an unprofiled pair runs with every job launched at once and a
 warning, and `--max-parallel N` caps that by hand. Profiling is what turns that
@@ -28,7 +29,7 @@ trial and error into an estimate — it is not what makes a run possible.
 | `ram_mb_ray` | Ray | no | N-actor sequential | Per-actor cost, clamped to `≥ ram_mb` |
 | `ram_mb_ray_marginal` | Ray | no | N-actor sequential | Warm marginal per additional Ray actor |
 | `ram_mb_ray_compiled` | Ray | yes | **N-actor concurrent** | True peak per actor when N compile simultaneously |
-| `ram_mb_ray_marginal_compiled` | Ray | yes | — | Always `null` — compiled Ray uses uniform model |
+| `ram_mb_ray_marginal_compiled` | Ray | yes | — | Written as `null` — compiled Ray uses the uniform model. Older entries in the committed file still carry a number; it is dead data (see below) |
 
 ### Why two different methods for Ray compiled?
 
@@ -37,7 +38,9 @@ Ray actors are pre-warmed **all at once** by Tune. When `compile=True`, all N ac
 - Sequential: proc1 compiles → daemons terminate → proc2 compiles → ... → underestimates peak
 - **Concurrent**: all N compile at the same time → `ram_per_actor = total_drop / N` → correct peak
 
-### How the estimator uses these fields (`experiments/executors.py`)
+### How the estimator uses these fields (`core/executors/base.py`)
+
+`ExecutionStrategy._resolve_layout()` turns a profile into `(concurrent_units, num_workers)`; the per-executor field choice below is made by the small `_*_ram_*` static helpers in the same module (e.g. `_ray_ram_marginal`).
 
 | Case | Field used | Model |
 |------|-----------|-------|
@@ -100,6 +103,8 @@ ram_mb_ray_marginal = max(measured_marg, ram_mb_marginal)
 ram_mb_ray_compiled = max(concurrent_per_actor, ram_mb_compiled)
 ram_mb_ray_marginal_compiled = None  # always
 ```
+
+The last one is what the profiler writes today (`profiling/profile_resources.py`), but it is not what the whole committed file looks like: entries measured before that invariant landed still hold a number — every `nvidia-t4` pair, plus `lenet__mnist` under `nvidia-l4`. They are inert. `_ray_ram_marginal()` returns `None` whenever `compile_mode` is set, so the estimator never reads the field for compiled Ray no matter what the JSON says. Re-profiling a pair replaces the stale number with `null`; don't treat a leftover value as a measurement.
 
 ---
 

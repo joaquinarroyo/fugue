@@ -21,7 +21,7 @@ This repo follows [Conventional Commits](https://www.conventionalcommits.org/). 
 | `add` | Adding data, results, plots, papers (not code features) |
 | `docs` | README, LaTeX thesis, comments only |
 | `test` | Test scripts, sanity checks |
-| `chore` | Deps, CI, tooling (black, isort, pyproject.toml) |
+| `chore` | Deps, CI, tooling (ruff, mypy, pre-commit, pyproject.toml) |
 | `perf` | Performance improvement (training loop, GPU monitoring) |
 
 > `add:` is used in this repo for non-code additions (results, papers, plots). It's not standard Conventional Commits but is established practice here — keep using it.
@@ -80,6 +80,10 @@ Uses per-workload Ray remote functions instead of generic actor pool.
 Reduces scheduling overhead ~20% on E01–E03."
 ```
 
-## Changelog updates
+## Docs in the same commit
 
-When a commit introduces a new feature or fixes a bug, also update `CHANGELOG.md` with a brief description under the appropriate section (e.g., "Added", "Fixed"). This helps track changes for users and maintainers. You can use the `update-docs` skill to update the changelog if needed.
+There is no `CHANGELOG.md` in this repo any more — the git history is the changelog.
+What a feature or fix can still leave stale is `AGENTS.md` (architecture, key commands,
+CSV schema, experiment ids) and `README.md` (install steps, dependencies, sub-commands).
+Run the `update-docs` skill before writing the message, and put any doc edit it produces
+in the same commit as the change that caused it.

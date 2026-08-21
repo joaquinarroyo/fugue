@@ -336,13 +336,14 @@ fugue run --type multi_model --model lenet resnet18 --dataset mnist cifar10
 
 El id que queda registrado en los CSV es `adhoc` salvo que pases `--name`. Los
 resultados son filas como cualquier otra: mismo esquema, mismas figuras. Para
-que algo quede fijo sí conviene escribirlo en `experiments.json` —o apuntar
-`FUGUE_REGISTRY_DIR` a una copia propia—.
+que algo quede fijo sí conviene escribirlo en `registry/experiments.json`, que
+se fusiona sobre el catálogo built-in —o apuntar `FUGUE_REGISTRY_DIR` a una
+copia propia—.
 
 Antes de una corrida larga conviene precargar los datasets:
 
 ```bash
-fugue prefetch   # mnist + cifar10 + cifar100 + cal_housing (~350 MB)
+fugue prefetch   # los siete datasets del catálogo, incluidos wikitext, sst2 e imagenette
 ```
 
 ## Extender
@@ -401,9 +402,11 @@ class MySweep(WorkloadStrategy):
         ...                               # -> [JobSpec, ...]
 ```
 
-Los flags declarativos de un ejecutor (`supports_scheduler`,
-`supports_ablation`, `baseline`, `group_gpu_metrics`) son lo que evita el
-`if executor == "ray"` repartido por el código.
+Los flags declarativos de un ejecutor (`baseline`, `group_gpu_metrics`,
+`supports_scheduler`, `features_target`, `records`, `options`) son lo que evita
+el `if executor == "ray"` repartido por el código. Las escaleras de ablación no
+son un flag aparte: salen de las `sweeps` del `FeatureSet` que declara
+`features_target`.
 
 ### Tasks y optimizadores
 
@@ -445,7 +448,7 @@ vez de adivinar. Lo mismo con una task sin kernel vectorizado.
 ```bash
 pre-commit install           # una vez
 pre-commit run --all-files   # ruff + mypy + checks varios
-pytest tests/                # 400+ tests, corren en CPU
+pytest tests/                # 600+ tests, corren en CPU
 ```
 
 CI corre `ruff`, `mypy` y `pytest` en cada PR, sobre torch CPU y con un

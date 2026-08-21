@@ -123,7 +123,7 @@ nvidia-cuda-mps-control -d quit
 
 **VRAM OOM**: Reduce `batch_size` for the experiment (in `helpers/experiments.py` if it ships, or your own `registry/experiments.json`), or check the measured profile in `registry/ram_profiles.json` — the empirical profile may be outdated.
 
-**Ray actor timeout**: Ray executor is still in active development. Check logs in `runs/E{ID}/` for stack traces.
+**Ray actor timeout**: Ray executor is still in active development. There is no `runs/E{ID}/` tree to look in — a run only ever appends rows. The stack trace goes to the console output of the run itself (`log_to_driver=True`, and Tune runs with `log_to_file=False` under `/tmp/ray_tune/`), so capture it when launching: `fugue run ... 2>&1 | tee /tmp/E01_ray.log`. A group that dies never appends its row to `master_groups.csv`.
 
 **Results not appearing in master CSV**: `ArtifactManager` in `helpers/artifacts.py` appends rows after each group completes. If the run was interrupted, the row won't be there — rerun the experiment.
 

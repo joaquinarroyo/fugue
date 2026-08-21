@@ -99,7 +99,7 @@ Strategy pattern throughout `core/`:
 
 ```
 ExperimentRunner (cli.py)
-  ├── WorkloadStrategy    → EnsembleWorkload | CVWorkload | HPOWorkload
+  ├── WorkloadStrategy    → EnsembleWorkload | CVWorkload | HPOWorkload | MultiModelWorkload
   └── ExecutionStrategy   → SequentialExecutor | MPSExecutor | RayExecutor | UnifiedModelExecutor
 ```
 
@@ -132,7 +132,12 @@ helpers/training.py          # JobSpec (frozen dataclass) + TrainingManager.trai
 helpers/tasks.py             # Task registry: loss, output shaping, what "acc" means, and the K-sub-model kernels
 helpers/optimizers.py        # Optimizer registry: per-job build + the stacked build the unified model needs
 helpers/stacked_optim.py     # StackedSGD/StackedAdam: optimizers over stacked params, per-sub-model hyperparameters
-helpers/hardware.py          # GPUMonitor, estimate_max_parallel(), optimize_cluster_layout()
+helpers/hardware.py          # GPUMonitor, estimate_max_parallel(), optimize_cluster_layout(), gpu_compute_mode()
+helpers/prefetch.py          # Downloads the datasets ahead of a run, so a campaign does not stall on the network
+
+core/executors/base.py       # ExecutionStrategy ABC + _resolve_layout(): where an executor turns a profile into a layout
+core/executors/features.py   # FeatureSet: how an executor publishes its own CLI flags and ablation ladder
+core/executors/unified_features.py # The unified model's three extensions and the six ablation rungs
 helpers/artifacts.py         # ArtifactManager: CSV/JSON persistence (+ CSV schema migration)
 helpers/registries.py        # ModelSpec + Registries (experiments, profiles, lookups)
 helpers/extensions.py        # @register_model / @register_dataset + external plugin loading
@@ -201,16 +206,16 @@ checks every experiment's model, dataset and profile without touching the GPU.
 
 - **Language**: English only — code, comments, identifiers, string values, log messages
 - **Formatter / linter**: `ruff` (lint + format, replaces black + isort). Config in `pyproject.toml`.
-- **Type checker**: `mypy` over `helpers/`, `core/`, `figs/`, `registry/`, `tests/`. Heavy ML deps ignored via overrides.
+- **Type checker**: `mypy` over `helpers/`, `core/`, `figs/`, `profiling/`, `tests/`. Heavy ML deps ignored via overrides.
 - **Type hints**: required on all new functions; use `from __future__ import annotations`
 - **Dataclasses**: `@dataclass(frozen=True)` for value objects (`JobSpec`, `SplitSpec`, `ModelSpec`)
-- **New executors/workloads**: implement the ABC, register in `cli.py`
+- **New executors/workloads**: implement the ABC and register it with `@register_executor("slug", …)` / `@register_workload("slug")`. The runner reads them back out of the registry; nothing is edited in `cli.py`.
 - **No over-engineering**: avoid helpers or abstractions used in only one place
 
 ## Dependencies
 
 All Python deps live in `pyproject.toml` under `[project].dependencies` (single list — no dev/runtime split).
-Install with `setup.sh` (handles APT packages + the cu126 torch index URL that PEP 621 cannot express).
+Install with `setup.sh` (handles APT packages + the torch index URL that PEP 621 cannot express: it picks cu118 through cu130 from the installed driver).
 The `requirements/` directory was removed.
 
 ## CI
@@ -285,7 +290,7 @@ user level so it is not vendored per project.
 | `research` ★ | Finding papers, related work, state of the art |
 | `pdf-annotations` ★ | Reading highlights/notes annotated in `thesis/src/main.pdf` (or a paper) and applying them to the LaTeX sources |
 | `git-commit` | Committing changes (Conventional Commits) |
-| `update-docs` | Auto-updating CHANGELOG, AGENTS.md, README before a commit |
+| `update-docs` | Auto-updating AGENTS.md and README before a commit |
 | `python-refactor` | Restructuring code, applying patterns |
 | `pytorch-patterns` | PyTorch practices for training pipelines, plus this project's benchmark-reproducibility controls |
 | `run-experiment` | Running/monitoring/debugging experiments (GPU-only — on the VM) |

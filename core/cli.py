@@ -470,7 +470,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--exp",
         nargs="+",
         metavar="SELECTION",
-        help="Experiments: ids (E01 E03), an inclusive range (E08:E10, E08:), or all",
+        help="Experiments: ids (E01 E03), a comma list (1,4,5), an inclusive range (E08:E10, E08:), or all",
     )
     p.add_argument(
         "--exec",
