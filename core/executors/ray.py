@@ -45,9 +45,10 @@ class RayExecutor(ExecutionStrategy):
     """
     Executor using Ray for parallel training.
 
-    All workloads (ensemble, CV, HPO) use the same ActorPool path:
-    eff_parallel pre-warmed actors share CUDA context and dataset,
-    with greedy scheduling via ActorPool.
+    Two paths, chosen by the workload: those whose jobs are trials of one
+    search (``uses_trial_scheduler``) run under Ray Tune, so a scheduler can
+    stop the ones going worse; every other workload runs on an ActorPool of
+    eff_parallel pre-warmed actors with greedy scheduling.
     """
 
     _RAY_WORKER_OVERHEAD_MB: float = 150  # Per-worker RAM overhead
@@ -418,8 +419,9 @@ class RayExecutor(ExecutionStrategy):
         """
         Execute jobs using Ray.
 
-        All workloads use the ActorPool path. Concurrency and DataLoader
-        workers are jointly optimised via optimize_cluster_layout.
+        Dispatches to the Tune path or the ActorPool one depending on whether
+        the workload's jobs are trials of a single search. Concurrency and
+        DataLoader workers are jointly optimised via optimize_cluster_layout.
         """
         RayExecutor.setup_env()
 
