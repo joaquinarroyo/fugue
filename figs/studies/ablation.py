@@ -187,14 +187,14 @@ def load_ablation(
     that is stripped here so the query strings in ``ABLATION_CONFIGS`` match
     both old and new rows uniformly.
     """
-    has_unn = (
+    has_signature = (
         groups_df["features"].notna() & (groups_df["features"].astype(str) != "")
         if "features" in groups_df.columns
         else pd.Series(False, index=groups_df.index)
     )
     if experiments is None:
         experiments = ablation_experiments(groups_df)
-    mask = has_unn & groups_df["exp_id"].isin(experiments)
+    mask = has_signature & groups_df["exp_id"].isin(experiments)
     df = groups_df[mask].copy()
 
     if "features" in df.columns:
