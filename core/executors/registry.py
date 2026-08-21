@@ -161,6 +161,17 @@ def slug_for(cls: type) -> str:
     return cls.__name__.lower()
 
 
+def slugs_for(cls: type) -> list[str]:
+    """Every slug registered against this class. More than one is legitimate:
+    a preconfigured variant shares the executor it wraps."""
+    target = f"{cls.__module__}:{cls.__qualname__}"
+    return [
+        slug
+        for slug, spec in _REGISTRY.items()
+        if spec.cls is cls or spec.target == target
+    ]
+
+
 def recorded_columns() -> list[str]:
     """Every extra column the registered executors write, in registry order."""
     columns: list[str] = []
@@ -252,7 +263,13 @@ def build_executor(
         kwargs["scheduler"] = scheduler
     if spec.has_features and features is not None:
         kwargs["features"] = features
-    return spec.load()(**kwargs)
+    executor = spec.load()(**kwargs)
+    # The slug that was asked for, which is not always the one the class
+    # resolves to: two specs may share a class — a preconfigured variant
+    # registered beside the executor it wraps — and a run of the variant must
+    # record its own name, not the other's.
+    executor._slug = spec.slug
+    return executor
 
 
 # ── Built-ins ────────────────────────────────────────────────────────────────
