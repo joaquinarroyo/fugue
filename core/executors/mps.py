@@ -10,14 +10,97 @@ import queue as _queue
 import shutil
 import subprocess
 import time
+from collections.abc import Iterator
 from typing import Any
 
 from core.executors.base import ExecutionStrategy
-from helpers.hardware import GPUMonitor
+from helpers.hardware import GPUMonitor, gpu_compute_mode
 from helpers.training import JobSpec, TrainingManager
 
 # nvidia-cuda-mps-server may live in /usr/sbin which is not always in PATH
 _MPS_SBIN = "/usr/sbin"
+
+
+#: Modes ``nvidia-smi -c`` accepts, and therefore the only ones we can promise
+#: to put back. ``UNKNOWN`` (a driver returning an NVML constant we do not map)
+#: and the deprecated ``EXCLUSIVE_THREAD`` do not round-trip: switching away
+#: from one would strand the GPU in EXCLUSIVE_PROCESS with no way back.
+_RESTORABLE = ("DEFAULT", "EXCLUSIVE_PROCESS", "PROHIBITED")
+
+
+@contextlib.contextmanager
+def exclusive_process(gpu_index: int) -> Iterator[None]:
+    """
+    Put the GPU in EXCLUSIVE_PROCESS for the duration, and put it back.
+
+    That mode is what forces every client through the MPS server. Under
+    DEFAULT a client that cannot reach it silently gets its own context and
+    runs time-sliced: the run finishes, looks plausible, and lands in the CSV
+    labelled as MPS. Under EXCLUSIVE_PROCESS the same client fails loudly.
+
+    A context manager rather than two calls around a body, because the body
+    can raise before reaching them — and a GPU left in EXCLUSIVE_PROCESS is
+    not merely untidy: the next run reads that as the mode to restore, so
+    nothing ever puts it back, and every later executor that opens one context
+    per worker fails.
+
+    Args:
+        gpu_index: CUDA device index to arrange
+
+    Raises:
+        RuntimeError: if the GPU is PROHIBITED, which is a refusal to honour,
+            not a mode to negotiate
+    """
+    previous = gpu_compute_mode(gpu_index)
+
+    if previous == "PROHIBITED":
+        raise RuntimeError(
+            f"GPU {gpu_index} compute mode is PROHIBITED: someone locked this "
+            "device out of compute use. Refusing to override it."
+        )
+
+    changed = False
+    if previous is None:
+        print(
+            "Warning: could not read the GPU compute mode. If it is not "
+            "EXCLUSIVE_PROCESS, clients that fail to reach the MPS server will "
+            "fall back to time-slicing without saying so."
+        )
+    elif previous not in _RESTORABLE:
+        print(
+            f"Warning: GPU {gpu_index} is in {previous}, which nvidia-smi "
+            "cannot set back. Leaving it alone rather than stranding it in "
+            "EXCLUSIVE_PROCESS."
+        )
+    elif previous != "EXCLUSIVE_PROCESS":
+        ok, why = MPSManager.set_compute_mode(gpu_index, "EXCLUSIVE_PROCESS")
+        if ok:
+            changed = True
+            print(
+                f"GPU {gpu_index} compute mode: {previous} -> EXCLUSIVE_PROCESS "
+                "(restored on exit)"
+            )
+        else:
+            print(
+                f"Warning: GPU {gpu_index} is in {previous} and could not be "
+                f"set to EXCLUSIVE_PROCESS: {why}. The run continues, but a "
+                "client that fails to reach the MPS server will fall back to "
+                "time-slicing silently. The mode in effect is recorded in the "
+                "gpu_compute_mode column."
+            )
+
+    try:
+        yield
+    finally:
+        if changed and previous:
+            ok, why = MPSManager.set_compute_mode(gpu_index, previous)
+            if ok:
+                print(f"GPU {gpu_index} compute mode restored to {previous}")
+            else:
+                print(
+                    f"Warning: GPU {gpu_index} is still in EXCLUSIVE_PROCESS "
+                    f"({why}). Run: nvidia-smi -i {gpu_index} -c {previous}"
+                )
 
 
 class MPSExecutor(ExecutionStrategy):
@@ -93,35 +176,19 @@ class MPSExecutor(ExecutionStrategy):
         if not jobs:
             raise ValueError("No jobs to execute")
         group_id = self.new_group_id()
-        mps_was_started = False
 
-        # MPS wants the GPU in EXCLUSIVE_PROCESS: that is what forces every
-        # client through the server. Under DEFAULT, a client that cannot reach
-        # it silently gets its own context and runs time-sliced — the run
-        # finishes, looks plausible, and lands in the CSV labelled as MPS.
-        previous_mode = MPSManager.compute_mode(gpu_index)
-        mode_changed = False
-        if previous_mode is None:
-            print(
-                "Warning: could not read the GPU compute mode; if it is not "
-                "EXCLUSIVE_PROCESS, clients that fail to reach the MPS server "
-                "will fall back to time-slicing without saying so."
-            )
-        elif previous_mode != "EXCLUSIVE_PROCESS":
-            if MPSManager.set_compute_mode(gpu_index, "EXCLUSIVE_PROCESS"):
-                mode_changed = True
-                print(
-                    f"GPU {gpu_index} compute mode: {previous_mode} -> "
-                    "EXCLUSIVE_PROCESS (restored on exit)"
-                )
-            else:
-                print(
-                    f"Warning: GPU {gpu_index} is in {previous_mode} and it "
-                    "could not be set to EXCLUSIVE_PROCESS (needs root). The "
-                    "run continues, but a client that fails to reach the MPS "
-                    "server will fall back to time-slicing silently. The mode "
-                    "in effect is recorded in gpu_compute_mode."
-                )
+        with exclusive_process(gpu_index):
+            return self._execute_under_mps(jobs, gpu_index, seed, group_id)
+
+    def _execute_under_mps(
+        self,
+        jobs: list[JobSpec],
+        gpu_index: int,
+        seed: int,
+        group_id: str,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """Body of :meth:`execute`, with the compute mode already arranged."""
+        mps_was_started = False
 
         if MPSManager.start(gpu_index=gpu_index):
             mps_was_started = True
@@ -227,17 +294,6 @@ class MPSExecutor(ExecutionStrategy):
         finally:
             if mps_was_started:
                 MPSManager.stop()
-            # Leaving the GPU in EXCLUSIVE_PROCESS would break the next run of
-            # any executor that opens one context per worker.
-            if mode_changed and previous_mode:
-                if MPSManager.set_compute_mode(gpu_index, previous_mode):
-                    print(f"GPU {gpu_index} compute mode restored to {previous_mode}")
-                else:
-                    print(
-                        f"Warning: GPU {gpu_index} could not be restored to "
-                        f"{previous_mode} and is still in EXCLUSIVE_PROCESS. "
-                        f"Run: nvidia-smi -i {gpu_index} -c {previous_mode}"
-                    )
 
 
 class MPSManager:
@@ -258,23 +314,7 @@ class MPSManager:
             os.environ["PATH"] = f"{_MPS_SBIN}{os.pathsep}{path}"
 
     @staticmethod
-    def compute_mode(gpu_index: int = 0) -> str | None:
-        """
-        Read the GPU's compute mode.
-
-        Args:
-            gpu_index: CUDA device index to query
-
-        Returns:
-            One of ``DEFAULT``, ``EXCLUSIVE_PROCESS``, ``PROHIBITED``, or None
-            when it cannot be read
-        """
-        from helpers.hardware import gpu_compute_mode
-
-        return gpu_compute_mode(gpu_index)
-
-    @staticmethod
-    def set_compute_mode(gpu_index: int, mode: str) -> bool:
+    def set_compute_mode(gpu_index: int, mode: str) -> tuple[bool, str]:
         """
         Set the GPU's compute mode.
 
@@ -287,17 +327,24 @@ class MPSManager:
             mode: Target mode, e.g. ``EXCLUSIVE_PROCESS`` or ``DEFAULT``
 
         Returns:
-            True if the mode was set, False otherwise
+            ``(True, "")`` when set; ``(False, reason)`` otherwise, where the
+            reason is whatever nvidia-smi said. Blaming root for what is
+            usually "In use by another client" sends people to fix the wrong
+            thing.
         """
         base = ["nvidia-smi", "-i", str(gpu_index), "-c", mode]
+        reason = "nvidia-smi produced no output"
         for cmd in (base, ["sudo", "-n", *base]):
             try:
                 r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
                 if r.returncode == 0:
-                    return True
-            except Exception:
-                continue
-        return False
+                    return True, ""
+                reason = (r.stderr or r.stdout).strip() or f"exit {r.returncode}"
+            except FileNotFoundError:
+                return False, f"{cmd[0]} not found"
+            except Exception as e:  # timeout, permissions, anything else
+                reason = str(e)
+        return False, reason
 
     @staticmethod
     def is_running() -> bool:

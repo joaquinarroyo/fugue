@@ -213,4 +213,4 @@ def test_the_documented_header_is_still_the_written_one() -> None:
         text=True,
     )
     assert proc.returncode == 0, proc.stderr
-    assert int(proc.stdout.strip()) == 26
+    assert int(proc.stdout.strip()) == 27

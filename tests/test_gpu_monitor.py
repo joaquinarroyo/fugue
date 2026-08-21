@@ -42,11 +42,13 @@ class FakeNVML:
         powers_mw: list[int] | None = None,
         used_mb: list[float] | None = None,
         name: str = "Tesla T4",
+        compute_mode: int = 0,
     ) -> None:
         self.utils = utils or [50]
         self.powers_mw = powers_mw or [70_000]
         self.used_mb = used_mb or [1024.0]
         self.name = name
+        self.compute_mode = compute_mode
         self.calls = 0
         self.init_calls = 0
 
@@ -55,6 +57,9 @@ class FakeNVML:
 
     def nvmlDeviceGetHandleByIndex(self, index: int) -> str:
         return f"handle-{index}"
+
+    def nvmlDeviceGetComputeMode(self, handle: str) -> int:
+        return self.compute_mode
 
     def _at(self, seq: list[Any]) -> Any:
         return seq[min(self.calls, len(seq) - 1)]
@@ -215,6 +220,35 @@ def test_env_info_reports_the_driver_and_device(fake_nvml: FakeNVML) -> None:
     env = hardware.HardwareInfo.get_env_info()
     assert "torch_version" in env
     assert "cpu_cores" in env
+
+
+def test_env_info_records_the_compute_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An `mp` group whose clients never reached the MPS server is
+    indistinguishable from one that did, unless this lands in the row."""
+    monkeypatch.setattr(hardware, "_NVML_OK", True)
+    monkeypatch.setattr(hardware, "pynvml", FakeNVML(compute_mode=3))
+    assert hardware.HardwareInfo.get_env_info()["gpu_compute_mode"] == (
+        "EXCLUSIVE_PROCESS"
+    )
+
+
+@pytest.mark.parametrize(
+    ("code", "name"), [(0, "DEFAULT"), (2, "PROHIBITED"), (99, "UNKNOWN")]
+)
+def test_compute_mode_maps_every_nvml_constant(
+    monkeypatch: pytest.MonkeyPatch, code: int, name: str
+) -> None:
+    monkeypatch.setattr(hardware, "_NVML_OK", True)
+    monkeypatch.setattr(hardware, "pynvml", FakeNVML(compute_mode=code))
+    assert hardware.gpu_compute_mode(0) == name
+
+
+def test_compute_mode_is_none_when_nvml_cannot_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No GPU, no NVML, no crash: the caller must be able to warn instead."""
+    monkeypatch.setattr(hardware, "_NVML_OK", False)
+    assert hardware.gpu_compute_mode(0) is None
 
 
 def test_free_vram_reads_through_nvml(monkeypatch: pytest.MonkeyPatch) -> None:

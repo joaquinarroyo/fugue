@@ -433,12 +433,15 @@ class RayExecutor(ExecutionStrategy):
 
         # Ray opens one CUDA context per worker, which EXCLUSIVE_PROCESS
         # forbids. A GPU left in that mode by an interrupted MPS run fails
-        # here in a way that looks like a bug in this executor.
+        # here in a way that looks like a bug in this executor. The
+        # precondition is fatal, so fail on it rather than warn and then bury
+        # the cause under a wall of actor tracebacks — once per cell, with the
+        # remedy on the last line.
         if gpu_compute_mode(gpu_index) == "EXCLUSIVE_PROCESS":
-            print(
-                f"Warning: GPU {gpu_index} is in EXCLUSIVE_PROCESS, which lets "
-                "only one process hold a CUDA context. Ray workers will fail "
-                f"to start. Run: nvidia-smi -i {gpu_index} -c DEFAULT"
+            raise RuntimeError(
+                f"GPU {gpu_index} is in EXCLUSIVE_PROCESS, which lets only one "
+                "process hold a CUDA context, so Ray workers cannot start. "
+                f"Run: nvidia-smi -i {gpu_index} -c DEFAULT"
             )
 
         group_id = self.new_group_id()

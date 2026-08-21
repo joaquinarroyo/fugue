@@ -83,6 +83,10 @@ _SHARED_GROUP_COLUMNS = [
     "torch_version",
     "cuda_version",
     "nv_driver_version",
+    # Which compute mode the GPU was in decides whether several processes could
+    # hold a context at once. An `mp` group whose clients never reached the MPS
+    # server is indistinguishable from one that did unless this is written down.
+    "gpu_compute_mode",
     "gpu_vram_total_mb",
     "cpu_model",
     "cpu_cores",
@@ -332,6 +336,7 @@ class ArtifactManager:
             "torch_version",
             "cuda_version",
             "nv_driver_version",
+            "gpu_compute_mode",
             "gpu_vram_total_mb",
             "cpu_model",
             "cpu_cores",
