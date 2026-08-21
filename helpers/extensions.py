@@ -76,6 +76,13 @@ DatasetLoader = Callable[[Path, bool], DatasetBundle]
 _MODELS: dict[str, ModelBuilder] = {}
 _DATASETS: dict[str, DatasetLoader] = {}
 _plugins_loaded = False
+
+#: Plugin files already executed, by resolved path.
+_loaded_files: set[Path] = set()
+
+#: Namespace for plugin modules loaded from a file, so a plugin named after a
+#: real package does not shadow it.
+_PLUGIN_MODULE_PREFIX = "fugue_plugin_"
 _plugins_loading = False
 
 
@@ -118,27 +125,43 @@ def _import_plugin(spec: str) -> None:
         path = Path(spec).expanduser().resolve()
         if not path.is_file():
             raise FileNotFoundError(f"Plugin file not found: {path}")
-        if path.stem in sys.modules:
-            # Already imported under that name — by an earlier call, or because
+        if path in _loaded_files:
+            # This file, already loaded — by an earlier call, or because
             # something resolved one of its classes by import path. Executing
-            # the file again would build a second module object and re-run
-            # every registration in it, and the registries reject a slug that
-            # is already taken: an executor registered by a plugin made the
-            # plugin unloadable on the next command.
+            # it again would build a second module object and re-run every
+            # registration in it, and the registries reject a slug that is
+            # taken: an executor registered by a plugin made the plugin
+            # unloadable on the next command.
+            #
+            # Keyed on the resolved path, not the basename: two plugins may
+            # both be called plugin.py, and one called csv.py must not be
+            # mistaken for the standard library module of that name.
             return
-        mod_spec = importlib.util.spec_from_file_location(path.stem, path)
+        name = f"{_PLUGIN_MODULE_PREFIX}{path.stem}"
+        mod_spec = importlib.util.spec_from_file_location(name, path)
         if mod_spec is None or mod_spec.loader is None:
             raise ImportError(f"Could not load plugin from {path}")
         module = importlib.util.module_from_spec(mod_spec)
-        # Registered before executing, so a plugin that imports itself — or
-        # names its own classes in a registration target — gets this module
-        # rather than a copy.
-        sys.modules[path.stem] = module
+        # Under a namespaced name, and also under its own, so that a
+        # registration target naming the plugin's own class resolves to this
+        # module. The namespaced entry is what keeps a plugin called
+        # `pandas.py` from shadowing the real package for the whole process.
+        sys.modules[name] = module
+        claimed_stem = path.stem not in sys.modules
+        if claimed_stem:
+            sys.modules[path.stem] = module
         try:
             mod_spec.loader.exec_module(module)
         except Exception:
-            del sys.modules[path.stem]
+            del sys.modules[name]
+            if claimed_stem:
+                del sys.modules[path.stem]
+            # Remembered as attempted: re-executing it would hit
+            # "already registered" from whatever it managed to register before
+            # failing, and mask the real error with that one.
+            _loaded_files.add(path)
             raise
+        _loaded_files.add(path)
     else:
         importlib.import_module(spec)
 

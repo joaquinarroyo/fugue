@@ -100,7 +100,21 @@ def _group_columns() -> list[str]:
     )
 
 
+#: The schema as it stands at import. Writers call ``_group_columns()``
+#: again rather than using this, because a plugin that imports this module
+#: before it registers its executor would otherwise freeze the schema without
+#: its column — and the value would be dropped on the way out, silently.
 GROUP_COLUMNS = _group_columns()
+
+
+#: Columns that changed name, old to new. A file written before a rename keeps
+#: the old header, which is not a subset of the current schema — so without
+#: this the "unknown columns, respect the file" branch wins and every new row
+#: loses the renamed value twice over: written under a name the file does not
+#: have, dropped on the way out, and blank in the column every reader reads.
+#: The campaign in this repo was migrated by hand; this is for every other runs
+#: directory, on a VM or in somebody else's work.
+_RENAMED_COLUMNS = {"unn_features": "features"}
 
 
 def _sync_header(path: Path, columns: list[str]) -> list[str]:
@@ -113,10 +127,12 @@ def _sync_header(path: Path, columns: list[str]) -> list[str]:
     columns, silently, with no error anywhere.  A campaign's results would be
     corrupted by the mere act of adding a metric.
 
-    Three cases:
+    Four cases:
 
     - No file yet: the caller writes the current schema.
     - Header already matches (any order): reuse the file's own order.
+    - Header carries a column that was since renamed: back the file up and
+      rewrite it under the new name, carrying every value across.
     - Header is an older subset: back the file up, rewrite it with the new
       columns (blank for the rows that predate them), then append normally.
 
@@ -131,11 +147,14 @@ def _sync_header(path: Path, columns: list[str]) -> list[str]:
 
     if not existing:
         return list(columns)
-    if set(existing) == set(columns):
-        return existing
-    if not set(existing).issubset(columns):
-        # Unknown columns present — respect the file, drop what does not fit.
-        return existing
+
+    renamed = {old: new for old, new in _RENAMED_COLUMNS.items() if old in existing}
+    if not renamed:
+        if set(existing) == set(columns):
+            return existing
+        if not set(existing).issubset(columns):
+            # Unknown columns present — respect the file, drop what does not fit.
+            return existing
 
     backup = path.with_suffix(path.suffix + ".pre-schema-upgrade.bak")
     shutil.copy2(path, backup)
@@ -145,10 +164,14 @@ def _sync_header(path: Path, columns: list[str]) -> list[str]:
         writer = csv.DictWriter(fh, fieldnames=columns)
         writer.writeheader()
         for row in rows:
-            writer.writerow({col: row.get(col, "") for col in columns})
+            carried = {renamed.get(k, k): v for k, v in row.items()}
+            writer.writerow({col: carried.get(col, "") for col in columns})
+    note = (
+        f" ({', '.join(f'{o} -> {n}' for o, n in renamed.items())})" if renamed else ""
+    )
     print(
         f"[artifacts] {path.name}: schema upgraded "
-        f"({len(existing)} -> {len(columns)} columns). Backup: {backup.name}"
+        f"({len(existing)} -> {len(columns)} columns){note}. Backup: {backup.name}"
     )
     return list(columns)
 
@@ -270,6 +293,7 @@ class ArtifactManager:
                 of the run (the GPU name lives there, not in group_metrics)
         """
         master_path = paths.runs_dir() / "master_groups.csv"
+        columns = _group_columns()
 
         row = {
             "group_id": group_metrics.get("group_id"),
@@ -298,7 +322,10 @@ class ArtifactManager:
         from core.executors import recorded_columns
 
         for column in recorded_columns():
-            row[column] = group_metrics.get(column) or ""
+            value = group_metrics.get(column)
+            # `or ""` would turn a recorded 0 or False into a blank cell, and
+            # the measurement would be gone with nothing to show for it.
+            row[column] = "" if value is None else value
         env = individual_results[0].get("env", {}) if individual_results else {}
         for field in (
             "gpu_name",
@@ -311,4 +338,4 @@ class ArtifactManager:
         ):
             row[field] = env.get(field, "")
 
-        _append_row(master_path, GROUP_COLUMNS, row)
+        _append_row(master_path, columns, row)

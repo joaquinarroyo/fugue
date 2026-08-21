@@ -17,6 +17,16 @@ from helpers.registries import Registries
 from helpers.training import JobSpec
 
 
+def _recorded_for(slug: str) -> tuple[str, ...]:
+    """What the executor registered under this slug declares it records."""
+    from core.executors.registry import get_executor
+
+    try:
+        return get_executor(slug).records
+    except ValueError:
+        return ()
+
+
 class ExecutionStrategy(ABC):
     """Abstract base class for execution strategies."""
 
@@ -150,6 +160,17 @@ class ExecutionStrategy(ABC):
         concept only one executor has, and a second executor with a column of
         its own had to assign it onto the returned dict afterwards.
         """
+        declared = set(_recorded_for(executor))
+        unknown = set(recorded) - declared
+        if unknown:
+            # A named parameter caught this before: `schedular="asha"` now
+            # type-checks, lands a key nobody reads, gets dropped on the way
+            # out, and the column comes out blank for a whole campaign with no
+            # error anywhere — the direction nobody notices.
+            raise TypeError(
+                f"executor {executor!r} recorded {sorted(unknown)}, which it "
+                f"does not declare. Its spec declares {sorted(declared)}."
+            )
         total_samples = sum(r.get("total_samples", 0) for r in results)
         throughput_group = total_samples / T_group if T_group > 0 else 0.0
         return {
@@ -188,14 +209,22 @@ class ExecutionStrategy(ABC):
     # the slug and reach into these as private statics, which meant a plugin
     # executor could not be simulated at all.
 
+    #: The slug this instance was built for, stamped by ``build_executor``.
+    #: Two specs may share one class, so the class alone cannot answer.
+    _slug: str = ""
+
     @property
     def slug(self) -> str:
         """The slug this executor is registered under.
 
         It is the value of the ``executor`` column, the prefix of every group
         id, and what ``--exec`` accepts — one string, asked for rather than
-        repeated in each executor.
+        repeated in each executor. What it was *built for* when that is known,
+        falling back to what the class is registered as, so an executor
+        constructed directly still answers.
         """
+        if self._slug:
+            return self._slug
         from core.executors.registry import slug_for
 
         return slug_for(type(self))
