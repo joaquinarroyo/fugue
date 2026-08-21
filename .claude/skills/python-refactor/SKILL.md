@@ -16,20 +16,29 @@ from abc import ABC, abstractmethod
 from typing import Any
 
 class ExecutionStrategy(ABC):
+    def __init__(
+        self,
+        *,
+        max_parallel: int | None = None,
+        num_workers: int | None = None,
+    ) -> None:
+        ...
+
     @abstractmethod
     def execute(
         self,
         jobs: list[JobSpec],
         gpu_index: int,
         seed: int,
-        num_workers: int | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         ...
 ```
 
-Concrete classes live in `experiments/executors.py`. Each must implement `execute()` and return `(results_list, group_metrics_dict)`.
+The CLI overrides (`max_parallel`, `num_workers`) are constructor arguments, not `execute()` parameters — the base class resolves them against the profile in `_resolve_layout()`.
 
-Workloads (`experiments/workloads.py`) follow the same ABC pattern — a `build_jobs()` method produces a `list[JobSpec]` from an experiment config dict.
+Concrete classes live one per file under `core/executors/`. Each must implement `execute()` and return `(results_list, group_metrics_dict)`.
+
+Workloads (`core/workloads.py`) follow the same ABC pattern — a `generate_jobs(exp_id, **kwargs)` method produces a `list[JobSpec]`, reading the config itself from `Registries.RUNS[exp_id]`.
 
 ### JobSpec — Frozen Dataclass
 
@@ -115,17 +124,16 @@ Keep side-effect-free utilities in `helpers/utils.py`. If a function touches one
 
 ### Adding a new Executor
 
-1. Subclass `ExecutionStrategy` in `experiments/executors.py`
+1. Subclass `ExecutionStrategy` in a new module under `core/executors/` (one file per executor)
 2. Implement `execute()` with the standard signature
-3. Register it in `experiments/cli.py` (the `--executor` choices list)
-4. Declare it in the executor registry (`core/executors/registry.py`) — slug, label, colour and capabilities; there is no scripts/ directory and no second place to edit
+3. Declare it in the executor registry with `@register_executor("slug", label=..., color=...)` from `core/executors/registry.py` — slug, label, colour and capabilities. That one declaration feeds the `--exec` choices, the runner, the figure colours and the table legends; there is no second place to edit and no choices list to extend. The slug is also the value written to the `executor` column of the master CSVs, so renaming one orphans every run already recorded under the old name.
 
 ### Adding a new Workload
 
-1. Subclass the workload ABC in `experiments/workloads.py`
-2. Implement `build_jobs() -> list[JobSpec]`
-3. Add a new `type` value to the experiment entries
-4. Register the type in `experiments/cli.py` dispatch
+1. Subclass `WorkloadStrategy` in `core/workloads.py`
+2. Implement `generate_jobs(exp_id, **kwargs) -> list[JobSpec]`, and declare `required_keys` so `fugue validate` checks the config
+3. Register it with `@register_workload("slug")` in the same file — the slug *is* the `type` value experiment entries declare
+4. Use that `type` in the experiment entries; `core/cli.py` has no dispatch to update
 
 ### Splitting a large function
 

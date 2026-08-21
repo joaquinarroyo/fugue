@@ -7,7 +7,7 @@ description: Research papers, techniques, and related work for the Tesina thesis
 
 ## How to frame a search
 
-Search directly with `WebSearch` / `WebFetch`, and check `docs/papers/` first — a good
+Search directly with `WebSearch` / `WebFetch`, and check `thesis/docs/papers/` first — a good
 share of the relevant literature is already downloaded. Every query should pin three
 things, or the results come back too broad to use:
 
@@ -49,14 +49,14 @@ For each relevant paper:
 - Title, year, venue
 - Relevance to the thesis (1-3 sentences)
 - Key finding
-- Whether it is already in `docs/papers/`
+- Whether it is already in `thesis/docs/papers/`
 
 Then a synthesis paragraph connecting the findings to the thesis research questions —
 not a list of summaries.
 
 ## After research: next steps
 
-- If a new paper is relevant → download it and place in `docs/papers/`
+- If a new paper is relevant → download it and place in `thesis/docs/papers/`
 - If it supports or contradicts a thesis claim → note it for the corresponding thesis section
 - If it describes a competing technique → add to the "related work" comparison table
 
@@ -67,7 +67,7 @@ biomedical machinery (PubMed/PRISMA/parallel-web are not needed for a CS thesis)
 
 - **Log every search.** Record the query string, source (arXiv, Semantic Scholar, ACM DL,
   IEEE Xplore, Google Scholar), date, and result count. A review whose search cannot be
-  reproduced is not systematic. Keep this log alongside `docs/papers/`.
+  reproduced is not systematic. Keep this log alongside `thesis/docs/papers/`.
 - **Search ≥3 sources.** Any single engine misses papers. For this thesis: arXiv +
   Semantic Scholar + one of ACM DL / IEEE Xplore. Include preprints (arXiv) for recent
   MPS/MIG/scheduling work.

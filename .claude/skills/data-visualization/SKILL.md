@@ -27,19 +27,20 @@ to this thesis and only run when named: `fugue plots --comparison ablation`.
 
 ## Comparisons
 
-| ID | Alias | Subfolder | Experiments | Compile |
-|---|---|---|---|---|
-| 1 | `base` | `base_nocompile` | E01–E11 | No |
-| 2 | `base` | `base_compile`   | E01–E11 | Yes |
-| 3 | `hpo`  | `hpo_nocompile`  | E12–E15 | No |
-| 4 | `hpo`  | `hpo_compile`    | E12–E15 | Yes |
+| Name | Subfolder | Experiments | Compile |
+|---|---|---|---|
+| `base` | `base_nocompile` | E01–E11 | No |
+| `base` | `base_compile`   | E01–E11 | Yes |
+| `hpo`  | `hpo_nocompile`  | E12–E15 | No |
+| `hpo`  | `hpo_compile`    | E12–E15 | Yes |
 
-Run a subset:
+Each name renders both of its subfolders — the split by `compile` is not
+selectable. Run a subset:
 
 ```bash
-fugue plots --comparison 1 2
 fugue plots --comparison base
 fugue plots --comparison hpo
+fugue plots --comparison base hpo
 ```
 
 ---
@@ -49,10 +50,13 @@ fugue plots --comparison hpo
 | Flag | Effect |
 |---|---|
 | `--lang es\|en` | Output language for all labels, titles, axis names (default: `es`) |
-| `--comparison N…` | Which comparisons to render: `base`, `hpo`, `all` (= base + hpo), plus the opt-in `ablation` and `quality` |
+| `--comparison NAME…` | Which comparisons to render: `base`, `hpo`, `all` (= base + hpo), plus the opt-in `ablation` and `quality` |
 | `--experiments E01 E02` | Restrict every comparison to these experiments (default: all present in the data) |
-| `--executors seq mp ray unified_model` | Override which executors appear (default: all four) |
+| `--base-executors seq mp ray unified_model` | Override which executors appear in `base` (default: all registered) |
+| `--hpo-executors seq mp ray unified_model` | Same for `hpo`. `quality` and `ablation` have no executor flag — their series are not executors |
+| `--<name>-gpu GPU_NAME` | Per-comparison GPU filter: `auto` (default, the card most of that comparison's rows ran on), `''` for none, or an exact name |
 | `--runs-dir PATH` | Path to master CSVs (default: `runs/`) |
+| `--out-dir PATH` | Where the timestamped render directory is created (default: `figs/`, `$FUGUE_FIGS_DIR`) |
 | `--no-summary` | Skip printing the terminal summary table |
 
 ---
@@ -72,13 +76,17 @@ Each subfolder gets these PNGs:
 | `vram_peak.png` | Peak VRAM (MB) | Log |
 | `scatter_util_vs_time.png` | GPU util vs wall-clock — best/worst executor per experiment | Linear |
 
-Plus a compiled `table.pdf` (LaTeX booktabs table with T, U%, Spd columns and winner highlighting).
+Plus, at the root of the render directory (not inside the subfolders), one
+merged table per comparison — `table_base.{tex,pdf}` and `table_hpo.{tex,pdf}`,
+sin/con compile side by side. The `.tex` is the booktabs fragment the thesis
+`\input{}`s (T, U%, Spd columns with winner highlighting); the `.pdf` is a
+standalone preview, rendered only if `tectonic` is installed.
 
 ---
 
 ## Sequential baseline in compiled comparisons
 
-For comparisons 2 and 4 (`compile=True`), the seq baseline automatically uses
+In the `_compile` subfolders, the seq baseline automatically uses
 `seq + compile=True` rows when available, and falls back to `seq + compile=False`
 for experiments where compiled seq hasn't been run yet.
 
@@ -102,6 +110,8 @@ fugue plotter
 ```
 
 Reads the master CSVs directly. Useful for quick one-off checks without the full
-4-comparison structure. Both the input and the output roots are overridable —
-`--runs-dir` / `$FUGUE_RUNS_DIR` and `--out-dir` / `$FUGUE_FIGS_DIR` — so this
-works from any directory, not just the repo root.
+4-comparison structure. The input root is overridable — `--runs-dir` /
+`$FUGUE_RUNS_DIR` — so the data can live anywhere. The output does not: it always
+lands in `figs/<timestamp>` **relative to the current directory**, so run it from
+the repo root. `--output-tag TAG` appends a suffix to that directory name.
+(`--out-dir` and `$FUGUE_FIGS_DIR` belong to `fugue plots`, not here.)

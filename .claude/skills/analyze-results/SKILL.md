@@ -57,13 +57,20 @@ optional GPU time series, which is the one artifact with more than one row per j
 
 ### Master orchestrator (recommended)
 
-Generates all comparison sets + PDF tables into `figs/{timestamp}/`:
+Renders the requested comparisons + their tables into `figs/{timestamp}/`:
 
 ```bash
 source venv/bin/activate
 
-# All groups (base + hpo + ablation)
+# The default, `--comparison all`: base + hpo only
 fugue plots \
+  --base-gpu "Tesla T4" \
+  --hpo-gpu "Tesla T4"
+
+# `ablation` and `quality` are opt-in: they render only when named, and print
+# "not requested" otherwise. Everything, in one pass:
+fugue plots \
+  --comparison base hpo ablation quality \
   --base-gpu "Tesla T4" \
   --hpo-gpu "Tesla T4" \
   --ablation-gpu "NVIDIA L4"
@@ -72,6 +79,7 @@ fugue plots \
 fugue plots --comparison base
 fugue plots --comparison hpo
 fugue plots --comparison ablation --ablation-gpu "NVIDIA L4"
+fugue plots --comparison quality
 
 # Per-group executor filter
 fugue plots --base-executors seq mp ray
@@ -84,12 +92,15 @@ fugue plots --lang en --no-summary
 
 | Flag | Description |
 |------|-------------|
-| `--comparison base hpo ablation all` | Which groups to generate (default: all) |
+| `--comparison base hpo quality ablation all` | Which groups to generate (default: `all`, which is **base + hpo**; `quality` and `ablation` are opt-in and must be named) |
 | `--base-gpu GPU_NAME` | Filter base runs by GPU name |
 | `--hpo-gpu GPU_NAME` | Filter HPO runs by GPU name |
+| `--quality-gpu GPU_NAME` | Filter quality runs by GPU name |
 | `--ablation-gpu GPU_NAME` | Filter ablation runs by GPU name |
 | `--base-executors EXEC [...]` | Executors for base comparisons |
-| `--hpo-executors EXEC [...]` | Executors for HPO comparisons |
+| `--hpo-executors EXEC [...]` | Executors for HPO comparisons (`quality` and `ablation` have no executor flag) |
+| `--out-dir PATH` | Where the timestamped render directory is created (default: `figs/`) |
+| `--runs-dir PATH` | Directory with the master CSVs (default: `runs/`) |
 | `--lang es\|en` | Output language (default: es) |
 | `--no-summary` | Skip printing summary table to console |
 
@@ -101,6 +112,8 @@ figs/{timestamp}/
     hpo_nocompile/       → 8 plots (E12–E15, sin compile)
     hpo_compile/         → 8 plots (E12–E15, con compile)
     ablation/            → ablation_throughput.png, ablation_speedup.png
+    quality_accuracy.png → Δ accuracy vs. seq (written at the root, no subfolder)
+    quality_loss.png     → the same for loss, as a relative change
     table_base.{tex,pdf} → merged sin/con compile, ensemble+CV
     table_hpo.{tex,pdf}  → merged sin/con compile, HPO
     table_ablation.{tex,pdf} → ablation T/U/Spd by config and experiment
@@ -108,8 +121,11 @@ figs/{timestamp}/
 
 ### One comparison at a time
 
-`figs/gen_{base,hpo,ablation,quality}.py` are libraries, not commands: pick the
-comparison through `fugue plots` instead.
+There is no per-comparison command. `figs/` holds libraries that `fugue plots`
+drives — `gen_comparison.py` (base and hpo), `gen_quality.py`,
+`figs/studies/ablation.py`, plus `comparisons.py` (the registry of what can be drawn),
+`gen_tables.py`, `plotter.py` and `i18n.py`. Pick the comparison through
+`fugue plots` instead.
 
 ```bash
 # Base comparisons only (E01–E11)
@@ -171,7 +187,8 @@ Spd = T_Baseline / T_config (within the unified model only).
 
 ## Ablation Config Reference
 
-The 5 unified-model ablation configurations (identified by `features` + `compile`).
+The 6 unified-model ablation configurations (identified by `features` + `compile`),
+declared as the `ABLATION` ladder in `core/executors/unified_features.py`.
 Layout is a tree: A → B, then two mutually exclusive branches.
 Streams and compile are mutually exclusive (compile auto-disables streams).
 C vs C+FL and D vs D+FL each isolate the contribution of fused_loss within their branch.
@@ -187,8 +204,9 @@ C vs C+FL and D vs D+FL each isolate the contribution of fused_loss within their
 
 ## GPU Filtering
 
-`gpu_name` is a column of `master_groups.csv`. The figure scripts default to
-`--gpu auto`, which picks the GPU most of that comparison's rows ran on — mixing
+`gpu_name` is a column of `master_groups.csv`. Each comparison has its own
+`--<name>-gpu` flag (`--base-gpu`, `--hpo-gpu`, `--quality-gpu`, `--ablation-gpu`),
+defaulting to `auto`, which picks the GPU most of that comparison's rows ran on — mixing
 GPUs in one figure makes wall-clock incomparable. Pass `""` to disable filtering
 or an exact name to pin one. To filter in code:
 
@@ -234,7 +252,8 @@ seq_util = (indiv[indiv.executor == "seq"]
 - **max_parallel < K**: jobs were batched — not all ran simultaneously
 - **features empty**: not an ablation run (original T4 baseline)
 - **Ablation +Streams large gain on E17**: inter-bucket CUDA stream parallelism effective for heterogeneous NLP+CV workloads
-- **Ablation +FusedOpt. gain on E06**: fused optimizer reduces kernel launch overhead for many small models (K=15)
+- **Ablation +Vmap large gain on E06**: the batched forward collapses K=15 tiny models into one set of kernels, so launch overhead stops dominating
+- **Ablation +FL rungs**: `fused_loss` (C+FL, D+FL) lands inside run-to-run noise of C and D — there is no separate "fused optimizer" feature; the bucket-wide fused/foreach optimizer is always on in the unified model
 
 ## i18n
 

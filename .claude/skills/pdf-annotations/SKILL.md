@@ -1,6 +1,6 @@
 ---
 name: pdf-annotations
-description: Read PDF annotations (highlights, sticky notes, strikeouts) written by Preview.app, Skim, PDF Expert or Acrobat, and turn them into an actionable revision list. Use this skill when the user says they annotated / marked up / commented a PDF (typically thesis/src/main.pdf or a paper in docs/papers/) and wants those comments read, listed, or applied to the LaTeX sources.
+description: Read PDF annotations (highlights, sticky notes, strikeouts) written by Preview.app, Skim, PDF Expert or Acrobat, and turn them into an actionable revision list. Use this skill when the user says they annotated / marked up / commented a PDF (typically thesis/src/main.pdf or a paper in thesis/docs/papers/) and wants those comments read, listed, or applied to the LaTeX sources.
 ---
 
 # Reading PDF Annotations

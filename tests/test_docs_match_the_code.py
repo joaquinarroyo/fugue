@@ -8,10 +8,20 @@ This exists because a refactor moves things and the prose does not follow.
 Every failure it reports here was real: a skill still told you to run
 ``--ablation`` after the flag became ``--sweep ablation``, and pointed at
 ``registry/profile_resources.py`` after the profiler moved to ``profiling/``.
+
+Two kinds of drift it still cannot see, both found by hand:
+
+* A flag listed in a table with no command next to it. ``--executors`` was
+  documented under ``fugue plots``, which rejects it, but it is a real flag of
+  ``fugue plotter`` — so nothing short of attributing the table to a command
+  tells them apart.
+* A wrong *value* for a right flag. ``fugue plots --comparison 1 2`` names a
+  flag that exists and choices that do not; only running it says so.
 """
 
 from __future__ import annotations
 
+import functools
 import re
 import subprocess
 import sys
@@ -30,27 +40,76 @@ DOCS = [
 #: own, profiles they measure. The directory is what must exist, not the file.
 USER_DATA = "registry/"
 
-_PATH = re.compile(
-    r"`((?:core|helpers|figs|profiling|registry|tests|thesis)/[\w./-]+)`"
+#: Any backticked token that looks like a repo-relative path. Listing the
+#: top-level directories instead was the hole that let this test pass while
+#: five documents routed people to an ``experiments/`` package that the
+#: refactor had deleted: a path is invisible to a prefix list precisely when
+#: the prefix is the thing that stopped existing.
+_PATH = re.compile(r"`([\w][\w.-]*(?:/[\w.-]+)+/?)`")
+
+#: What a documented path ends in when it names something in the tree.
+_SOURCE_SUFFIXES = (
+    ".py",
+    ".md",
+    ".json",
+    ".sh",
+    ".tex",
+    ".csv",
+    ".yml",
+    ".yaml",
+    ".pdf",
+    ".png",
+    ".toml",
+    ".txt",
+    ".bib",
 )
+
+#: Written at runtime, not in the tree: nothing to assert before a first run.
+_RUNTIME = ("runs/", "figs/2026-", "/tmp/")
+
+#: Stand-ins in an example, naming no particular file.
+_PLACEHOLDERS = ("path/to/", "your/", "my_lab/")
+
 #: Backticked, so Spanish prose that happens to follow the word "fugue" is not
 #: mistaken for a command.
 _COMMAND = re.compile(r"`fugue ([a-z][a-z-]*)")
-_RUN_FLAGS = re.compile(r"`fugue run ([^`]*)`")
+#: Every sub-command, not just ``run`` — ``fugue plots --executors`` sat in a
+#: skill for as long as this only looked at one of them.
+_ANY_FLAGS = re.compile(r"`fugue ([a-z][a-z-]*) ([^`]*)`")
+#: And most examples are not inline at all: they live in fenced blocks.
+_FENCE = re.compile(r"```(?:bash|sh|console)?\n(.*?)```", re.S)
+_FENCED_CALL = re.compile(r"^\s*(?:\$ )?fugue ([a-z][a-z-]*)([^\n#]*)", re.M)
 
 
 def _docs() -> list[tuple[Path, str]]:
     return [(d, d.read_text()) for d in DOCS if d.exists()]
 
 
+def _is_a_path_claim(raw: str) -> bool:
+    """Whether a slashed token is claiming that a file or directory exists.
+
+    Deliberately not "does its first segment exist": a deleted directory is
+    exactly the drift worth catching, and testing the head would filter it out
+    for the same reason it went stale. What separates a path claim from
+    ``astral-sh/ruff`` is the file extension, or an explicit trailing slash.
+    """
+    if raw.startswith(("http", "/")) or any(c in raw for c in "*{}"):
+        return False
+    if raw.startswith(_RUNTIME) or raw.startswith(_PLACEHOLDERS):
+        return False
+    return raw.endswith("/") or raw.rsplit("/", 1)[-1].endswith(_SOURCE_SUFFIXES)
+
+
 def test_every_path_the_docs_name_exists() -> None:
     missing = []
     for doc, text in _docs():
         for raw in {m.group(1) for m in _PATH.finditer(text)}:
+            if not _is_a_path_claim(raw):
+                continue
             if raw.startswith(USER_DATA):
                 assert (REPO / USER_DATA).is_dir()
                 continue
-            if not (REPO / raw).exists():
+            if not (REPO / raw.rstrip("/")).exists():
                 missing.append(f"{doc.relative_to(REPO)} → {raw}")
     assert not missing, "paths named in the docs that do not exist:\n" + "\n".join(
         missing
@@ -69,19 +128,31 @@ def test_every_command_the_docs_show_is_real() -> None:
     assert not unknown, "commands shown that do not exist:\n" + "\n".join(unknown)
 
 
-def test_every_flag_the_examples_use_is_accepted() -> None:
-    help_text = subprocess.run(
-        [sys.executable, "-m", "core.commands", "run", "--help"],
+@functools.cache
+def _help(command: str) -> str:
+    return subprocess.run(
+        [sys.executable, "-m", "core.commands", command, "--help"],
         cwd=REPO,
         capture_output=True,
         text=True,
     ).stdout
+
+
+def test_every_flag_the_examples_use_is_accepted() -> None:
+    from core.commands import _COMMANDS
+
     unknown = []
     for doc, text in _docs():
-        for m in _RUN_FLAGS.finditer(text):
-            for flag in re.findall(r"(--[a-z][\w-]*)", m.group(1)):
+        calls = [(m.group(1), m.group(2)) for m in _ANY_FLAGS.finditer(text)]
+        for block in _FENCE.findall(text):
+            calls += [(m.group(1), m.group(2)) for m in _FENCED_CALL.finditer(block)]
+        for command, rest in calls:
+            if command not in _COMMANDS:
+                continue  # the sub-command test owns that failure
+            help_text = _help(command)
+            for flag in re.findall(r"(--[a-z][\w-]*)", rest):
                 if flag not in help_text:
-                    unknown.append(f"{doc.relative_to(REPO)} → fugue run {flag}")
+                    unknown.append(f"{doc.relative_to(REPO)} → fugue {command} {flag}")
     assert not unknown, "flags shown that the parser rejects:\n" + "\n".join(unknown)
 
 
