@@ -46,17 +46,82 @@ otro problema.
 
 Comparar, sobre la misma medición, cuatro formas de ocupar una GPU individual:
 
-| `--exec` | Estrategia | Dónde suele convenir |
-|----------|------------|----------------------|
+| `--exec` | Cómo reparte la GPU | Dónde suele convenir |
+|----------|---------------------|----------------------|
 | `seq` | Un job por vez | Baseline contra el que se calcula el speedup |
-| `mp` | N procesos concurrentes con CUDA MPS | Jobs medianos que no saturan la VRAM |
-| `ray` | Ray + schedulers de Ray Tune (`fifo`, `asha`, `median`, `hyperband`) | HPO con early stopping |
-| `unified_model` | Todos los jobs en un solo proceso, compartiendo contexto CUDA y datasets | Muchos jobs chicos, donde domina el overhead por proceso |
+| `mp` | Procesos que comparten SMs vía CUDA MPS | Jobs medianos que no saturan la VRAM |
+| `ray` | Procesos multiplexados en el tiempo, con planificador | HPO con early stopping |
+| `unified_model` | Un solo proceso, un solo contexto CUDA | Muchos jobs chicos, donde domina el overhead por proceso |
 
 La comparación se sostiene sobre invariantes de medición: misma GPU, mismo
 entorno de software, mismos datos y mismas semillas para todas las estrategias.
 El entorno de ejecución (versiones de torch, CUDA, driver, CPU) queda guardado
 en cada fila de resultados, junto a los números que califica.
+
+## Ejecutores built-in
+
+Cada ejecutor es una forma distinta de repartir la GPU entre los jobs de una
+carga. Corren la misma carga y escriben las mismas métricas, así que la
+comparación entre ellos es directa. Lo que sigue es lo mínimo para elegir uno y
+saber qué esperar; el desarrollo completo —qué mide cada mecanismo, cómo se
+comportan y por qué— está en la tesina, en `thesis/` (trabajo en curso).
+
+### `seq` — Secuencial
+
+Corre un job por vez, en el mismo proceso, hasta terminarlos todos. No hay
+concurrencia: es el denominador contra el que se calcula el speedup de las
+otras tres. Cada job recibe su propia semilla derivada de `--seed`.
+
+### `mp` — Procesos concurrentes con CUDA MPS
+
+Lanza los jobs como procesos independientes (`spawn`) que comparten la GPU a
+través de **CUDA MPS**: sus kernels conviven en distintos SMs en lugar de
+turnarse. El ejecutor levanta y baja el daemon `nvidia-cuda-mps-control` por su
+cuenta, y le asigna a cada cliente una fracción de SMs vía
+`CUDA_MPS_ACTIVE_THREAD_PERCENTAGE`, repartida en partes iguales entre los
+procesos concurrentes.
+
+El costo es que cada proceso paga su propio contexto CUDA, su propia copia del
+dataset y, con `--compile`, su propia compilación.
+
+Requiere que `nvidia-cuda-mps-control` esté instalado y alcanzable en el `PATH`
+(en varias distros vive en `/usr/sbin`). `setup.sh` avisa si falta.
+
+### `ray` — Ray Tune
+
+Lanza los jobs como actores de Ray, o como *trials* de Ray Tune cuando la carga
+es una búsqueda de hiperparámetros. **No usa MPS**: cada worker abre su propio
+contexto CUDA y el driver los multiplexa en el tiempo, alternando contextos en
+lugar de repartir SMs.
+
+Lo que aporta no es el mecanismo de compartición sino el planificador:
+`--scheduler` acepta `fifo`, `asha`, `median` y `hyperband`, y los tres últimos
+cortan temprano los trials que van peor. En HPO eso suele pesar más que
+cualquier ganancia por concurrencia; fuera de HPO —ensambles, validación
+cruzada— no hay nada que podar y solo queda el overhead del coordinador.
+
+### `unified_model` — Modelo Unificado
+
+`--exec unified_model` entrena todos los jobs dentro de un único proceso
+PyTorch, compartiendo el contexto CUDA y una sola copia de cada dataset. Es una
+implementación propia inspirada en el paper UnifiedNN (Taki et al. 2024), con
+tres extensiones que se pueden apagar de a una para estudios de ablación:
+
+| Flag | Qué hace |
+|------|----------|
+| `--enable-vectorized-fwd` | `torch.vmap` + `functional_call`: un único kernel batched para K sub-modelos homogéneos |
+| `--enable-streams` | Un stream CUDA por bucket, para solapar buckets distintos (se desactiva solo con `--compile`) |
+| `--enable-fused-loss` | Una sola loss sobre `(K·B, C)` en vez de K separadas |
+
+Vienen las tres activadas. `--unified-model-baseline` las apaga —configuración
+equivalente al paper— y después se reactivan de a una. La combinación efectiva
+queda persistida en la columna `features` (p. ej. `vf:1,s:1,fl:0`).
+
+Para medirlas de a una, `--sweep ablation` corre las seis configuraciones
+canónicas (baseline → vmap → dos ramas terminales, streams y compile, cada una
+con y sin fused loss) en vez de una sola. Las flags y la escalera las declara el
+ejecutor, no la CLI: un ejecutor nuevo con perillas propias las publica en su
+`FeatureSet` y aparecen solas en `fugue run --help`.
 
 ## Instalación
 
@@ -151,29 +216,6 @@ fugue run --exp E02 --exec mp --max-parallel 3   # de a 3
 `fugue profile` sigue siendo lo que convierte esa prueba y error en una
 estimación: una vez medido el par, la concurrencia sale sola y `--max-parallel`
 pasa a ser innecesario.
-
-### Modelo Unificado
-
-`--exec unified_model` entrena todos los jobs dentro de un único proceso
-PyTorch, compartiendo el contexto CUDA y una sola copia de cada dataset. Es una
-implementación propia inspirada en el paper UnifiedNN (Taki et al. 2024), con
-tres extensiones que se pueden apagar de a una para estudios de ablación:
-
-| Flag | Qué hace |
-|------|----------|
-| `--enable-vectorized-fwd` | `torch.vmap` + `functional_call`: un único kernel batched para K sub-modelos homogéneos |
-| `--enable-streams` | Un stream CUDA por bucket, para solapar buckets distintos (se desactiva solo con `--compile`) |
-| `--enable-fused-loss` | Una sola loss sobre `(K·B, C)` en vez de K separadas |
-
-Vienen las tres activadas. `--unified-model-baseline` las apaga —configuración
-equivalente al paper— y después se reactivan de a una. La combinación efectiva
-queda persistida en la columna `features` (p. ej. `vf:1,s:1,fl:0`).
-
-Para medirlas de a una, `--sweep ablation` corre las seis configuraciones
-canónicas (baseline → vmap → dos ramas terminales, streams y compile, cada una
-con y sin fused loss) en vez de una sola. Las flags y la escalera las declara el
-ejecutor, no la CLI: un ejecutor nuevo con perillas propias las publica en su
-`FeatureSet` y aparecen solas en `fugue run --help`.
 
 ### Campañas
 
