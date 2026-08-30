@@ -5,7 +5,6 @@ on:
     branches:
       - "**"
     paths-ignore:
-      - "thesis/docs/**"
       - "**/*.md"
       - "**/*.pdf"
       - "**/*.png"
@@ -16,7 +15,6 @@ on:
     branches:
       - main
     paths-ignore:
-      - "thesis/docs/**"
       - "**/*.md"
       - "**/*.pdf"
       - "**/*.png"
