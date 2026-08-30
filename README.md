@@ -460,6 +460,20 @@ objetivo — buena parte del código necesita una GPU real para ejecutarse.
 
 Convenciones de código y detalles de arquitectura: [AGENTS.md](AGENTS.md).
 
+### Trabajo parado
+
+El barrido de saturación y el análisis de límite teórico —techo analítico por
+VRAM y CPU, `detect_knee()` sobre la curva de throughput, `mem_bw_util_pct` del
+monitor— se exploraron y quedaron afuera; la tesina los lista como trabajo
+futuro. No están en `main`, están en el tag `archive/theoretical-limit`:
+
+```bash
+git checkout -b saturation archive/theoretical-limit
+```
+
+Tag y no rama a propósito: son ~1000 líneas que andan pero que nadie está
+llevando adelante, y una rama parada sugiere lo contrario.
+
 ## Problemas frecuentes
 
 **`nvidia-smi` falla después de un update de kernel.** DKMS no recompiló los
