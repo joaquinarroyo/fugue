@@ -1,4 +1,4 @@
-# Tesina — Claude Code Project Guide
+# fugue — Claude Code Project Guide
 
 ## What this project does
 
