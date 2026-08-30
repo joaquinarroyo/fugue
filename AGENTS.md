@@ -1,4 +1,7 @@
-# fugue — Claude Code Project Guide
+# fugue — guía del proyecto para agentes
+
+Archivo neutral respecto del agente. `CLAUDE.md` apunta acá; no hay una segunda
+copia que mantener en sync.
 
 ## What this project does
 
@@ -273,11 +276,13 @@ column now. Root overridable with `$FUGUE_RUNS_DIR`.
 Conventional Commits — `feat`, `fix`, `refactor`, `add`, `docs`, `test`, `chore`, `perf`.
 `add:` is used for non-code additions (results, plots, papers).
 
-**Never add `Co-Authored-By: Claude` (or any Claude/Anthropic trailer) to commits.**
+**Never add agent trailers to commits** — `Co-Authored-By: Claude`, `Generated
+with …`, session links, o el equivalente de cualquier otro agente. El mensaje
+explica el cambio; quién lo tipeó no es parte del registro.
 
 ## Available skills
 
-Use `/skill-name` or describe the task — Claude will invoke the right skill automatically:
+Use `/skill-name` or describe the task — the agent will invoke the right skill automatically:
 
 > ★ = most relevant to the current stage (results analysis + thesis writing).
 
