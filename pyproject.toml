@@ -1,7 +1,7 @@
 [project]
 name = "fugue"
 version = "0.1.0"
-description = "Tesina — GPU concurrency benchmarks for neural network training (T4)."
+description = "GPU concurrency benchmarks for neural network training on a single GPU."
 # 3.12 is the floor everything actually agrees on: CI, the dev boxes and mypy
 # all run it, and nothing in the codebase needs a newer syntax. It used to say
 # >=3.13.3 while CI and mypy ran 3.12 and setup.sh installed 3.13, so no
@@ -46,6 +46,12 @@ dependencies = [
     "pytest-cov",
     "types-PyYAML",
 ]
+
+[project.urls]
+Source = "https://github.com/joaquinarroyo/fugue"
+# El documento que estas mediciones sostienen. Está en su propio repo: la
+# herramienta se publica y se cita, la tesina se defiende.
+Thesis = "https://github.com/joaquinarroyo/thesis"
 
 [project.scripts]
 # One command. Everything runnable is a sub-command of it (see core/commands.py).

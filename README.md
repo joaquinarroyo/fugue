@@ -1,6 +1,6 @@
 # fugue
 
-[![CI](https://github.com/joaquinarroyo/Tesina/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/joaquinarroyo/Tesina/actions/workflows/ci.yml)
+[![CI](https://github.com/joaquinarroyo/fugue/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/joaquinarroyo/fugue/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/)
 [![Code style: ruff](https://img.shields.io/badge/code%20style-ruff-261230.svg)](https://github.com/astral-sh/ruff)
 
@@ -131,8 +131,8 @@ Requisitos: Linux (Debian/Ubuntu), GPU NVIDIA con driver ≥ 550, Python 3.12 o
 traen su propio runtime CUDA.
 
 ```bash
-git clone https://github.com/joaquinarroyo/Tesina.git
-cd Tesina
+git clone https://github.com/joaquinarroyo/fugue.git
+cd fugue
 python3 -m venv venv && source venv/bin/activate
 ./setup.sh
 ```
