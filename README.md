@@ -17,8 +17,9 @@ mismo tema y suenan a la vez, cada una completa, sobre un único instrumento._
 
 fugue es la herramienta experimental de la **Tesina de Grado** _Desarrollo de
 estrategias para el entrenamiento paralelo de modelos neuronales en GPUs
-individuales_ — Licenciatura en Ciencias de la Computación, Facultad de Ciencias
-Exactas, Ingeniería y Agrimensura, UNR.
+individuales_ — [Licenciatura en Ciencias de la
+Computación](https://dcc.fceia.unr.edu.ar), Facultad de Ciencias Exactas,
+Ingeniería y Agrimensura, UNR.
 
 - Autor: Joaquín Arroyo
 - Director: Dr. Matías Gerard · Codirector: Dr. Leandro Vignolo
