@@ -23,8 +23,9 @@ Exactas, Ingeniería y Agrimensura, UNR.
 - Autor: Joaquín Arroyo
 - Director: Dr. Matías Gerard · Codirector: Dr. Leandro Vignolo
 
-El documento —metodología, resultados, análisis y conclusiones— vive en
-`thesis/`. Este README cubre únicamente cómo usar la herramienta.
+El documento —metodología, resultados, análisis y conclusiones— vive en un repo
+aparte: [thesis](https://github.com/joaquinarroyo/thesis). Este README cubre
+únicamente cómo usar la herramienta.
 
 ## Por qué
 
@@ -64,7 +65,7 @@ Cada ejecutor es una forma distinta de repartir la GPU entre los jobs de una
 carga. Corren la misma carga y escriben las mismas métricas, así que la
 comparación entre ellos es directa. Lo que sigue es lo mínimo para elegir uno y
 saber qué esperar; el desarrollo completo —qué mide cada mecanismo, cómo se
-comportan y por qué— está en la tesina, en `thesis/` (trabajo en curso).
+comportan y por qué— está en la tesina (trabajo en curso).
 
 ### `seq` — Secuencial
 

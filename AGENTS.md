@@ -9,11 +9,13 @@ Results accumulate in `runs/master_groups.csv` and `runs/master_individual.csv`.
 ## Current stage (as of 2026-08): results analysis + thesis writing
 
 The benchmark campaigns are essentially complete. The active work is **analysing the
-accumulated results and writing the thesis document** (`thesis/src/`), not launching new
-experiments. Orient help accordingly:
+accumulated results and writing the thesis document**, not launching new experiments.
+The document lives in a separate repo (`../thesis`); this one holds only the tool.
+Orient help accordingly:
 
 - **Reach for** the ★ skills in the *Available skills* table below: `analyze-results`,
-  `data-visualization`, `latex-tables`, `research`, `pdf-annotations`. The generic
+  `data-visualization`, `latex-tables`. The ones that work on the document itself
+  (`research`, `pdf-annotations`) moved with it to the `thesis` repo. The generic
   scientific-writing toolkit (`scientific-writing`, `peer-review`, `statistical-*`,
   `uncertainty-and-units`, `scientific-visualization`, `experimental-design`) lives at
   user level, not in this repo — it is reusable anywhere and carries no project content.
@@ -50,9 +52,10 @@ mypy                             # type check (paths from pyproject.toml)
 pytest tests/                    # unit tests
 pytest tests/ --cov              # + coverage (floor: 40%, see pyproject)
 
-# Compile the thesis (tectonic is installed at /opt/homebrew/bin/tectonic)
-# Tables are generated into figs/<timestamp>/table_*.tex, then copied into thesis/src/src/
-cd thesis/src && tectonic -X compile main.tex   # -> thesis/src/main.pdf
+# Compile the thesis (separate repo; tectonic is at /opt/homebrew/bin/tectonic)
+# Figures and tables are generated here into figs/<timestamp>/ and copied BY HAND
+# into the document repo: images to figs/, table_*.tex to src/src/.
+cd ../thesis/src && tectonic -X compile main.tex   # -> ../thesis/src/main.pdf
 
 # `fugue` is the only entry point (after `pip install -e .`); every runnable
 # piece is a sub-command of it, listed by `fugue --help`. See core/commands.py.
@@ -225,7 +228,7 @@ The `requirements/` directory was removed.
 - **typecheck** — `mypy` (cached)
 - **tests** — `pytest tests/` (CPU torch wheels)
 
-Path filters skip CI on docs-only changes (`thesis/docs/`, `*.md`, `*.pdf`, `*.png`, `*.tex`, `figs/2026-*`, `runs/`).
+Path filters skip CI on docs-only changes (`*.md`, `*.pdf`, `*.png`, `*.tex`, `figs/2026-*`, `runs/`).
 Concurrency cancels in-flight runs when a new commit lands on the same ref.
 
 ## Concurrency estimation
@@ -287,8 +290,6 @@ user level so it is not vendored per project.
 | `analyze-results` ★ | Reading the master CSVs, generating plots, computing metrics |
 | `data-visualization` ★ | Which comparison to run; regenerating figures via `figs/` |
 | `latex-tables` ★ | Formatting/improving LaTeX tables (booktabs, academic style) |
-| `research` ★ | Finding papers, related work, state of the art |
-| `pdf-annotations` ★ | Reading highlights/notes annotated in `thesis/src/main.pdf` (or a paper) and applying them to the LaTeX sources |
 | `git-commit` | Committing changes (Conventional Commits) |
 | `update-docs` | Auto-updating AGENTS.md and README before a commit |
 | `python-refactor` | Restructuring code, applying patterns |
