@@ -126,9 +126,19 @@ ejecutor, no la CLI: un ejecutor nuevo con perillas propias las publica en su
 
 ## Instalación
 
-Requisitos: Linux (Debian/Ubuntu), GPU NVIDIA con driver ≥ 550, Python 3.12 o
-3.13, ~30 GB de disco. **No hace falta el CUDA Toolkit**: las wheels de PyTorch
-traen su propio runtime CUDA.
+Python 3.12 o 3.13, y ~30 GB de disco. Dos escenarios soportados, y sólo dos:
+
+| | Para qué | Qué hace falta |
+| --- | --- | --- |
+| **Linux** (Debian/Ubuntu y otras) | Correr benchmarks. Es el único donde los números significan algo. | GPU NVIDIA con driver ≥ 550 |
+| **macOS** (Apple Silicon o Intel) | Desarrollo: escribir código, correr los tests, generar figuras desde CSV ya medidos. | Nada especial |
+
+**No hace falta el CUDA Toolkit**: las wheels de PyTorch traen su propio runtime
+CUDA. `setup.sh` detecta el sistema y resuelve las dos rutas — `apt-get` en
+Linux, `brew` en macOS — y en macOS instala el stack CPU y saltea todo lo de
+NVIDIA en vez de fallar.
+
+Windows no está soportado y no está previsto que lo esté.
 
 ```bash
 git clone https://github.com/joaquinarroyo/fugue.git
