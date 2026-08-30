@@ -4,142 +4,145 @@
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/)
 [![Code style: ruff](https://img.shields.io/badge/code%20style-ruff-261230.svg)](https://github.com/astral-sh/ruff)
 
-**fugue** entrena muchos modelos neuronales en una sola GPU y mide qué se gana
-según cómo se los ejecute. Se le declara una carga de trabajo —un ensemble, una
-validación cruzada, una búsqueda de hiperparámetros, un conjunto heterogéneo de
-modelos—, se elige una estrategia de concurrencia, y deja en un CSV el tiempo,
-la energía, la utilización de GPU y el pico de memoria de esa corrida.
+**fugue** trains many neural networks on a single GPU and measures what you gain
+depending on how you run them. You declare a workload — an ensemble, a
+cross-validation, a hyperparameter search, a heterogeneous set of models —
+choose a concurrency strategy, and it leaves the time, energy, GPU utilisation
+and peak memory of that run in a CSV.
 
-_El nombre viene de la fuga musical: varias voces independientes entran con el
-mismo tema y suenan a la vez, cada una completa, sobre un único instrumento._
+_The name comes from the musical fugue: several independent voices enter on the
+same subject and sound at once, each one complete, over a single instrument._
 
-## Marco
+## Context
 
-fugue es la herramienta experimental de la **Tesina de Grado** _Desarrollo de
+fugue is the experimental tool of the **undergraduate thesis** _Desarrollo de
 estrategias para el entrenamiento paralelo de modelos neuronales en GPUs
 individuales_ — [Licenciatura en Ciencias de la
 Computación](https://dcc.fceia.unr.edu.ar), Facultad de Ciencias Exactas,
 Ingeniería y Agrimensura, UNR.
 
-- Autor: Joaquín Arroyo
-- Director: Dr. Matías Gerard · Codirector: Dr. Leandro Vignolo
+- Author: Joaquín Arroyo
+- Advisor: Dr. Matías Gerard · Co-advisor: Dr. Leandro Vignolo
 
-El documento —metodología, resultados, análisis y conclusiones— vive en un repo
-aparte: [thesis](https://github.com/joaquinarroyo/thesis). Este README cubre
-únicamente cómo usar la herramienta.
+The document — methodology, results, analysis and conclusions — lives in a
+separate repo: [thesis](https://github.com/joaquinarroyo/thesis). This README
+covers only how to use the tool.
 
-## Por qué
+## Why
 
-El caso frecuente en un laboratorio no es un modelo enorme sino **muchos
-modelos chicos**: cinco folds, diez semillas, veinte configuraciones de
-hiperparámetros. Ninguno llena la GPU por sí solo. Correrlos de a uno
-desperdicia la placa; correrlos todos juntos a veces la satura y termina siendo
-peor. Cuál de las dos cosas pasa depende del modelo, del batch size, de la RAM
-del host y de la GPU concreta — no se deduce, se mide.
+The common case in a lab is not one huge model but **many small ones**: five
+folds, ten seeds, twenty hyperparameter configurations. None of them fills the
+GPU on its own. Running them one at a time wastes the card; running them all at
+once sometimes saturates it and ends up worse. Which of the two happens depends
+on the model, the batch size, the host RAM and the specific GPU — you don't
+derive it, you measure it.
 
-fugue existe para medirlo en tu hardware, con las cuatro estrategias corriendo
-la misma carga bajo las mismas condiciones.
+fugue exists to measure that on your hardware, with the four strategies running
+the same workload under the same conditions.
 
-Sirve si tenés **una** GPU y muchos entrenamientos independientes que lanzar. No
-sirve para repartir **un** modelo grande entre varias GPUs: eso es DDP/FSDP y es
-otro problema.
+It helps if you have **one** GPU and many independent trainings to launch. It
+does not help you split **one** large model across several GPUs: that is
+DDP/FSDP and a different problem.
 
-## Objetivo
+## Goal
 
-Comparar, sobre la misma medición, cuatro formas de ocupar una GPU individual:
+Compare, over the same measurement, four ways of occupying a single GPU:
 
-| `--exec` | Cómo reparte la GPU | Dónde suele convenir |
-|----------|---------------------|----------------------|
-| `seq` | Un job por vez | Baseline contra el que se calcula el speedup |
-| `mp` | Procesos que comparten SMs vía CUDA MPS | Jobs medianos que no saturan la VRAM |
-| `ray` | Procesos multiplexados en el tiempo, con planificador | HPO con early stopping |
-| `unified_model` | Un solo proceso, un solo contexto CUDA | Muchos jobs chicos, donde domina el overhead por proceso |
+| `--exec` | How it shares the GPU | Where it tends to pay off |
+|----------|-----------------------|---------------------------|
+| `seq` | One job at a time | Baseline the speedup is computed against |
+| `mp` | Processes sharing SMs via CUDA MPS | Medium jobs that do not saturate VRAM |
+| `ray` | Time-multiplexed processes, with a scheduler | HPO with early stopping |
+| `unified_model` | One process, one CUDA context | Many small jobs, where per-process overhead dominates |
 
-La comparación se sostiene sobre invariantes de medición: misma GPU, mismo
-entorno de software, mismos datos y mismas semillas para todas las estrategias.
-El entorno de ejecución (versiones de torch, CUDA, driver, CPU) queda guardado
-en cada fila de resultados, junto a los números que califica.
+The comparison rests on measurement invariants: same GPU, same software
+environment, same data and same seeds for every strategy. The execution
+environment (torch, CUDA, driver and CPU versions) is stored in every result
+row, next to the numbers it qualifies.
 
-## Ejecutores built-in
+## Built-in executors
 
-Cada ejecutor es una forma distinta de repartir la GPU entre los jobs de una
-carga. Corren la misma carga y escriben las mismas métricas, así que la
-comparación entre ellos es directa. Lo que sigue es lo mínimo para elegir uno y
-saber qué esperar; el desarrollo completo —qué mide cada mecanismo, cómo se
-comportan y por qué— está en la tesina (trabajo en curso).
+Each executor is a different way of dividing the GPU among the jobs of a
+workload. They run the same workload and write the same metrics, so comparing
+them is direct. What follows is the minimum needed to pick one and know what to
+expect; the full treatment — what each mechanism measures, how they behave and
+why — is in the thesis (work in progress).
 
-### `seq` — Secuencial
+### `seq` — Sequential
 
-Corre un job por vez, en el mismo proceso, hasta terminarlos todos. No hay
-concurrencia: es el denominador contra el que se calcula el speedup de las
-otras tres. Cada job recibe su propia semilla derivada de `--seed`.
+Runs one job at a time, in the same process, until all are done. There is no
+concurrency: it is the denominator the other three are compared against. Each
+job gets its own seed derived from `--seed`.
 
-### `mp` — Procesos concurrentes con CUDA MPS
+### `mp` — Concurrent processes with CUDA MPS
 
-Lanza los jobs como procesos independientes (`spawn`) que comparten la GPU a
-través de **CUDA MPS**: sus kernels conviven en distintos SMs en lugar de
-turnarse. El ejecutor levanta y baja el daemon `nvidia-cuda-mps-control` por su
-cuenta, y le asigna a cada cliente una fracción de SMs vía
-`CUDA_MPS_ACTIVE_THREAD_PERCENTAGE`, repartida en partes iguales entre los
-procesos concurrentes.
+Launches jobs as independent processes (`spawn`) that share the GPU through
+**CUDA MPS**: their kernels coexist on different SMs instead of taking turns.
+The executor brings the `nvidia-cuda-mps-control` daemon up and down on its own,
+and assigns each client a fraction of the SMs via
+`CUDA_MPS_ACTIVE_THREAD_PERCENTAGE`, split evenly among the concurrent
+processes.
 
-El costo es que cada proceso paga su propio contexto CUDA, su propia copia del
-dataset y, con `--compile`, su propia compilación.
+The cost is that each process pays for its own CUDA context, its own copy of the
+dataset and, with `--compile`, its own compilation.
 
-Requiere que `nvidia-cuda-mps-control` esté instalado y alcanzable en el `PATH`
-(en varias distros vive en `/usr/sbin`). `setup.sh` avisa si falta.
+Requires `nvidia-cuda-mps-control` to be installed and reachable on `PATH` (on
+several distributions it lives in `/usr/sbin`). `setup.sh` warns if it is
+missing.
 
 ### `ray` — Ray Tune
 
-Lanza los jobs como actores de Ray, o como *trials* de Ray Tune cuando la carga
-es una búsqueda de hiperparámetros. **No usa MPS**: cada worker abre su propio
-contexto CUDA y el driver los multiplexa en el tiempo, alternando contextos en
-lugar de repartir SMs.
+Launches jobs as Ray actors, or as Ray Tune *trials* when the workload is a
+hyperparameter search. **It does not use MPS**: each worker opens its own CUDA
+context and the driver time-multiplexes them, switching contexts rather than
+dividing SMs.
 
-Lo que aporta no es el mecanismo de compartición sino el planificador:
-`--scheduler` acepta `fifo`, `asha`, `median` y `hyperband`, y los tres últimos
-cortan temprano los trials que van peor. En HPO eso suele pesar más que
-cualquier ganancia por concurrencia; fuera de HPO —ensambles, validación
-cruzada— no hay nada que podar y solo queda el overhead del coordinador.
+What it contributes is not the sharing mechanism but the scheduler:
+`--scheduler` accepts `fifo`, `asha`, `median` and `hyperband`, and the last
+three cut off the worst-performing trials early. In HPO that usually matters
+more than any concurrency gain; outside HPO — ensembles, cross-validation —
+there is nothing to prune and only the coordinator's overhead remains.
 
-### `unified_model` — Modelo Unificado
+### `unified_model` — Unified Model
 
-`--exec unified_model` entrena todos los jobs dentro de un único proceso
-PyTorch, compartiendo el contexto CUDA y una sola copia de cada dataset. Es una
-implementación propia inspirada en el paper UnifiedNN (Taki et al. 2024), con
-tres extensiones que se pueden apagar de a una para estudios de ablación:
+`--exec unified_model` trains every job inside a single PyTorch process, sharing
+the CUDA context and one copy of each dataset. It is an in-house implementation
+inspired by the UnifiedNN paper (Taki et al. 2024), with three extensions that
+can be switched off one at a time for ablation studies:
 
-| Flag | Qué hace |
-|------|----------|
-| `--enable-vectorized-fwd` | `torch.vmap` + `functional_call`: un único kernel batched para K sub-modelos homogéneos |
-| `--enable-streams` | Un stream CUDA por bucket, para solapar buckets distintos (se desactiva solo con `--compile`) |
-| `--enable-fused-loss` | Una sola loss sobre `(K·B, C)` en vez de K separadas |
+| Flag | What it does |
+|------|--------------|
+| `--enable-vectorized-fwd` | `torch.vmap` + `functional_call`: a single batched kernel for K homogeneous sub-models |
+| `--enable-streams` | One CUDA stream per bucket, to overlap different buckets (disables itself under `--compile`) |
+| `--enable-fused-loss` | One loss over `(K·B, C)` instead of K separate ones |
 
-Vienen las tres activadas. `--unified-model-baseline` las apaga —configuración
-equivalente al paper— y después se reactivan de a una. La combinación efectiva
-queda persistida en la columna `features` (p. ej. `vf:1,s:1,fl:0`).
+All three are on by default. `--unified-model-baseline` turns them off — the
+paper-equivalent configuration — and then they are switched back on one at a
+time. The effective combination is persisted in the `features` column (e.g.
+`vf:1,s:1,fl:0`).
 
-Para medirlas de a una, `--sweep ablation` corre las seis configuraciones
-canónicas (baseline → vmap → dos ramas terminales, streams y compile, cada una
-con y sin fused loss) en vez de una sola. Las flags y la escalera las declara el
-ejecutor, no la CLI: un ejecutor nuevo con perillas propias las publica en su
-`FeatureSet` y aparecen solas en `fugue run --help`.
+To measure them one by one, `--sweep ablation` runs the six canonical
+configurations (baseline → vmap → two terminal branches, streams and compile,
+each with and without fused loss) instead of a single one. The flags and the
+ladder are declared by the executor, not the CLI: a new executor with its own
+knobs publishes them in its `FeatureSet` and they show up on their own in
+`fugue run --help`.
 
-## Instalación
+## Installation
 
-Python 3.12 o 3.13, y ~30 GB de disco. Dos escenarios soportados, y sólo dos:
+Python 3.12 or 3.13, and ~30 GB of disk. Two supported scenarios, and only two:
 
-| | Para qué | Qué hace falta |
+| | What for | What you need |
 | --- | --- | --- |
-| **Linux** (Debian/Ubuntu y otras) | Correr benchmarks. Es el único donde los números significan algo. | GPU NVIDIA con driver ≥ 550 |
-| **macOS** (Apple Silicon o Intel) | Desarrollo: escribir código, correr los tests, generar figuras desde CSV ya medidos. | Nada especial |
+| **Linux** (Debian/Ubuntu and others) | Running benchmarks. The only place where the numbers mean anything. | NVIDIA GPU with driver ≥ 550 |
+| **macOS** (Apple Silicon or Intel) | Development: writing code, running the tests, generating figures from already-measured CSVs. | Nothing special |
 
-**No hace falta el CUDA Toolkit**: las wheels de PyTorch traen su propio runtime
-CUDA. `setup.sh` detecta el sistema y resuelve las dos rutas — `apt-get` en
-Linux, `brew` en macOS — y en macOS instala el stack CPU y saltea todo lo de
-NVIDIA en vez de fallar.
+**The CUDA Toolkit is not needed**: PyTorch wheels ship their own CUDA runtime.
+`setup.sh` detects the system and resolves both paths — `apt-get` on Linux,
+`brew` on macOS — and on macOS installs the CPU stack and skips everything
+NVIDIA-related instead of failing.
 
-Windows no está soportado y no está previsto que lo esté.
+Windows is not supported and there are no plans for it to be.
 
 ```bash
 git clone https://github.com/joaquinarroyo/fugue.git
@@ -148,195 +151,197 @@ python3 -m venv venv && source venv/bin/activate
 ./setup.sh
 ```
 
-`setup.sh` detecta la versión de CUDA que reporta el driver, elige la wheel de
-PyTorch que corresponde (cu118 … cu130, o CPU si no hay GPU) e instala el
-proyecto en modo editable. Existe sólo por eso: ese índice extra no se puede
-declarar en `pyproject.toml`.
+`setup.sh` detects the CUDA version the driver reports, picks the matching
+PyTorch wheel (cu118 … cu130, or CPU if there is no GPU) and installs the
+project in editable mode. It exists only for that: the extra index cannot be
+declared in `pyproject.toml`.
 
-Verificar que quedó todo:
+To check everything landed:
 
 ```bash
-nvidia-smi                                                    # driver vivo
+nvidia-smi                                                    # driver alive
 python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
-fugue validate                                                # cada experimento resuelve
+fugue validate                                                # every experiment resolves
 ```
 
-## Uso
+## Usage
 
-La instalación deja **un solo comando**, `fugue`, y todo lo demás cuelga de él
-como subcomando. `fugue --help` los lista; `fugue <subcomando> --help` muestra
-las opciones de cada uno.
+The installation leaves **a single command**, `fugue`, and everything else hangs
+off it as a sub-command. `fugue --help` lists them; `fugue <subcommand> --help`
+shows the options of each.
 
-| Subcomando | Para qué |
-|------------|----------|
-| `fugue run` | Correr experimentos: uno, un rango, o una matriz entera |
-| `fugue list` | Listar los experimentos disponibles |
-| `fugue validate` | Chequear que cada experimento resuelva, sin entrenar |
-| `fugue profile` | Medir VRAM/RAM por par (modelo, dataset) — una vez por GPU nueva |
-| `fugue simulate` | Ver qué layout dan los perfiles de hoy, y qué cambiaría con unos nuevos |
-| `fugue prefetch` | Descargar los datasets antes de medir |
-| `fugue plots` | Generar todas las figuras y tablas LaTeX |
-| `fugue plotter` | Graficar a mano: elegir ejecutores, experimentos, agrupación |
-| `fugue tables` | Generar sólo las tablas LaTeX |
+| Sub-command | What for |
+|-------------|----------|
+| `fugue run` | Run experiments: one, a range, or a whole matrix |
+| `fugue list` | List the available experiments |
+| `fugue validate` | Check that every experiment resolves, without training |
+| `fugue profile` | Measure VRAM/RAM per (model, dataset) pair — once per new GPU |
+| `fugue simulate` | See what layout today's profiles give, and what new ones would change |
+| `fugue prefetch` | Download the datasets before measuring |
+| `fugue plots` | Generate every figure and LaTeX table |
+| `fugue plotter` | Plot by hand: pick executors, experiments, grouping |
+| `fugue tables` | Generate only the LaTeX tables |
 
-Flujo típico:
+Typical flow:
 
 ```bash
-fugue list                         # qué experimentos hay
-fugue validate                     # que resuelvan modelos, datasets y perfiles
-fugue profile                      # opcional: perfilar la GPU (~30-60 min, una sola vez)
+fugue list                         # what experiments exist
+fugue validate                     # that models, datasets and profiles resolve
+fugue profile                      # optional: profile the GPU (~30-60 min, once)
 
 fugue run --exp E01 --exec seq     # baseline
 fugue run --exp E01 --exec mp      # MPS
 fugue run --exp E01 --exec ray --scheduler asha
 fugue run --exp E01 --exec unified_model --compile
 
-fugue plots                        # figuras + tablas de todo lo corrido
+fugue plots                        # figures + tables for everything run so far
 ```
 
-Flags principales de `fugue run`:
+Main `fugue run` flags:
 
-| Flag | Default | Qué hace |
-|------|---------|----------|
-| `--exp E01` | obligatorio | Experimentos: ids, rangos (`E08:E10`), listas (`1,4,5`) o `all` |
-| `--task` | `classification` | Qué aprende el modelo: decide la loss y qué mide "accuracy" (sólo ad-hoc) |
-| `--exec` | `seq` | Estrategias: `seq`, `mp`, `ray`, `unified_model` (acepta varias) |
-| `--compile` | off | `off`, `on` o `both` (corre cada celda sin y con `torch.compile`) |
-| `--scheduler` | `fifo` | Schedulers de Ray Tune (acepta varios; sólo aplica a `--exec ray`) |
-| `--seed` / `--split-seed` | 42 / 0 | Semilla de entrenamiento y de partición |
-| `--gpu` | 0 | Índice de GPU |
-| `--max-parallel` | estimado | Cuántos jobs a la vez (sub-modelos en `unified_model`) |
-| `--num-workers` | estimado | Workers de DataLoader por job |
+| Flag | Default | What it does |
+|------|---------|--------------|
+| `--exp E01` | required | Experiments: ids, ranges (`E08:E10`), lists (`1,4,5`) or `all` |
+| `--task` | `classification` | What the model learns: decides the loss and what "accuracy" measures (ad-hoc only) |
+| `--exec` | `seq` | Strategies: `seq`, `mp`, `ray`, `unified_model` (accepts several) |
+| `--compile` | off | `off`, `on` or `both` (runs each cell with and without `torch.compile`) |
+| `--scheduler` | `fifo` | Ray Tune schedulers (accepts several; only applies to `--exec ray`) |
+| `--seed` / `--split-seed` | 42 / 0 | Training and split seed |
+| `--gpu` | 0 | GPU index |
+| `--max-parallel` | estimated | How many jobs at once (sub-models under `unified_model`) |
+| `--num-workers` | estimated | DataLoader workers per job |
 
-### Concurrencia: estimada, o a mano
+### Concurrency: estimated, or by hand
 
-Cuántos jobs corren a la vez y con cuántos workers de DataLoader se estima a
-partir de los perfiles de VRAM/RAM medidos y de los cores del host, y queda
-registrado en la columna `max_parallel` del CSV de grupos.
+How many jobs run at once and with how many DataLoader workers is estimated from
+the measured VRAM/RAM profiles and the host's cores, and is recorded in the
+`max_parallel` column of the group CSV.
 
-**El perfil es opcional.** Si no hay uno para ese par (modelo, dataset) —GPU
-recién estrenada, modelo propio— no hay nada por qué dividir la memoria, así que
-fugue avisa y lanza todos los jobs juntos. Puede entrar, o puede dar OOM: no hay
-chequeo posible sin haber medido antes. Ahí entra `--max-parallel`, que fija el
-tamaño del grupo a mano y permite ir bajándolo hasta que entre:
+**The profile is optional.** If there is none for that (model, dataset) pair — a
+brand-new GPU, your own model — there is nothing to divide memory by, so fugue
+warns and launches every job together. It may fit, or it may OOM: no check is
+possible without having measured first. That is where `--max-parallel` comes in,
+fixing the group size by hand so you can lower it until it fits:
 
 ```bash
-fugue run --exp E02 --exec mp                    # los 7 juntos, sin red de seguridad
-fugue run --exp E02 --exec mp --max-parallel 3   # de a 3
+fugue run --exp E02 --exec mp                    # all 7 at once, no safety net
+fugue run --exp E02 --exec mp --max-parallel 3   # three at a time
 ```
 
-`fugue profile` sigue siendo lo que convierte esa prueba y error en una
-estimación: una vez medido el par, la concurrencia sale sola y `--max-parallel`
-pasa a ser innecesario.
+`fugue profile` is still what turns that trial and error into an estimate: once
+the pair is measured, concurrency follows on its own and `--max-parallel`
+becomes unnecessary.
 
-### Campañas
+### Campaigns
 
-`fugue run` acepta varios experimentos y varias configuraciones a la vez: el
-producto de lo que le pases es la matriz de corridas.
+`fugue run` accepts several experiments and several configurations at once: the
+product of what you pass is the run matrix.
 
 ```bash
-fugue run --exp E01:E15 --exec seq                   # baseline completo
-fugue run --exp E08:E10 --exec mp --compile          # sólo E08–E10, compilado
-fugue run --exp 1,4,5 --exec seq mp ray              # tres ejecutores, tres experimentos
+fugue run --exp E01:E15 --exec seq                   # full baseline
+fugue run --exp E08:E10 --exec mp --compile          # only E08–E10, compiled
+fugue run --exp 1,4,5 --exec seq mp ray              # three executors, three experiments
 fugue run --exp E12:E15 --exec ray --scheduler fifo asha --compile both
 fugue run --exp all --exec unified_model --sweep ablation --passes 3 --resume
 ```
 
-- La selección de experimentos son ids (`E01 E03`), rangos inclusivos (`E08:E10`,
-  `E08:`, `:E05`), listas (`1,4,5`) o `all`.
-- `--compile both` corre cada celda sin y con `torch.compile`; `--scheduler` sólo
-  se expande para Ray, así que barrerlo no duplica corridas de los otros.
-- `--passes N` repite la matriz entera; `--resume` saltea las celdas que ya
-  figuran en `master_groups.csv` (con `--since TIMESTAMP` para ignorar campañas
-  viejas), y `--retries N` reintenta una celda que falla.
+- Experiment selection takes ids (`E01 E03`), inclusive ranges (`E08:E10`,
+  `E08:`, `:E05`), lists (`1,4,5`) or `all`.
+- `--compile both` runs each cell with and without `torch.compile`;
+  `--scheduler` only expands for Ray, so sweeping it does not duplicate runs of
+  the others.
+- `--passes N` repeats the whole matrix; `--resume` skips cells already present
+  in `master_groups.csv` (with `--since TIMESTAMP` to ignore older campaigns),
+  and `--retries N` retries a failing cell.
 
-Cada celda corre en su propio proceso, como hacían los scripts de bash que esto
-reemplazó. No es un detalle de implementación: la caché de TorchInductor se
-limpia al arrancar el proceso, así que el warmup de `--compile` se mide en frío,
-el contexto CUDA arranca limpio y el allocator no llega fragmentado de la corrida
-anterior. Además, es lo que permite matar y reintentar una celda colgada —hay un
-watchdog que la da por muerta si deja de consumir CPU **y** GPU.
+Each cell runs in its own process, as the bash scripts this replaced used to do.
+That is not an implementation detail: the TorchInductor cache is cleared when the
+process starts, so `--compile` warmup is measured cold, the CUDA context starts
+clean and the allocator does not arrive fragmented from the previous run. It is
+also what makes it possible to kill and retry a hung cell — a watchdog declares
+one dead if it stops consuming CPU **and** GPU.
 
-### Configuración por entorno
+### Configuration through the environment
 
-Todo tiene default funcional; estas variables existen para correr fugue fuera de
-la máquina original sin tocar código.
+Everything has a working default; these variables exist to run fugue outside the
+original machine without touching code.
 
-| Variable | Default | Para qué |
+| Variable | Default | What for |
 |----------|---------|----------|
-| `FUGUE_DATA_DIR` | `<repo>/data` | Reusar datasets ya descargados |
-| `FUGUE_RUNS_DIR` | `<repo>/runs` | Dónde se escriben los CSV de resultados |
-| `FUGUE_REGISTRY_DIR` | `<repo>/registry` | Dónde se guarda lo que *vos* definís y medís. Arranca vacía; apuntala a otro lado y el tool lee y escribe ahí, empezando de cero |
-| `FUGUE_FIGS_DIR` | `<repo>/figs` | Raíz de los renders de figuras |
-| `FUGUE_OFFLINE` | sin definir | Si es truthy no se descarga nada: cada loader falla nombrando la ruta que esperaba |
-| `FUGUE_PLUGINS` | sin definir | Módulos o archivos `.py` que registran modelos/datasets extra |
+| `FUGUE_DATA_DIR` | `<repo>/data` | Reuse already-downloaded datasets |
+| `FUGUE_RUNS_DIR` | `<repo>/runs` | Where result CSVs are written |
+| `FUGUE_REGISTRY_DIR` | `<repo>/registry` | Where what *you* define and measure is stored. Starts empty; point it elsewhere and the tool reads and writes there, starting from scratch |
+| `FUGUE_FIGS_DIR` | `<repo>/figs` | Root of the figure renders |
+| `FUGUE_OFFLINE` | unset | If truthy nothing is downloaded: each loader fails naming the path it expected |
+| `FUGUE_PLUGINS` | unset | Modules or `.py` files that register extra models/datasets |
 
 ```bash
 FUGUE_DATA_DIR=/mnt/datasets FUGUE_OFFLINE=1 fugue run --exp E01 --exec mp
 ```
 
-## Qué produce
+## What it produces
 
-Un resultado es **una fila**, no un directorio:
+A result is **one row**, not a directory:
 
 ```
 runs/
-├── master_individual.csv   # una fila por job:   tiempo, throughput, energía, accuracy final
-├── master_groups.csv       # una fila por grupo: makespan, energía total, VRAM pico, entorno
-└── samples/                # opcional: series temporales de GPU, si hubo muestreo
+├── master_individual.csv   # one row per job:   time, throughput, energy, final accuracy
+├── master_groups.csv       # one row per group: makespan, total energy, peak VRAM, environment
+└── samples/                # optional: GPU time series, if sampling was on
 
-figs/2026-08-19_15-40-21/   # un directorio por render
-├── base_compile/ …         # speedup, wall-clock, energía, utilización, VRAM
-└── table_*.tex             # tablas LaTeX (booktabs)
+figs/2026-08-19_15-40-21/   # one directory per render
+├── base_compile/ …         # speedup, wall-clock, energy, utilisation, VRAM
+└── table_*.tex             # LaTeX tables (booktabs)
 ```
 
-Las columnas que más se usan: `executor`, `compile`, `exp_id`, `T_group`
-(makespan del grupo), `throughput_group`, `energy_group`, `vram_peak_mb`,
-`max_parallel`. El esquema completo de ambos CSV está en [AGENTS.md](AGENTS.md).
+The most-used columns: `executor`, `compile`, `exp_id`, `T_group` (group
+makespan), `throughput_group`, `energy_group`, `vram_peak_mb`, `max_parallel`.
+The full schema of both CSVs is in [AGENTS.md](AGENTS.md).
 
-El speedup no se guarda: se deriva al graficar, como el `T_group` de `seq` sobre
-el de la estrategia comparada.
+Speedup is not stored: it is derived when plotting, as `seq`'s `T_group` over
+that of the compared strategy.
 
-### Figuras y tablas
+### Figures and tables
 
-`fugue plots` dibuja lo que hay en los CSV: una comparación para las cargas que
-no son HPO y otra para HPO, sobre los experimentos que efectivamente aparezcan
-—no sobre una lista fija en el código—. `fugue tables` genera sólo las tablas y
-`fugue plotter` deja elegir a mano ejecutores, experimentos y agrupación.
+`fugue plots` draws what is in the CSVs: one comparison for non-HPO workloads and
+another for HPO, over the experiments that actually show up — not over a fixed
+list in the code. `fugue tables` generates only the tables and `fugue plotter`
+lets you pick executors, experiments and grouping by hand.
 
 ```bash
-fugue plots                                    # todo lo que haya
+fugue plots                                    # everything there is
 fugue plots --comparison base --lang en
-fugue plots --experiments E01 E02 E03          # sólo estos
-fugue plots --comparison ablation              # estudio de extensiones (opt-in)
-fugue plots --comparison quality               # paridad de accuracy (opt-in)
+fugue plots --experiments E01 E02 E03          # only these
+fugue plots --comparison ablation              # extension study (opt-in)
+fugue plots --comparison quality               # accuracy parity (opt-in)
 ```
 
-Las dos últimas responden preguntas propias de esta tesina —cuánto aporta cada
-extensión del Modelo Unificado, y si la accuracy se mantiene—, así que hay que
-pedirlas por nombre: no aparecen en el render por defecto.
+The last two answer questions specific to this thesis — how much each Unified
+Model extension contributes, and whether accuracy holds — so they have to be
+asked for by name: they are not in the default render.
 
-## Experimentos
+## Experiments
 
-17 experimentos vienen con la herramienta (`helpers/experiments.py`), en cuatro familias:
+17 experiments ship with the tool (`helpers/experiments.py`), in four families:
 
-| Familia | IDs | Qué paraleliza | K |
-|---------|-----|----------------|---|
-| `ensemble` | E01–E06 | Miembros de un comité: mismo modelo, distintas semillas | 3–15 |
-| `cv` | E07–E11 | Folds de validación cruzada | 3–5 |
-| `hpo` | E12–E15 | Configuraciones de hiperparámetros | 6–9 |
-| `multi_model` | E16–E17 | Modelos, datasets y epochs heterogéneos a la vez | 3 |
+| Family | IDs | What it parallelises | K |
+|--------|-----|----------------------|---|
+| `ensemble` | E01–E06 | Committee members: same model, different seeds | 3–15 |
+| `cv` | E07–E11 | Cross-validation folds | 3–5 |
+| `hpo` | E12–E15 | Hyperparameter configurations | 6–9 |
+| `multi_model` | E16–E17 | Heterogeneous models, datasets and epochs at once | 3 |
 
-Van de cargas mínimas —un MLP sobre CalHousing, donde manda el overhead de
-scheduling— a cargas que saturan la placa: E16 y E17 replican los grupos del
-paper UnifiedNN, y E17 necesita ≥ 24 GB de VRAM (no entra en una T4).
+They range from minimal workloads — an MLP over CalHousing, where scheduling
+overhead dominates — to workloads that saturate the card: E16 and E17 replicate
+the UnifiedNN paper's groups, and E17 needs ≥ 24 GB of VRAM (it does not fit on a
+T4).
 
-`fugue list` los imprime con sus hiperparámetros.
+`fugue list` prints them with their hyperparameters.
 
-### Correr algo que no está en el registro
+### Running something that is not in the registry
 
-No hace falta definir un experimento para probar uno: `fugue run` acepta la
-descripción directa, arma la definición en memoria y corre.
+You do not need to define an experiment to try one: `fugue run` accepts the
+description directly, builds the definition in memory and runs.
 
 ```bash
 fugue run --model resnet18 --dataset cifar10 --k 5 --epochs 10 --exec mp
@@ -346,25 +351,24 @@ fugue run --model resnet18 --dataset cifar10 --type hpo \
 fugue run --type multi_model --model lenet resnet18 --dataset mnist cifar10
 ```
 
-El id que queda registrado en los CSV es `adhoc` salvo que pases `--name`. Los
-resultados son filas como cualquier otra: mismo esquema, mismas figuras. Para
-que algo quede fijo sí conviene escribirlo en `registry/experiments.json`, que
-se fusiona sobre el catálogo built-in —o apuntar `FUGUE_REGISTRY_DIR` a una
-copia propia—.
+The id recorded in the CSVs is `adhoc` unless you pass `--name`. The results are
+rows like any other: same schema, same figures. To make something permanent it is
+worth writing it into `registry/experiments.json`, which is merged over the
+built-in catalogue — or pointing `FUGUE_REGISTRY_DIR` at your own copy.
 
-Antes de una corrida larga conviene precargar los datasets:
+Before a long run it is worth prefetching the datasets:
 
 ```bash
-fugue prefetch   # los siete datasets del catálogo, incluidos wikitext, sst2 e imagenette
+fugue prefetch   # the catalogue's seven datasets, including wikitext, sst2 and imagenette
 ```
 
-## Extender
+## Extending
 
-Todo lo que la herramienta conoce vive en un registro y se declara con un
-decorador: modelos, datasets, tipos de workload y ejecutores. El código externo
-usa los mismos decoradores que los built-in y nunca importa el core.
+Everything the tool knows about lives in a registry and is declared with a
+decorator: models, datasets, workload types and executors. External code uses the
+same decorators as the built-ins and never imports the core.
 
-### Modelos y datasets
+### Models and datasets
 
 ```python
 # my_lab/extras.py
@@ -381,29 +385,29 @@ def load(root, download):
 
 ```bash
 FUGUE_PLUGINS=my_lab.extras fugue validate
-fugue profile --filter my_net__my_data   # opcional: sin esto no se estima la concurrencia
+fugue profile --filter my_net__my_data   # optional: without this concurrency is not estimated
 ```
 
-Un paquete instalado puede declarar un entry point `fugue.plugins` en lugar de
-usar la variable de entorno.
+An installed package can declare a `fugue.plugins` entry point instead of using
+the environment variable.
 
-### Ejecutores y tipos de workload
+### Executors and workload types
 
-Un ejecutor se declara una vez, con su slug, y el resto pregunta: el slug es lo
-que acepta `--exec`, lo que se guarda en la columna `executor` del CSV, y de
-dónde salen el color y la etiqueta de las figuras y tablas.
+An executor is declared once, with its slug, and everything else asks: the slug
+is what `--exec` accepts, what is stored in the CSV's `executor` column, and
+where the colour and label of figures and tables come from.
 
 ```python
 from core.executors import ExecutionStrategy, register_executor
 
-@register_executor("mine", label="Mío", color="#8172B2")
+@register_executor("mine", label="Mine", color="#8172B2")
 class MyExecutor(ExecutionStrategy):
     def execute(self, jobs, gpu_index, seed):
         ...                               # -> (results, group_metrics)
 ```
 
-Un tipo de workload —cómo se expande un experimento en jobs— se registra igual,
-bajo el valor que después lleva el campo `type` del experimento:
+A workload type — how an experiment expands into jobs — is registered the same
+way, under the value the experiment's `type` field will carry:
 
 ```python
 from core.workloads import WorkloadStrategy, register_workload
@@ -414,17 +418,16 @@ class MySweep(WorkloadStrategy):
         ...                               # -> [JobSpec, ...]
 ```
 
-Los flags declarativos de un ejecutor (`baseline`, `group_gpu_metrics`,
-`supports_scheduler`, `features_target`, `records`, `options`) son lo que evita
-el `if executor == "ray"` repartido por el código. Las escaleras de ablación no
-son un flag aparte: salen de las `sweeps` del `FeatureSet` que declara
-`features_target`.
+An executor's declarative flags (`baseline`, `group_gpu_metrics`,
+`supports_scheduler`, `features_target`, `records`, `options`) are what avoid the
+`if executor == "ray"` scattered through the code. Ablation ladders are not a
+separate flag: they come from the `sweeps` of the `FeatureSet` that
+`features_target` declares.
 
-### Tasks y optimizadores
+### Tasks and optimizers
 
-Una task define su loss, cómo se le da forma a la salida antes de esa loss, y
-qué número reporta como "accuracy" —una tasa de aciertos, un R², una accuracy
-por token—:
+A task defines its loss, how the output is shaped before that loss, and what
+number it reports as "accuracy" — a hit rate, an R², a per-token accuracy:
 
 ```python
 from helpers.tasks import TaskSpec, register_task
@@ -437,10 +440,10 @@ register_task(TaskSpec(
 ))
 ```
 
-Un optimizador se registra con sus **dos** implementaciones, porque el proyecto
-lo construye dos veces: una por job (torch común) y otra apilada sobre K
-sub-modelos en el Modelo Unificado. Registrarlas juntas es lo que impide que
-exista para tres ejecutores y falte en el cuarto:
+An optimizer is registered with **both** implementations, because the project
+builds it twice: once per job (plain torch) and once stacked over K sub-models in
+the Unified Model. Registering them together is what prevents it existing for
+three executors and missing from the fourth:
 
 ```python
 from helpers.optimizers import OptimizerSpec, register_optimizer
@@ -448,48 +451,47 @@ from helpers.optimizers import OptimizerSpec, register_optimizer
 register_optimizer(OptimizerSpec(
     slug="lion",
     build=lambda params, lr, **kw: Lion(params, lr=lr, **kw),
-    stacked_target="my_lab.stacked:build_stacked_lion",   # opcional
+    stacked_target="my_lab.stacked:build_stacked_lion",   # optional
 ))
 ```
 
-Sin `stacked_target`, el Modelo Unificado rechaza ese optimizador por nombre en
-vez de adivinar. Lo mismo con una task sin kernel vectorizado.
+Without `stacked_target`, the Unified Model rejects that optimizer by name rather
+than guessing. Same for a task with no vectorised kernel.
 
-## Desarrollo
+## Development
 
 ```bash
-pre-commit install           # una vez
-pre-commit run --all-files   # ruff + mypy + checks varios
-pytest tests/                # 600+ tests, corren en CPU
+pre-commit install           # once
+pre-commit run --all-files   # ruff + mypy + assorted checks
+pytest tests/                # 600+ tests, run on CPU
 ```
 
-CI corre `ruff`, `mypy` y `pytest` en cada PR, sobre torch CPU y con un
-subconjunto mínimo de dependencias (sin `ray`, `sklearn`, `transformers`): todo
-módulo que las use tiene que importarlas dentro de la función que las necesita.
-El job de tests falla si la cobertura baja del 40 %, como ratchet y no como
-objetivo — buena parte del código necesita una GPU real para ejecutarse.
+CI runs `ruff`, `mypy` and `pytest` on every PR, over CPU torch and with a
+minimal subset of dependencies (no `ray`, `sklearn`, `transformers`): every
+module that uses them has to import them inside the function that needs them.
+The test job fails if coverage drops below 40 %, as a ratchet and not as a
+target — a good part of the code needs a real GPU to execute.
 
-Convenciones de código y detalles de arquitectura: [AGENTS.md](AGENTS.md).
+Code conventions and architecture details: [AGENTS.md](AGENTS.md).
 
-### Trabajo parado
+### Parked work
 
-El barrido de saturación y el análisis de límite teórico —techo analítico por
-VRAM y CPU, `detect_knee()` sobre la curva de throughput, `mem_bw_util_pct` del
-monitor— se exploraron y quedaron afuera; la tesina los lista como trabajo
-futuro. No están en `main`, están en el tag `archive/theoretical-limit`:
+The saturation sweep and the theoretical-limit analysis — analytical ceiling from
+VRAM and CPU, `detect_knee()` over the throughput curve, the monitor's
+`mem_bw_util_pct` — were explored and left out; the thesis lists them as future
+work. They are not on `main`, they are on the `archive/theoretical-limit` tag:
 
 ```bash
 git checkout -b saturation archive/theoretical-limit
 ```
 
-Tag y no rama a propósito: son ~1000 líneas que andan pero que nadie está
-llevando adelante, y una rama parada sugiere lo contrario.
+A tag and not a branch on purpose: it is ~1000 lines that work but that nobody is
+carrying forward, and a parked branch suggests otherwise.
 
-## Problemas frecuentes
+## Common problems
 
-**`nvidia-smi` falla después de un update de kernel.** DKMS no recompiló los
-módulos NVIDIA para el kernel nuevo; `dkms status` muestra para cuáles están
-compilados.
+**`nvidia-smi` fails after a kernel update.** DKMS did not rebuild the NVIDIA
+modules for the new kernel; `dkms status` shows which ones they are built for.
 
 ```bash
 sudo apt-get install -y linux-headers-$(uname -r)
@@ -497,22 +499,23 @@ sudo /usr/sbin/dkms install nvidia-current/550.163.01 -k $(uname -r)
 sudo modprobe nvidia
 ```
 
-**Ray mata workers por memoria.** Los perfiles de RAM quedaron desactualizados,
-o la GPU actual nunca se perfiló. Comparar con `fugue simulate`
-y re-perfilar con `fugue profile`.
+**Ray kills workers over memory.** The RAM profiles went stale, or the current
+GPU was never profiled. Compare with `fugue simulate` and re-profile with
+`fugue profile`.
 
-**MPS no arranca o quedó zombie.** Un run anterior dejó el daemon colgado:
+**MPS does not start, or is left as a zombie.** A previous run left the daemon
+hanging:
 
 ```bash
 sudo pkill -f nvidia-cuda-mps && sudo rm -rf /tmp/mps_pipe /tmp/mps_log
 ```
 
-**`torch.compile` falla.** Si el error menciona `ptxas` o Triton, reinstalar
-torch con su wheel oficial, que trae su propio `ptxas`. Si menciona `nvcc` o
-`cpp_extension`, ahí sí hace falta el CUDA Toolkit completo. Si es un pico de
-RAM al compilar, re-perfilar con `--compile` para que `ram_mb_compiled` quede
-medido.
+**`torch.compile` fails.** If the error mentions `ptxas` or Triton, reinstall
+torch with its official wheel, which ships its own `ptxas`. If it mentions `nvcc`
+or `cpp_extension`, then the full CUDA Toolkit is needed. If it is a RAM spike
+while compiling, re-profile with `--compile` so that `ram_mb_compiled` gets
+measured.
 
-## Licencia
+## License
 
-MIT — ver [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE).

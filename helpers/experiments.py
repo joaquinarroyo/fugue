@@ -264,11 +264,11 @@ BUILTIN: dict[str, dict[str, Any]] = {
             },
         ],
         "amp": True,
-        "notes": "Grupo A del paper UnifiedNN (Taki et al. 2024). Workload "
-        "multi-modelo heterogeneo: LeNet/MNIST (20 ep) + "
+        "notes": "Group A of the UnifiedNN paper (Taki et al. 2024). "
+        "Heterogeneous multi-model workload: LeNet/MNIST (20 ep) + "
         "ResNet18/CIFAR-10 (100 ep) + ResNet50/CIFAR-100 (120 ep). "
-        "Hyperparametros exactos del paper (Tabla 2). Requiere GPU >= "
-        "16GB; ideal A100 para wall-clock comparable al paper.",
+        "The paper's exact hyperparameters (Table 2). Needs a GPU with "
+        ">= 16GB; an A100 for wall-clock comparable to the paper.",
     },
     "E17": {
         "type": "multi_model",
@@ -310,12 +310,12 @@ BUILTIN: dict[str, dict[str, Any]] = {
             },
         ],
         "amp": True,
-        "notes": "Grupo B del paper UnifiedNN. Workload heterogeneo NLP+CV "
-        "pesado: Transformer/WikiText + XLM-RoBERTa/SST-2 + "
-        "VGG16+CBAM/Imagenette. Hyperparametros del paper (Tabla 2). "
-        "REQUIERE GPU >= 24 GB VRAM (XLM-RoBERTa pesa ~278M params). "
-        "NO factible en T4. Perfiles VRAM/RAM en ram_profiles.json son "
-        "PLACEHOLDER: re-perfilar en A100 antes de correr E17.",
+        "notes": "Group B of the UnifiedNN paper. Heavy heterogeneous "
+        "NLP+CV workload: Transformer/WikiText + XLM-RoBERTa/SST-2 + "
+        "VGG16+CBAM/Imagenette. The paper's hyperparameters (Table 2). "
+        "REQUIRES a GPU with >= 24 GB VRAM (XLM-RoBERTa is ~278M params). "
+        "NOT feasible on a T4. The VRAM/RAM profiles in ram_profiles.json "
+        "are PLACEHOLDERS: re-profile on an A100 before running E17.",
     },
 }
 

@@ -1,7 +1,7 @@
-# fugue — guía del proyecto para agentes
+# fugue — project guide for agents
 
-Archivo neutral respecto del agente. `CLAUDE.md` apunta acá; no hay una segunda
-copia que mantener en sync.
+Agent-neutral file. `CLAUDE.md` points here; there is no second copy to keep in
+sync.
 
 ## What this project does
 
@@ -277,8 +277,8 @@ Conventional Commits — `feat`, `fix`, `refactor`, `add`, `docs`, `test`, `chor
 `add:` is used for non-code additions (results, plots, papers).
 
 **Never add agent trailers to commits** — `Co-Authored-By: Claude`, `Generated
-with …`, session links, o el equivalente de cualquier otro agente. El mensaje
-explica el cambio; quién lo tipeó no es parte del registro.
+with …`, session links, or any other agent's equivalent. The message explains
+the change; who typed it is not part of the record.
 
 ## Available skills
 
@@ -302,4 +302,4 @@ user level so it is not vendored per project.
 | `run-experiment` | Running/monitoring/debugging experiments (GPU-only — on the VM) |
 | `edit-experiment` | Adding or modifying experiments/registry |
 | `profile-ram` | Re-profiling `ram_profiles.json`, simulating layout with `fugue simulate` |
-| `vm-bootstrap` | Levantar la VM de GCP con GPU desde cero, y operarla durante una campaña |
+| `vm-bootstrap` | Bringing the GCP GPU VM up from scratch, and operating it during a campaign |
