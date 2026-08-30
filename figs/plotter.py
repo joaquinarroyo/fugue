@@ -1741,7 +1741,7 @@ def print_summary(
                 if has_meta:
                     print(f"{'':>{meta_w}}", end="")
             elif "speedup" in sub.columns:
-                # Cociente de medias, como en plot_speedup y en las tablas.
+                # Ratio of means, as in plot_speedup and in the tables.
                 spd = sub["T_seq"].mean() / sub["T_group"].mean()
                 print(f"{f'{spd:.2f}×':>{col_w}}{'':>{col_w}}{'':>{col_w}}", end="")
                 if has_meta:

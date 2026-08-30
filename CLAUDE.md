@@ -1,4 +1,4 @@
-Ver [AGENTS.md](AGENTS.md).
+See [AGENTS.md](AGENTS.md).
 
-Las instrucciones del proyecto viven ahí, en el archivo neutral respecto del
-agente, para no mantener dos copias que se desincronizan.
+The project instructions live there, in the agent-neutral file, so there are not
+two copies drifting apart.

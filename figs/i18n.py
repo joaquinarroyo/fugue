@@ -177,6 +177,9 @@ def tt(key: str) -> str:
 _PLOT: dict[str, dict[str, str]] = {
     "es": {
         "quality_xlabel": "Experimento",
+        # Lleva {sigmas}: el ancho de la banda es BAND_SIGMAS, no una constante
+        # del texto, y quien traduzca no tiene por qué saber cuánto vale.
+        "quality_band": "±{sigmas} sd del Baseline",
         "quality_acc_ylabel": "Δ accuracy vs. Baseline (pp)",
         "quality_acc_title": "Invariancia de la calidad frente a la ejecución secuencial",
         "quality_loss_ylabel": "Δ pérdida vs. Baseline (%)",
@@ -250,6 +253,7 @@ _PLOT: dict[str, dict[str, str]] = {
     },
     "en": {
         "quality_xlabel": "Experiment",
+        "quality_band": "±{sigmas} sd of Baseline",
         "quality_acc_ylabel": "Δ accuracy vs. Baseline (pp)",
         "quality_acc_title": "Quality is invariant to concurrent execution",
         "quality_loss_ylabel": "Δ loss vs. Baseline (%)",

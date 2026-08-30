@@ -189,7 +189,7 @@ def _draw(ax: plt.Axes, table: pd.DataFrame) -> None:
         step="mid",
         color="0.85",
         zorder=0,
-        label=f"±{BAND_SIGMAS:.0f} sd del Baseline",
+        label=pt("quality_band").format(sigmas=f"{BAND_SIGMAS:.0f}"),
     )
     ax.axhline(0, color="0.4", lw=1, zorder=1)
 

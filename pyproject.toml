@@ -7,9 +7,9 @@ description = "GPU concurrency benchmarks for neural network training on a singl
 # >=3.13.3 while CI and mypy ran 3.12 and setup.sh installed 3.13, so no
 # environment satisfied every declaration at once and `pip install -e .` would
 # have failed in CI the first time anyone tried it.
-# El techo no es cosmético: ray 2.53.0 publica wheels cp310..cp313, así que en
-# 3.14 la instalación falla recién al resolver, con un error que no nombra la
-# causa. Declarado acá, pip lo rechaza de entrada y dice por qué.
+# The ceiling is not cosmetic: ray 2.53.0 publishes cp310..cp313 wheels, so on
+# 3.14 the install only fails at resolution time, with an error that does not
+# name the cause. Declared here, pip rejects it up front and says why.
 requires-python = ">=3.12,<3.14"
 # Single dependency list — research project, no runtime/dev split.
 # torch+torchvision: CUDA variant chosen at install time by setup.sh.
@@ -49,8 +49,8 @@ dependencies = [
 
 [project.urls]
 Source = "https://github.com/joaquinarroyo/fugue"
-# El documento que estas mediciones sostienen. Está en su propio repo: la
-# herramienta se publica y se cita, la tesina se defiende.
+# The document these measurements support. It has its own repo: the tool is
+# published and cited, the thesis is defended.
 Thesis = "https://github.com/joaquinarroyo/thesis"
 
 [project.scripts]

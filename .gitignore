@@ -218,15 +218,15 @@ data/
 **/.DS_Store
 .DS_Store
 
-# Logs de BibTeX (se regeneran en cada compilacion)
+# BibTeX logs (regenerated on every compile)
 *.blg
 
-# Backups de migración de esquema (los originales viven en el historial de git)
+# Schema-migration backups (the originals live in git history)
 runs/*.bak
 
-# Renders de figuras: derivados de los CSV maestros y regenerables con
-# `fugue plots`. Las que la tesina usa se copian a mano al repo del documento,
-# que es donde quedan versionadas; commitear además cada render acá dejaba 865
-# archivos y 66 MB de copias intermedias.
+# Figure renders: derived from the master CSVs and regenerable with
+# `fugue plots`. The ones the thesis uses are copied by hand into the document
+# repo, which is where they are versioned; committing every render here on top
+# of that left 865 files and 66 MB of intermediate copies.
 figs/20*/
 figs/tables/
