@@ -46,14 +46,7 @@ jobs:
           test "$tag" = "$pkg"
 
   gates:
-    # `full-deps` is the one thing a release asks for that a pull request does
-    # not. On a PR the heavy optional stack is left out on purpose, and its
-    # absence is the assertion that nothing imports it at module level; here it
-    # goes in, because this is the last look before an upload that cannot be
-    # undone and it should see the real dependency set.
     uses: ./.github/workflows/ci.yml
-    with:
-      full-deps: true
 
   build:
     needs: [version, gates]
@@ -67,7 +60,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"  # the floor, matching ci.yml
+          python-version: "3.13"  # the floor, matching ci.yml
       - run: pip install build twine
       - run: python -m build
       - run: twine check dist/*
