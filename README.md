@@ -151,6 +151,17 @@ python3 -m venv venv && source venv/bin/activate
 ./setup.sh
 ```
 
+**Install it in a virtualenv of its own, not next to your project.** The
+dependencies are pinned to exact versions — `torch==2.11.0`, `ray==2.53.0` —
+and that is the point rather than an oversight: a speedup only means something
+if every strategy was measured against the same stack, so the stack is part of
+the instrument. Those pins will fight anything else you have installed. fugue
+is a measuring tool you run, not a library you build on.
+
+On PyPI the distribution is **`fugue-bench`**, because `fugue` there is an
+unrelated distributed-computing project. The import name and the command stay
+`fugue`; only the install line differs.
+
 `setup.sh` detects the CUDA version the driver reports, picks the matching
 PyTorch wheel (cu118 … cu130, or CPU if there is no GPU) and installs the
 project in editable mode. It exists only for that: the extra index cannot be
@@ -301,6 +312,13 @@ The full schema of both CSVs is in [AGENTS.md](AGENTS.md).
 Speedup is not stored: it is derived when plotting, as `seq`'s `T_group` over
 that of the compared strategy.
 
+**The CSVs that come with the repo are the thesis's own measurements** — 504
+groups over 17 experiments, on a T4 and an L4, in August 2026 — not reference
+numbers for your hardware. They are versioned so the document can be re-rendered
+without re-running a campaign that takes days. See [`runs/README.md`](runs/README.md)
+for what was measured and how to read it. They are not part of the installed
+package: a fresh install writes its runs to the working directory instead.
+
 ### Figures and tables
 
 `fugue plots` draws what is in the CSVs: one comparison for non-HPO workloads and
@@ -322,7 +340,7 @@ asked for by name: they are not in the default render.
 
 ## Experiments
 
-17 experiments ship with the tool (`helpers/experiments.py`), in four families:
+17 experiments ship with the tool (`src/fugue/helpers/experiments.py`), in four families:
 
 | Family | IDs | What it parallelises | K |
 |--------|-----|----------------------|---|

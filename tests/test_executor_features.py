@@ -18,10 +18,10 @@ import argparse
 
 import pytest
 
-from core import campaign
-from core.cli import build_parser
-from core.executors import feature_specs, get_executor, sweep_names
-from core.executors.features import Feature, FeatureSet, Rung, Sweep
+from fugue.core import campaign
+from fugue.core.cli import build_parser
+from fugue.core.executors import feature_specs, get_executor, sweep_names
+from fugue.core.executors.features import Feature, FeatureSet, Rung, Sweep
 
 # The ladder as it ran before this refactor, transcribed from the campaign
 # module it used to live in.
@@ -108,7 +108,7 @@ def test_reading_the_table_costs_no_executor_import() -> None:
     path rather than imported at registration."""
     spec = get_executor("unified_model")
     assert spec.has_features  # answered without importing anything
-    assert spec.features_target == "core.executors.unified_features:FEATURES"
+    assert spec.features_target == "fugue.core.executors.unified_features:FEATURES"
 
 
 # ── The parser ───────────────────────────────────────────────────────────────
@@ -162,7 +162,7 @@ def test_a_negated_flag_wins_over_the_default() -> None:
 
 
 def test_the_flags_travel_to_a_child_process_as_typed() -> None:
-    from core.cli import _feature_argv
+    from fugue.core.cli import _feature_argv
 
     args = build_parser().parse_args(
         ["--exp", "E01", "--unified-model-baseline", "--no-enable-streams"]
@@ -171,7 +171,7 @@ def test_the_flags_travel_to_a_child_process_as_typed() -> None:
 
 
 def test_nothing_travels_when_nothing_was_asked_for() -> None:
-    from core.cli import _feature_argv
+    from fugue.core.cli import _feature_argv
 
     assert _feature_argv(build_parser().parse_args(["--exp", "E01"])) == []
 
@@ -183,7 +183,7 @@ def test_the_signature_is_what_the_executor_will_record() -> None:
     """The campaign compares this string against the CSV to decide what
     ``--resume`` still owes, so a second copy of the tokens is a copy that can
     quietly disagree with the run."""
-    from core.executors.unified_features import FEATURES, UnifiedModelFeatures
+    from fugue.core.executors.unified_features import FEATURES, UnifiedModelFeatures
 
     assert FEATURES.signature(
         {"vectorized_fwd": True, "streams": False, "fused_loss": True}

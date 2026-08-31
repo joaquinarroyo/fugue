@@ -11,9 +11,9 @@ from __future__ import annotations
 
 import pytest
 
-from helpers.registries import Registries
-from profiling import profile_resources as pr
-from profiling.profile_resources import (
+from fugue.helpers.registries import Registries
+from fugue.profiling import profile_resources as pr
+from fugue.profiling.profile_resources import (
     _compute_marginal_costs,
     build_profile_configs,
 )

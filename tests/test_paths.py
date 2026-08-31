@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from helpers import paths
+from fugue.helpers import paths
 
 
 def test_defaults_live_under_the_repo() -> None:

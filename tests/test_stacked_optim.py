@@ -15,7 +15,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from helpers.stacked_optim import (
+from fugue.helpers.stacked_optim import (
     StackedAdam,
     StackedSGD,
     per_submodel_tensor,

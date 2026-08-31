@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from helpers import paths
-from helpers.artifacts import (
+from fugue.helpers import paths
+from fugue.helpers.artifacts import (
     GROUP_COLUMNS,
     INDIVIDUAL_COLUMNS,
     ArtifactManager,

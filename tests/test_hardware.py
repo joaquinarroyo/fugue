@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import pytest
 
-from helpers import hardware
-from helpers.hardware import (
+from fugue.helpers import hardware
+from fugue.helpers.hardware import (
     HardwareInfo,
     estimate_max_parallel,
     optimize_cluster_layout,

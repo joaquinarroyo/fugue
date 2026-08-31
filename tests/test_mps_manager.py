@@ -14,8 +14,8 @@ from typing import Any
 
 import pytest
 
-from core.executors import mps as mps_mod
-from core.executors.mps import MPSManager, exclusive_process
+from fugue.core.executors import mps as mps_mod
+from fugue.core.executors.mps import MPSManager, exclusive_process
 
 
 class _Result:

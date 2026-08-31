@@ -12,8 +12,8 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from figs import comparisons as cmp
-from figs.gen_all_plots import build_parser
+from fugue.figs import comparisons as cmp
+from fugue.figs.gen_all_plots import build_parser
 
 
 def _groups() -> pd.DataFrame:
@@ -127,7 +127,7 @@ def test_the_comparison_choices_are_the_registered_ones() -> None:
 def test_auto_resolves_the_gpu_against_that_comparison_s_rows() -> None:
     """The ablation ran on the L4 while everything else ran on the T4; asking
     the majority over all rows would filter the whole study away."""
-    from figs.plotter import resolve_gpu_filter
+    from fugue.figs.plotter import resolve_gpu_filter
 
     df = _groups()
     for slug, expected in (("ablation", "NVIDIA L4"), ("base", "Tesla T4")):
@@ -136,7 +136,7 @@ def test_auto_resolves_the_gpu_against_that_comparison_s_rows() -> None:
 
 
 def test_a_study_is_skipped_unless_named(capsys, tmp_path, monkeypatch) -> None:
-    from figs import gen_all_plots
+    from fugue.figs import gen_all_plots
 
     monkeypatch.setattr(
         gen_all_plots, "load_data", lambda _: (_groups(), pd.DataFrame())

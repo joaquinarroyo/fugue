@@ -123,7 +123,7 @@ figs/{timestamp}/
 
 There is no per-comparison command. `figs/` holds libraries that `fugue plots`
 drives — `gen_comparison.py` (base and hpo), `gen_quality.py`,
-`figs/studies/ablation.py`, plus `comparisons.py` (the registry of what can be drawn),
+`src/fugue/figs/studies/ablation.py`, plus `comparisons.py` (the registry of what can be drawn),
 `gen_tables.py`, `plotter.py` and `i18n.py`. Pick the comparison through
 `fugue plots` instead.
 
@@ -188,7 +188,7 @@ Spd = T_Baseline / T_config (within the unified model only).
 ## Ablation Config Reference
 
 The 6 unified-model ablation configurations (identified by `features` + `compile`),
-declared as the `ABLATION` ladder in `core/executors/unified_features.py`.
+declared as the `ABLATION` ladder in `src/fugue/core/executors/unified_features.py`.
 Layout is a tree: A → B, then two mutually exclusive branches.
 Streams and compile are mutually exclusive (compile auto-disables streams).
 C vs C+FL and D vs D+FL each isolate the contribution of fused_loss within their branch.
@@ -257,4 +257,4 @@ seq_util = (indiv[indiv.executor == "seq"]
 
 ## i18n
 
-All user-visible strings (plot labels, table headers, captions, legend lines) are in `figs/i18n.py`. Use `set_lang("en")` before generating for English output. Keys accessed via `pt(key)` (plots) and `tt(key)` (LaTeX tables).
+All user-visible strings (plot labels, table headers, captions, legend lines) are in `src/fugue/figs/i18n.py`. Use `set_lang("en")` before generating for English output. Keys accessed via `pt(key)` (plots) and `tt(key)` (LaTeX tables).

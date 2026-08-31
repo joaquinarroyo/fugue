@@ -98,7 +98,7 @@ for experiments where compiled seq hasn't been run yet.
 table captions, column headers, size group labels, and legend entries.
 The default is Spanish (`es`). Pass `--lang en` for English.
 
-Adding a new string: edit `figs/i18n.py` — add the key to both `_PLOT` (for plots,
+Adding a new string: edit `src/fugue/figs/i18n.py` — add the key to both `_PLOT` (for plots,
 used via `pt("key")`) and `_TABLE` (for LaTeX, used via `tt("key")`).
 
 ---

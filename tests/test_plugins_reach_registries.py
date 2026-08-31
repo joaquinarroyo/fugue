@@ -20,10 +20,10 @@ REPO = Path(__file__).resolve().parent.parent
 
 PLUGIN_SOURCE = "\n".join(
     [
-        "from core.executors.registry import ExecutorSpec, register_spec",
-        "from core.workloads import WorkloadStrategy, register_workload",
-        "from helpers.optimizers import OptimizerSpec, register_optimizer",
-        "from helpers.experiments import register_experiment",
+        "from fugue.core.executors.registry import ExecutorSpec, register_spec",
+        "from fugue.core.workloads import WorkloadStrategy, register_workload",
+        "from fugue.helpers.optimizers import OptimizerSpec, register_optimizer",
+        "from fugue.helpers.experiments import register_experiment",
         "",
         'register_spec(ExecutorSpec(slug="probe_exec", label="Probe", target="x:Y"))',
         'register_optimizer(OptimizerSpec(slug="probe_optim",',
@@ -55,7 +55,7 @@ def _fugue(*argv: str, plugin: Path | None = None) -> str:
     if plugin is not None:
         env["FUGUE_PLUGINS"] = str(plugin)
     proc = subprocess.run(
-        [sys.executable, "-m", "core.commands", *argv],
+        [sys.executable, "-m", "fugue.core.commands", *argv],
         cwd=REPO,
         capture_output=True,
         text=True,

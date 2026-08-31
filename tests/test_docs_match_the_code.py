@@ -127,7 +127,7 @@ def test_every_path_the_docs_name_exists() -> None:
 
 
 def test_every_command_the_docs_show_is_real() -> None:
-    from core.commands import _COMMANDS
+    from fugue.core.commands import _COMMANDS
 
     known = set(_COMMANDS)
     unknown = []
@@ -146,7 +146,7 @@ def test_every_command_the_docs_show_is_real() -> None:
 @functools.cache
 def _help(command: str) -> str:
     return subprocess.run(
-        [sys.executable, "-m", "core.commands", command, "--help"],
+        [sys.executable, "-m", "fugue.core.commands", command, "--help"],
         cwd=REPO,
         capture_output=True,
         text=True,
@@ -154,7 +154,7 @@ def _help(command: str) -> str:
 
 
 def test_every_flag_the_examples_use_is_accepted() -> None:
-    from core.commands import _COMMANDS
+    from fugue.core.commands import _COMMANDS
 
     unknown = []
     for doc, text in _docs():
@@ -172,7 +172,7 @@ def test_every_flag_the_examples_use_is_accepted() -> None:
 
 @pytest.mark.parametrize("name", ["master_groups.csv", "master_individual.csv"])
 def test_the_documented_csv_header_is_the_one_written(name: str) -> None:
-    from helpers.artifacts import GROUP_COLUMNS, INDIVIDUAL_COLUMNS
+    from fugue.helpers.artifacts import GROUP_COLUMNS, INDIVIDUAL_COLUMNS
 
     columns = GROUP_COLUMNS if "groups" in name else INDIVIDUAL_COLUMNS
     agents = (REPO / "AGENTS.md").read_text()

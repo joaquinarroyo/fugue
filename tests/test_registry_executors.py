@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import pytest
 
-from core.executors import registry as reg
-from core.workloads import build_workload, register_workload, workload_slugs
+from fugue.core.executors import registry as reg
+from fugue.core.workloads import build_workload, register_workload, workload_slugs
 
 
 @pytest.fixture
@@ -60,7 +60,7 @@ def test_unknown_slug_lists_what_is_registered() -> None:
 
 
 def test_registering_a_new_executor_makes_it_visible(scratch_registry) -> None:
-    from core.executors.base import ExecutionStrategy
+    from fugue.core.executors.base import ExecutionStrategy
 
     @reg.register_executor("toy", label="Toy", color="#123456")
     class ToyExecutor(ExecutionStrategy):
@@ -81,7 +81,7 @@ def test_a_slug_cannot_be_claimed_twice(scratch_registry) -> None:
 def test_build_passes_only_what_the_executor_declares(scratch_registry) -> None:
     """A scheduler handed to an executor that does not take one is a TypeError
     waiting to happen; the spec is what decides."""
-    from core.executors.base import ExecutionStrategy
+    from fugue.core.executors.base import ExecutionStrategy
 
     seen: dict[str, object] = {}
 
@@ -116,7 +116,7 @@ def test_building_an_unknown_workload_says_what_exists() -> None:
 
 
 def test_a_plugin_can_add_a_workload_type() -> None:
-    import core.workloads as workloads
+    import fugue.core.workloads as workloads
 
     saved = dict(workloads._WORKLOADS)
     try:

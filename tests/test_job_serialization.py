@@ -6,8 +6,8 @@ fails to round-trip silently corrupts what the worker actually trains.
 
 from __future__ import annotations
 
-from helpers.splitting import SplitSpec
-from helpers.training import JobSpec, TrainingManager
+from fugue.helpers.splitting import SplitSpec
+from fugue.helpers.training import JobSpec, TrainingManager
 
 
 def _full_job() -> JobSpec:

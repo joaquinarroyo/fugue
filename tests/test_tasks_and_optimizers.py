@@ -16,8 +16,8 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
 
-from helpers.optimizers import build_optimizer, get_optimizer, optimizer_slugs
-from helpers.tasks import TaskSpec, get_task, register_task, task_slugs
+from fugue.helpers.optimizers import build_optimizer, get_optimizer, optimizer_slugs
+from fugue.helpers.tasks import TaskSpec, get_task, register_task, task_slugs
 
 CPU = torch.device("cpu")
 
@@ -50,7 +50,7 @@ def test_every_built_in_has_a_stacked_form() -> None:
 
 
 def test_an_optimizer_without_a_stacked_form_says_so() -> None:
-    from helpers.optimizers import OptimizerSpec
+    from fugue.helpers.optimizers import OptimizerSpec
 
     spec = OptimizerSpec(slug="toy", build=lambda params, lr, **kw: None)
     with pytest.raises(ValueError, match="no stacked implementation"):
@@ -130,7 +130,7 @@ def test_an_unknown_task_is_refused_not_treated_as_classification() -> None:
 def test_a_task_without_a_vectorised_kernel_is_flagged() -> None:
     """The unified model checks this flag before batching K sub-models; the
     branchy kernels used to fall through to the classification formula."""
-    import helpers.tasks as tasks
+    import fugue.helpers.tasks as tasks
 
     saved = dict(tasks._TASKS)
     try:
@@ -153,7 +153,7 @@ def test_an_optimizer_is_reachable_under_the_case_it_registered_with() -> None:
     """Lookup lowercases what it is asked for, so storing the slug verbatim
     made a capitalised name unreachable under every spelling, its own
     included — while the error still listed it as registered."""
-    from helpers.optimizers import (
+    from fugue.helpers.optimizers import (
         _OPTIMIZERS,
         OptimizerSpec,
         get_optimizer,

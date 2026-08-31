@@ -15,7 +15,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from helpers.registries import Registries
+from fugue.helpers.registries import Registries
 
 
 @pytest.fixture(autouse=True)
@@ -34,7 +34,7 @@ def _run_with_fake_gpu(gpu_key: str, body: str) -> subprocess.CompletedProcess[s
     """
     script = (
         "import warnings; warnings.filterwarnings('ignore')\n"
-        "import helpers.hardware as hw\n"
+        "import fugue.helpers.hardware as hw\n"
         f"hw.HardwareInfo.get_gpu_key = staticmethod(lambda i=0: {gpu_key!r})\n"
     ) + body
     return subprocess.run(
@@ -45,7 +45,7 @@ def _run_with_fake_gpu(gpu_key: str, body: str) -> subprocess.CompletedProcess[s
 def test_importing_on_an_unprofiled_gpu_succeeds() -> None:
     result = _run_with_fake_gpu(
         "nvidia-a100",
-        "import helpers.registries, core.cli, profiling.profile_resources\n"
+        "import fugue.helpers.registries, fugue.core.cli, fugue.profiling.profile_resources\n"
         "print('imported')\n",
     )
     assert result.returncode == 0, result.stderr
@@ -56,7 +56,7 @@ def test_the_profiler_can_run_on_an_unprofiled_gpu() -> None:
     """The command the error message recommends must actually be reachable."""
     result = _run_with_fake_gpu(
         "nvidia-a100",
-        "from profiling.profile_resources import main\n"
+        "from fugue.profiling.profile_resources import main\n"
         "print('profiler entry point reachable')\n",
     )
     assert result.returncode == 0, result.stderr
@@ -67,7 +67,7 @@ def test_reading_profiles_on_an_unprofiled_gpu_warns_and_returns_nothing() -> No
     """No profiles is a warning, not a wall: the run goes ahead unestimated."""
     result = _run_with_fake_gpu(
         "nvidia-a100",
-        "from helpers.registries import Registries\n"
+        "from fugue.helpers.registries import Registries\n"
         "print('PROFILES', Registries.PROFILES)\n",
     )
     assert result.returncode == 0, result.stderr
@@ -87,7 +87,7 @@ def test_profiles_are_the_active_gpu_slice() -> None:
 def test_reset_profile_cache_forces_re_resolution(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from helpers import hardware
+    from fugue.helpers import hardware
 
     monkeypatch.setattr(
         hardware.HardwareInfo, "get_gpu_key", staticmethod(lambda i=0: "nvidia-l4")

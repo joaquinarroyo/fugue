@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from core.executors.base import ExecutionStrategy
-from helpers.splitting import SplitSpec
-from helpers.training import JobSpec
+from fugue.core.executors.base import ExecutionStrategy
+from fugue.helpers.splitting import SplitSpec
+from fugue.helpers.training import JobSpec
 
 
 def _job(model: str = "resnet18", dataset: str = "cifar10") -> JobSpec:

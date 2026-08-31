@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from figs import i18n
+from fugue.figs import i18n
 
 
 @pytest.fixture(autouse=True)

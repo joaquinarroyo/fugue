@@ -16,7 +16,7 @@ import pytest
 import torch
 import torch.nn as nn
 
-from core.executors.unified import (
+from fugue.core.executors.unified import (
     Float32BatchNorm1d,
     Float32BatchNorm2d,
     Float32LayerNorm,
@@ -27,8 +27,8 @@ from core.executors.unified import (
     _multi_loss,
     group_by_homogeneity,
 )
-from helpers.splitting import SplitSpec
-from helpers.training import JobSpec
+from fugue.helpers.splitting import SplitSpec
+from fugue.helpers.training import JobSpec
 
 
 def _job(**over) -> JobSpec:
@@ -61,14 +61,14 @@ def test_baseline_is_the_paper_equivalent_with_nothing_on() -> None:
 
 
 def test_csv_string_is_the_key_the_ablation_matches_on() -> None:
-    """figs.gen_ablation selects each rung of the ladder by this exact string;
+    """fugue.figs.gen_ablation selects each rung of the ladder by this exact string;
     changing the format silently empties the figure."""
     assert UnifiedModelFeatures.baseline().to_csv_str() == "vf:0,s:0,fl:0"
     assert UnifiedModelFeatures.full().to_csv_str() == "vf:1,s:1,fl:1"
 
 
 def test_csv_string_round_trips_through_the_ladder_definition() -> None:
-    from figs.studies.ablation import ABLATION_CONFIGS
+    from fugue.figs.studies.ablation import ABLATION_CONFIGS
 
     emitted = {
         UnifiedModelFeatures(vectorized_fwd=vf, streams=s, fused_loss=fl).to_csv_str()

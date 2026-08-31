@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from helpers.utils import Utils
+from fugue.helpers.utils import Utils
 
 
 def test_set_seed_makes_numpy_deterministic() -> None:

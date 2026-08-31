@@ -61,7 +61,7 @@ pytest tests/ --cov              # + coverage (floor: 40%, see pyproject)
 cd ../thesis/src && tectonic -X compile main.tex   # -> ../thesis/src/main.pdf
 
 # `fugue` is the only entry point (after `pip install -e .`); every runnable
-# piece is a sub-command of it, listed by `fugue --help`. See core/commands.py.
+# piece is a sub-command of it, listed by `fugue --help`. See src/fugue/core/commands.py.
 fugue list                       # experiments
 fugue validate                   # check every experiment resolves, before burning GPU
 fugue profile --filter <m>__<d>  # measure a (model, dataset) RAM/VRAM profile
@@ -101,7 +101,7 @@ fugue plotter
 
 ## Architecture
 
-Strategy pattern throughout `core/`:
+Strategy pattern throughout `src/fugue/core/`:
 
 ```
 ExperimentRunner (cli.py)
@@ -115,14 +115,15 @@ are all a plugin needs, and `--exec` / experiment `type` values are read back
 out of those registries. An executor's slug is also its value in the `executor`
 column of the results, so renaming one orphans the runs recorded under it.
 
-Same shape for the smaller domains: `helpers/tasks.py` (loss + output shaping +
+Same shape for the smaller domains: `src/fugue/helpers/tasks.py` (loss + output shaping +
 metric, with a `vectorised` flag the unified model checks before batching) and
-`helpers/optimizers.py` (per-job builder plus the stacked one, registered
+`src/fugue/helpers/optimizers.py` (per-job builder plus the stacked one, registered
 together so an optimizer cannot exist for three executors and be missing in the
 fourth). A workload declares the config keys it needs (`required_keys`) and how
 to validate its own shape, which is what `fugue validate` asks.
 
-Key files:
+Key files, relative to `src/fugue/` — except `registry/`, which is a data
+directory at the repo root:
 ```
 helpers/experiments.py       # The built-in catalogue: E01–E17 (E16–E17 = UnifiedNN paper workloads)
 registry/                    # Yours, not the tool's: experiments.json you write, ram_profiles.json `fugue profile` measures
@@ -182,8 +183,8 @@ runs somewhere other than the original GCP VM without editing code.
 
 ## Extending: models and datasets
 
-Both are name → factory tables (`helpers/extensions.py`). Built-ins register
-themselves in `helpers/models.py` and `helpers/datasets.py`; external code uses
+Both are name → factory tables (`src/fugue/helpers/extensions.py`). Built-ins register
+themselves in `src/fugue/helpers/models.py` and `src/fugue/helpers/datasets.py`; external code uses
 the same decorators and never imports the core.
 
 ```python
@@ -205,14 +206,14 @@ Installed packages can declare a `fugue.plugins` entry point instead.
 A new (model, dataset) pair needs a profile before it can be scheduled:
 `fugue profile --filter my_net__my_data`.
 
-Always run `fugue validate` after adding an experiment, in `helpers/experiments.py` or your own `registry/experiments.json`: it
+Always run `fugue validate` after adding an experiment, in `src/fugue/helpers/experiments.py` or your own `registry/experiments.json`: it
 checks every experiment's model, dataset and profile without touching the GPU.
 
 ## Code conventions
 
 - **Language**: English only — code, comments, identifiers, string values, log messages
 - **Formatter / linter**: `ruff` (lint + format, replaces black + isort). Config in `pyproject.toml`.
-- **Type checker**: `mypy` over `helpers/`, `core/`, `figs/`, `profiling/`, `tests/`. Heavy ML deps ignored via overrides.
+- **Type checker**: `mypy` over `src/fugue/helpers/`, `src/fugue/core/`, `figs/`, `src/fugue/profiling/`, `tests/`. Heavy ML deps ignored via overrides.
 - **Type hints**: required on all new functions; use `from __future__ import annotations`
 - **Dataclasses**: `@dataclass(frozen=True)` for value objects (`JobSpec`, `SplitSpec`, `ModelSpec`)
 - **New executors/workloads**: implement the ABC and register it with `@register_executor("slug", …)` / `@register_workload("slug")`. The runner reads them back out of the registry; nothing is edited in `cli.py`.
@@ -236,7 +237,7 @@ Concurrency cancels in-flight runs when a new commit lands on the same ref.
 
 ## Concurrency estimation
 
-`optimize_cluster_layout()` in `helpers/hardware.py` jointly optimises `(jobs, num_workers)`:
+`optimize_cluster_layout()` in `src/fugue/helpers/hardware.py` jointly optimises `(jobs, num_workers)`:
 iterates over all feasible DataLoader worker counts, calls `estimate_max_parallel()` at each,
 selects the config that maximises parallel jobs then DataLoader workers.
 MPSExecutor uses one pass; RayExecutor uses two passes (head overhead → worker overhead).
