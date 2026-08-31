@@ -11,7 +11,7 @@
 # for the one-time setup and how to cut a release.
 #
 # The distribution is `fugue-bench`; the import name and the CLI are `fugue`.
-name: release
+name: Release
 
 on:
   push:
@@ -30,25 +30,44 @@ env:
   PYTHON_VERSION: "3.12"
 
 jobs:
-  gates:
-    # The same commands as AGENTS.md, in the same order. If this list and that
-    # file ever disagree, that file is the one that is wrong.
+  version:
+    # Its own job so it needs no toolchain and answers in seconds, rather than
+    # after the full-stack install the gates below deliberately do.
+    # `fugue.__version__` is the single source (pyproject reads it), so the tag
+    # is the one number that can disagree with it — and a mismatch caught here
+    # costs nothing, while the same mismatch caught after the upload costs a
+    # version number nobody can reuse.
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v4
-
-      # First, and before anything is installed: `fugue.__version__` is the
-      # single source (pyproject reads it), so the tag is the one number that
-      # can disagree with it. Catching that here costs a second; catching it
-      # after the upload costs a version number nobody can reuse.
+        with:
+          persist-credentials: false
       - name: Compare the tag against fugue.__version__
         run: |
           tag="${GITHUB_REF_NAME#v}"
           pkg="$(grep -oE '^__version__ = "[^"]+"' src/fugue/__init__.py | cut -d'"' -f2)"
           echo "tag=$tag  __version__=$pkg"
           test "$tag" = "$pkg"
+
+  gates:
+    # The same commands as AGENTS.md, in the same order. If this list and that
+    # file ever disagree, that file is the one that is wrong.
+    #
+    # Deliberately NOT `uses: ./.github/workflows/ci.yml`. The commands match,
+    # but the install does not: ci.yml leaves ray and transformers out to prove
+    # nothing imports them at module level, and this is the last look before an
+    # upload that cannot be undone, so it installs what the package declares.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
@@ -72,12 +91,15 @@ jobs:
       - run: mypy
 
   build:
-    needs: gates
+    needs: [version, gates]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -92,6 +114,7 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     # A GitHub environment the release has to pass through. Add a required
     # reviewer to it and every publish waits for a human; leave it empty and it
     # is just a label. Either way the Trusted Publisher on PyPI is scoped to it.
