@@ -38,6 +38,22 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # Full history: proving the tag sits on main needs main's history,
+          # and a tag checkout is otherwise a single commit with no context.
+          fetch-depth: 0
+
+      - name: The tag is on main
+        # `on: push: tags` fires for any v* tag, wherever it points — a tag is
+        # not on a branch as far as Actions is concerned, so there is nothing
+        # to filter on and this has to be asserted. Without it, tagging a
+        # feature branch publishes it.
+        run: |
+          git fetch --quiet origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
+            echo "::error::$GITHUB_REF_NAME points at a commit that is not on main"
+            exit 1
+          fi
+
       - name: Compare the tag against fugue.__version__
         run: |
           tag="${GITHUB_REF_NAME#v}"
