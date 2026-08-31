@@ -114,10 +114,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The floor `requires-python` declares and the newest Python there is.
-        # The ends are where a version problem shows up; if the range is going
-        # to claim 3.12 through 3.14, both ends have to be proven.
-        python-version: ["3.12", "3.14"]
+        # Both ends of what `requires-python` declares: `>=3.12,<3.14`, so the
+        # range is exactly these two and this is not a sample. The upper bound
+        # is a real bound — 3.14 was tried here and the install refuses it —
+        # so widening the range means widening this list and finding out.
+        python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -203,7 +204,14 @@ jobs:
           import importlib.metadata as md, pathlib, re
 
           files = md.files("fugue-bench") or []
-          tops = {p.parts[0] for p in files if not p.parts[0].endswith(".dist-info")}
+          # `files()` lists the console script too, as ../../../bin/fugue
+          # relative to site-packages. Not a top-level package; skip anything
+          # that climbs out of the install root.
+          tops = {
+              p.parts[0]
+              for p in files
+              if p.parts[0] not in ("..",) and not p.parts[0].endswith(".dist-info")
+          }
           assert tops == {"fugue"}, f"the wheel installs more than one name: {tops}"
 
           src = pathlib.Path("src/fugue/__init__.py").read_text()
