@@ -75,7 +75,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .mypy_cache
-          key: mypy-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'helpers/**/*.py', 'core/**/*.py', 'figs/**/*.py', 'registry/**/*.py', 'tests/**/*.py') }}
+          key: mypy-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'src/**/*.py', 'tests/**/*.py') }}
           restore-keys: |
             mypy-${{ runner.os }}-
 
@@ -106,6 +106,12 @@ jobs:
           pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
           pip install numpy scipy pandas matplotlib adjustText pytest pytest-cov
+          # Install the package itself, so the suite exercises what ships
+          # rather than the source tree beside it. --no-deps keeps the
+          # deliberately minimal set above: pyproject pins the full stack, and
+          # resolving it here would drag in ray, transformers and datasets and
+          # destroy the check that they are never imported at module level.
+          pip install -e . --no-deps
 
       - name: Run pytest
         # Thresholds live in [tool.coverage.report] in pyproject.toml.
@@ -120,3 +126,54 @@ jobs:
             coverage report --skip-empty --sort=-miss | head -20
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  package:
+    name: package (build + install)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Build the wheel
+        run: |
+          pip install --upgrade pip build twine
+          python -m build --wheel
+
+      - name: Check the metadata
+        # Catches the things that only surface on the PyPI page, when it is too
+        # late: a missing long_description renders the project blank, and a
+        # malformed one is rejected at upload rather than at build.
+        run: twine check dist/*.whl
+
+      - name: Install it clean, with nothing else around
+        # A separate virtualenv on purpose. Installed --no-deps so this stays
+        # fast and stays about *packaging*: whether the wheel lays itself out
+        # correctly, not whether torch resolves.
+        run: |
+          python -m venv /tmp/probe
+          /tmp/probe/bin/pip install --quiet dist/*.whl --no-deps
+
+      - name: The package owns one name, and it is not a common one
+        # This is the regression the src layout fixed. The distribution used to
+        # install `core`, `helpers`, `figs` and `profiling` as top-level
+        # packages, which silently shadows anyone else's module of that name.
+        # Asserted rather than trusted, because nothing else would notice.
+        run: |
+          /tmp/probe/bin/python - <<'PY'
+          import importlib.util as u
+          squatted = [n for n in ("core", "helpers", "figs", "profiling") if u.find_spec(n)]
+          assert not squatted, f"the wheel installs top-level packages: {squatted}"
+          import fugue
+          print("fugue", fugue.__version__, "->", fugue.__file__)
+          PY
+
+      - name: The CLI the entry point promises actually runs
+        # `pip install` writing the console script is not the same as the
+        # script importing: an entry point that names a module path which moved
+        # installs fine and fails on first use.
+        run: /tmp/probe/bin/fugue --help
