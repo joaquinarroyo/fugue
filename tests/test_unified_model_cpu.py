@@ -12,6 +12,8 @@ are worth pinning.
 
 from __future__ import annotations
 
+from typing import cast
+
 import pytest
 import torch
 import torch.nn as nn
@@ -182,7 +184,7 @@ def test_batchnorm_is_replaced_by_the_float32_variant() -> None:
 def test_replacement_reaches_nested_modules() -> None:
     model = nn.Sequential(nn.Sequential(nn.BatchNorm1d(4)))
     _make_vmap_safe_norms(model)
-    assert isinstance(model[0][0], Float32BatchNorm1d)
+    assert isinstance(cast(nn.Sequential, model[0])[0], Float32BatchNorm1d)
 
 
 def test_layernorm_is_replaced_too() -> None:
@@ -208,15 +210,20 @@ def test_replacement_is_idempotent() -> None:
 
 def test_replacement_preserves_learned_parameters() -> None:
     bn = nn.BatchNorm2d(4)
+    assert bn.running_mean is not None  # track_running_stats, on by default
     with torch.no_grad():
         bn.weight.fill_(2.0)
         bn.bias.fill_(0.5)
         bn.running_mean.fill_(1.5)
     model = nn.Sequential(bn)
     _make_vmap_safe_norms(model)
-    assert torch.allclose(model[0].weight, torch.full((4,), 2.0))
-    assert torch.allclose(model[0].bias, torch.full((4,), 0.5))
-    assert torch.allclose(model[0].running_mean, torch.full((4,), 1.5))
+    # Sequential.__getitem__ is typed as Module, so every buffer read off it is
+    # `Tensor | Module`. Naming the replacement once says what it is.
+    replaced = cast(Float32BatchNorm2d, model[0])
+    assert replaced.running_mean is not None
+    assert torch.allclose(replaced.weight, torch.full((4,), 2.0))
+    assert torch.allclose(replaced.bias, torch.full((4,), 0.5))
+    assert torch.allclose(replaced.running_mean, torch.full((4,), 1.5))
 
 
 def test_running_stats_move_in_train_mode() -> None:
@@ -226,8 +233,13 @@ def test_running_stats_move_in_train_mode() -> None:
     _make_vmap_safe_norms(model)
     model.train()
     model(torch.randn(8, 3, 5, 5) * 4 + 10)
-    assert not torch.allclose(model[0].running_mean, torch.zeros(3))
-    assert not torch.allclose(model[0].running_var, torch.ones(3))
+    replaced = cast(Float32BatchNorm2d, model[0])
+    # Asserted rather than assumed: torch types these as optional, and a
+    # replacement that dropped them would otherwise fail here as a None
+    # comparison instead of saying the buffers went missing.
+    assert replaced.running_mean is not None and replaced.running_var is not None
+    assert not torch.allclose(replaced.running_mean, torch.zeros(3))
+    assert not torch.allclose(replaced.running_var, torch.ones(3))
 
 
 # ── Result schema ────────────────────────────────────────────────────────────

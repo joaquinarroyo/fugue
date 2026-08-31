@@ -56,6 +56,15 @@ class _SlicedStacked(Optimizer):
     between optimizer families, the plumbing does not.
     """
 
+    #: Per-sub-model hyperparameters, set by each subclass before it calls up.
+    #: Heterogeneous on purpose: ``lr`` and ``weight_decay`` are length-K lists
+    #: read as ``_hp["lr"][i]``, while ``nesterov`` and ``dampening`` are single
+    #: values shared by every group — so ``Any`` is the honest annotation, not
+    #: a shortcut. Declared here because the base class reads it (`freeze_sub`)
+    #: while the subclasses assign it, which is what a type checker cannot see
+    #: on its own.
+    _hp: dict[str, Any]
+
     def __init__(
         self, params: list[torch.Tensor], defaults: dict[str, Any], k: int
     ) -> None:

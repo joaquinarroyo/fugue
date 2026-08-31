@@ -64,12 +64,22 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
-      - name: Install mypy
-        # Heavy ML deps (torch, ray, ...) are ignored via [tool.mypy.overrides]
-        # in pyproject.toml. pytest is installed because tests/ are checked
-        # and would otherwise raise import-not-found.
+      - name: Install mypy and the package it checks
+        # torch installed on purpose. This job used to skip it and lean on
+        # [tool.mypy.overrides] to ignore the missing import, which made the
+        # gate green while hiding 38 real errors: with torch absent every
+        # `Tensor | Module` union collapses to Any and nothing is checked. The
+        # CPU wheel, because none of this needs a GPU.
+        #
+        # The package itself, because mypy resolves `fugue.*` through
+        # site-packages once installed; checking the source tree while the
+        # installed copy says something else is how the two drift apart.
         # Pinned to match pyproject.toml, same reasoning as ruff above.
-        run: pip install mypy==1.19.1 types-PyYAML pytest
+        run: |
+          pip install --upgrade pip
+          pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install mypy==1.19.1 types-PyYAML pytest
+          pip install -e . --no-deps
 
       - name: Cache mypy
         uses: actions/cache@v4

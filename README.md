@@ -1,9 +1,5 @@
 # fugue
 
-[![CI](https://github.com/joaquinarroyo/fugue/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/joaquinarroyo/fugue/actions/workflows/ci.yml)
-[![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/)
-[![Code style: ruff](https://img.shields.io/badge/code%20style-ruff-261230.svg)](https://github.com/astral-sh/ruff)
-
 **fugue** trains many neural networks on a single GPU and measures what you gain
 depending on how you run them. You declare a workload — an ensemble, a
 cross-validation, a hyperparameter search, a heterogeneous set of models —

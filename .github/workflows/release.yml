@@ -1,0 +1,107 @@
+# Publish a tagged version to PyPI.
+#
+# Runs on a `v*` tag and nothing else. The gates run first and the publish is
+# a separate job that needs them, so a red gate means nothing is uploaded —
+# a release cannot be un-published, which is the whole reason this is not a
+# `twine upload` from somebody's laptop.
+#
+# No PyPI token is stored anywhere. `id-token: write` lets GitHub mint an
+# OIDC token that PyPI verifies against a Trusted Publisher configured for
+# this repository, this workflow file and this environment. See `AGENTS.md`
+# for the one-time setup and how to cut a release.
+#
+# The distribution is `fugue-bench`; the import name and the CLI are `fugue`.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+# Nothing by default; each job asks for the least it needs. `contents: read` is
+# not optional even to check out — on a private repository the checkout 403s
+# without it.
+permissions: {}
+
+# The floor from pyproject, written once. Deliberately the floor and not
+# `python-version-file: pyproject.toml`, which resolves `>=3.12` to the newest
+# Python that satisfies it — a release gate that never runs on the version the
+# package claims to support is the wrong way round.
+env:
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  gates:
+    # The same commands as AGENTS.md, in the same order. If this list and that
+    # file ever disagree, that file is the one that is wrong.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      # First, and before anything is installed: `fugue.__version__` is the
+      # single source (pyproject reads it), so the tag is the one number that
+      # can disagree with it. Catching that here costs a second; catching it
+      # after the upload costs a version number nobody can reuse.
+      - name: Compare the tag against fugue.__version__
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          pkg="$(grep -oE '^__version__ = "[^"]+"' src/fugue/__init__.py | cut -d'"' -f2)"
+          echo "tag=$tag  __version__=$pkg"
+          test "$tag" = "$pkg"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      # The CPU wheel deliberately: this runner has no GPU and every test in
+      # the suite runs on CPU, so the default index's CUDA build would be
+      # ~2.5 GB of torch and nvidia-* downloaded to never be loaded.
+      #
+      # Unlike ci.yml, the heavy optional stack is NOT skipped here. That job
+      # leaves ray and transformers out on purpose, to prove nothing imports
+      # them at module level; this one is the last look before an upload that
+      # cannot be undone, so it installs what the package actually declares.
+      - run: pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -e .
+
+      - run: pytest tests/
+      - run: ruff check . && ruff format --check .
+      - run: mypy
+
+  build:
+    needs: gates
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: pip install build twine
+      - run: python -m build
+      - run: twine check dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    # A GitHub environment the release has to pass through. Add a required
+    # reviewer to it and every publish waits for a human; leave it empty and it
+    # is just a label. Either way the Trusted Publisher on PyPI is scoped to it.
+    environment: pypi
+    permissions:
+      id-token: write  # mint the OIDC token — no repo write, ever
+      actions: read  # download the artifact `build` uploaded
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

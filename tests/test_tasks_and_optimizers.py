@@ -10,6 +10,7 @@ that only one path rejected, and an unknown task scored as classification.
 from __future__ import annotations
 
 import math
+from typing import Any, cast
 
 import pytest
 import torch
@@ -52,7 +53,7 @@ def test_every_built_in_has_a_stacked_form() -> None:
 def test_an_optimizer_without_a_stacked_form_says_so() -> None:
     from fugue.helpers.optimizers import OptimizerSpec
 
-    spec = OptimizerSpec(slug="toy", build=lambda params, lr, **kw: None)
+    spec = OptimizerSpec(slug="toy", build=cast(Any, lambda params, lr, **kw: None))
     with pytest.raises(ValueError, match="no stacked implementation"):
         spec.stacked_builder()
 
@@ -161,7 +162,9 @@ def test_an_optimizer_is_reachable_under_the_case_it_registered_with() -> None:
     )
 
     spec = register_optimizer(
-        OptimizerSpec(slug="TestCasedOpt", build=lambda params, lr, **kw: None)
+        OptimizerSpec(
+            slug="TestCasedOpt", build=cast(Any, lambda params, lr, **kw: None)
+        )
     )
     try:
         assert get_optimizer("TestCasedOpt") is spec

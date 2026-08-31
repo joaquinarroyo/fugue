@@ -14,6 +14,7 @@ estimator will schedule it: ``fugue profile --filter
 from __future__ import annotations
 
 import math
+from typing import cast
 
 import torch
 import torch.nn as nn
@@ -196,7 +197,7 @@ class TransformerLM(nn.Module):
         b, s = x.shape
         pos = torch.arange(s, device=x.device).unsqueeze(0).expand(b, s)
         h = self.tok_emb(x) * math.sqrt(self.d_model) + self.pos_emb(pos)
-        mask = self.causal_mask[:s, :s]
+        mask = cast(torch.Tensor, self.causal_mask)[:s, :s]
         h = self.encoder(h, mask=mask, is_causal=True)
         h = self.norm(h)
         return self.head(h)  # (B, S, V)
