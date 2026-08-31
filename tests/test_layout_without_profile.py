@@ -11,10 +11,10 @@ import os
 
 import pytest
 
-from core.executors.base import ExecutionStrategy
-from helpers.hardware import workers_for_concurrency
-from helpers.models import MLP
-from helpers.registries import ModelSpec, Registries
+from fugue.core.executors.base import ExecutionStrategy
+from fugue.helpers.hardware import workers_for_concurrency
+from fugue.helpers.models import MLP
+from fugue.helpers.registries import ModelSpec, Registries
 
 
 class _Strategy(ExecutionStrategy):
@@ -95,8 +95,8 @@ def test_pinned_workers_re_estimate_the_unit_count(monkeypatch) -> None:
     """The estimator answers "how many units fit *given* W workers". Keeping a
     unit count computed for a different W and swapping the workers in is how a
     capped run OOMs anyway."""
-    import helpers.hardware as hw
-    from core.executors import base
+    import fugue.helpers.hardware as hw
+    from fugue.core.executors import base
 
     seen: dict[str, int] = {}
 

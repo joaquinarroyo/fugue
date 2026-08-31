@@ -11,8 +11,8 @@ from typing import Any
 
 import pytest
 
-from core.cli import ExperimentRunner
-from helpers.registries import Registries
+from fugue.core.cli import ExperimentRunner
+from fugue.helpers.registries import Registries
 
 
 def _valid_ensemble() -> dict[str, Any]:

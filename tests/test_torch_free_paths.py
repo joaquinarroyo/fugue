@@ -33,7 +33,7 @@ def _torch_free(snippet: str) -> tuple[bool, str]:
 
 def test_reading_the_executor_table_costs_no_torch() -> None:
     loaded, _ = _torch_free(
-        "from core.executors import executor_labels, executor_colors\n"
+        "from fugue.core.executors import executor_labels, executor_colors\n"
         "executor_labels(); executor_colors()"
     )
     assert not loaded
@@ -44,7 +44,7 @@ def test_resolving_an_executors_features_costs_no_torch() -> None:
     with them, and ``figs`` names the rungs by them — none of which should pay
     for the executor's implementation."""
     loaded, _ = _torch_free(
-        "from core.executors import get_executor, sweep_names\n"
+        "from fugue.core.executors import get_executor, sweep_names\n"
         "sweep_names(); get_executor('unified_model').features()"
     )
     assert not loaded
@@ -53,7 +53,7 @@ def test_resolving_an_executors_features_costs_no_torch() -> None:
 def test_sizing_an_experiment_costs_no_torch() -> None:
     """``get_k`` runs for every row of every table and every ablation label."""
     loaded, _ = _torch_free(
-        "from figs.gen_tables import get_k\n"
+        "from fugue.figs.gen_tables import get_k\n"
         "assert get_k({'type': 'ensemble', 'committee_size': 3}) == 3"
     )
     assert not loaded
@@ -61,13 +61,13 @@ def test_sizing_an_experiment_costs_no_torch() -> None:
 
 def test_the_figure_modules_import_without_torch() -> None:
     loaded, _ = _torch_free(
-        "import figs.gen_tables, figs.plotter, figs.gen_all_plots\n"
-        "import figs.comparisons, figs.gen_comparison, figs.studies.ablation"
+        "import fugue.figs.gen_tables, fugue.figs.plotter, fugue.figs.gen_all_plots\n"
+        "import fugue.figs.comparisons, fugue.figs.gen_comparison, fugue.figs.studies.ablation"
     )
     assert not loaded
 
 
 def test_the_command_dispatcher_imports_without_torch() -> None:
     """``fugue --help`` and ``fugue plots`` must not pay for the training stack."""
-    loaded, _ = _torch_free("import core.commands")
+    loaded, _ = _torch_free("import fugue.core.commands")
     assert not loaded

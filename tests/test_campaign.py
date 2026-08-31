@@ -13,8 +13,8 @@ import argparse
 
 import pytest
 
-from core import campaign
-from core.campaign import Cell, parse_selection
+from fugue.core import campaign
+from fugue.core.campaign import Cell, parse_selection
 
 
 def _args(**kwargs) -> argparse.Namespace:

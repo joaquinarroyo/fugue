@@ -7,7 +7,7 @@ CIFAR downloaded 340 MB of it anyway.
 
 from __future__ import annotations
 
-from helpers.prefetch import datasets_for
+from fugue.helpers.prefetch import datasets_for
 
 
 def test_the_targets_come_from_the_experiments() -> None:
@@ -26,7 +26,7 @@ def test_the_selection_takes_the_same_ranges_as_fugue_run() -> None:
 
 
 def test_an_experiment_of_your_own_is_included(monkeypatch) -> None:
-    from helpers.registries import Registries
+    from fugue.helpers.registries import Registries
 
     monkeypatch.setitem(
         Registries.RUNS,

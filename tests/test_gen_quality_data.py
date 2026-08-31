@@ -12,7 +12,7 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from figs.gen_quality import _csv_metrics, collect, deltas
+from fugue.figs.gen_quality import _csv_metrics, collect, deltas
 
 
 def _groups(mode: str = "ensemble") -> pd.DataFrame:

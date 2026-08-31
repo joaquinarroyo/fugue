@@ -16,10 +16,10 @@ import csv
 
 import pytest
 
-from core.executors import get_executor, recorded_columns
-from core.executors.base import ExecutionStrategy
-from helpers import paths
-from helpers.artifacts import GROUP_COLUMNS, ArtifactManager
+from fugue.core.executors import get_executor, recorded_columns
+from fugue.core.executors.base import ExecutionStrategy
+from fugue.helpers import paths
+from fugue.helpers.artifacts import GROUP_COLUMNS, ArtifactManager
 
 
 def test_the_schema_is_the_union_of_what_the_executors_declare() -> None:
@@ -93,7 +93,7 @@ def test_a_recorded_value_lands_in_its_column(tmp_path, monkeypatch) -> None:
 
 
 def test_a_plugin_executor_gets_its_own_column(monkeypatch) -> None:
-    from core.executors import registry as reg
+    from fugue.core.executors import registry as reg
 
     spec = reg.ExecutorSpec(
         slug="probe_records", label="Probe", target="x:Y", records=("probe_col",)

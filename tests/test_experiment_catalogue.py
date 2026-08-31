@@ -15,8 +15,8 @@ import json
 
 import pytest
 
-from helpers import paths
-from helpers.experiments import (
+from fugue.helpers import paths
+from fugue.helpers.experiments import (
     _REGISTERED,
     BUILTIN,
     catalogue,
@@ -24,7 +24,7 @@ from helpers.experiments import (
     registered,
     stored,
 )
-from helpers.registries import Registries
+from fugue.helpers.registries import Registries
 
 
 @pytest.fixture(autouse=True)

@@ -9,8 +9,8 @@ from __future__ import annotations
 import pytest
 import torch
 
-from helpers.models import MLP, SimpleCNN
-from helpers.registries import ModelSpec, Registries
+from fugue.helpers.models import MLP, SimpleCNN
+from fugue.helpers.registries import ModelSpec, Registries
 
 
 def test_runs_dict_contains_known_experiments() -> None:
@@ -57,7 +57,7 @@ def test_resolve_active_gpu_key_falls_back_when_no_cuda(monkeypatch) -> None:
     """On non-GPU hosts (CI, macOS dev), the resolver must fall back to the
     first GPU bucket so static checks and unit tests can still load profiles.
     """
-    from helpers import hardware
+    from fugue.helpers import hardware
 
     def _no_cuda(i: int = 0) -> str:
         raise RuntimeError("CUDA not available")
@@ -75,7 +75,7 @@ def test_resolve_active_gpu_key_keeps_an_unprofiled_gpu(monkeypatch, capsys) -> 
     all. It never borrows another card's numbers: that would produce a wrong
     concurrency estimate instead of an absent one.
     """
-    from helpers import hardware
+    from fugue.helpers import hardware
 
     monkeypatch.setattr(hardware.HardwareInfo, "get_gpu_key", lambda i=0: "nvidia-h100")
     fake_profiles: dict[str, dict[str, dict[str, float]]] = {
@@ -119,7 +119,7 @@ def test_resolve_active_gpu_key_survives_an_empty_profile_file(monkeypatch) -> N
     CUDA the fallback bucket does not exist either. ``next(iter(...))`` turned
     that into a bare StopIteration — the last hard profile requirement in a
     tool whose premise is that profiles are optional."""
-    from helpers import hardware
+    from fugue.helpers import hardware
 
     def _no_cuda(i: int = 0) -> str:
         raise RuntimeError("CUDA not available")

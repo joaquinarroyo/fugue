@@ -14,9 +14,9 @@ import torch.nn as nn
 # Importing helpers.registries is what registers the built-ins. At module level,
 # not inside one test: several tests below assert the built-ins are present, and
 # they would fail when run in isolation, reordered, or split across xdist workers.
-import helpers.registries  # noqa: F401
-from helpers import extensions
-from helpers.extensions import (
+import fugue.helpers.registries  # noqa: F401
+from fugue.helpers import extensions
+from fugue.helpers.extensions import (
     DatasetBundle,
     available_datasets,
     available_models,
@@ -115,7 +115,7 @@ def test_plugin_module_is_loaded_from_a_file_path(
     plugin = tmp_path / "outside_plugin.py"
     plugin.write_text(
         "import torch.nn as nn\n"
-        "from helpers.extensions import register_model\n"
+        "from fugue.helpers.extensions import register_model\n"
         "\n"
         "@register_model('from_outside')\n"
         "def _build(n_classes, in_shape):\n"
@@ -177,7 +177,7 @@ def test_a_plugin_file_is_imported_once_even_if_something_imports_it_by_name(
     """
     import sys
 
-    from helpers import extensions
+    from fugue.helpers import extensions
 
     plugin = tmp_path / "counted_plugin.py"
     plugin.write_text(

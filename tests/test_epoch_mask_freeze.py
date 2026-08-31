@@ -28,10 +28,10 @@ from __future__ import annotations
 import pytest
 import torch
 
-from core.executors.unified import MultiModel, _build_bucket_optimizer
-from helpers.splitting import SplitSpec
-from helpers.stacked_optim import StackedAdam, StackedSGD, _SlicedStacked
-from helpers.training import JobSpec
+from fugue.core.executors.unified import MultiModel, _build_bucket_optimizer
+from fugue.helpers.splitting import SplitSpec
+from fugue.helpers.stacked_optim import StackedAdam, StackedSGD, _SlicedStacked
+from fugue.helpers.training import JobSpec
 
 K = 3
 CPU = torch.device("cpu")

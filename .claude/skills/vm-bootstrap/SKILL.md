@@ -110,7 +110,7 @@ queden en ningún commit.
 
 ## 6. Cache de Inductor
 
-`core/cli.py` fija `TORCHINDUCTOR_CACHE_DIR` **al tope del módulo, antes de
+`src/fugue/core/cli.py` fija `TORCHINDUCTOR_CACHE_DIR` **al tope del módulo, antes de
 importar torch** (inductor memoiza el dir en el import) y hace `rmtree` antes de
 cada corrida con compile. Sin eso, las pasadas 2 y 3 reusaban kernels de la 1 y
 saltaban el warmup, contaminando las mediciones de `--compile`.

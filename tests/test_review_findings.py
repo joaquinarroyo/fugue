@@ -14,10 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from core.executors import registry as reg
-from core.executors.base import ExecutionStrategy
-from helpers import artifacts, paths
-from helpers.artifacts import ArtifactManager
+from fugue.core.executors import registry as reg
+from fugue.core.executors.base import ExecutionStrategy
+from fugue.helpers import artifacts, paths
+from fugue.helpers.artifacts import ArtifactManager
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -68,7 +68,7 @@ def test_a_csv_with_the_old_column_name_is_upgraded_not_ignored(
 
 
 def _load(monkeypatch, *paths_: Path) -> None:
-    from helpers import extensions
+    from fugue.helpers import extensions
 
     monkeypatch.setenv(extensions.PLUGINS_ENV, ",".join(str(p) for p in paths_))
     monkeypatch.setattr(extensions, "_plugins_loaded", False)
@@ -116,7 +116,7 @@ def test_the_same_file_is_not_executed_twice(tmp_path, monkeypatch) -> None:
     plugin = tmp_path / "counted.py"
     plugin.write_text(f"open({str(marks)!r}, 'a').write('x')")
 
-    from helpers import extensions
+    from fugue.helpers import extensions
 
     _load(monkeypatch, plugin)
     extensions.load_plugins(force=True)
@@ -130,12 +130,12 @@ def test_two_specs_sharing_a_class_keep_their_own_slugs(monkeypatch) -> None:
     """Registering a preconfigured variant beside the executor it wraps is the
     natural way to do it. Deriving the slug from the class alone gave both the
     same name, so the variant's runs were recorded as the other's."""
-    from core.executors.ray import RayExecutor
+    from fugue.core.executors.ray import RayExecutor
 
     variant = reg.ExecutorSpec(
         slug="ray_asha",
         label="Ray (ASHA)",
-        target="core.executors.ray:RayExecutor",
+        target="fugue.core.executors.ray:RayExecutor",
         supports_scheduler=True,
         options={"scheduler": {"asha": "ASHA"}},
         records=("scheduler",),
@@ -149,7 +149,7 @@ def test_two_specs_sharing_a_class_keep_their_own_slugs(monkeypatch) -> None:
 
 
 def test_an_executor_built_directly_still_knows_its_slug() -> None:
-    from core.executors.seq import SequentialExecutor
+    from fugue.core.executors.seq import SequentialExecutor
 
     assert SequentialExecutor().slug == "seq"
 
@@ -206,7 +206,7 @@ def test_the_documented_header_is_still_the_written_one() -> None:
         [
             sys.executable,
             "-c",
-            "from helpers.artifacts import GROUP_COLUMNS; print(len(GROUP_COLUMNS))",
+            "from fugue.helpers.artifacts import GROUP_COLUMNS; print(len(GROUP_COLUMNS))",
         ],
         cwd=REPO,
         capture_output=True,

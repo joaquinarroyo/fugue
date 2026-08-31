@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from core.workloads import (
+from fugue.core.workloads import (
     CVWorkload,
     EnsembleWorkload,
     HPOWorkload,
     MultiModelWorkload,
 )
-from helpers.registries import Registries
+from fugue.helpers.registries import Registries
 
 # ── EnsembleWorkload ─────────────────────────────────────────────────────────
 
@@ -201,7 +201,7 @@ def test_multi_model_propagates_compile_flag() -> None:
 def test_every_workload_documents_itself() -> None:
     """HPOWorkload's docstring had drifted below a method, which makes it a
     no-op string expression and leaves the class undocumented."""
-    from core.workloads import workload_class, workload_slugs
+    from fugue.core.workloads import workload_class, workload_slugs
 
     for slug in workload_slugs():
         assert workload_class(slug).__doc__, f"workload {slug!r} has no docstring"
@@ -216,7 +216,7 @@ def test_each_workload_adds_what_its_required_keys_declare() -> None:
     it a config missing its own keys."""
     import argparse
 
-    from core.workloads import workload_class, workload_slugs
+    from fugue.core.workloads import workload_class, workload_slugs
 
     args = argparse.Namespace(
         k=7,
@@ -240,7 +240,7 @@ def test_each_workload_adds_what_its_required_keys_declare() -> None:
 
 
 def test_a_workload_that_pairs_models_says_so_rather_than_being_named() -> None:
-    from core.workloads import workload_class
+    from fugue.core.workloads import workload_class
 
     assert workload_class("multi_model").pairs_models_with_datasets
     assert not workload_class("ensemble").pairs_models_with_datasets
@@ -251,7 +251,7 @@ def test_an_hpo_config_without_a_search_space_is_refused() -> None:
 
     import pytest as _pytest
 
-    from core.workloads import workload_class
+    from fugue.core.workloads import workload_class
 
     args = argparse.Namespace(k=3, search_space=None, model=["m"], dataset=["d"])
     with _pytest.raises(SystemExit, match="--search-space"):

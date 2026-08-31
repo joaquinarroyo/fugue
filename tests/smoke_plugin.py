@@ -28,7 +28,7 @@ import torch
 import torch.nn as nn
 from torch.utils.data import TensorDataset
 
-from helpers.extensions import DatasetBundle, register_dataset, register_model
+from fugue.helpers.extensions import DatasetBundle, register_dataset, register_model
 
 
 @register_model("smoke_net")

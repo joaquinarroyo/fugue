@@ -70,7 +70,7 @@ Spanish**, so keep it that way. Update only if:
 - New system packages are required, or `setup.sh` changed
 - Python version or driver requirement changed
 - Install steps changed
-- A new sub-command was added to `fugue` (see `core/commands.py`) — the `Uso` table lists them
+- A new sub-command was added to `fugue` (see `src/fugue/core/commands.py`) — the `Uso` table lists them
 - What a command produces changed (the `Qué produce` tree, the `Figuras y tablas` examples)
 - The experiment catalogue grew (the `Experimentos` table: families, ID ranges, K)
 
@@ -97,12 +97,12 @@ Then let the git-commit skill handle the actual commit message.
 
 ### Example: new helper function added
 
-Diff shows a new function `cache_hardware_reads()` in `helpers/hardware.py`.
+Diff shows a new function `cache_hardware_reads()` in `src/fugue/helpers/hardware.py`.
 
 → AGENTS.md: no change, unless it appears in the architecture overview or changes a documented behaviour.
 → README: no change.
 
-### Example: new experiment E18 added to `helpers/experiments.py`
+### Example: new experiment E18 added to `src/fugue/helpers/experiments.py`
 
 → AGENTS.md: update the `E01–E17` ranges (intro, execution environment, the `Key files:` block) to `E01–E18`.
 → README: add it to the `Experimentos` table if it changes a family's ID range or K.

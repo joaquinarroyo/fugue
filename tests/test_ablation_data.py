@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from figs.studies.ablation import (
+from fugue.figs.studies.ablation import (
     ABLATION_CONFIGS,
     ABLATION_ORDER,
     _build_agg,
@@ -81,7 +81,7 @@ def test_experiments_can_still_be_restricted_explicitly() -> None:
 
 
 def test_ablation_experiments_puts_the_known_ladder_first() -> None:
-    from figs.studies.ablation import ablation_experiments
+    from fugue.figs.studies.ablation import ablation_experiments
 
     df = _rows(exp_id=["E02", "E01", "E16", "E99"], features=["vf:0,s:0,fl:0"] * 4)
     order = ablation_experiments(df)

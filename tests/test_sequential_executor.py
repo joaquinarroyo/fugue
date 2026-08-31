@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import pytest
 
-from core.executors import SequentialExecutor
-from helpers.splitting import SplitSpec
-from helpers.training import JobSpec, TrainingManager
+from fugue.core.executors import SequentialExecutor
+from fugue.helpers.splitting import SplitSpec
+from fugue.helpers.training import JobSpec, TrainingManager
 
 
 def _make_jobs(n: int = 3, compile: bool = False) -> list[JobSpec]:

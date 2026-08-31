@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import pytest
 
-from helpers.hardware import HardwareBudget
-from profiling import sim_layouts as sim
+import fugue.profiling.sim_layouts as sim
+from fugue.helpers.hardware import HardwareBudget
 
 # A budget with everything stated, so nothing depends on the machine running
 # the suite: CI has no GPU and no MemAvailable to read.
@@ -114,7 +114,7 @@ def test_comparing_against_nothing_reports_only_today() -> None:
     assert rows and all(row["later"] is None for row in rows)
     # Every parallel executor the registry knows, not a pair named here: the
     # unified model was missing from its own simulator.
-    from core.executors import parallel_slugs
+    from fugue.core.executors import parallel_slugs
 
     assert {row["executor"] for row in rows} == set(parallel_slugs())
     assert "unified_model" in {row["executor"] for row in rows}
@@ -169,7 +169,7 @@ def test_planning_a_hypothetical_box_does_not_need_a_local_gpu(
 ) -> None:
     """``fugue simulate --cpus 8 --ram 26500 --vram 15000`` is this module's own
     usage line, and asking an absent GPU what a CUDA context costs raised."""
-    import helpers.hardware as hw
+    import fugue.helpers.hardware as hw
 
     def no_nvml(gpu_index: int = 0) -> float:
         raise RuntimeError("No module named 'pynvml'")
@@ -182,7 +182,7 @@ def test_planning_a_hypothetical_box_does_not_need_a_local_gpu(
 def test_a_measured_context_wins_over_the_assumption(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import helpers.hardware as hw
+    import fugue.helpers.hardware as hw
 
     monkeypatch.setattr(hw, "get_cuda_context_mb", lambda gpu_index=0: 314.0)
     assert sim.cuda_context_mb(0) == 314.0
@@ -192,7 +192,7 @@ def test_a_workload_that_cannot_count_its_jobs_drops_out() -> None:
     """``job_count`` raises NotImplementedError by default, so a plugin
     workload that never overrode it ended the simulation instead of sitting
     it out."""
-    from core.workloads import _WORKLOADS, WorkloadStrategy, register_workload
+    from fugue.core.workloads import _WORKLOADS, WorkloadStrategy, register_workload
 
     @register_workload("uncountable_for_test")
     class _Uncountable(WorkloadStrategy):

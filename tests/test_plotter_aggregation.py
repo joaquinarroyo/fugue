@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from figs.plotter import (
+from fugue.figs.plotter import (
     add_series_key,
     agg_groups,
     build_gpu_util_df,
@@ -240,7 +240,7 @@ def test_extract_gpu_name_takes_the_majority_when_mixed() -> None:
 def test_experiments_come_from_the_data_not_from_a_list() -> None:
     """The base/HPO split used to be two hardcoded id lists, so an experiment
     somebody else added was missing from every figure without a word."""
-    from figs.plotter import BASE_MODES, HPO_MODES, experiments_for_modes
+    from fugue.figs.plotter import BASE_MODES, HPO_MODES, experiments_for_modes
 
     df = pd.DataFrame(
         {
@@ -253,7 +253,7 @@ def test_experiments_come_from_the_data_not_from_a_list() -> None:
 
 
 def test_experiments_for_modes_survives_an_empty_or_trimmed_frame() -> None:
-    from figs.plotter import BASE_MODES, experiments_for_modes
+    from fugue.figs.plotter import BASE_MODES, experiments_for_modes
 
     assert experiments_for_modes(pd.DataFrame(), BASE_MODES) == []
     assert experiments_for_modes(pd.DataFrame({"exp_id": ["E01"]}), BASE_MODES) == []
@@ -272,7 +272,7 @@ def test_extract_gpu_name_is_none_without_usable_values() -> None:
 
 
 def test_the_curated_scatter_selection_wins_when_it_is_there() -> None:
-    from figs.plotter import SCATTER_FOCUS, scatter_experiments
+    from fugue.figs.plotter import SCATTER_FOCUS, scatter_experiments
 
     df = pd.DataFrame(
         {"exp_id": [*SCATTER_FOCUS, "E02"], "size": ["small"] * 4 + ["medium"]}
@@ -283,7 +283,7 @@ def test_the_curated_scatter_selection_wins_when_it_is_there() -> None:
 def test_other_results_get_a_spread_instead_of_no_figure() -> None:
     """Results containing none of the four used to print 'skipping' and draw
     nothing, which is a strange way to say the data is fine."""
-    from figs.plotter import SCATTER_MAX, scatter_experiments
+    from fugue.figs.plotter import SCATTER_MAX, scatter_experiments
 
     df = pd.DataFrame(
         {
@@ -297,7 +297,7 @@ def test_other_results_get_a_spread_instead_of_no_figure() -> None:
 
 
 def test_one_experiment_still_yields_one() -> None:
-    from figs.plotter import scatter_experiments
+    from fugue.figs.plotter import scatter_experiments
 
     df = pd.DataFrame({"exp_id": ["X9"], "size": ["small"]})
     assert scatter_experiments(df) == ["X9"]

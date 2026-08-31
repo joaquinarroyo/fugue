@@ -6,7 +6,7 @@ import pytest
 import torch
 from torch.utils.data import TensorDataset
 
-from helpers.splitting import SplitSpec, Splitter
+from fugue.helpers.splitting import SplitSpec, Splitter
 
 
 def _ds(n: int = 100) -> TensorDataset:

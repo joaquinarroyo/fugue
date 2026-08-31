@@ -12,8 +12,8 @@ import math
 import pandas as pd
 import pytest
 
-from figs import gen_tables as gt
-from figs.i18n import set_lang
+import fugue.figs.gen_tables as gt
+from fugue.figs.i18n import set_lang
 
 
 @pytest.fixture(autouse=True)

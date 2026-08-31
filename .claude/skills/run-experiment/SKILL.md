@@ -26,7 +26,7 @@ fugue run --exp E01 --exec ray
 
 ## CLI Interface
 
-Every command is a sub-command of `fugue` (see `core/commands.py`):
+Every command is a sub-command of `fugue` (see `src/fugue/core/commands.py`):
 
 ```bash
 fugue run --exp E01 --exec seq
@@ -109,7 +109,7 @@ nvidia-smi dmon -s u
 
 ## CUDA MPS (for `mp` executor)
 
-The `mp` executor automatically manages the MPS daemon via `core/executors/mps.py`. If a run fails mid-way, the daemon may still be running:
+The `mp` executor automatically manages the MPS daemon via `src/fugue/core/executors/mps.py`. If a run fails mid-way, the daemon may still be running:
 
 ```bash
 # Check
@@ -121,11 +121,11 @@ nvidia-cuda-mps-control -d quit
 
 ## Common Issues
 
-**VRAM OOM**: Reduce `batch_size` for the experiment (in `helpers/experiments.py` if it ships, or your own `registry/experiments.json`), or check the measured profile in `registry/ram_profiles.json` — the empirical profile may be outdated.
+**VRAM OOM**: Reduce `batch_size` for the experiment (in `src/fugue/helpers/experiments.py` if it ships, or your own `registry/experiments.json`), or check the measured profile in `registry/ram_profiles.json` — the empirical profile may be outdated.
 
 **Ray actor timeout**: Ray executor is still in active development. There is no `runs/E{ID}/` tree to look in — a run only ever appends rows. The stack trace goes to the console output of the run itself (`log_to_driver=True`, and Tune runs with `log_to_file=False` under `/tmp/ray_tune/`), so capture it when launching: `fugue run ... 2>&1 | tee /tmp/E01_ray.log`. A group that dies never appends its row to `master_groups.csv`.
 
-**Results not appearing in master CSV**: `ArtifactManager` in `helpers/artifacts.py` appends rows after each group completes. If the run was interrupted, the row won't be there — rerun the experiment.
+**Results not appearing in master CSV**: `ArtifactManager` in `src/fugue/helpers/artifacts.py` appends rows after each group completes. If the run was interrupted, the row won't be there — rerun the experiment.
 
 **Stale master CSV**: Delete or back up `runs/master_individual.csv` and `runs/master_groups.csv` to start fresh, then rerun all experiments.
 

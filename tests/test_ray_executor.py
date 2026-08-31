@@ -14,11 +14,11 @@ from typing import Any
 
 import pytest
 
-from core.executors import ray as ray_mod
-from core.executors.ray import RayExecutor
-from helpers.registries import Registries
-from helpers.splitting import SplitSpec
-from helpers.training import JobSpec
+from fugue.core.executors import ray as ray_mod
+from fugue.core.executors.ray import RayExecutor
+from fugue.helpers.registries import Registries
+from fugue.helpers.splitting import SplitSpec
+from fugue.helpers.training import JobSpec
 
 
 def _job(model: str = "resnet18", dataset: str = "cifar10", compile_: bool = False):
@@ -189,7 +189,7 @@ def test_pinned_workers_re_estimate_the_trial_count(
     different W is how a capped run OOMs anyway — the shared policy in
     ``ExecutionStrategy._resolve_layout`` re-estimates for exactly that
     reason, and Ray's profiled path was skipping it."""
-    from helpers.hardware import HardwareBudget
+    from fugue.helpers.hardware import HardwareBudget
 
     seen: list[dict[str, Any]] = []
 
@@ -221,7 +221,7 @@ def test_pinned_workers_re_estimate_the_trial_count(
 def test_pinned_workers_cannot_ask_for_more_trials_than_jobs(
     monkeypatch: pytest.MonkeyPatch, layouts: list[dict[str, Any]]
 ) -> None:
-    from helpers.hardware import HardwareBudget
+    from fugue.helpers.hardware import HardwareBudget
 
     monkeypatch.setattr(ray_mod, "estimate_max_parallel", lambda **kw: 99)
     layout = RayExecutor.plan_layout(
@@ -260,7 +260,7 @@ def test_the_grace_period_never_outlasts_the_run() -> None:
     is what made it possible, and it died on a real GPU rather than here."""
     import inspect
 
-    from core.executors.ray import RayExecutor
+    from fugue.core.executors.ray import RayExecutor
 
     src = inspect.getsource(RayExecutor._execute_hpo)
     assert "min(max_epochs, max(2, max_epochs // 2))" in src
@@ -272,7 +272,7 @@ def test_the_grace_period_never_outlasts_the_run() -> None:
 
 def test_asha_accepts_the_grace_period_for_a_one_epoch_sweep() -> None:
     pytest.importorskip("ray.tune")
-    from core.executors.ray import RayExecutor
+    from fugue.core.executors.ray import RayExecutor
 
     # The call that raised: max_t=1 with the old grace period of 2.
     scheduler = RayExecutor._make_tune_scheduler("asha", 1, min(1, max(2, 0)))

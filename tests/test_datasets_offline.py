@@ -12,9 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from helpers import paths
-from helpers.datasets import _hf_offline, _missing
-from helpers.registries import Registries
+from fugue.helpers import paths
+from fugue.helpers.datasets import _hf_offline, _missing
+from fugue.helpers.registries import Registries
 
 
 @pytest.fixture

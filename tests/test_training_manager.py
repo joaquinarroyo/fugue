@@ -20,8 +20,8 @@ import torch
 import torch.nn as nn
 from torch.utils.data import TensorDataset
 
-from helpers.splitting import SplitSpec
-from helpers.training import JobSpec, TrainingManager
+from fugue.helpers.splitting import SplitSpec
+from fugue.helpers.training import JobSpec, TrainingManager
 
 
 def _job(**over: Any) -> JobSpec:

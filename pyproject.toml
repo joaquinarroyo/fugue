@@ -1,7 +1,27 @@
 [project]
-name = "fugue"
+# `fugue` on PyPI is an unrelated distributed-computing project, so the
+# distribution takes a suffix. The import name and the CLI stay `fugue`: that
+# is what the tool is called in the thesis, in the docs and on the command
+# line, and only the install line ever says `fugue-bench`.
+name = "fugue-bench"
 version = "0.1.0"
 description = "GPU concurrency benchmarks for neural network training on a single GPU."
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Joaquin Arroyo" }]
+keywords = ["gpu", "benchmark", "pytorch", "cuda-mps", "ray", "concurrency"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: System :: Benchmark",
+    # Declared and not "OS Independent": the benchmarks only mean anything on
+    # Linux with an NVIDIA GPU, and macOS is the development box. Windows is
+    # not tested anywhere, so it is not claimed.
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+]
 # 3.12 is the floor everything actually agrees on: CI, the dev boxes and mypy
 # all run it, and nothing in the codebase needs a newer syntax. It used to say
 # >=3.13.3 while CI and mypy ran 3.12 and setup.sh installed 3.13, so no
@@ -54,11 +74,11 @@ Source = "https://github.com/joaquinarroyo/fugue"
 Thesis = "https://github.com/joaquinarroyo/thesis"
 
 [project.scripts]
-# One command. Everything runnable is a sub-command of it (see core/commands.py).
-fugue = "core.commands:main"
+# One command. Everything runnable is a sub-command of it (see fugue/core/commands.py).
+fugue = "fugue.core.commands:main"
 
 # Plugins register extra models/datasets by declaring this entry point group.
-# See helpers/extensions.py; $FUGUE_PLUGINS does the same without installing.
+# See fugue/helpers/extensions.py; $FUGUE_PLUGINS does the same without installing.
 # [project.entry-points."fugue.plugins"]
 # my_models = "my_package.fugue_models"
 
@@ -67,16 +87,28 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-include = ["helpers*", "core*", "profiling*", "figs*"]
-exclude = ["tests*", "docs*", "runs*", "data*", "venv*"]
+# src layout, one top-level name. It used to install `core`, `helpers`, `figs`
+# and `profiling` straight into site-packages: fine in a dedicated venv, and a
+# collision waiting to happen anywhere else — `helpers` in particular is a name
+# half the world uses. Under `fugue.` nothing of ours can shadow anything.
+where = ["src"]
 
-# No package-data: the catalogue that ships is code (helpers/experiments.py),
-# and `registry/` holds only what a user defines or measures for themselves.
+[tool.setuptools.package-data]
+# Only the PEP 561 marker. It says the package ships its own annotations, so a
+# consumer's mypy reads them instead of skipping the import — and ours does
+# too: once fugue is installed, mypy resolves `fugue.*` through site-packages
+# rather than as source, and without this it reported 274 "missing library
+# stubs" errors against the project's own modules.
+#
+# No other data ships. The experiment catalogue is code
+# (`fugue/helpers/experiments.py`), `registry/` holds only what a user defines
+# or measures, and `runs/` is this thesis's measurements — see runs/README.md.
 # It used to be a JSON shipped inside the package, which meant adding an
 # experiment was an edit inside an installed distribution.
+fugue = ["py.typed"]
 
 [tool.coverage.run]
-source = ["core", "helpers", "figs", "profiling"]
+source = ["fugue"]
 omit = ["*/__init__.py"]
 
 [tool.coverage.report]
@@ -128,16 +160,16 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["B011"]  # asserts in tests are fine
 # Module-level warnings/logging filter must precede heavy imports.
-"helpers/registries.py" = ["E402"]
-"profiling/profile_resources.py" = ["E402"]
+"src/fugue/helpers/registries.py" = ["E402"]
+"src/fugue/profiling/profile_resources.py" = ["E402"]
 # Pins TORCHINDUCTOR_CACHE_DIR before torch is imported (via helpers.registries).
-"core/cli.py" = ["E402"]
+"src/fugue/core/cli.py" = ["E402"]
 # Pandas boolean masks intentionally use `==`/`!=` against True/False (not `is`).
 # Aligned one-line if/elif chain is more readable than the canonical block form.
-"figs/gen_all_plots.py" = ["E712", "E701"]
+"src/fugue/figs/gen_all_plots.py" = ["E712", "E701"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["helpers", "core", "profiling", "figs"]
+known-first-party = ["fugue"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -145,7 +177,11 @@ indent-style = "space"
 
 [tool.mypy]
 python_version = "3.12"
-files = ["helpers", "core", "figs", "profiling", "tests"]
+files = ["src", "tests"]
+# Without this, `src/fugue/x.py` is read as the module `src.fugue.x` while the
+# installed package is `fugue.x`, and mypy reports the same file found twice
+# under two names. `mypy_path` says where module paths start.
+mypy_path = "src"
 exclude = ['^\.claude/', '^venv/', '^\.venv/', '^runs/', '^data/', '^docs/']
 warn_return_any = false
 warn_unused_configs = true
@@ -185,5 +221,5 @@ module = [
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = "helpers.hardware"
+module = "fugue.helpers.hardware"
 disable_error_code = ["union-attr", "operator"]

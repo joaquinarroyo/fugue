@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from figs.plotter import exp_sizes
+from fugue.figs.plotter import exp_sizes
 
 
 def test_prefers_the_recorded_size_over_the_registry() -> None:
@@ -37,7 +37,7 @@ def test_matches_the_registry_on_the_shipped_results() -> None:
     """Sanity check on real data: swapping the source changed no figure."""
     from pathlib import Path
 
-    from helpers import paths
+    from fugue.helpers import paths
 
     groups = Path(paths.runs_dir()) / "master_groups.csv"
     if not groups.exists():  # pragma: no cover - results are optional
@@ -45,7 +45,7 @@ def test_matches_the_registry_on_the_shipped_results() -> None:
     df = pd.read_csv(groups)
     if "size" not in df.columns:  # pragma: no cover
         return
-    from figs.plotter import _get_exp_size
+    from fugue.figs.plotter import _get_exp_size
 
     derived = df["exp_id"].apply(_get_exp_size)
     assert (exp_sizes(df) == derived).all()

@@ -17,8 +17,8 @@ from typing import Any
 
 import pytest
 
-from helpers import hardware
-from helpers.hardware import GPUMonitor
+from fugue.helpers import hardware
+from fugue.helpers.hardware import GPUMonitor
 
 
 class _Rates:

@@ -12,7 +12,7 @@ import importlib
 
 import pytest
 
-from core import commands
+import fugue.core.commands as commands
 
 
 def test_every_command_resolves_to_a_callable() -> None:
