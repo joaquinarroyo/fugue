@@ -1,41 +1,58 @@
+# The quality gates, on every push to main and every pull request.
+#
+# Also callable: `release.yml` runs this workflow rather than repeating the
+# commands, so the list that guards a merge and the list that guards an upload
+# to PyPI cannot drift apart. Adding a gate here adds it to both.
+#
+# The commands AGENTS.md tells a human to run, split into jobs so a red square
+# says which one failed without opening the log, plus one that checks the thing
+# only a built wheel can answer.
+#
+# Structurally a mirror of the same file in `chorus`. Where the two differ, the
+# difference is commented and load-bearing — `full-deps` below is the only one.
 name: CI
 
 on:
-  pull_request:
-    branches:
-      - "**"
-    paths-ignore:
-      - "**/*.md"
-      - "**/*.pdf"
-      - "**/*.png"
-      - "**/*.tex"
-      - "figs/2026-*/**"
-      - "runs/**"
   push:
-    branches:
-      - main
-    paths-ignore:
+    branches: [main]
+    paths-ignore: &prose
       - "**/*.md"
       - "**/*.pdf"
       - "**/*.png"
       - "**/*.tex"
       - "figs/2026-*/**"
       - "runs/**"
+  pull_request:
+    paths-ignore: *prose
+  workflow_call:
+    inputs:
+      full-deps:
+        description: >
+          Install what the package declares instead of the deliberately minimal
+          set. False on a pull request, where leaving ray, sklearn,
+          transformers and datasets out is itself the assertion: every module
+          that needs one imports it inside the function that uses it, so the
+          suite runs without them. True from `release.yml`, which is the last
+          look before an upload that cannot be undone and should see the real
+          dependency set.
+        type: boolean
+        default: false
 
-# Cancel in-progress runs when a new commit lands on the same ref.
+# Supersede a run when a newer commit lands on the same ref. Actions minutes
+# are metered on a private repository, and nobody reads the result of a run
+# whose commit is already three behind.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 # Nothing by default; each job asks for the least it needs. This file used to
 # declare no permissions at all, which means every job ran with whatever the
-# repository hands out by default — `release.yml` has had the explicit form
-# since it was written, and there is no reason for the two to differ.
+# repository hands out by default.
 permissions: {}
 
 jobs:
-  ruff:
-    name: ruff (lint + format)
+  lint:
+    name: ruff
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -44,26 +61,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: "pip"
+      # Read the pin out of pyproject rather than writing the version again —
+      # a different ruff changes the verdict with no code change: 0.16 began
+      # formatting Python blocks inside Markdown and turned a green branch red.
+      - run: pip install "$(grep -oE 'ruff==[0-9.]+' pyproject.toml)"
+      - run: ruff check .
+      - run: ruff format --check .
 
-      - name: Install ruff
-        # Pinned to match pyproject.toml. Unpinned, a ruff release changes the
-        # verdict with no code change: 0.16 began formatting Python blocks
-        # inside Markdown and turned a green branch red.
-        run: pip install ruff==0.16.3
-
-      - name: ruff check
-        run: ruff check .
-
-      - name: ruff format (check only)
-        run: ruff format --check .
-
-  typecheck:
+  types:
     name: mypy
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -73,93 +81,87 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-          cache: "pip"
-
-      - name: Install mypy and the package it checks
-        # torch installed on purpose. This job used to skip it and lean on
-        # [tool.mypy.overrides] to ignore the missing import, which made the
-        # gate green while hiding 38 real errors: with torch absent every
-        # `Tensor | Module` union collapses to Any and nothing is checked. The
-        # CPU wheel, because none of this needs a GPU.
-        #
-        # The package itself, because mypy resolves `fugue.*` through
-        # site-packages once installed; checking the source tree while the
-        # installed copy says something else is how the two drift apart.
-        # Pinned to match pyproject.toml, same reasoning as ruff above.
-        run: |
-          pip install --upgrade pip
-          pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-          pip install mypy==1.19.1 types-PyYAML pytest
-          pip install -e . --no-deps
-
-      - name: Cache mypy
-        uses: actions/cache@v4
+          python-version: "3.12"  # the floor the package declares
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      # torch on purpose. This job used to skip it and lean on
+      # [tool.mypy.overrides] to ignore the missing import, which made the gate
+      # green while hiding 38 real errors: with torch absent every
+      # `Tensor | Module` union collapses to Any and nothing is checked. The
+      # CPU wheel, because none of this needs a GPU.
+      #
+      # The package itself, because mypy resolves `fugue.*` through
+      # site-packages once installed; checking the source tree while the
+      # installed copy says something else is how the two drift apart.
+      - run: pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install "$(grep -oE 'mypy==[0-9.]+' pyproject.toml)" types-PyYAML pytest
+      - run: pip install -e . --no-deps
+      - uses: actions/cache@v4
         with:
           path: .mypy_cache
           key: mypy-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'src/**/*.py', 'tests/**/*.py') }}
-          restore-keys: |
-            mypy-${{ runner.os }}-
-
-      - name: mypy
-        run: mypy
+          restore-keys: mypy-${{ runner.os }}-
+      - run: mypy
 
   tests:
-    name: pytest
+    name: pytest ${{ matrix.python-version }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # The floor `requires-python` declares and the newest Python there is.
+        # The ends are where a version problem shows up; if the range is going
+        # to claim 3.12 through 3.14, both ends have to be proven.
+        python-version: ["3.12", "3.14"]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-          cache: "pip"
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
 
-      - name: Install test dependencies
-        # Use CPU torch wheels in CI (no GPU); skip the cu126 index from setup.sh.
-        # Install minimal subset needed by tests rather than the full pyproject:
-        # matplotlib + adjustText come via figs.plotter import in test_plotter_filters.
-        # ray / sklearn / transformers / datasets are deliberately absent — every
-        # module that needs them imports them inside the function that uses one,
-        # so the suite runs without them. Verified by importing each test module
-        # and checking nothing from that set lands in sys.modules.
+      # CPU wheels: no GPU on a runner, and the CUDA build is ~2.5 GB
+      # downloaded to never be loaded.
+      - run: pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+
+      - name: Install the minimal set
+        # The absence *is* the assertion — see `full-deps` at the top. Install
+        # the package itself so the suite exercises what ships rather than the
+        # source tree beside it; --no-deps keeps the set minimal, since
+        # resolving pyproject would drag in exactly what is being excluded.
+        if: ${{ !inputs.full-deps }}
         run: |
-          pip install --upgrade pip
-          pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
           pip install numpy scipy pandas matplotlib adjustText pytest pytest-cov
-          # Install the package itself, so the suite exercises what ships
-          # rather than the source tree beside it. --no-deps keeps the
-          # deliberately minimal set above: pyproject pins the full stack, and
-          # resolving it here would drag in ray, transformers and datasets and
-          # destroy the check that they are never imported at module level.
           pip install -e . --no-deps
 
-      - name: Run pytest
-        # Thresholds live in [tool.coverage.report] in pyproject.toml.
-        run: pytest tests/ -v --cov --cov-report=term-missing:skip-covered
+      - name: Install what the package declares
+        if: ${{ inputs.full-deps }}
+        run: pip install -e ".[dev]"
 
+      # Thresholds live in [tool.coverage.report] in pyproject.toml.
+      - run: pytest tests/ --cov --cov-report=term-missing:skip-covered
       - name: Coverage summary
         if: always()
         run: |
           {
-            echo '### Coverage'
+            echo '### Coverage (${{ matrix.python-version }})'
             echo '```'
             coverage report --skip-empty --sort=-miss | head -20
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
   package:
-    name: package (build + install)
+    # What the other three cannot see: they all run against the source tree,
+    # and a wheel can be broken in ways the source tree is not.
+    name: package
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -168,48 +170,52 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: "pip"
+          cache: pip
+          cache-dependency-path: pyproject.toml
 
-      - name: Build the wheel
-        run: |
-          pip install --upgrade pip build twine
-          python -m build --wheel
+      - run: pip install --upgrade pip build twine
+      - run: python -m build --wheel
 
       - name: Check the metadata
-        # Catches the things that only surface on the PyPI page, when it is too
+        # Catches what otherwise only surfaces on the PyPI page, when it is too
         # late: a missing long_description renders the project blank, and a
         # malformed one is rejected at upload rather than at build.
         run: twine check dist/*.whl
 
       - name: Install it clean, with nothing else around
-        # A separate virtualenv on purpose. Installed --no-deps so this stays
-        # fast and stays about *packaging*: whether the wheel lays itself out
-        # correctly, not whether torch resolves.
+        # A separate virtualenv, --no-deps: this stays about *packaging* —
+        # whether the wheel lays itself out correctly — not whether torch
+        # resolves, which the other jobs already prove.
         run: |
           python -m venv /tmp/probe
           /tmp/probe/bin/pip install --quiet dist/*.whl --no-deps
 
-      - name: The package owns one name, and it is not a common one
-        # This is the regression the src layout fixed. The distribution used to
-        # install `core`, `helpers`, `figs` and `profiling` as top-level
-        # packages, which silently shadows anyone else's module of that name.
-        # Asserted rather than trusted, because nothing else would notice.
+      - name: The wheel ships what it promises
+        # The regression the src layout fixed: the distribution used to install
+        # `core`, `helpers`, `figs` and `profiling` as top-level packages,
+        # silently shadowing anyone else's module of that name. Asserted rather
+        # than trusted, because nothing else would notice.
         run: |
           /tmp/probe/bin/python - <<'PY'
-          import importlib.util as u
-          squatted = [n for n in ("core", "helpers", "figs", "profiling") if u.find_spec(n)]
-          assert not squatted, f"the wheel installs top-level packages: {squatted}"
-          import fugue
-          print("fugue", fugue.__version__, "->", fugue.__file__)
+          import importlib.metadata as md, pathlib, re
+
+          files = md.files("fugue-bench") or []
+          tops = {p.parts[0] for p in files if not p.parts[0].endswith(".dist-info")}
+          assert tops == {"fugue"}, f"the wheel installs more than one name: {tops}"
+
+          src = pathlib.Path("src/fugue/__init__.py").read_text()
+          declared = re.search(r'^__version__ = "([^"]+)"', src, re.M).group(1)
+          built = md.version("fugue-bench")
+          assert built == declared, f"wheel says {built}, source says {declared}"
+
+          print(f"fugue-bench {built}, one top-level name")
           PY
 
       - name: The CLI the entry point promises actually runs
         # `pip install` writing the console script is not the same as the
-        # script importing: an entry point that names a module path which moved
+        # script importing: an entry point naming a module path that moved
         # installs fine and fails on first use.
         run: /tmp/probe/bin/fugue --help
