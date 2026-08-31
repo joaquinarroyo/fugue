@@ -81,7 +81,7 @@ jobs:
       id-token: write  # mint the OIDC token — no repo write, ever
       actions: read  # download the artifact `build` uploaded
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist
           path: dist/
