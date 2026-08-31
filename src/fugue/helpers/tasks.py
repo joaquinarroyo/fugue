@@ -181,7 +181,7 @@ def _evaluate_language_modeling(
             flat_logits, flat_y = _flatten_tokens(model(x), y)
             n_tokens = flat_y.numel()
             total_loss += crit(flat_logits, flat_y).item() * n_tokens
-            correct += (flat_logits.argmax(dim=1) == flat_y).sum().item()
+            correct += int((flat_logits.argmax(dim=1) == flat_y).sum().item())
             total += n_tokens
     return {
         "loss": total_loss / total if total > 0 else 0.0,

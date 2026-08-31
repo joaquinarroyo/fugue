@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 import torch
 import torch.nn as nn
@@ -247,7 +247,7 @@ class TrainingManager:
                 f"  [compile] torch.compile({job.model}, mode={mode}) [{job.job_id}]",
                 flush=True,
             )
-            model = torch.compile(model, mode=mode)
+            model = cast(nn.Module, torch.compile(model, mode=mode))
             print(f"  [compile] ok ({job.model}) [{job.job_id}]", flush=True)
         except Exception as exc:
             print(
@@ -301,7 +301,7 @@ class TrainingManager:
             val_subset = train_subset
 
         # Create model
-        model = Registries.get_model(
+        model: nn.Module = Registries.get_model(
             job.model, n_classes=n_classes, in_shape=in_shape, dataset=job.dataset
         ).to(device)
         model = TrainingManager.maybe_compile(model, job, device)

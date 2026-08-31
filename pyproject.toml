@@ -4,7 +4,10 @@
 # is what the tool is called in the thesis, in the docs and on the command
 # line, and only the install line ever says `fugue-bench`.
 name = "fugue-bench"
-version = "0.1.0"
+# Read from `fugue.__version__`, so the number lives in exactly one place. A
+# version in both files is a version that disagrees with itself on the release
+# that mattered, and the tag check in release.yml compares against that one.
+dynamic = ["version"]
 description = "GPU concurrency benchmarks for neural network training on a single GPU."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -85,6 +88,9 @@ fugue = "fugue.core.commands:main"
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
+
+[tool.setuptools.dynamic]
+version = { attr = "fugue.__version__" }
 
 [tool.setuptools.packages.find]
 # src layout, one top-level name. It used to install `core`, `helpers`, `figs`

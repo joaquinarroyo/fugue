@@ -28,7 +28,7 @@ import subprocess
 import time
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import torch
 import torch.nn as nn
@@ -213,7 +213,7 @@ def profile_one(
     )
 
     if compile_:
-        model = torch.compile(model)
+        model = cast(nn.Module, torch.compile(model))
 
     loader = DataLoader(
         train_ds,

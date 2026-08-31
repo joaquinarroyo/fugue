@@ -186,6 +186,16 @@ class _Float32BatchNormMixin(nn.modules.batchnorm._BatchNorm):
     """
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # `momentum=None` is legal on nn.BatchNorm and means cumulative moving
+        # average — a different update rule, which this class does not
+        # implement. Left alone it reaches torch.native_batch_norm, which wants
+        # a double and fails there with an error that names neither this class
+        # nor momentum. Refused by name instead.
+        if self.momentum is None:
+            raise ValueError(
+                "Float32BatchNorm does not support momentum=None (cumulative "
+                "moving average); give the source BatchNorm an explicit momentum."
+            )
         return _native_bn(
             x,
             self.weight,
@@ -255,7 +265,7 @@ def _make_vmap_safe_norms(model: nn.Module) -> nn.Module:
             new.load_state_dict(child.state_dict())
         elif type(child) is nn.LayerNorm:
             new = Float32LayerNorm(
-                child.normalized_shape,
+                list(child.normalized_shape),
                 child.eps,
                 child.elementwise_affine,
             )
@@ -726,8 +736,10 @@ def _build_bucket_optimizer(
     # When use_fused_kernel is False we must NOT pass fused=False explicitly
     # (that disables both fused and foreach paths, slowing the step). Match
     # b0b222d by letting PyTorch pick its default (_foreach=True on CUDA).
-    extra = {"fused": True} if use_fused else {}
-    extra_foreach = {"foreach": True} if use_fused else {}
+    # Annotated: inferred as dict[str, bool], the ** splat is then matched
+    # against the third positional parameter (betas) instead of a keyword.
+    extra: dict[str, Any] = {"fused": True} if use_fused else {}
+    extra_foreach: dict[str, Any] = {"foreach": True} if use_fused else {}
     match name:
         case "sgd":
             return torch.optim.SGD(param_groups, lr=first_lr, **extra_foreach)

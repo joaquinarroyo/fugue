@@ -619,7 +619,7 @@ class TrainActor:
         if val_subset is None:
             val_subset = train_subset
 
-        model = Registries.get_model(
+        model: torch.nn.Module = Registries.get_model(
             job.model,
             n_classes=n_classes,
             in_shape=in_shape,
@@ -715,7 +715,7 @@ class HpoTrainable:
         if val_subset is None:
             val_subset = train_subset
 
-        model = Registries.get_model(
+        model: torch.nn.Module = Registries.get_model(
             job.model, n_classes=n_classes, in_shape=in_shape, dataset=job.dataset
         ).to(device)
         model = TrainingManager.maybe_compile(model, job, device)

@@ -227,13 +227,66 @@ The `requirements/` directory was removed.
 
 ## CI
 
-`.github/workflows/ci.yml` runs three parallel jobs on push to `main` and on every PR:
+`.github/workflows/ci.yml` runs four parallel jobs on push to `main` and on every PR:
 - **ruff** — `ruff check` + `ruff format --check`
-- **typecheck** — `mypy` (cached)
-- **tests** — `pytest tests/` (CPU torch wheels)
+- **typecheck** — `mypy` against CPU torch and the installed package (cached)
+- **tests** — `pytest tests/` (CPU torch wheels, package installed `--no-deps`)
+- **package** — build the wheel, `twine check`, install it clean, run `fugue --help`
+
+Two deliberate asymmetries between jobs, both load-bearing:
+
+- **tests installs `--no-deps`.** `ray`, `sklearn`, `transformers` and
+  `datasets` are left out so the suite proves nothing imports them at module
+  level. Resolving the full pyproject here would pull them in and silently
+  retire that check.
+- **typecheck installs torch; it used to not.** Without torch, every
+  `Tensor | Module` union collapses to `Any` and the gate passes while
+  checking nothing — it was hiding 38 real errors.
 
 Path filters skip CI on docs-only changes (`*.md`, `*.pdf`, `*.png`, `*.tex`, `figs/2026-*`, `runs/`).
 Concurrency cancels in-flight runs when a new commit lands on the same ref.
+
+## Releasing
+
+The version lives in **one** place, `fugue.__version__`; `pyproject.toml` reads
+it (`dynamic = ["version"]`). Never write it in both.
+
+The distribution is **`fugue-bench`** on PyPI — `fugue` there is an unrelated
+distributed-computing project. The import name and the CLI stay `fugue`, so
+only the install line differs.
+
+```bash
+# 1. bump __version__ in src/fugue/__init__.py, commit
+# 2. tag it — the workflow refuses a tag that disagrees with __version__
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+`.github/workflows/release.yml` takes it from there: gates, tag-matches-version,
+build, `twine check`, then publish. Nothing is uploaded if any of those is red,
+because a release cannot be un-published.
+
+Its gates install the **full** dependency set, unlike ci.yml: that job's minimal
+set exists to prove a property, this one is the last look before an upload that
+cannot be undone.
+
+**One-time setup on PyPI**, before the first tag. There is no API token to
+create or store — PyPI verifies an OIDC token GitHub mints for this repository:
+
+1. PyPI → *Your projects* → *Publishing* → add a **pending publisher**
+   (`fugue-bench` does not exist yet; a pending publisher creates it on first
+   use and becomes a normal one).
+2. Owner `joaquinarroyo`, repository `fugue`, workflow `release.yml`,
+   environment `pypi`.
+3. GitHub → *Settings* → *Environments* → create `pypi`. Add yourself as a
+   required reviewer if a publish should wait for a human.
+
+The repository being private changes none of this. Private repositories mint
+OIDC tokens the same way and PyPI does not read repository visibility; what
+private costs is Actions minutes, which are metered rather than free.
+
+Versioning is SemVer, and 0.x means the minor is where breaking changes go.
+Say so in the release notes rather than leaving somebody to find out from a
+traceback.
 
 ## Concurrency estimation
 
