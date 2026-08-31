@@ -25,15 +25,16 @@ classifiers = [
     "Operating System :: POSIX :: Linux",
     "Operating System :: MacOS",
 ]
-# 3.12 is the floor everything actually agrees on: CI, the dev boxes and mypy
-# all run it, and nothing in the codebase needs a newer syntax. It used to say
-# >=3.13.3 while CI and mypy ran 3.12 and setup.sh installed 3.13, so no
-# environment satisfied every declaration at once and `pip install -e .` would
-# have failed in CI the first time anyone tried it.
+# 3.13 is the floor, and it is one number: `ruff.target-version` and
+# `mypy.python_version` below say the same thing, and CI runs it. It sat at
+# 3.12 for a while because that was what every environment agreed on; nothing
+# in the codebase needs 3.12 any more and the sibling repo, chorus, is on 3.13.
 # The ceiling is not cosmetic: ray 2.53.0 publishes cp310..cp313 wheels, so on
 # 3.14 the install only fails at resolution time, with an error that does not
-# name the cause. Declared here, pip rejects it up front and says why.
-requires-python = ">=3.12,<3.14"
+# name the cause. Declared here, pip rejects it up front and says why. ray
+# 2.58.0 does publish cp314 — lifting the ceiling is a version bump away, and
+# a deliberate one, since this pin is what the measurements were taken with.
+requires-python = ">=3.13,<3.14"
 # Single dependency list — research project, no runtime/dev split.
 # torch+torchvision: CUDA variant chosen at install time by setup.sh.
 # setup.sh detects the driver CUDA version and selects the right wheel URL.
@@ -135,7 +136,7 @@ exclude_also = [
 
 [tool.ruff]
 line-length = 88
-target-version = "py312"
+target-version = "py313"
 extend-exclude = [
     "venv",
     ".venv",
@@ -182,7 +183,7 @@ quote-style = "double"
 indent-style = "space"
 
 [tool.mypy]
-python_version = "3.12"
+python_version = "3.13"
 files = ["src", "tests"]
 # Without this, `src/fugue/x.py` is read as the module `src.fugue.x` while the
 # installed package is `fugue.x`, and mypy reports the same file found twice

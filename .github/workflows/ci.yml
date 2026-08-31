@@ -8,8 +8,7 @@
 # says which one failed without opening the log, plus one that checks the thing
 # only a built wheel can answer.
 #
-# Structurally a mirror of the same file in `chorus`. Where the two differ, the
-# difference is commented and load-bearing — `full-deps` below is the only one.
+# Structurally a mirror of the same file in `chorus`.
 name: CI
 
 on:
@@ -25,18 +24,6 @@ on:
   pull_request:
     paths-ignore: *prose
   workflow_call:
-    inputs:
-      full-deps:
-        description: >
-          Install what the package declares instead of the deliberately minimal
-          set. False on a pull request, where leaving ray, sklearn,
-          transformers and datasets out is itself the assertion: every module
-          that needs one imports it inside the function that uses it, so the
-          suite runs without them. True from `release.yml`, which is the last
-          look before an upload that cannot be undone and should see the real
-          dependency set.
-        type: boolean
-        default: false
 
 # Supersede a run when a newer commit lands on the same ref. Actions minutes
 # are metered on a private repository, and nobody reads the result of a run
@@ -63,7 +50,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.13"
       # Read the pin out of pyproject rather than writing the version again —
       # a different ruff changes the verdict with no code change: 0.16 began
       # formatting Python blocks inside Markdown and turned a green branch red.
@@ -83,7 +70,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"  # the floor the package declares
+          python-version: "3.13"  # the floor the package declares
           cache: pip
           cache-dependency-path: pyproject.toml
       # torch on purpose. This job used to skip it and lean on
@@ -114,11 +101,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Both ends of what `requires-python` declares: `>=3.12,<3.14`, so the
-        # range is exactly these two and this is not a sample. The upper bound
-        # is a real bound — 3.14 was tried here and the install refuses it —
-        # so widening the range means widening this list and finding out.
-        python-version: ["3.12", "3.13"]
+        # What `requires-python` declares, which is `>=3.13,<3.14` and so is
+        # exactly one version today. A list of one rather than a bare string:
+        # the day the ray pin lifts the ceiling, this grows by one line and the
+        # claim stays proven instead of assumed.
+        python-version: ["3.13"]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -129,23 +116,20 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
 
-      # CPU wheels: no GPU on a runner, and the CUDA build is ~2.5 GB
-      # downloaded to never be loaded.
-      - run: pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+      # The torch trio first and from the CPU index — the pins are read out of
+      # pyproject rather than written again here, so pip sees them already
+      # satisfied on the next line and never reaches for the CUDA build, which
+      # is ~2.5 GB downloaded to never be loaded on a runner with no GPU.
+      - run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu \
+            $(grep -oE '"torch(vision|audio)?==[0-9.]+"' pyproject.toml | tr -d '"' | tr '\n' ' ')
 
-      - name: Install the minimal set
-        # The absence *is* the assertion — see `full-deps` at the top. Install
-        # the package itself so the suite exercises what ships rather than the
-        # source tree beside it; --no-deps keeps the set minimal, since
-        # resolving pyproject would drag in exactly what is being excluded.
-        if: ${{ !inputs.full-deps }}
-        run: |
-          pip install numpy scipy pandas matplotlib adjustText pytest pytest-cov
-          pip install -e . --no-deps
-
-      - name: Install what the package declares
-        if: ${{ inputs.full-deps }}
-        run: pip install -e ".[dev]"
+      # Everything the package declares, ray and transformers included. This
+      # used to install a deliberately minimal subset, so that their absence
+      # asserted nothing imports them at module level; that belongs in a test
+      # rather than in an install strategy, and until one exists the gate runs
+      # against the real dependency set.
+      - run: pip install -e .
 
       # Thresholds live in [tool.coverage.report] in pyproject.toml.
       - run: pytest tests/ --cov --cov-report=term-missing:skip-covered
@@ -173,7 +157,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.13"
           cache: pip
           cache-dependency-path: pyproject.toml
 
