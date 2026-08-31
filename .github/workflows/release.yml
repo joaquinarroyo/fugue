@@ -1,9 +1,10 @@
 # Publish a tagged version to PyPI.
 #
-# Runs on a `v*` tag and nothing else. The gates run first and the publish is
-# a separate job that needs them, so a red gate means nothing is uploaded —
-# a release cannot be un-published, which is the whole reason this is not a
-# `twine upload` from somebody's laptop.
+# Runs on a `v*` tag and nothing else. The gates are `ci.yml`, called rather
+# than copied, so the list guarding an upload is the same one guarding a merge
+# and the two cannot drift. Nothing is uploaded unless they and the version
+# check are green — a release cannot be un-published, which is the whole reason
+# this is not a `twine upload` from somebody's laptop.
 #
 # No PyPI token is stored anywhere. `id-token: write` lets GitHub mint an
 # OIDC token that PyPI verifies against a Trusted Publisher configured for
@@ -22,21 +23,13 @@ on:
 # without it.
 permissions: {}
 
-# The floor from pyproject, written once. Deliberately the floor and not
-# `python-version-file: pyproject.toml`, which resolves `>=3.12` to the newest
-# Python that satisfies it — a release gate that never runs on the version the
-# package claims to support is the wrong way round.
-env:
-  PYTHON_VERSION: "3.12"
-
 jobs:
   version:
-    # Its own job so it needs no toolchain and answers in seconds, rather than
-    # after the full-stack install the gates below deliberately do.
-    # `fugue.__version__` is the single source (pyproject reads it), so the tag
-    # is the one number that can disagree with it — and a mismatch caught here
-    # costs nothing, while the same mismatch caught after the upload costs a
-    # version number nobody can reuse.
+    # Its own job so it needs no toolchain and answers in seconds, while the
+    # gates are still installing. `fugue.__version__` is the single source
+    # (pyproject reads it), so the tag is the one number that can disagree with
+    # it — and a mismatch caught here costs nothing, while the same mismatch
+    # caught after the upload costs a version number nobody can reuse.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -53,42 +46,14 @@ jobs:
           test "$tag" = "$pkg"
 
   gates:
-    # The same commands as AGENTS.md, in the same order. If this list and that
-    # file ever disagree, that file is the one that is wrong.
-    #
-    # Deliberately NOT `uses: ./.github/workflows/ci.yml`. The commands match,
-    # but the install does not: ci.yml leaves ray and transformers out to prove
-    # nothing imports them at module level, and this is the last look before an
-    # upload that cannot be undone, so it installs what the package declares.
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-          cache: pip
-          cache-dependency-path: pyproject.toml
-
-      # The CPU wheel deliberately: this runner has no GPU and every test in
-      # the suite runs on CPU, so the default index's CUDA build would be
-      # ~2.5 GB of torch and nvidia-* downloaded to never be loaded.
-      #
-      # Unlike ci.yml, the heavy optional stack is NOT skipped here. That job
-      # leaves ray and transformers out on purpose, to prove nothing imports
-      # them at module level; this one is the last look before an upload that
-      # cannot be undone, so it installs what the package actually declares.
-      - run: pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-      - run: pip install -e .
-
-      - run: pytest tests/
-      - run: ruff check . && ruff format --check .
-      - run: mypy
+    # `full-deps` is the one thing a release asks for that a pull request does
+    # not. On a PR the heavy optional stack is left out on purpose, and its
+    # absence is the assertion that nothing imports it at module level; here it
+    # goes in, because this is the last look before an upload that cannot be
+    # undone and it should see the real dependency set.
+    uses: ./.github/workflows/ci.yml
+    with:
+      full-deps: true
 
   build:
     needs: [version, gates]
@@ -102,7 +67,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
+          python-version: "3.12"  # the floor, matching ci.yml
       - run: pip install build twine
       - run: python -m build
       - run: twine check dist/*
