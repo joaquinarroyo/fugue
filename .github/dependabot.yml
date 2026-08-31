@@ -1,0 +1,18 @@
+# Keep the actions the workflows depend on current.
+#
+# `actions/checkout@v4` is a moving tag, so "pinned" it is not — what it points
+# at changes under you, and a stale major goes unnoticed until it is announced
+# as deprecated or has a CVE. Dependabot opens a PR when one moves; `ci.yml`
+# runs on that PR, so the update arrives already tested.
+#
+# Only `github-actions`. The Python side is a mix of loose ranges and two dev
+# tools — ruff and mypy — pinned exactly so they do *not* move on their own.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: "ci"
+    labels: []

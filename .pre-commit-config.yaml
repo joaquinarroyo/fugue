@@ -2,7 +2,6 @@
 # Install with: pip install pre-commit && pre-commit install
 # Run on all files: pre-commit run --all-files
 
-repos:
 # Skip user-authored content and experiment/render outputs (not project code).
 # Use a single multi-line regex so all paths are excluded by every hook.
 exclude: |
