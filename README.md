@@ -154,9 +154,24 @@ if every strategy was measured against the same stack, so the stack is part of
 the instrument. Those pins will fight anything else you have installed. fugue
 is a measuring tool you run, not a library you build on.
 
-On PyPI the distribution is **`fugue-bench`**, because `fugue` there is an
-unrelated distributed-computing project. The import name and the command stay
-`fugue`; only the install line differs.
+### Without cloning
+
+```bash
+python3 -m venv venv && source venv/bin/activate
+pip install fugue-bench          # the distribution is fugue-bench
+fugue --help                     # the command stays fugue
+```
+
+The distribution is **`fugue-bench`** because `fugue` on PyPI is an unrelated
+distributed-computing project. The import name and the CLI are both `fugue`;
+only the install line differs.
+
+That is the way in if you want to *run* fugue — the CLI, the experiment
+registry, figures from CSVs that were already measured. What it does not do is
+the thing `setup.sh` exists for: pip takes PyTorch from PyPI, which is the CUDA
+build that wheel happens to target rather than the one matching your driver. On
+a machine where the numbers are meant to mean something, clone and run
+`setup.sh`.
 
 `setup.sh` detects the CUDA version the driver reports, picks the matching
 PyTorch wheel (cu118 … cu130, or CPU if there is no GPU) and installs the
