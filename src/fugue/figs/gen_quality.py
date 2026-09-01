@@ -43,7 +43,7 @@ from statistics import mean, stdev
 import matplotlib.pyplot as plt
 import pandas as pd
 
-from fugue.core.executors import baseline_slug, parallel_slugs
+from fugue.core.executors import baseline_slug, parallel_slugs, pruning_schedulers
 from fugue.figs.gen_tables import load_registry
 from fugue.figs.i18n import pt
 from fugue.figs.plotter import (
@@ -270,12 +270,13 @@ def generate(
     # torch.compile changes the numerics slightly; keeping one setting makes
     # the comparison about the strategy and nothing else.
     df = df[df["compile"] == False]  # noqa: E712
-    # In HPO, Ray runs under four schedulers. Only FIFO trains every trial to
-    # the end, which is what the other three executors do, so it is the entry
-    # that makes this an equal-work comparison. The pruning schedulers trade
-    # accuracy for time on purpose; that belongs with the HPO timing results,
-    # not in a figure asking whether concurrency degrades what is learnt.
-    df = df[(df.executor != "ray") | df.scheduler.isna() | (df.scheduler == "fifo")]
+    # A pruning scheduler stops trials early, so its run did less work than
+    # the executors it would be compared against. It trades accuracy for time
+    # on purpose; that belongs with the HPO timing results, not in a figure
+    # asking whether concurrency degrades what is learnt. Which schedulers
+    # prune is the executor's own declaration, not "ray" and "fifo" spelled
+    # out here.
+    df = df[~df["scheduler"].isin(pruning_schedulers())]
     scores = collect(df, individual_raw)
 
     regression = regression_experiments()

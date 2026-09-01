@@ -151,6 +151,7 @@ helpers/extensions.py        # @register_model / @register_dataset + external pl
 helpers/models.py            # Architectures + their registrations
 helpers/datasets.py          # Dataset loaders + their registrations (offline-aware)
 helpers/paths.py             # data/runs dirs + offline flag, all env-overridable
+helpers/gpu.py               # gpu_key_from_name(): the slug that namespaces ram_profiles.json, torch-free so figs can use it
 helpers/splitting.py         # SplitSpec + make_split()
 helpers/utils.py             # Shared utilities
 
@@ -165,6 +166,7 @@ figs/gen_quality.py          # Accuracy/loss parity (opt-in: --comparison qualit
 figs/studies/ablation.py     # A study, not general reporting: one executor's feature ladder (opt-in: --comparison ablation)
 figs/gen_all_plots.py        # Master script: walks the registry → figs/{timestamp}/{comparison}/
 figs/i18n.py                 # String registry: pt(key) for plots, tt(key) for LaTeX; set_lang("es"|"en")
+figs/sizes.py                # What a size class costs per job, read from ram_profiles.json instead of written into the labels
 ```
 
 ## Configuration (environment)

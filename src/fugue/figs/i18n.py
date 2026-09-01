@@ -28,16 +28,12 @@ def get_lang() -> str:
 _TABLE: dict[str, dict[str, str]] = {
     "es": {
         "babel_lang": "spanish",
-        # Size group labels — base table
-        "size_small_base": r"Modelos peque\~{n}os  ($<100$\,MB/\emph{job})",
-        "size_medium_base": r"Modelos medianos  ($\approx\!230$\,MB/\emph{job})",
-        "size_large_base": r"Modelos grandes   ($\approx\!450$\,MB/\emph{job})",
-        # Size group labels — HPO table
-        "size_small_hpo": r"Modelos peque\~{n}os  ($<100$\,MB/\emph{job})",
-        "size_medium_hpo": r"Modelos medianos  ($\approx\!230$\,MB/\emph{job})",
-        "size_large_hpo": r"Modelos grandes   ($\approx\!450$\,MB/\emph{job})",
-        "size_mixed_base": r"Modelos mixtos",
-        "size_mixed_hpo": r"Modelos mixtos",
+        # Size group labels. The VRAM per job is not written here: it is
+        # measured, and figs.sizes reads it out of the profiles.
+        "size_small": r"Modelos peque\~{n}os",
+        "size_medium": r"Modelos medianos",
+        "size_large": r"Modelos grandes",
+        "size_mixed": r"Modelos mixtos",
         # A multi-model experiment names its shape: it has no single
         # model or dataset, so these fill the three identity columns.
         "multi_model": "Multi-modelo",
@@ -71,7 +67,7 @@ _TABLE: dict[str, dict[str, str]] = {
         "legend_vram": r"\quad\textbf{VRAM}\,(GB): pico de memoria de v\'{i}deo del grupo.",
         "legend_n_hpo": r"\textbf{$N$}: n\'{u}mero de trials HPO.",
         # Series notes (HPO legend)
-        "series_mps": r"\quad\textbf{MPS}: procesos paralelos con servicio CUDA MPS activo, scheduler na\"{i}ve.",
+        "series_mp": r"\quad\textbf{MPS}: procesos paralelos con servicio CUDA MPS activo, scheduler na\"{i}ve.",
         "series_fifo": r"\quad\textbf{FIFO}: Ray \emph{First In First Out}.",
         "series_asha": r"\quad\textbf{ASHA}: \emph{Asynchronous Successive Halving}.",
         "series_median": r"\quad\textbf{Median}: parada por mediana de curvas.",
@@ -97,16 +93,12 @@ _TABLE: dict[str, dict[str, str]] = {
     },
     "en": {
         "babel_lang": "english",
-        # Size group labels — base table
-        "size_small_base": r"Small models  ($<100$\,MB/\emph{job})",
-        "size_medium_base": r"Medium models  ($\approx\!230$\,MB/\emph{job})",
-        "size_large_base": r"Large models   ($\approx\!450$\,MB/\emph{job})",
-        # Size group labels — HPO table
-        "size_small_hpo": r"Small models  ($<100$\,MB/\emph{job})",
-        "size_medium_hpo": r"Medium models  ($\approx\!230$\,MB/\emph{job})",
-        "size_large_hpo": r"Large models   ($\approx\!450$\,MB/\emph{job})",
-        "size_mixed_base": r"Mixed models",
-        "size_mixed_hpo": r"Mixed models",
+        # Size group labels. The VRAM per job is not written here: it is
+        # measured, and figs.sizes reads it out of the profiles.
+        "size_small": r"Small models",
+        "size_medium": r"Medium models",
+        "size_large": r"Large models",
+        "size_mixed": r"Mixed models",
         # A multi-model experiment names its shape: it has no single
         # model or dataset, so these fill the three identity columns.
         "multi_model": "Multi-model",
@@ -140,7 +132,7 @@ _TABLE: dict[str, dict[str, str]] = {
         "legend_vram": r"\quad\textbf{VRAM}\,(GB): peak video memory for the group.",
         "legend_n_hpo": r"\textbf{$N$}: number of HPO trials.",
         # Series notes (HPO legend)
-        "series_mps": r"\quad\textbf{MPS}: parallel processes with CUDA MPS service active, na\"{i}ve scheduler.",
+        "series_mp": r"\quad\textbf{MPS}: parallel processes with CUDA MPS service active, na\"{i}ve scheduler.",
         "series_fifo": r"\quad\textbf{FIFO}: Ray \emph{First In First Out}.",
         "series_asha": r"\quad\textbf{ASHA}: \emph{Asynchronous Successive Halving}.",
         "series_median": r"\quad\textbf{Median}: median stopping.",
@@ -172,6 +164,17 @@ def tt(key: str) -> str:
     return _TABLE[_LANG][key]
 
 
+def has_tt(key: str) -> bool:
+    """Whether a LaTeX string is registered under this key.
+
+    Asked before adding a per-series legend note: the series are read out of
+    the executor registry, so a plugin's executor produces a key nobody wrote
+    a note for. That is a series without a note, not a KeyError — and it is
+    what the hardcoded list of five keys was standing in for.
+    """
+    return key in _TABLE[_LANG]
+
+
 # ── Plot strings (matplotlib) ─────────────────────────────────────────────────
 
 _PLOT: dict[str, dict[str, str]] = {
@@ -185,11 +188,14 @@ _PLOT: dict[str, dict[str, str]] = {
         "quality_loss_ylabel": "Δ pérdida vs. Baseline (%)",
         "quality_loss_title": "Invariancia de la pérdida de validación (cambio relativo)",
         # Size / legend
-        "size_small": "Modelos pequeños  (<100 MB/job)",
-        "size_medium": "Modelos medianos  (~230 MB/job)",
-        "size_large": "Modelos grandes   (~450 MB/job)",
+        "size_small": "Modelos pequeños",
+        "size_medium": "Modelos medianos",
+        "size_large": "Modelos grandes",
         "size_legend_header": "Tamaño de modelo (VRAM/job)",
         "executor_legend_header": "Ejecutor",
+        # Frontier scatters
+        "frontier_quadrant": "Cuadrante más atractivo",
+        "frontier_pareto": "Frontera de Pareto",
         # Shared axis
         "xlabel_experiment": "Experimento",
         # Wall-clock
@@ -259,11 +265,14 @@ _PLOT: dict[str, dict[str, str]] = {
         "quality_loss_ylabel": "Δ loss vs. Baseline (%)",
         "quality_loss_title": "Validation loss is invariant (relative change)",
         # Size / legend
-        "size_small": "Small models  (<100 MB/job)",
-        "size_medium": "Medium models  (~230 MB/job)",
-        "size_large": "Large models   (~450 MB/job)",
+        "size_small": "Small models",
+        "size_medium": "Medium models",
+        "size_large": "Large models",
         "size_legend_header": "Model size (VRAM/job)",
         "executor_legend_header": "Executor",
+        # Frontier scatters
+        "frontier_quadrant": "Most attractive quadrant",
+        "frontier_pareto": "Pareto frontier",
         # Shared axis
         "xlabel_experiment": "Experiment",
         # Wall-clock

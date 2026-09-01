@@ -25,7 +25,6 @@ import subprocess
 from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
 
 import pandas as pd
 
@@ -36,10 +35,12 @@ from fugue.core.executors import (
     parallel_slugs,
 )
 from fugue.figs.i18n import (  # noqa: F401  (set_lang re-exported for callers)
+    has_tt,
     set_lang,
     tt,
 )
-from fugue.figs.plotter import BASE_MODES, EXECUTOR_LABELS
+from fugue.figs.plotter import BASE_MODES, EXECUTOR_LABELS, extract_gpu_name
+from fugue.figs.sizes import model_dataset_pairs, vram_note_tex
 from fugue.helpers import paths
 
 
@@ -113,22 +114,6 @@ def _tex(raw: str) -> str:
     return _TEX_SPECIALS.sub(r"\\\1", raw)
 
 
-def model_dataset_pairs(cfg: dict) -> list[tuple[Any, Any]]:
-    """What this experiment trains, asked of its workload.
-
-    Not tested against the ``multi_model`` slug: the registry exists so
-    somebody else's heterogeneous workload works too, and this is the hook
-    that answers it. A workload the registry does not know falls back to the
-    ordinary single pair.
-    """
-    from fugue.core.workloads import workload_class
-
-    try:
-        return workload_class(cfg.get("type")).model_dataset_pairs(cfg)
-    except (ValueError, NotImplementedError):
-        return [(cfg.get("model"), cfg.get("dataset"))]
-
-
 def exp_cells(cfg: dict) -> tuple[str, str, str]:
     """The model / dataset / type columns for one experiment.
 
@@ -150,22 +135,29 @@ def exp_cells(cfg: dict) -> tuple[str, str, str]:
     )
 
 
-def _size_labels_base() -> dict[str, str]:
-    return {
-        "small": tt("size_small_base"),
-        "medium": tt("size_medium_base"),
-        "large": tt("size_large_base"),
-        "mixed": tt("size_mixed_base"),
-    }
+def _size_labels(
+    grouped: dict[str, list[str]], gpu_name: str | None, reg: dict
+) -> dict[str, str]:
+    """Row-group header per size class, with what that class costs per job.
 
-
-def _size_labels_hpo() -> dict[str, str]:
-    return {
-        "small": tt("size_small_hpo"),
-        "medium": tt("size_medium_hpo"),
-        "large": tt("size_large_hpo"),
-        "mixed": tt("size_mixed_hpo"),
+    One function for both tables: they used to hold a ``_base`` and an
+    ``_hpo`` copy of the same four strings, which is two places to edit and
+    two chances to disagree. The VRAM figure comes from the profiles of the
+    GPU the runs are from (see :mod:`figs.sizes`), so it describes the models
+    this table actually lists; a class with nothing profiled is named and
+    left at that.
+    """
+    names = {
+        "small": tt("size_small"),
+        "medium": tt("size_medium"),
+        "large": tt("size_large"),
+        "mixed": tt("size_mixed"),
     }
+    labels: dict[str, str] = {}
+    for size, name in names.items():
+        note = vram_note_tex(grouped.get(size, []), gpu_name, reg)
+        labels[size] = f"{name}  ({note})" if note else name
+    return labels
 
 
 # ── Executor extension points ─────────────────────────────────────────────────
@@ -176,10 +168,10 @@ BASE_PARALLEL: list[tuple[str, str]] = [
 ]
 
 # An executor that schedules trials contributes one series per scheduler; every
-# other parallel executor contributes one.
-# The series key doubles as an i18n lookup (``series_<key>``). "mps" predates
-# the "mp" slug and the legend string is registered under that spelling.
-_SERIES_KEY = {"mp": "mps"}
+# other parallel executor contributes one. The series key doubles as an i18n
+# lookup (``series_<key>``), so it is the slug: a translation table keyed by
+# anything else needs a map from slugs to that spelling, and the one entry it
+# had ("mp" → "mps") was a legend string written before the slug existed.
 
 
 def _build_hpo_series() -> tuple[list[tuple[str, str]], dict[str, str], set[str]]:
@@ -195,9 +187,8 @@ def _build_hpo_series() -> tuple[list[tuple[str, str]], dict[str, str], set[str]
                 owner[key] = spec.slug
                 scheduled.add(key)
         else:
-            key = _SERIES_KEY.get(spec.slug, spec.slug)
-            series.append((key, spec.label))
-            owner[key] = spec.slug
+            series.append((spec.slug, spec.label))
+            owner[spec.slug] = spec.slug
     return series, owner, scheduled
 
 
@@ -210,8 +201,9 @@ HPO_SERIES, HPO_SERIES_EXECUTOR, _SCHEDULER_SERIES = _build_hpo_series()
 def _hpo_row_label(key: str, display: str) -> str:
     """Display name for one HPO series row (e.g. ``Ray (FIFO)``, ``MPS``).
 
-    Only a scheduler row names its executor. Testing ``owner != key`` instead
-    labelled MPS as "MPS (MPS)", because its series key is not its slug.
+    Only a scheduler row names its executor: a row that *is* an executor is
+    already named by its label, and "MPS (MPS)" is what testing ``owner !=
+    key`` produced back when a series key could differ from its slug.
     """
     if key in _SCHEDULER_SERIES:
         owner = HPO_SERIES_EXECUTOR.get(key, key)
@@ -454,7 +446,7 @@ def load_hpo(
             return spec.slug
         if spec.supports_scheduler:
             return str(row["scheduler"])
-        return _SERIES_KEY.get(spec.slug, spec.slug)
+        return spec.slug
 
     sub["series"] = sub.apply(_series, axis=1)
     agg = (
@@ -559,12 +551,15 @@ def gen_base_merged_tex(
     reg: dict,
     parallel: list[tuple[str, str]] | None = None,
     out_format: str = "tex",
+    gpu_name: str | None = None,
 ) -> str:
     """Merged base table: one row per executor, sin/con torch.compile blocks.
 
     *parallel*: parallel executors to include below seq; defaults to ``BASE_PARALLEL``.
     *out_format*: ``"tex"`` returns a tabular-only fragment for ``\\input{}``;
     ``"pdf"`` wraps the fragment in a standalone preview document.
+    *gpu_name*: the device these runs came from, which is what says how much
+    VRAM a size class costs per job. Absent, the size headers carry no figure.
     """
     if parallel is None:
         parallel = BASE_PARALLEL
@@ -606,8 +601,8 @@ def gen_base_merged_tex(
         r"\midrule",
     ]
 
-    size_labels = _size_labels_base()
     grouped = group_by_size(reg, sorted(set(agg["exp_id"])))
+    size_labels = _size_labels(grouped, gpu_name, reg)
     size_keys = list(grouped)
 
     for size_idx, size in enumerate(size_keys):
@@ -692,8 +687,13 @@ def gen_hpo_merged_tex(
     reg: dict,
     hpo_series: list[tuple[str, str]] | None = None,
     out_format: str = "tex",
+    gpu_name: str | None = None,
 ) -> str:
-    """Merged HPO table: one row per series, sin/con torch.compile blocks."""
+    """Merged HPO table: one row per series, sin/con torch.compile blocks.
+
+    *gpu_name*: as in :func:`gen_base_merged_tex` — the device whose profiles
+    the size headers quote.
+    """
     if hpo_series is None:
         hpo_series = HPO_SERIES
 
@@ -736,8 +736,8 @@ def gen_hpo_merged_tex(
         r"\midrule",
     ]
 
-    size_labels = _size_labels_hpo()
     size_to_exps = group_by_size(reg, sorted(set(agg["exp_id"])))
+    size_labels = _size_labels(size_to_exps, gpu_name, reg)
     size_keys = list(size_to_exps)
     for size_idx, size in enumerate(size_keys):
         exps = size_to_exps[size]
@@ -789,8 +789,11 @@ def gen_hpo_merged_tex(
             body.append(r"\midrule")
 
     # Legend: replace generic legend_n with HPO trial-count variant + series notes.
-    _SERIES_NOTE_KEYS = {"mps", "fifo", "asha", "median", "hyperband"}
-    series_notes = [tt(f"series_{k}") for k, _ in hpo_series if k in _SERIES_NOTE_KEYS]
+    # A note per series that has one. Which series exist comes from the
+    # registry, so the ones with a written note are whatever i18n holds a
+    # ``series_<key>`` for — a plugin's executor contributes a row and no note
+    # rather than a KeyError.
+    series_notes = [tt(f"series_{k}") for k, _ in hpo_series if has_tt(f"series_{k}")]
     legend_lines = [
         tt("legend_n_hpo"),
         tt("legend_t"),
@@ -926,22 +929,26 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     reg = load_registry()
     individual = pd.read_csv(individual_path) if individual_path.exists() else None
+    # Read once here rather than inside each table: the size headers quote the
+    # profiles of the GPU these runs came from, and the loaders take a path.
+    groups = pd.read_csv(groups_path) if groups_path.exists() else pd.DataFrame()
+    gpu_name = extract_gpu_name(groups)
 
     if args.table in ("base", "all"):
-        agg = load_base(groups_path, individual)
+        agg = load_base(groups, individual)
         emit_table(
             out_dir,
             "table_base",
-            gen_base_merged_tex(agg, reg, out_format="tex"),
-            gen_base_merged_tex(agg, reg, out_format="pdf"),
+            gen_base_merged_tex(agg, reg, out_format="tex", gpu_name=gpu_name),
+            gen_base_merged_tex(agg, reg, out_format="pdf", gpu_name=gpu_name),
         )
     if args.table in ("hpo", "all"):
-        agg = load_hpo(groups_path, individual)
+        agg = load_hpo(groups, individual)
         emit_table(
             out_dir,
             "table_hpo",
-            gen_hpo_merged_tex(agg, reg, out_format="tex"),
-            gen_hpo_merged_tex(agg, reg, out_format="pdf"),
+            gen_hpo_merged_tex(agg, reg, out_format="tex", gpu_name=gpu_name),
+            gen_hpo_merged_tex(agg, reg, out_format="pdf", gpu_name=gpu_name),
         )
 
     print("Done.")
