@@ -13,16 +13,13 @@ updates:
     directory: /
     schedule:
       interval: monthly
-    # One pull request for all of them, not one each. Ungrouped, the first run
-    # opened five — and they all edit the same two files, so merging one left
-    # the other four needing a rebase before they could go in. Grouped, the
-    # review is "do the actions move" once a month instead of five times.
+    # Monthly above and grouped here is the whole of it: one pull request, once
+    # a month, carrying every action that moved. Ungrouped, the first run opened
+    # five — and they all edit the same two workflow files, so merging one left
+    # the other four needing a rebase before they could go in.
     groups:
       actions:
         patterns: ["*"]
-    # A backstop, not a target: if this is ever more than one, something is
-    # escaping the group above.
-    open-pull-requests-limit: 3
     commit-message:
       prefix: "ci"
     labels: []
