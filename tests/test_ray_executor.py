@@ -187,7 +187,7 @@ def test_pinned_workers_re_estimate_the_trial_count(
     """The joint optimiser answers "N trials *at W workers*", because each
     worker costs CPU share and its own RAM. Keeping N and swapping in a
     different W is how a capped run OOMs anyway — the shared policy in
-    ``ExecutionStrategy._resolve_layout`` re-estimates for exactly that
+    ``ExecutionStrategy.resolve_layout`` re-estimates for exactly that
     reason, and Ray's profiled path was skipping it."""
     from fugue.helpers.hardware import HardwareBudget
 

@@ -72,13 +72,11 @@ class UnifiedModelFeatures:
     def to_csv_str(self) -> str:
         """Compact representation for the master_groups CSV column.
 
-        Built from ``FEATURES`` so the tokens exist once: this string is a
-        data key — every recorded run is filtered by it, and the campaign
-        matches it to decide what ``--resume`` still owes.
+        Deferred to ``FEATURES`` so the tokens and the format exist once: this
+        string is a data key — every recorded run is filtered by it, and the
+        campaign matches it to decide what ``--resume`` still owes.
         """
-        return ",".join(
-            f"{f.key}:{int(getattr(self, f.name))}" for f in FEATURES.features
-        )
+        return FEATURES.csv_str(self)
 
 
 # ── This executor's command line ─────────────────────────────────────────────
@@ -139,5 +137,8 @@ FEATURES = FeatureSet(
         "Individual --enable-* flags can re-activate features one by one."
     ),
     sweeps=(ABLATION,),
-    build_target="fugue.core.executors.unified_features:UnifiedModelFeatures",
+    # The class itself: this module is already imported by the time anyone
+    # reads FEATURES, so naming it by path would only add a string to keep
+    # correct through a rename.
+    build_target=UnifiedModelFeatures,
 )

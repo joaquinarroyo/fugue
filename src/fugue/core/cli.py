@@ -767,7 +767,11 @@ def run(argv: Sequence[str] | None = None) -> int:
     cell = cells[0]
     features = _features_for(cell.executor, args)
     if features is not None:
-        print(f"  [{cell.executor}/features] {features.to_csv_str()}")
+        # The signature comes from the declaration, not from the built object:
+        # an executor declaring features does not owe the format a method.
+        declared = get_executor(cell.executor).features()
+        assert declared is not None
+        print(f"  [{cell.executor}/features] {declared.csv_str(features)}")
 
     # Create runner and execute experiment
     runner = ExperimentRunner()

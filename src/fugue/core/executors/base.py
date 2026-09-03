@@ -27,6 +27,44 @@ def _recorded_for(slug: str) -> tuple[str, ...]:
         return ()
 
 
+def _samples_per_group(slug: str) -> bool:
+    """Whether this executor's GPU metrics come from a group-level monitor."""
+    from fugue.core.executors.registry import get_executor
+
+    try:
+        return get_executor(slug).group_gpu_metrics
+    except ValueError:
+        return True
+
+
+def _group_energy(
+    gpu_group: dict[str, Any], results: list[dict[str, Any]], executor: str
+) -> float | None:
+    """The group's energy: measured for the whole group, or summed from its jobs.
+
+    Which one is not a guess from an empty dict — it is what the executor
+    declares. Jobs that ran *concurrently* each sample the whole device, so
+    adding their energies counts the same joules K times; only an executor
+    whose jobs run one at a time (``group_gpu_metrics=False``) can be summed.
+    SequentialExecutor built that sum by hand while everyone else read the
+    monitor, and here both answers come out of the same place.
+    """
+    measured = gpu_group.get("energy_j")
+    if measured is not None:
+        return float(measured)
+    if _samples_per_group(executor):
+        # Its metrics come from a monitor that reported none: not measured.
+        return None
+    per_job = [r.get("energy_j") for r in results]
+    if results and not any(e is not None for e in per_job):
+        # Jobs ran and none reported energy — a card without the NVML counter,
+        # or no card at all. Blank says "not measured"; a 0 here would be a
+        # measurement that never happened. An empty group still sums to 0,
+        # which is the arithmetic and not a claim about hardware.
+        return None
+    return float(sum(e for e in per_job if e is not None))
+
+
 class ExecutionStrategy(ABC):
     """Abstract base class for execution strategies."""
 
@@ -43,7 +81,7 @@ class ExecutionStrategy(ABC):
         self._max_parallel = max_parallel
         self._num_workers = num_workers
 
-    def _resolve_layout(
+    def resolve_layout(
         self,
         *,
         K: int,
@@ -139,6 +177,58 @@ class ExecutionStrategy(ABC):
         """
         ...
 
+    def finish(
+        self,
+        jobs: list[JobSpec],
+        results: list[dict[str, Any]],
+        *,
+        T_group: float,
+        workers: int,
+        units: int | None = None,
+        gpu_group: dict[str, Any] | None = None,
+        K: int | None = None,
+        group_id: str | None = None,
+        **recorded: Any,
+    ) -> dict[str, Any]:
+        """The group row for this run. Pass what only this executor knows.
+
+        Everything else is already here: the id, the slug the run is recorded
+        under, how many jobs there were and whether they compiled come from
+        ``self`` and ``jobs``, and the totals from ``results``. Every executor
+        used to spell those four out at the call site, identically, which is
+        four chances each to pass the wrong one — and the reason writing an
+        executor started by reading somebody else's.
+
+        Args:
+            jobs: what was asked for. Supplies K and the compile flag.
+            results: what came back, one dict per job.
+            T_group: wall-clock for the group. *Where* the clock starts stays
+                the executor's decision — it is a measurement boundary, not
+                bookkeeping — so it is passed rather than taken here.
+            workers: DataLoader workers per unit, as actually used.
+            units: concurrent units, as actually used. Left out by an executor
+                that runs one job at a time, where the column has no meaning.
+            gpu_group: group-level GPU metrics, for executors that sample the
+                device once for the whole group instead of per job.
+            K: how many units the group represents, when that is not
+                ``len(jobs)`` — the unified model counts sub-models.
+            group_id: the id, when the executor minted it earlier for its own
+                logs. One is minted here otherwise.
+            **recorded: this executor's own columns, as declared in its spec.
+        """
+        return self._build_group_metrics(
+            group_id or self.new_group_id(),
+            self.slug,
+            results,
+            T_group,
+            len(jobs) if K is None else K,
+            gpu_group or {},
+            units,
+            workers,
+            compile=jobs[0].compile if jobs else False,
+            **recorded,
+        )
+
     @staticmethod
     def _build_group_metrics(
         group_id: str,
@@ -147,7 +237,7 @@ class ExecutionStrategy(ABC):
         T_group: float,
         K: int,
         gpu_group: dict[str, Any],
-        eff_parallel: int,
+        eff_parallel: int | None,
         effective_nw: int,
         compile: bool = False,
         **recorded: Any,
@@ -178,7 +268,7 @@ class ExecutionStrategy(ABC):
             "T_group": T_group,
             "total_samples": total_samples,
             "throughput_group": throughput_group,
-            "energy_group": gpu_group.get("energy_j"),
+            "energy_group": _group_energy(gpu_group, results, executor),
             "gpu_util_mean": gpu_group.get("gpu_util_mean"),
             "gpu_util_max": gpu_group.get("gpu_util_max"),
             "vram_peak_mb": gpu_group.get("vram_peak_mb"),

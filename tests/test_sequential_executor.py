@@ -127,8 +127,15 @@ def test_handles_empty_job_list_gracefully(mocked_train_one) -> None:
     assert group_metrics["compile"] is False
 
 
-def test_energy_handles_none_values(monkeypatch) -> None:
-    """`energy_j` may be None when GPU monitoring is disabled — must not crash."""
+def test_energy_is_blank_when_no_job_measured_it(monkeypatch) -> None:
+    """`energy_j` may be None when GPU monitoring is disabled — must not crash.
+
+    And must not answer 0 either: jobs ran, nothing measured their energy, and
+    a 0 in that cell is a measurement that never happened — indistinguishable,
+    once in the CSV, from a run that genuinely drew no power. None reads back
+    as an empty cell, which is what "not measured" looks like everywhere else
+    in these files.
+    """
 
     def fake_train_one(job, gpu_index, seed, num_workers, **kwargs):
         return {
@@ -139,4 +146,4 @@ def test_energy_handles_none_values(monkeypatch) -> None:
 
     monkeypatch.setattr(TrainingManager, "train_one", staticmethod(fake_train_one))
     _, gm = SequentialExecutor().execute(_make_jobs(2), gpu_index=0, seed=0)
-    assert gm["energy_group"] == 0
+    assert gm["energy_group"] is None

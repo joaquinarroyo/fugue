@@ -30,7 +30,6 @@ class SequentialExecutor(ExecutionStrategy):
         Returns:
             Tuple of (results list, group_metrics dict)
         """
-        group_id = self.new_group_id()
         # One job at a time, so there is nothing to lay out: --max-parallel has
         # no meaning here and only --num-workers changes anything.
         effective_nw = self._workers(os.cpu_count() or 0)
@@ -43,19 +42,8 @@ class SequentialExecutor(ExecutionStrategy):
         ]
         T_group = time.perf_counter() - t0
 
-        # Aggregate metrics
-        total_samples = sum(r.get("total_samples", 0) for r in results)
-        energy_group = sum(r.get("energy_j", 0) or 0 for r in results)
-        throughput_group = total_samples / T_group if T_group > 0 else 0.0
-        group_metrics = {
-            "group_id": group_id,
-            "T_group": T_group,
-            "total_samples": total_samples,
-            "throughput_group": throughput_group,
-            "energy_group": energy_group,
-            "K": len(jobs),
-            "executor": self.slug,
-            "compile": jobs[0].compile if jobs else False,
-            "num_workers": effective_nw,
-        }
-        return results, group_metrics
+        # No group-level monitor here: this executor's GPU metrics are per job,
+        # and the group's energy is their sum, which `finish` does.
+        return results, self.finish(
+            jobs, results, T_group=T_group, workers=effective_nw
+        )

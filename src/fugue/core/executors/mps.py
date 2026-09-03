@@ -199,7 +199,7 @@ class MPSExecutor(ExecutionStrategy):
         K = len(jobs)
         budget = self.profile_budget(jobs)
         vram_per_job, ram_per_job, ram_marginal = budget or (None, None, None)
-        eff_parallel, effective_nw = self._resolve_layout(
+        eff_parallel, effective_nw = self.resolve_layout(
             K=K,
             gpu_index=gpu_index,
             vram_mb=vram_per_job,
@@ -279,18 +279,16 @@ class MPSExecutor(ExecutionStrategy):
             group_mon.stop()
             gpu_group = group_mon.summary()
 
-            group_metrics = self._build_group_metrics(
-                group_id,
-                self.slug,
+            return results, self.finish(
+                jobs,
                 results,
-                T_group,
-                K,
-                gpu_group,
-                eff_parallel,
-                effective_nw,
-                compile=jobs[0].compile if jobs else False,
+                group_id=group_id,
+                T_group=T_group,
+                units=eff_parallel,
+                workers=effective_nw,
+                gpu_group=gpu_group,
+                K=K,
             )
-            return results, group_metrics
         finally:
             if mps_was_started:
                 MPSManager.stop()

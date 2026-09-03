@@ -26,10 +26,10 @@ already recorded under the old name.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from pkgutil import resolve_name
 from typing import TYPE_CHECKING, Any
 
 from fugue.core.executors.features import FeatureSet
+from fugue.helpers.targets import resolve
 
 if TYPE_CHECKING:
     from fugue.core.executors.base import ExecutionStrategy
@@ -60,14 +60,20 @@ class ExecutorSpec:
     #: FeatureSet`: the flags it accepts, the signature they record, and the
     #: sweeps over them. Empty when the executor has no optional behaviour.
     #: Resolved only when someone asks for it, so building the table stays as
-    #: cheap as reading a label.
-    features_target: str = ""
+    #: cheap as reading a label. The FeatureSet itself is accepted too, for a
+    #: plugin that has it in hand and pays no import to say so.
+    features_target: str | FeatureSet = ""
     #: Columns this executor writes into ``master_groups.csv`` beyond the ones
     #: every run has. Declared here so the schema is the union of what the
     #: registered executors record — ``scheduler`` and the feature signature
     #: used to be written out by hand in ``helpers.artifacts``, which is how a
     #: column nobody else can produce ends up in everybody's header.
     records: tuple[str, ...] = ()
+    #: Columns this executor writes into ``master_individual.csv`` beyond the
+    #: ones every job has — what its own machinery did with one job, which the
+    #: workload that built the job cannot know. Filled from the per-job result
+    #: dict; see ``helpers.artifacts.append_individual``.
+    records_job: tuple[str, ...] = ()
     options: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -84,7 +90,7 @@ class ExecutorSpec:
         """This executor's command-line surface, imported on first use."""
         if not self.features_target:
             return None
-        loaded = resolve_name(self.features_target)
+        loaded = resolve(self.features_target)
         assert isinstance(loaded, FeatureSet)
         return loaded
 
@@ -92,7 +98,7 @@ class ExecutorSpec:
         """The executor class, imported on first use."""
         if self.cls is not None:
             return self.cls
-        return resolve_name(self.target)
+        return resolve(self.target)
 
 
 _REGISTRY: dict[str, ExecutorSpec] = {}
@@ -177,6 +183,14 @@ def recorded_columns() -> list[str]:
     columns: list[str] = []
     for spec in _REGISTRY.values():
         columns += [c for c in spec.records if c not in columns]
+    return columns
+
+
+def recorded_job_columns() -> list[str]:
+    """Every per-job column the registered executors write, in registry order."""
+    columns: list[str] = []
+    for spec in _REGISTRY.values():
+        columns += [c for c in spec.records_job if c not in columns]
     return columns
 
 

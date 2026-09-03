@@ -46,6 +46,37 @@ def workload_slugs() -> list[str]:
     return list(_WORKLOADS)
 
 
+def scheduled_modes() -> tuple[str, ...]:
+    """Workload types whose jobs are trials an executor should schedule.
+
+    The figures partition their rows by this, because it is what decides what
+    a plot series *is*: for these, an executor that schedules draws one series
+    per scheduler, and for the rest the column is empty and there is nothing to
+    split on. ``figs.plotter`` used to answer with two tuples written out by
+    hand — so a workload registered from a plugin appeared in the comparisons
+    that ask this registry and vanished from the two that did not.
+    """
+    return tuple(s for s in _WORKLOADS if _WORKLOADS[s].uses_trial_scheduler)
+
+
+def unscheduled_modes() -> tuple[str, ...]:
+    """The complement of :func:`scheduled_modes`, in registration order."""
+    return tuple(s for s in _WORKLOADS if not _WORKLOADS[s].uses_trial_scheduler)
+
+
+def recorded_job_columns() -> list[str]:
+    """Every per-job column the registered workloads declare, in order.
+
+    The individual half of what ``core.executors.registry.recorded_columns``
+    does for groups: the schema is the union of what is registered, so a
+    workload from a plugin gets its column without editing the writer.
+    """
+    columns: list[str] = []
+    for cls in _WORKLOADS.values():
+        columns += [c for c in cls.records if c not in columns]
+    return columns
+
+
 def workload_class(slug: str | None) -> type[WorkloadStrategy]:
     if slug not in _WORKLOADS:
         known = ", ".join(workload_slugs())
@@ -92,6 +123,13 @@ class WorkloadStrategy(ABC):
     #: ``fugue validate`` asks instead of carrying a table of its own — that
     #: table went stale the moment somebody registered a fifth type.
     required_keys: tuple[str, ...] = ()
+
+    #: Columns this workload adds to ``master_individual.csv``, filled from the
+    #: ``extra`` it hands each job. Declared here for the same reason an
+    #: executor declares its group columns: what distinguishes one job of a
+    #: workload from another is the workload's knowledge, and without a channel
+    #: for it the value survives only inside ``job_id`` as text.
+    records: tuple[str, ...] = ()
 
     #: Whether this workload takes several models, each paired with its own
     #: dataset, rather than one of each. The CLI asks for this instead of
@@ -169,6 +207,7 @@ class WorkloadStrategy(ABC):
         split: SplitSpec,
         overrides: dict[Any, Any] | None = None,
         compile: bool = False,
+        extra: dict[str, Any] | None = None,
     ) -> JobSpec:
         """
         Create a JobSpec from experiment config with optional overrides.
@@ -225,6 +264,9 @@ class WorkloadStrategy(ABC):
             optimizer_kwargs=opt_kw,
             task=task,
             compile=compile,
+            # Sorted so the same call builds the same frozen job twice, which
+            # is what lets two of them compare equal.
+            extra=tuple(sorted((extra or {}).items())),
         )
 
 
@@ -439,6 +481,12 @@ class MultiModelWorkload(WorkloadStrategy):
                     optimizer_kwargs=opt_kw,
                     task=task,
                     compile=compile,
+                    # This workload builds its jobs itself — each entry brings
+                    # its own model, dataset and hyperparameters, which is what
+                    # ``_make_job`` cannot express. The ``extra`` channel is
+                    # still wired, so a workload written from this one as a
+                    # template can declare ``records`` and have it arrive.
+                    extra=tuple(sorted((entry.get("extra") or {}).items())),
                 )
             )
         return jobs

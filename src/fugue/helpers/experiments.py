@@ -348,9 +348,9 @@ def stored(path: str | Path | None = None) -> dict[str, dict[str, Any]]:
 
     Absent is the ordinary state — nobody has defined one yet — so it reads as
     empty rather than raising. There is no search: what is not in
-    :func:`helpers.paths.registry_dir` does not exist.
+    :func:`helpers.paths.experiments_dir` does not exist.
     """
-    target = Path(path) if path else paths.registry_dir() / "experiments.json"
+    target = Path(path) if path else paths.experiments_dir() / "experiments.json"
     if not target.exists():
         return {}
     with target.open(encoding="utf-8") as fh:

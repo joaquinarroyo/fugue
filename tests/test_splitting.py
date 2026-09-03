@@ -75,3 +75,80 @@ def test_kfold_rejects_k_le_1() -> None:
 def test_unknown_kind_raises() -> None:
     with pytest.raises(ValueError):
         Splitter.make_split(_ds(), SplitSpec(kind="bogus"))
+
+
+# ── train_frac: the second axis, over any kind ───────────────────────────────
+
+
+def test_train_frac_shrinks_the_training_side_of_a_fixed_split() -> None:
+    """A fixed split has no train subset until a fraction is asked for."""
+    train, val = Splitter.make_split(_ds(100), SplitSpec(kind="fixed", train_frac=0.25))
+    assert train is not None and len(train) == 25
+    # The validation side is still the dataset's own: subsampling the training
+    # data must not invent a validation split that was not asked for.
+    assert val is None
+
+
+def test_train_frac_composes_with_kfold() -> None:
+    """The fold is still the fold; only the training side gets smaller.
+
+    This is what makes it a dimension rather than a kind: a learning curve over
+    cross-validation needs both at once, and one enum cannot carry two answers.
+    """
+    ds = _ds(100)
+    full_train, full_val = Splitter.make_split(ds, SplitSpec(kind="kfold", k=5, seed=0))
+    half_train, half_val = Splitter.make_split(
+        ds, SplitSpec(kind="kfold", k=5, seed=0, train_frac=0.5)
+    )
+    assert full_train is not None and half_train is not None
+    assert len(full_train) == 80 and len(half_train) == 40
+    assert full_val is not None and half_val is not None
+    assert len(full_val) == len(half_val) == 20
+
+
+def test_train_frac_is_deterministic_and_validated() -> None:
+    ds = _ds(100)
+    spec = SplitSpec(kind="fixed", train_frac=0.3, seed=7)
+    first, _ = Splitter.make_split(ds, spec)
+    second, _ = Splitter.make_split(ds, spec)
+    assert first is not None and second is not None
+    assert [first[i][1].item() for i in range(len(first))] == [
+        second[i][1].item() for i in range(len(second))
+    ]
+    with pytest.raises(ValueError):
+        Splitter.make_split(ds, SplitSpec(train_frac=0.0))
+
+
+# ── register_split: a workload can bring its own partition ───────────────────
+
+
+def test_a_registered_split_is_dispatched_to_and_gets_train_frac_for_free() -> None:
+    """The extension point, from the outside.
+
+    A temporal split — train on the first half, validate on the rest — is the
+    kind of thing that used to require editing splitting.py. Registered, it is
+    reached by ``kind`` and still gets ``train_frac`` applied to whatever it
+    returns, because that axis is handled once, above every kind.
+    """
+    from torch.utils.data import Subset
+
+    from fugue.helpers import splitting
+
+    @splitting.register_split("test_temporal")
+    def _temporal(dataset, spec):
+        cut = len(dataset) // 2
+        return splitting.Split(
+            Subset(dataset, list(range(cut))),
+            Subset(dataset, list(range(cut, len(dataset)))),
+        )
+
+    try:
+        assert "test_temporal" in splitting.split_kinds()
+        train, val = Splitter.make_split(
+            _ds(100), SplitSpec(kind="test_temporal", train_frac=0.5)
+        )
+        assert train is not None and val is not None
+        assert len(train) == 25  # half of the 50 the split handed over
+        assert len(val) == 50
+    finally:
+        del splitting._SPLITS["test_temporal"]

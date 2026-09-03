@@ -22,9 +22,11 @@ figure and ``fugue list`` do — still costs no import of the executor itself.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from dataclasses import dataclass
-from pkgutil import resolve_name
 from typing import Any
+
+from fugue.helpers.targets import resolve
 
 
 @dataclass(frozen=True)
@@ -76,11 +78,14 @@ class Sweep:
 class FeatureSet:
     """An executor's whole command-line surface for its optional behaviour.
 
-    ``build_target`` names the callable that turns ``{feature name: bool}``
-    into whatever the executor's constructor takes. That object must expose
-    ``to_csv_str()``: it is the single implementation of the recorded
-    signature, so the string a campaign matches on resume is by construction
-    the string the run will write.
+    ``build_target`` is the callable that turns ``{feature name: bool}`` into
+    whatever the executor's constructor takes — the callable itself, or the
+    ``"module:attr"`` path of one when importing it early would cost something.
+
+    The recorded signature is computed here, from this declaration
+    (:meth:`csv_str`), so the string a campaign matches on resume is by
+    construction the string the run will write, and an executor does not
+    reimplement the format to get one.
     """
 
     features: tuple[Feature, ...] = ()
@@ -89,8 +94,8 @@ class FeatureSet:
     baseline_flag: str = ""
     baseline_help: str = ""
     sweeps: tuple[Sweep, ...] = ()
-    #: ``"module:callable"``, resolved on first use.
-    build_target: str = ""
+    #: The callable, or ``"module:callable"`` resolved on first use.
+    build_target: str | Callable[..., Any] = ""
 
     # ── Parsing ──────────────────────────────────────────────────────────────
 
@@ -168,11 +173,30 @@ class FeatureSet:
 
     def build(self, values: dict[str, bool]) -> Any:
         """The object the executor's constructor takes."""
-        return resolve_name(self.build_target)(**values)
+        return resolve(self.build_target)(**values)
+
+    def csv_str(self, features: Any) -> str:
+        """The signature of a built features object.
+
+        Here rather than on each executor's features dataclass, which is where
+        it used to be written out: the format is the declaration's business,
+        and two copies of it are two chances for a resume to match a row the
+        run will not write.
+        """
+        return ",".join(
+            f"{feature.key}:{int(getattr(features, feature.name))}"
+            for feature in self.features
+        )
 
     def signature(self, values: dict[str, bool]) -> str:
-        """What a run with these settings records in the CSV."""
-        return str(self.build(values).to_csv_str())
+        """What a run with these settings records in the CSV.
+
+        Built and then read back, rather than formatted off ``values``: a
+        features object that normalises its own flags — one that turns streams
+        off when compiling, say — must record the string it settled on, and
+        that is the string ``--resume`` has to look for.
+        """
+        return self.csv_str(self.build(values))
 
     def values_for(self, enabled: tuple[str, ...]) -> dict[str, bool]:
         """``{feature name: bool}`` for a rung's set of enabled features.
