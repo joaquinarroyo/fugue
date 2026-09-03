@@ -20,6 +20,12 @@ INDIVIDUAL_COLUMNS = [
     "executor",
     "compile",
     "num_workers",
+    # Which slice of the data this job trained on: the fold or trial index, and
+    # how much of the training side it used (1.0 unless a learning curve asked
+    # for less). Both used to survive only inside job_id, so telling one fold's
+    # row from another's meant parsing a string.
+    "split_id",
+    "train_frac",
     "total_time_s",
     "total_samples",
     "throughput_sps",
@@ -91,6 +97,19 @@ _SHARED_GROUP_COLUMNS = [
     "cpu_model",
     "cpu_cores",
 ]
+
+
+def _individual_columns() -> list[str]:
+    """The per-job schema: the shared columns, with whatever the registered
+    workloads and executors declare about a single job spliced after its
+    identity and before its measurements."""
+    from fugue.core.executors import recorded_job_columns as executor_job_columns
+    from fugue.core.workloads import recorded_job_columns as workload_job_columns
+
+    declared = workload_job_columns()
+    declared += [c for c in executor_job_columns() if c not in declared]
+    cut = INDIVIDUAL_COLUMNS.index("total_time_s")
+    return INDIVIDUAL_COLUMNS[:cut] + declared + INDIVIDUAL_COLUMNS[cut:]
 
 
 def _group_columns() -> list[str]:
@@ -259,6 +278,8 @@ class ArtifactManager:
             "executor": executor,
             "compile": result.get("compile", False),
             "num_workers": num_workers,
+            "split_id": result.get("split_id"),
+            "train_frac": result.get("train_frac"),
             "total_time_s": result.get("total_time_s"),
             "total_samples": result.get("total_samples"),
             "throughput_sps": result.get("throughput_sps"),
@@ -280,7 +301,22 @@ class ArtifactManager:
             "amp": config.get("amp"),
         }
 
-        _append_row(master_path, INDIVIDUAL_COLUMNS, row)
+        # What the workload attached to this job, plus anything the executor
+        # measured per job. Two sources because they know different things: the
+        # workload knows which point of a sweep this job is, the executor knows
+        # what its own machinery did with it. Read from ``extra`` first and from
+        # the result itself second, so an executor can record without going
+        # through the JobSpec it was handed.
+        columns = _individual_columns()
+        extra = result.get("extra") or {}
+        for column in columns:
+            if column in INDIVIDUAL_COLUMNS:
+                continue
+            value = result.get(column, extra.get(column))
+            # Not `or ""`: a recorded 0 or False is a measurement, not a blank.
+            row[column] = "" if value is None else value
+
+        _append_row(master_path, columns, row)
         ArtifactManager.save_gpu_samples(result, group_id)
 
     @staticmethod

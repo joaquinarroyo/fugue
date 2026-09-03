@@ -192,7 +192,7 @@ class RayExecutor(ExecutionStrategy):
             # Unprofiled workload: nothing to divide the memory by. Fall back to
             # the shared policy (everything at once, or whatever --max-parallel
             # says) and give Ray a CPU share consistent with that.
-            eff_parallel, effective_nw = self._resolve_layout(
+            eff_parallel, effective_nw = self.resolve_layout(
                 K=K, gpu_index=gpu_index, vram_mb=None, ram_mb=None
             )
             return (
@@ -409,6 +409,9 @@ class RayExecutor(ExecutionStrategy):
             "seed": job_dict.get("seed"),
             "early_stopped": early_stopped,
             "epochs_run": epochs_run,
+            # Under a scheduler, split_id is the trial id — the value that
+            # should stop living inside job_id as text.
+            **TrainingManager.serialized_job_record_fields(job_dict),
         }
 
     def execute(
@@ -496,21 +499,19 @@ class RayExecutor(ExecutionStrategy):
             group_mon.stop()
             gpu_group = group_mon.summary()
 
-            group_metrics = self._build_group_metrics(
-                group_id,
-                self.slug,
+            return results, self.finish(
+                jobs,
                 results,
-                T_group,
-                K,
-                gpu_group,
-                eff_parallel,
-                effective_nw,
-                compile=jobs[0].compile if jobs else False,
+                group_id=group_id,
+                T_group=T_group,
+                units=eff_parallel,
+                workers=effective_nw,
+                gpu_group=gpu_group,
+                K=K,
                 # Declared in this executor's spec as ``records``; only a run
                 # that schedules trials has one to report.
                 scheduler=self._scheduler if scheduled else None,
             )
-            return results, group_metrics
         finally:
             ray.shutdown()
             import shutil
@@ -664,6 +665,7 @@ class TrainActor:
             "gpu_samples": [],
             "env": HardwareInfo.get_env_info(gpu_index=self.gpu_index),
             "seed": seed,
+            **TrainingManager.job_record_fields(job),
         }
 
         # Free per-job objects; dataset and CUDA context stay alive in actor

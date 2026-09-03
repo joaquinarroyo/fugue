@@ -569,6 +569,7 @@ def _build_job_result(
         "gpu_samples": [],
         "env": env_info,
         "seed": seed,
+        **TrainingManager.job_record_fields(job),
     }
 
 
@@ -1753,16 +1754,16 @@ class UnifiedModelExecutor(ExecutionStrategy):
         K_eff = len(biggest[0])
         num_workers = biggest[1]
 
-        metrics = self._build_group_metrics(
-            group_id,
-            self.slug,
+        return results, self.finish(
+            all_jobs,
             results,
-            T_group,
-            K_total,
-            gpu_group,
-            K_eff,
-            num_workers,
-            compile=all_jobs[0].compile,
+            group_id=group_id,
+            T_group=T_group,
+            units=K_eff,
+            workers=num_workers,
+            gpu_group=gpu_group,
+            # Sub-models, not jobs: a bucket trains several at once.
+            K=K_total,
             # Which extensions were on, so a later read can compare full
             # against baseline against one-feature runs without the flags that
             # produced them. Declared in this executor's spec as ``records``;
@@ -1770,4 +1771,3 @@ class UnifiedModelExecutor(ExecutionStrategy):
             # mechanism no other executor could reach.
             features=self._features.to_csv_str(),
         )
-        return results, metrics

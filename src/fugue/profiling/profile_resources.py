@@ -848,7 +848,7 @@ def build_parser() -> argparse.ArgumentParser:
     # profile nobody would ever load, and the next run still reported the
     # profile as missing — pointing at the command that had just succeeded.
     parser.add_argument(
-        "--output", type=str, default=str(paths.registry_dir() / "ram_profiles.json")
+        "--output", type=str, default=str(paths.profiles_dir() / "ram_profiles.json")
     )
     parser.add_argument(
         "--margin",

@@ -57,8 +57,8 @@ pytest tests/ --cov              # + coverage (floor: 40%, see pyproject)
 
 # Compile the thesis (separate repo; tectonic is at /opt/homebrew/bin/tectonic)
 # Figures and tables are generated here into figs/<timestamp>/ and copied BY HAND
-# into the document repo: images to figs/, table_*.tex to src/src/.
-cd ../thesis/src && tectonic -X compile main.tex   # -> ../thesis/src/main.pdf
+# into the document repo: images to figs/, table_*.tex to paper/src/.
+cd ../thesis/paper && tectonic main.tex            # -> ../thesis/paper/main.pdf
 
 # `fugue` is the only entry point (after `pip install -e .`); every runnable
 # piece is a sub-command of it, listed by `fugue --help`. See src/fugue/core/commands.py.
@@ -142,7 +142,8 @@ helpers/stacked_optim.py     # StackedSGD/StackedAdam: optimizers over stacked p
 helpers/hardware.py          # GPUMonitor, estimate_max_parallel(), optimize_cluster_layout(), gpu_compute_mode()
 helpers/prefetch.py          # Downloads the datasets ahead of a run, so a campaign does not stall on the network
 
-core/executors/base.py       # ExecutionStrategy ABC + _resolve_layout(): where an executor turns a profile into a layout
+core/executors/base.py       # ExecutionStrategy ABC. resolve_layout(): profile -> layout. finish(): what an executor returns, given only what it alone knows
+examples/plugin.py           # A whole plugin — model, dataset, workload, executor — registered from outside. tests/test_example_plugin.py runs it on CPU
 core/executors/features.py   # FeatureSet: how an executor publishes its own CLI flags and ablation ladder
 core/executors/unified_features.py # The unified model's three extensions and the six ablation rungs
 helpers/artifacts.py         # ArtifactManager: CSV/JSON persistence (+ CSV schema migration)
@@ -170,6 +171,18 @@ figs/sizes.py                # What a size class costs per job, read from ram_pr
 figs/tradeoffs.py            # `--comparison tradeoffs`: power vs time with energy isocurves, the VRAM law in K, and the cumulative profile
 ```
 
+## Figure size
+
+Every figure is drawn at `FIG_WIDTH_IN` (6.3 in), the text width of the
+document that embeds them, so LaTeX includes them at natural size and 8.5 pt
+in the figure is 8.5 pt on the page.
+
+Height is not free either: figures that the document stacks as a
+compile/no-compile pair must stay at or below **2.5 in**, because a taller pair
+cannot share a page with text and LaTeX answers by giving it a page of its own
+and leaving the previous one half empty. The single-panel figures have more
+room.
+
 ## Configuration (environment)
 
 Nothing below is required; each has a working default. They exist so a clone
@@ -180,6 +193,8 @@ runs somewhere other than the original GCP VM without editing code.
 | `FUGUE_DATA_DIR` | `<repo>/data` | Reuse datasets already on disk |
 | `FUGUE_RUNS_DIR` | `<repo>/runs` | Where results and master CSVs are written |
 | `FUGUE_REGISTRY_DIR` | `<repo>/registry` | Where what *you* define and measure is stored — starts empty, never searched past |
+| `FUGUE_EXPERIMENTS_DIR` | `$FUGUE_REGISTRY_DIR` | Just `experiments.json`. Set it to define experiments of your own without giving up the measured profiles |
+| `FUGUE_PROFILES_DIR` | `$FUGUE_REGISTRY_DIR` | Just `ram_profiles.json`. The other half of the split: measurements belong to a card, experiments to you |
 | `FUGUE_FIGS_DIR` | `<repo>/figs` | Root for each render's timestamped output directory |
 | `FUGUE_OFFLINE` | unset | Truthy: never download; loaders fail naming the path expected |
 | `FUGUE_PLUGINS` | unset | Comma-separated modules or `.py` files registering extra models/datasets |
@@ -304,7 +319,7 @@ selects the config that maximises parallel jobs then DataLoader workers.
 MPSExecutor uses one pass; RayExecutor uses two passes (head overhead → worker overhead).
 
 Profiles are optional. With no profile for a (model, dataset) pair there is no
-memory figure to divide by, so `ExecutionStrategy._resolve_layout()` warns and
+memory figure to divide by, so `ExecutionStrategy.resolve_layout()` warns and
 runs every job at once — `--max-parallel N` / `--num-workers N` override the
 layout in that case and in every other. An unprofiled GPU keeps its own key and
 resolves to an empty profile dict; it never borrows another card's numbers.
@@ -318,7 +333,7 @@ column now. Root overridable with `$FUGUE_RUNS_DIR`.
 
 **master_groups.csv** (27): `group_id, exp_id, executor, compile, mode, size, K, max_parallel, num_workers, scheduler, features, T_group, total_samples, throughput_group, energy_group, gpu_util_mean, gpu_util_max, vram_peak_mb, timestamp, gpu_name, torch_version, cuda_version, nv_driver_version, gpu_compute_mode, gpu_vram_total_mb, cpu_model, cpu_cores`
 
-**master_individual.csv** (27): `group_id, job_id, exp_id, dataset, model, executor, compile, num_workers, total_time_s, total_samples, throughput_sps, gpu_util_mean, gpu_util_max, vram_peak_mb, energy_j, early_stopped, epochs_run, gpu_name, final_train_loss, final_train_acc, final_val_loss, final_val_acc, seed, batch_size, epochs, lr, amp`
+**master_individual.csv** (29): `group_id, job_id, exp_id, dataset, model, executor, compile, num_workers, split_id, train_frac, total_time_s, total_samples, throughput_sps, gpu_util_mean, gpu_util_max, vram_peak_mb, energy_j, early_stopped, epochs_run, gpu_name, final_train_loss, final_train_acc, final_val_loss, final_val_acc, seed, batch_size, epochs, lr, amp`
 
 > `gpu_util_mean` is NaN in master_groups for `seq` — use per-job individual rows instead.
 >
