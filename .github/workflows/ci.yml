@@ -57,14 +57,6 @@ jobs:
       - run: pip install "$(grep -oE 'ruff==[0-9.]+' pyproject.toml)"
       - run: ruff check .
       - run: ruff format --check .
-      # The lock is a record, not an installer: nothing in CI or in setup.sh
-      # installs from it, because both pick the torch wheel per platform and a
-      # lock cannot choose a CUDA variant from the driver. What it buys is that
-      # a dependency bump arrives as a reviewable diff instead of as whatever
-      # the index resolved that morning. This fails when pyproject moved and
-      # the lock did not, which is the only way the record goes stale.
-      - run: pip install uv
-      - run: uv lock --check
 
   types:
     name: mypy

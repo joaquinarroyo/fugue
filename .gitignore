@@ -140,6 +140,14 @@ celerybeat.pid
 .venv
 env/
 venv/
+
+# Tooling
+# uv.lock is written by any `uv run` in this repo, and nothing here installs
+# from it: setup.sh and every CI job choose the torch wheel per platform, and
+# no lock can pick a CUDA variant from the driver. What a user installs comes
+# from the ranges in pyproject. So it would only be 270K of churn that moves
+# with every new torch — the same call chorus made.
+uv.lock
 ENV/
 env.bak/
 venv.bak/
