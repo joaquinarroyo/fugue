@@ -293,6 +293,8 @@ original machine without touching code.
 | `FUGUE_DATA_DIR` | `<repo>/data` | Reuse already-downloaded datasets |
 | `FUGUE_RUNS_DIR` | `<repo>/runs` | Where result CSVs are written |
 | `FUGUE_REGISTRY_DIR` | `<repo>/registry` | Where what *you* define and measure is stored. Starts empty; point it elsewhere and the tool reads and writes there, starting from scratch |
+| `FUGUE_EXPERIMENTS_DIR` | `$FUGUE_REGISTRY_DIR` | Just `experiments.json`. Define experiments of your own while still reading the profiles measured for a clone |
+| `FUGUE_PROFILES_DIR` | `$FUGUE_REGISTRY_DIR` | Just `ram_profiles.json`. Split from the above because the two have opposite lives: you write experiments, the machine measures profiles |
 | `FUGUE_FIGS_DIR` | `<repo>/figs` | Root of the figure renders |
 | `FUGUE_OFFLINE` | unset | If truthy nothing is downloaded: each loader fails naming the path it expected |
 | `FUGUE_PLUGINS` | unset | Modules or `.py` files that register extra models/datasets |
@@ -397,6 +399,16 @@ Everything the tool knows about lives in a registry and is declared with a
 decorator: models, datasets, workload types and executors. External code uses the
 same decorators as the built-ins and never imports the core.
 
+`examples/plugin.py` is all four in one file — a model, a dataset, a workload and
+an executor, registered from outside the package. It runs on CPU against a
+synthetic dataset, and `tests/test_example_plugin.py` runs it in CI, so it is the
+copy of this section that cannot go stale:
+
+```bash
+FUGUE_PLUGINS=examples/plugin.py FUGUE_EXPERIMENTS_DIR=examples \
+    fugue run --exp X01 --exec threads seq --no-save-results
+```
+
 ### Models and datasets
 
 ```python
@@ -429,11 +441,26 @@ where the colour and label of figures and tables come from.
 ```python
 from core.executors import ExecutionStrategy, register_executor
 
-@register_executor("mine", label="Mine", color="#8172B2")
+@register_executor("mine", label="Mine", color="#8172B2", records=("my_column",))
 class MyExecutor(ExecutionStrategy):
     def execute(self, jobs, gpu_index, seed):
-        ...                               # -> (results, group_metrics)
+        units, workers = self.resolve_layout(K=len(jobs), gpu_index=gpu_index, ...)
+        results = [...]                   # however this strategy runs them
+        return results, self.finish(
+            jobs, results, T_group=t, units=units, workers=workers,
+            my_column="whatever this executor alone measured",
+        )
 ```
+
+`finish()` builds the group row. Pass what only this executor knows — the group's
+wall-clock, the layout it used, its own declared columns — and the id, the slug,
+K, the compile flag and the totals come from the `jobs` and `results` already
+handed over. *Where* the clock starts is deliberately not decided for you: it is
+a measurement boundary, and each strategy draws it where it means to.
+
+A column is yours as soon as you declare it: `records` adds one to
+`master_groups.csv`, `records_job` adds one to `master_individual.csv` (filled
+from each per-job result), and the header is the union of what is registered.
 
 A workload type — how an experiment expands into jobs — is registered the same
 way, under the value the experiment's `type` field will carry:
@@ -443,8 +470,33 @@ from core.workloads import WorkloadStrategy, register_workload
 
 @register_workload("my_sweep")
 class MySweep(WorkloadStrategy):
+    records = ("my_axis",)                # a per-job column of its own
+
     def generate_jobs(self, exp_id, **kwargs):
         ...                               # -> [JobSpec, ...]
+        return [self._make_job(..., extra={"my_axis": value}) for value in ...]
+```
+
+What varies from job to job is the workload's knowledge, so it declares it:
+without `records` the value survives only inside `job_id`, as text.
+
+Splits carry two independent things, which is why "train on a quarter of the
+data" is not a kind of its own: `SplitSpec.kind` says how the data is
+partitioned (`fixed`, `holdout`, `kfold`), and `train_frac` says how much of the
+resulting training side is used. The second composes with every value of the
+first, and is recorded for every job.
+
+A partition the tool does not have — stratified, temporal, grouped — is
+registered like everything else, and gets `train_frac` applied to whatever it
+returns:
+
+```python
+from helpers.splitting import Split, register_split
+
+@register_split("temporal")
+def _temporal(dataset, spec):
+    cut = int(len(dataset) * 0.8)
+    return Split(Subset(dataset, range(cut)), Subset(dataset, range(cut, len(dataset))))
 ```
 
 An executor's declarative flags (`baseline`, `group_gpu_metrics`,

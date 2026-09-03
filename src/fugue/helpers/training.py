@@ -37,6 +37,12 @@ class JobSpec:
     optimizer_kwargs: tuple = ()
     task: str = "classification"
     compile: bool = False
+    #: What the workload that built this job wants recorded about it, as pairs
+    #: rather than a dict: this dataclass is frozen and travels to spawned
+    #: processes and Ray actors, the same reason ``optimizer_kwargs`` is a
+    #: tuple. Keys a workload declares in its ``records`` become columns of
+    #: master_individual.csv; the rest ride along for whoever reads the job.
+    extra: tuple[tuple[str, Any], ...] = ()
 
 
 class TrainingManager:
@@ -136,6 +142,35 @@ class TrainingManager:
         return total_time_s, train_metrics, val_metrics
 
     @staticmethod
+    def job_record_fields(job: JobSpec) -> dict[str, Any]:
+        """The per-job result fields that come from the job, not from training.
+
+        Every executor that builds its own result dict needs them — the unified
+        model and both of Ray's paths do, since neither goes through
+        :meth:`train_one` — and the copy that forgets one writes a blank column
+        with no error anywhere. So there is one copy, and the others spread it.
+        """
+        return {
+            "split_id": job.split.split_id,
+            "train_frac": job.split.train_frac,
+            "extra": dict(job.extra),
+        }
+
+    @staticmethod
+    def serialized_job_record_fields(job_dict: dict[str, Any]) -> dict[str, Any]:
+        """:meth:`job_record_fields` for a job that crossed a process boundary.
+
+        Ray Tune hands back the serialized dict rather than the JobSpec, and it
+        may be partial when a trial died early, so every field has a default.
+        """
+        split = job_dict.get("split", {})
+        return {
+            "split_id": split.get("split_id", 0),
+            "train_frac": split.get("train_frac", 1.0),
+            "extra": dict(tuple(pair) for pair in job_dict.get("extra", [])),  # type: ignore[misc]
+        }
+
+    @staticmethod
     def job_to_ray_dict(job: JobSpec, seed: int, gpu_index: int) -> dict:
         """Serialize a JobSpec to a picklable dict for Ray tasks or Tune."""
         return {
@@ -152,12 +187,14 @@ class TrainingManager:
                 "seed": job.split.seed,
                 "k": job.split.k,
                 "holdout": job.split.holdout,
+                "train_frac": job.split.train_frac,
             },
             "amp": job.amp,
             "optimizer": job.optimizer,
             "optimizer_kwargs": list(job.optimizer_kwargs),
             "task": job.task,
             "compile": job.compile,
+            "extra": [list(pair) for pair in job.extra],
             "seed": seed,
             "gpu_index": gpu_index,
         }
@@ -179,6 +216,7 @@ class TrainingManager:
             optimizer_kwargs=tuple(tuple(p) for p in d.get("optimizer_kwargs", [])),
             task=d.get("task", "classification"),
             compile=d.get("compile", False),
+            extra=tuple(tuple(pair) for pair in d.get("extra", [])),  # type: ignore[misc]
         )
         return job, d["seed"], d["gpu_index"]
 
@@ -360,6 +398,10 @@ class TrainingManager:
             "gpu_samples": gpu_mon.samples if gpu_mon is not None else [],
             "env": env_info,
             "seed": seed,
+            # Which slice of the data this job trained on, and what the
+            # workload attached to it. Shared with the executors that build
+            # this dict themselves, so the columns are the same either way.
+            **TrainingManager.job_record_fields(job),
         }
 
         # Free GPU memory (helps sequential mode between jobs;

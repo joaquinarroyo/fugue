@@ -1,0 +1,13 @@
+{
+  "X01": {
+    "dataset": "lab_blobs",
+    "model": "lab_mlp",
+    "type": "learning_curve",
+    "fractions": [0.25, 0.5, 0.75, 1.0],
+    "batch_size": 64,
+    "epochs": 1,
+    "lr": 0.01,
+    "size": "small",
+    "notes": "Learning curve on a synthetic dataset. Companion to examples/plugin.py: it exists to exercise the extension points on CPU, not to measure anything."
+  }
+}

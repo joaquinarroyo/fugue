@@ -25,7 +25,7 @@ class _Strategy(ExecutionStrategy):
 
 
 def test_no_profile_runs_everything_at_once(capsys: pytest.CaptureFixture) -> None:
-    units, workers = _Strategy()._resolve_layout(
+    units, workers = _Strategy().resolve_layout(
         K=7, gpu_index=0, vram_mb=None, ram_mb=None
     )
     assert units == 7
@@ -34,14 +34,14 @@ def test_no_profile_runs_everything_at_once(capsys: pytest.CaptureFixture) -> No
 
 
 def test_max_parallel_caps_an_unprofiled_run() -> None:
-    units, _ = _Strategy(max_parallel=2)._resolve_layout(
+    units, _ = _Strategy(max_parallel=2).resolve_layout(
         K=7, gpu_index=0, vram_mb=None, ram_mb=None
     )
     assert units == 2
 
 
 def test_num_workers_is_honoured_without_a_profile() -> None:
-    _, workers = _Strategy(num_workers=3)._resolve_layout(
+    _, workers = _Strategy(num_workers=3).resolve_layout(
         K=7, gpu_index=0, vram_mb=None, ram_mb=None
     )
     assert workers == 3
@@ -112,7 +112,7 @@ def test_pinned_workers_re_estimate_the_unit_count(monkeypatch) -> None:
     )
     assert hw.estimate_max_parallel is not fake_estimate  # only base is patched
 
-    units, workers = _Strategy(num_workers=6)._resolve_layout(
+    units, workers = _Strategy(num_workers=6).resolve_layout(
         K=10, gpu_index=0, vram_mb=100.0, ram_mb=1000.0
     )
     assert (units, workers) == (3, 6)

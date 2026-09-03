@@ -208,11 +208,21 @@ class Registries(metaclass=_RegistriesMeta):
         ``$FUGUE_REGISTRY_DIR`` somewhere new made the tool refuse to start,
         rather than letting you build the file up from there.
 
-        There is no search: what is not in :func:`paths.registry_dir` does not
-        exist. Falling back to a copy inside the package would quietly train
-        against experiment definitions the caller thought they had replaced.
+        There is no search: what is not in the directory that owns this file
+        does not exist. Falling back to a copy inside the package would quietly
+        train against experiment definitions the caller thought they had
+        replaced.
+
+        Which directory that is depends on the file, because the two have
+        opposite lives — experiments are written, profiles are measured — and a
+        single knob for both meant redirecting one lost the other.
         """
-        p = paths.registry_dir() / filename
+        directory = (
+            paths.profiles_dir()
+            if filename == "ram_profiles.json"
+            else paths.experiments_dir()
+        )
+        p = directory / filename
         if not p.exists():
             print(f"  [WARN] no {filename} in {p.parent} — starting empty.")
             return {}

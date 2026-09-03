@@ -47,6 +47,8 @@ _CHECKOUT = _checkout_root()
 DATA_DIR_ENV = "FUGUE_DATA_DIR"
 RUNS_DIR_ENV = "FUGUE_RUNS_DIR"
 REGISTRY_DIR_ENV = "FUGUE_REGISTRY_DIR"
+EXPERIMENTS_DIR_ENV = "FUGUE_EXPERIMENTS_DIR"
+PROFILES_DIR_ENV = "FUGUE_PROFILES_DIR"
 FIGS_DIR_ENV = "FUGUE_FIGS_DIR"
 OFFLINE_ENV = "FUGUE_OFFLINE"
 
@@ -154,6 +156,31 @@ def registry_dir() -> Path:
     return (
         Path(xdg).expanduser() if xdg else Path.home() / ".local" / "share"
     ) / "fugue"
+
+
+def experiments_dir() -> Path:
+    """Where ``experiments.json`` lives. Override with ``$FUGUE_EXPERIMENTS_DIR``.
+
+    Defaults to :func:`registry_dir`, which is where both files sat when there
+    was one knob for the two. They are separable because they have opposite
+    lives: experiments are what *you* write, profiles are what the machine
+    measures on a particular card. Pointing the single knob at a directory of
+    your own to define an experiment took the measured profiles with it, and
+    every built-in experiment lost its concurrency estimate.
+
+    Still one home and not a search path: what is not here does not exist.
+    """
+    return _from_env(EXPERIMENTS_DIR_ENV, registry_dir())
+
+
+def profiles_dir() -> Path:
+    """Where ``ram_profiles.json`` lives. Override with ``$FUGUE_PROFILES_DIR``.
+
+    Defaults to :func:`registry_dir`. Set it to read measurements from a clone
+    while writing experiments of your own somewhere else — the reverse of
+    :func:`experiments_dir`, and the reason the two are separate.
+    """
+    return _from_env(PROFILES_DIR_ENV, registry_dir())
 
 
 def offline() -> bool:
