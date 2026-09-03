@@ -1,10 +1,11 @@
 """
 Orchestrator: renders every figure and table from the master CSVs in one pass.
 
-By default it draws what the results contain — the comparisons registered with
-``default=True``, over whatever experiments are actually there. A study answers
-a question about one particular thing and is opt-in, so a fresh set of results
-does not sprout figures about something nobody ran.
+By default it draws what the results contain: every registered comparison
+whose rows are present, over whatever experiments are actually there. A
+campaign with no sweep grows no ablation figures and one with no scheduled
+workloads grows no HPO ones — the data says so, so nobody has to name it.
+``--comparison`` narrows that; it is not how a comparison is opted into.
 
 What can be drawn comes from :mod:`figs.comparisons`, including the per-
 comparison ``--<slug>-gpu`` and ``--<slug>-executors`` flags. This used to be
@@ -28,7 +29,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from fugue.figs.comparisons import Context, comparison_slugs, comparisons, default_slugs
+from fugue.figs.comparisons import Context, comparison_slugs, comparisons
 from fugue.figs.i18n import set_lang
 from fugue.figs.plotter import load_data, resolve_gpu_filter
 from fugue.figs.sizes import set_campaign
@@ -41,7 +42,6 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     slugs = comparison_slugs()
-    defaults = default_slugs()
     parser.add_argument(
         "--comparison",
         nargs="+",
@@ -49,8 +49,8 @@ def build_parser() -> argparse.ArgumentParser:
         choices=[*slugs, "all"],
         metavar="NAME",
         help=(
-            f"{', '.join(slugs)}, all. 'all' means {' + '.join(defaults)}; "
-            f"the rest are opt-in and must be named"
+            f"{', '.join(slugs)}, all (the default). Narrows what is drawn; "
+            f"a comparison with no rows in the results is skipped either way"
         ),
     )
     parser.add_argument(
@@ -109,11 +109,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     set_lang(args.lang)
 
-    requested: list[str] = []
-    for name in args.comparison:
-        for slug in default_slugs() if name == "all" else [name]:
-            if slug not in requested:
-                requested.append(slug)
+    requested = comparison_slugs() if "all" in args.comparison else args.comparison
 
     print("Loading data ...")
     groups_raw, individual_raw = load_data(Path(args.runs_dir))
@@ -127,12 +123,20 @@ def main(argv: Sequence[str] | None = None) -> None:
     root_dir.mkdir(parents=True, exist_ok=True)
     print(f"Output -> {root_dir}\n")
 
+    drawn: list[str] = []
+    skipped: list[str] = []
     for spec in comparisons():
         if spec.slug not in requested:
-            print(
-                f"  [{spec.slug}] not requested — `fugue plots --comparison {spec.slug}`"
-            )
+            skipped.append(f"{spec.slug} (not asked for)")
             continue
+        # What the results support, rather than what somebody remembered to
+        # name: a campaign with no sweep has no ablation rows and grows no
+        # ablation figures, and a plugin's own study appears the run after it
+        # is measured without anybody learning its slug.
+        if not spec.rows(groups_raw).any():
+            skipped.append(f"{spec.slug} (no rows in these results)")
+            continue
+        drawn.append(spec.slug)
         gpu = getattr(args, f"{spec.slug}_gpu")
         spec.generate(
             Context(
@@ -151,6 +155,11 @@ def main(argv: Sequence[str] | None = None) -> None:
             )
         )
 
+    # One place that says what came out and what did not, so a lab does not
+    # have to read the whole log to find out its ablation was never drawn.
+    print(f"Drawn   : {', '.join(drawn) or 'nothing'}")
+    if skipped:
+        print(f"Skipped : {', '.join(skipped)}")
     print(f"Done -> {root_dir}")
 
 

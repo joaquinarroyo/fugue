@@ -104,13 +104,6 @@ _GROUP_GPU_EXECUTORS = group_metric_slugs()
 BASELINE = baseline_slug()
 
 
-# Workload modes that share a comparison. Ensemble and CV differ in what the
-# jobs are, not in how they are compared: same executors, same metrics, one
-# figure. HPO gets its own because Ray's schedulers only exist there.
-BASE_MODES = ("ensemble", "cv", "multi_model")
-HPO_MODES = ("hpo",)
-
-
 def experiments_for_modes(groups_df: pd.DataFrame, modes: Sequence[str]) -> list[str]:
     """Experiment ids present in the results whose workload mode is in ``modes``.
 
@@ -159,6 +152,95 @@ def filter_by_gpu(df: pd.DataFrame, gpu_filter: str | None) -> pd.DataFrame:
             f"Ninguna fila con gpu_name == {gpu_filter!r}. Disponibles: {disponibles}"
         )
     return out
+
+
+def _feature_rank(signature: str, keys: list[str]) -> tuple[int, tuple[int, ...]]:
+    """How full a signature is: flags on first, the executor's own order after."""
+    on = {
+        token.split(":", 1)[0]: token.split(":", 1)[1] == "1"
+        for token in str(signature).split(",")
+        if ":" in token
+    }
+    return sum(on.values()), tuple(int(on.get(key, False)) for key in keys)
+
+
+def _declared_keys(slug: str) -> list[str]:
+    """The feature keys this executor declares, in declaration order."""
+    from fugue.core.executors import get_executor
+
+    try:
+        features = get_executor(slug).features()
+    except ValueError:
+        return []
+    return [] if features is None else [f.key for f in features.features]
+
+
+def _fullest(signatures: list[str], keys: list[str]) -> str:
+    """The signature with the most features on, ties by declaration order."""
+    return max(signatures, key=lambda sig: _feature_rank(sig, keys))
+
+
+def keep_fullest_features(
+    groups: pd.DataFrame, individual: pd.DataFrame | None = None
+) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+    """Keep, per executor, only the fullest feature configuration it ran.
+
+    An executor with optional behaviour records a signature on *every* run, so
+    a results file that contains a sweep holds several configurations of the
+    same executor for the same experiment — and every comparison averaged them
+    together. The ``Modelo Unificado`` bar of E06 was drawn at 14.4 s, the mean
+    of the paper-equivalent rung at 20.2 s and the three that follow it, while
+    the configuration the figure claims to show runs in 13.3 s. The tables read
+    the same way: ``table_base`` printed 5.48x where 5.92x was the number.
+
+    Fullest is resolved per ``(executor, compile)`` and read off the data
+    rather than off the declaration. With ``compile=True`` the unified model
+    turns its ambient streams off, so ``vf:1,s:1,fl:1`` does not exist there:
+    asking the declaration for "every flag on" would empty the compile half of
+    the report. Ties break on the order the executor declares its features in,
+    so the answer does not depend on how the strings happened to sort.
+
+    Rows without a signature — every executor that declares no features — pass
+    through untouched. The ablation is the one report that wants the other
+    configurations, and it is the one that does not call this.
+    """
+    if "features" not in groups.columns:
+        return groups, individual
+    signed = groups["features"].notna() & (groups["features"].astype(str) != "")
+    if not signed.any():
+        return groups, individual
+
+    by = ["executor", "compile"] if "compile" in groups.columns else ["executor"]
+    keep = ~signed
+    for key, sub in groups[signed].groupby(by, dropna=False):
+        slug = key[0] if isinstance(key, tuple) else key
+        options = sorted(sub["features"].unique())
+        best = _fullest(options, _declared_keys(str(slug)))
+        keep.loc[sub.index] = sub["features"] == best
+        if len(options) > 1:
+            where = f", compile={key[1]}" if isinstance(key, tuple) else ""
+            print(
+                f"  [features] {slug}{where}: keeping {best!r}, dropping "
+                f"{len(options) - 1} other configuration(s)"
+            )
+
+    kept = groups[keep]
+    if individual is None or individual.empty or "group_id" not in individual.columns:
+        return kept, individual
+    return kept, individual[individual["group_id"].isin(kept["group_id"])]
+
+
+def compile_slices(df: pd.DataFrame) -> tuple[bool, ...]:
+    """The ``compile`` values these results actually hold.
+
+    Asked rather than assumed to be both: a lab that never passes ``--compile``
+    used to get a ``*_compile`` directory for every comparison, created before
+    anything checked whether there was data to put in it, and left empty.
+    """
+    if "compile" not in df.columns or df.empty:
+        return (False,)
+    present = sorted({bool(v) for v in df["compile"].dropna()})
+    return tuple(present) if present else (False,)
 
 
 def resolve_gpu_filter(
@@ -1432,14 +1514,18 @@ def point_label(
     )
 
 
-def place_labels(ax: plt.Axes, texts: list, xs: object, ys: object) -> None:
+def place_labels(
+    ax: plt.Axes, texts: list, xs: object, ys: object, *, max_move: int = 30
+) -> None:
     """Push the labels off their own markers and off each other.
 
     The default forces barely move a label, which with one name per point
     leaves them sitting on top of the markers they name. These are strong
     enough to separate a cluster and still short enough that a label stays
     next to its point; anything the solver has to drag further gets a leader
-    line.
+    line. A caller with few labels and room to spare lowers *max_move*: with
+    space available the solver flings them, and a name floating in white is
+    worse than one slightly overlapping its own marker.
     """
     adjust_text(
         texts,
@@ -1449,7 +1535,7 @@ def place_labels(ax: plt.Axes, texts: list, xs: object, ys: object) -> None:
         expand=(1.5, 1.8),
         force_text=(0.5, 0.9),
         force_static=(0.3, 0.5),
-        max_move=(30, 30),
+        max_move=(max_move, max_move),
         # Any label that moved gets a line back to its point. At the default
         # threshold a short move drew none, and in a cluster that is enough to
         # read a name against the marker next to the one it belongs to.
