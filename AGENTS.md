@@ -228,10 +228,21 @@ All Python deps live in `pyproject.toml` under `[project].dependencies` (single 
 Install with `setup.sh` (handles APT packages + the torch index URL that PEP 621 cannot express: it picks cu118 through cu130 from the installed driver).
 The `requirements/` directory was removed.
 
+`uv.lock` is versioned as a **record of a resolved set, not as the installer**.
+Nothing installs from it: `setup.sh` and every CI job choose the torch wheel per
+platform, and no lock can pick a CUDA variant from the driver at install time.
+What it buys is that a dependency bump shows up as a reviewable diff rather
+than as whatever the index resolved that morning. CI runs `uv lock --check`, so
+moving `pyproject.toml` without refreshing the lock is what fails; refresh it
+with `uv lock` and commit the diff alongside the bump.
+
+It does **not** affect the published package: what a user installs comes from
+`[project].dependencies`, and the lock never ships in the wheel.
+
 ## CI
 
 `.github/workflows/ci.yml` runs four parallel jobs on push to `main` and on every PR:
-- **ruff** — `ruff check` + `ruff format --check`
+- **ruff** — `ruff check` + `ruff format --check`, and `uv lock --check`
 - **typecheck** — `mypy` against CPU torch and the installed package (cached)
 - **tests** — `pytest tests/` (CPU torch wheels, package installed `--no-deps`)
 - **package** — build the wheel, `twine check`, install it clean, run `fugue --help`
