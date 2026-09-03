@@ -15,6 +15,7 @@ string and ``figs/gen_ablation.py`` reads it back out of the CSV.
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 
 import pytest
 
@@ -230,9 +231,18 @@ def test_another_executor_can_declare_its_own_surface() -> None:
     assert [r.label for r in toy.rungs] == ["off", "on"]
 
 
-def _toy_builder(alpha: bool = True):
-    class _Built:
-        def to_csv_str(self) -> str:
-            return f"a:{int(alpha)}"
+@dataclass(frozen=True)
+class _Toy:
+    """What a toy executor's ``build_target`` returns.
 
-    return _Built()
+    A dataclass whose fields are the declared feature names, because that is
+    the contract: the signature is read back off this object, not off the
+    values it was built from, so a features object that normalises its own
+    flags records what it settled on.
+    """
+
+    alpha: bool = True
+
+
+def _toy_builder(alpha: bool = True) -> _Toy:
+    return _Toy(alpha=alpha)
