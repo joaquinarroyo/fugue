@@ -416,6 +416,6 @@ def test_a_scheduler_row_names_the_executor_it_belongs_to() -> None:
 
 
 def test_an_executor_with_a_single_row_is_not_named_twice() -> None:
-    """MPS's series key ("mps") is not its slug ("mp"), and testing that
-    inequality labelled every MPS row "MPS (MPS)"."""
-    assert gt._hpo_row_label("mps", "MPS") == "MPS"
+    """An executor that contributes one row is keyed by its own slug, and
+    naming the owner as well labelled every MPS row "MPS (MPS)"."""
+    assert gt._hpo_row_label("mp", "MPS") == "MPS"

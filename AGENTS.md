@@ -151,6 +151,7 @@ helpers/extensions.py        # @register_model / @register_dataset + external pl
 helpers/models.py            # Architectures + their registrations
 helpers/datasets.py          # Dataset loaders + their registrations (offline-aware)
 helpers/paths.py             # data/runs dirs + offline flag, all env-overridable
+helpers/gpu.py               # gpu_key_from_name(): the slug that namespaces ram_profiles.json, torch-free so figs can use it
 helpers/splitting.py         # SplitSpec + make_split()
 helpers/utils.py             # Shared utilities
 
@@ -165,6 +166,8 @@ figs/gen_quality.py          # Accuracy/loss parity (opt-in: --comparison qualit
 figs/studies/ablation.py     # A study, not general reporting: one executor's feature ladder (opt-in: --comparison ablation)
 figs/gen_all_plots.py        # Master script: walks the registry → figs/{timestamp}/{comparison}/
 figs/i18n.py                 # String registry: pt(key) for plots, tt(key) for LaTeX; set_lang("es"|"en")
+figs/sizes.py                # What a size class costs per job, read from ram_profiles.json instead of written into the labels
+figs/tradeoffs.py            # `--comparison tradeoffs`: power vs time with energy isocurves, the VRAM law in K, and the cumulative profile
 ```
 
 ## Configuration (environment)
@@ -319,11 +322,17 @@ column now. Root overridable with `$FUGUE_RUNS_DIR`.
 
 ## Experiment size classification
 
-| Size | Models | VRAM/job |
-|------|--------|----------|
-| `small` | MLP, SimpleCNN, MobileNetV3Small | < ~500 MB |
-| `medium` | ResNet18 | ~2 GB |
-| `large` | ResNet50 | ~5 GB |
+| Size | Models |
+|------|--------|
+| `small` | MLP, SimpleCNN, MobileNetV3Small |
+| `medium` | ResNet18 |
+| `large` | ResNet50 |
+
+What each class costs per job is **not** written here: `src/fugue/figs/sizes.py` reads it
+from `registry/ram_profiles.json` for the card the runs are from, and prints it
+into the legends and the table headers. A figure in this file would be a second
+copy to keep in sync, which is the drift it was written to remove — the column
+that used to be here said `~2 GB` for a class the profiles measure at ~208 MB.
 
 ## Commit convention
 

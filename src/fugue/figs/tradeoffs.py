@@ -1,0 +1,445 @@
+"""What concurrency costs, in the axes where the cost actually varies.
+
+Three figures, one question each, drawn over *every* experiment rather than a
+selection. They exist because the pair they join — utilisation against time,
+and energy against memory — answered less than it looked:
+
+* **Energy tracked time.** In the campaign that motivated these figures,
+  ``log E_rel = 0.900 log T_rel``
+  with R² = 0.815, and the median gap between the two axes is 1.7 %, under
+  the noise between repetitions. A figure of energy against memory spends one
+  of its two axes on a copy of another figure's. What *is* new is the factor
+  the two differ by — average power — so that is what :func:`plot_power_time`
+  puts on an axis, with energy as the isocurves of ``E = P · T``.
+* **Utilisation predicts nothing.** ``corr(util_rel, T_rel) = -0.079``, R² =
+  0.006. That is the thesis's own point, and it is better made in the text
+  than by a scatter whose apparent slope came from which four experiments the
+  figure drew.
+* **The executor's signal lives in memory.** Of the variance in the ratios,
+  the executor explains 0.9 % in time and 3.0 % in energy — neither
+  significant — against 53 % in peak VRAM, where the unified model wins all
+  eleven. And that cost follows a law in the number of jobs, which
+  :func:`plot_vram_law` draws as one.
+
+The third figure answers the question a mean cannot: not "how much on
+average" but "on how many workloads". That is a data profile — the ratio of
+each workload against a *fixed* baseline, accumulated — which sidesteps the
+switching phenomenon a performance profile against the best solver has.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from fugue.core.executors import baseline_slug, executor_slugs
+from fugue.core.workloads import workload_slugs
+from fugue.figs.comparisons import Context
+from fugue.figs.i18n import pt
+from fugue.figs.plotter import (
+    EXECUTOR_COLORS,
+    EXECUTOR_LABELS,
+    FIG_WIDTH_IN,
+    NOTE_COLOR,
+    RATIO_TICKS,
+    _best_scheduler,
+    _save,
+    build_vram_df,
+    experiments_for_modes,
+    extract_gpu_name,
+    figure_note,
+    filter_by_gpu,
+    keys_above,
+    log_ratio_axis,
+    place_labels,
+    point_label,
+    slice_by_compile,
+    style_axes,
+)
+
+#: Energy is the product of the two axes of the first figure, so a constant
+#: energy ratio is a straight line there. The candidates are the round ratios;
+#: which of them appear is decided by the data, since a line outside the panel
+#: is clipped and only the ones crossing it get named.
+EDP_LEVELS = RATIO_TICKS
+
+#: Power sits in a narrow band around 1, so the ratio ticks the wider figures
+#: use would leave that axis with two labels.
+POWER_TICKS = (0.5, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 3.0)
+
+#: A deviation smaller than this is not worth a name whatever the spread of
+#: the rest: below a few percent, a ratio is repetition noise rather than a
+#: property of the strategy.
+POWER_FLOOR = 1.05
+
+
+def _plt():
+    import matplotlib.pyplot as plt
+
+    return plt
+
+
+def build_long(ctx: Context, compile_: bool) -> pd.DataFrame:
+    """One row per (experiment, executor), every metric relative to its baseline.
+
+    The baseline is each experiment's own sequential run, so the ratios are
+    comparable across workloads that differ by two orders of magnitude in
+    absolute time.
+    """
+    from fugue.figs.gen_tables import get_k, load_registry
+
+    baseline = baseline_slug()
+    executors = ctx.executors or executor_slugs()
+    exps = ctx.experiments or experiments_for_modes(ctx.groups, workload_slugs())
+    groups = filter_by_gpu(ctx.groups, ctx.gpu_filter)
+    individual = filter_by_gpu(ctx.individual, ctx.gpu_filter)
+    gdf, idf = slice_by_compile(groups, individual, exps, compile_)
+    gdf = _best_scheduler(gdf[gdf["executor"].isin(executors)])
+    idf = idf[idf["executor"].isin(executors)] if not idf.empty else idf
+
+    metrics = (
+        gdf.groupby(["exp_id", "executor"])[["T_group", "energy_group"]]
+        .mean()
+        .reset_index()
+    )
+    vram = build_vram_df(gdf, idf, executors)
+    col = "series_key" if "series_key" in vram.columns else "executor"
+    vram = (
+        vram.groupby(["exp_id", col])["vram_peak_mb"]
+        .mean()
+        .reset_index()
+        .rename(columns={col: "executor"})
+    )
+    df = metrics.merge(vram, on=["exp_id", "executor"], how="left")
+    base = df[df["executor"] == baseline].set_index("exp_id")
+    df = df[df["exp_id"].isin(base.index)].copy()
+    df["t_rel"] = [
+        t / base.loc[e, "T_group"] for e, t in zip(df["exp_id"], df["T_group"])
+    ]
+    df["e_rel"] = [
+        j / base.loc[e, "energy_group"]
+        for e, j in zip(df["exp_id"], df["energy_group"])
+    ]
+    df["v_rel"] = [
+        v / base.loc[e, "vram_peak_mb"]
+        for e, v in zip(df["exp_id"], df["vram_peak_mb"])
+    ]
+    # Average power: the factor by which energy and time differ. Everything
+    # this pair of figures says that the time figures do not is in here.
+    df["p_rel"] = df["e_rel"] / df["t_rel"]
+    # How many jobs the group had, as the runs recorded it. The registry says
+    # what the experiment is *today*: editing a committee size would relabel
+    # the x axis of a law fitted over runs that never used that size. The
+    # registry is the fallback for results written before the column existed.
+    registry = load_registry()
+    recorded = gdf.groupby("exp_id")["K"].median() if "K" in gdf.columns else None
+
+    def jobs(exp_id: str) -> int:
+        if recorded is not None and exp_id in recorded.index:
+            value = recorded[exp_id]
+            if pd.notna(value):
+                return int(value)
+        return get_k(registry.get(exp_id, {}))
+
+    df["k"] = [jobs(e) for e in df["exp_id"]]
+    # Only time is required of every row. Dropping a pair here for a missing
+    # energy reading would take it out of the VRAM law and the time profile
+    # too, which do not use energy — one NVML failure would silently move a
+    # published percentage and a fitted exponent.
+    return df[df["executor"] != baseline].dropna(subset=["t_rel"])
+
+
+def _exec_keys(df: pd.DataFrame) -> list:
+    plt = _plt()
+    return [
+        plt.Line2D(
+            [0],
+            [0],
+            marker="o",
+            linestyle="none",
+            markerfacecolor=EXECUTOR_COLORS.get(e, "#999"),
+            markeredgecolor="white",
+            markersize=6,
+            label=EXECUTOR_LABELS.get(e, e),
+        )
+        for e in df["executor"].unique()
+    ]
+
+
+# ── 1. Power against time, with energy as isocurves ──────────────────────────
+
+
+def plot_power_time(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> None:
+    """Where the energy went: how much longer it ran, and how hard it pulled.
+
+    Energy is the product of the two axes, so a constant energy ratio is a
+    straight line of slope -1 here and the figure carries a third metric
+    without spending an axis on it. Following the plane used for the same
+    comparison in the MPS/MIG co-execution literature.
+    """
+    plt = _plt()
+    df = df.dropna(subset=["p_rel"])
+    if df.empty:
+        print("  Skipping power plot: no energy readings")
+        return
+    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, 3.5), layout="constrained")
+
+    lo_x, hi_x = float(df["t_rel"].min()), float(df["t_rel"].max())
+    lo_y, hi_y = float(df["p_rel"].min()), float(df["p_rel"].max())
+    # Only the levels the data reaches, and at most a handful: every round
+    # ratio drawn at once is a hatch pattern, not a reference.
+    lo_e, hi_e = float(df["e_rel"].min()), float(df["e_rel"].max())
+    levels = [level for level in EDP_LEVELS if lo_e * 0.9 <= level <= hi_e * 1.1]
+    while len(levels) > 5:
+        levels = levels[::2]
+    span = np.logspace(np.log10(lo_x * 0.7), np.log10(hi_x * 1.4), 64)
+    for level in levels:
+        ax.plot(span, level / span, color="#e0e0e0", lw=1.0, zorder=1)
+
+    ax.axhline(1.0, color="#d8d8d8", lw=1, zorder=1)
+    ax.axvline(1.0, color="#d8d8d8", lw=1, zorder=1)
+    ax.scatter([1.0], [1.0], marker="*", s=80, color="#3a3a3a", zorder=4)
+
+    for exc, grp in df.groupby("executor"):
+        ax.scatter(
+            grp["t_rel"],
+            grp["p_rel"],
+            color=EXECUTOR_COLORS.get(exc, "#999999"),
+            s=34,
+            edgecolors="white",
+            linewidths=0.9,
+            zorder=3,
+        )
+
+    # The band that matters is narrow: almost every run draws the power of its
+    # baseline, and the figure exists for the few that do not. Those get a
+    # name; the cluster at 1x does not need thirty of them.
+    # Which points get a name is read off the spread, not off a threshold
+    # tuned to one campaign: a run stands out when its distance from the
+    # baseline's power is past the bulk of the others by the usual box-plot
+    # rule, and past the floor below which a ratio is noise.
+    deviation = (df["p_rel"].apply(float).apply(np.log)).abs()
+    q1, q3 = deviation.quantile([0.25, 0.75])
+    cutoff = max(float(q3 + 1.5 * (q3 - q1)), float(np.log(POWER_FLOOR)))
+    outliers = df[deviation > cutoff]
+    labels = [
+        point_label(ax, r["t_rel"], r["p_rel"], r["exp_id"], muted=False)
+        for _idx, r in outliers.iterrows()
+    ]
+
+    log_ratio_axis(ax, "x", df["t_rel"])
+    log_ratio_axis(ax, "y", df["p_rel"], ticks=POWER_TICKS)
+    # Same solver the sibling scatters use: two experiments at the same power
+    # printed their names on top of each other.
+    place_labels(ax, labels, outliers["t_rel"].values, outliers["p_rel"].values)
+    ax.set_ylim(min(lo_y, 1.0) * 0.93, max(hi_y, 1.0) * 1.07)
+
+    # Name each isocurve where it actually crosses the panel. Anchoring them
+    # all at the same x put three of the four labels outside the frame.
+    x0, x1 = ax.get_xlim()
+    y0, y1 = ax.get_ylim()
+    for level in levels:
+        left, right = max(x0, level / y1), min(x1, level / y0)
+        if right <= left:
+            continue
+        # At the upper end of the visible stretch, where the cloud is not.
+        anchor = left * 1.04
+        ax.annotate(
+            pt("tradeoff_iso").format(level=f"{level:g}"),
+            (anchor, level / anchor),
+            textcoords="offset points",
+            xytext=(3, -9),
+            ha="left",
+            fontsize=5.5,
+            color=NOTE_COLOR,
+            zorder=1,
+        )
+
+    ax.set_xlabel(pt("tradeoff_xlabel"), fontsize=8.5, labelpad=6)
+    ax.set_ylabel(pt("tradeoff_ylabel"), fontsize=8.5, labelpad=6)
+    style_axes(ax)
+    keys_above(ax, _exec_keys(df))
+    figure_note(fig, pt("tradeoff_note"))
+    _save(fig, out_dir, "tradeoff_power_time.png", gpu_name=gpu_name)
+
+
+# ── 2. The memory law ────────────────────────────────────────────────────────
+
+
+def plot_vram_law(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> None:
+    """What each strategy pays in memory as the number of jobs grows.
+
+    The two reference lines are the ends of the range a strategy can land in:
+    ``y = K`` is every job paying for its own copy, ``y = 1`` is a group that
+    costs what one job costs. The fitted exponent says where between them each
+    strategy sits, which is a number the scatter of the same data could not
+    produce.
+    """
+    plt = _plt()
+    sub = df[(df["k"] > 0) & df["v_rel"].notna()]
+    if sub.empty:
+        print("  Skipping VRAM law: no job counts in the registry")
+        return
+    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, 3.5), layout="constrained")
+
+    ks = np.logspace(
+        np.log10(sub["k"].min() * 0.85), np.log10(sub["k"].max() * 1.15), 32
+    )
+    ax.plot(ks, ks, color="#d8d8d8", lw=1.0, zorder=1)
+    ax.axhline(1.0, color="#d8d8d8", lw=1.0, zorder=1)
+    ax.annotate(
+        pt("vram_law_lower"),
+        (ks[-1], 1.0),
+        textcoords="offset points",
+        xytext=(-4, 4),
+        ha="right",
+        fontsize=7,
+        color=NOTE_COLOR,
+    )
+
+    keys = []
+    for exc, grp in sub.groupby("executor"):
+        colour = EXECUTOR_COLORS.get(exc, "#999999")
+        ax.scatter(
+            grp["k"],
+            grp["v_rel"],
+            color=colour,
+            s=34,
+            edgecolors="white",
+            linewidths=0.9,
+            zorder=3,
+        )
+        label = EXECUTOR_LABELS.get(exc, exc)
+        # Two distinct job counts at least: with one, the log-x values are
+        # identical, the fit is rank-deficient and numpy still returns a
+        # finite slope — which would go into the key as a measured exponent.
+        if len(grp) >= 3 and grp["k"].nunique() >= 2:
+            slope, intercept = np.polyfit(np.log(grp["k"]), np.log(grp["v_rel"]), 1)
+            fitted = np.exp(intercept) * ks**slope
+            ax.plot(ks, fitted, color=colour, lw=1.4, alpha=0.75, zorder=2)
+            label = f"{label}  ($K^{{{slope:.2f}}}$)"
+        keys.append(
+            plt.Line2D(
+                [0],
+                [0],
+                marker="o",
+                linestyle="none",
+                markerfacecolor=colour,
+                markeredgecolor="white",
+                markersize=6,
+                label=label,
+            )
+        )
+
+    # The y = K reference runs far above the data, and letting it drive the
+    # autoscale left the top third of the panel empty with the fitted curves
+    # squashed below. The axis belongs to the measurements.
+    ax.set_ylim(float(sub["v_rel"].min()) * 0.85, float(sub["v_rel"].max()) * 1.2)
+    ax.set_xscale("log")
+    ax.set_xticks(sorted(sub["k"].unique()))
+    ax.set_xticklabels([f"{int(k)}" for k in sorted(sub["k"].unique())])
+    ax.xaxis.set_minor_formatter(plt.NullFormatter())
+    log_ratio_axis(ax, "y", sub["v_rel"])
+    # The y = K reference leaves the panel once the axis follows the data, so
+    # it is named where it is still inside: at the top edge if it crosses it,
+    # at its right end otherwise. Unlabelled, it is a diagonal nobody can read.
+    top = ax.get_ylim()[1]
+    x_edge, x_right = ax.get_xlim()[1], float(ks[-1])
+    anchor = min(top, x_right, x_edge)
+    ax.annotate(
+        pt("vram_law_upper"),
+        (anchor, anchor),
+        textcoords="offset points",
+        xytext=(-4, -10),
+        ha="right",
+        fontsize=7,
+        color=NOTE_COLOR,
+    )
+
+    ax.set_xlabel(pt("vram_law_xlabel"), fontsize=8.5, labelpad=6)
+    ax.set_ylabel(pt("vram_law_ylabel"), fontsize=8.5, labelpad=6)
+    style_axes(ax)
+    keys_above(ax, keys)
+    figure_note(fig, pt("vram_law_note"))
+    _save(fig, out_dir, "tradeoff_vram_law.png", gpu_name=gpu_name)
+
+
+# ── 3. On how many workloads, not by how much on average ─────────────────────
+
+
+def plot_profile(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> None:
+    """For each factor, on what fraction of the workloads a strategy reaches it.
+
+    A geometric mean says how much a strategy wins by and hides where it does
+    not win at all. This reads the other way: at 0.5 on the horizontal axis,
+    each curve says on what share of the campaign that strategy at least
+    halved the metric. Ratios are taken against the fixed sequential baseline
+    rather than against the best strategy, so a curve does not move when
+    another strategy is added or removed.
+    """
+    plt = _plt()
+    panels = (("t_rel", pt("profile_time")), ("v_rel", pt("profile_vram")))
+    fig, axes = plt.subplots(1, 2, figsize=(FIG_WIDTH_IN, 3.0), layout="constrained")
+
+    # One denominator for every curve: the experiments the slice covers. A
+    # curve normalised by its own count would read as "share of the campaign"
+    # while measuring a share of whatever that executor happened to record,
+    # and the curves are compared against each other.
+    total = df["exp_id"].nunique()
+    for ax, (col, title) in zip(axes, panels):
+        sub = df.dropna(subset=[col])
+        for exc, grp in sub.groupby("executor"):
+            ratios = np.sort(grp[col].to_numpy())
+            share = np.arange(1, len(ratios) + 1) / total
+            # Out to the right edge: once a strategy reaches 100 % it stays
+            # there, and stopping at its last point made the three curves look
+            # like they had different supports.
+            edge = float(sub[col].max()) * 1.15
+            ax.step(
+                np.concatenate([ratios, [edge]]),
+                np.concatenate([share, share[-1:]]),
+                where="post",
+                color=EXECUTOR_COLORS.get(exc, "#999999"),
+                lw=1.8,
+                solid_joinstyle="round",
+            )
+        ax.axvline(1.0, color="#d8d8d8", lw=1, zorder=1)
+        log_ratio_axis(ax, "x", sub[col])
+        ax.set_ylim(0, 1.02)
+        ax.set_yticks([0, 0.25, 0.5, 0.75, 1.0])
+        ax.set_yticklabels(["0", "25 %", "50 %", "75 %", "100 %"])
+        ax.set_xlabel(title, fontsize=8.5, labelpad=6)
+        style_axes(ax)
+    axes[0].set_ylabel(pt("profile_ylabel"), fontsize=8.5, labelpad=6)
+    keys_above(axes[0], _exec_keys(df))
+    figure_note(fig, pt("profile_note"))
+    _save(fig, out_dir, "tradeoff_profile.png", gpu_name=gpu_name)
+
+
+def generate(ctx: Context) -> None:
+    """Draw the three figures, once per compile slice."""
+    for compile_ in (False, True):
+        label = "compile" if compile_ else "nocompile"
+        out_dir = ctx.out_dir / f"tradeoffs_{label}"
+        df = build_long(ctx, compile_)
+        print(f"\n{'=' * 60}")
+        print(f"  [tradeoffs/{label}] {len(df)} (experiment, executor) pairs")
+        if df.empty:
+            print("  No data — skipping.")
+            continue
+        out_dir.mkdir(parents=True, exist_ok=True)
+        gpu_name = extract_gpu_name(ctx.groups)
+        plot_power_time(df, out_dir, gpu_name)
+        plot_vram_law(df, out_dir, gpu_name)
+        plot_profile(df, out_dir, gpu_name)
+
+
+def rows(groups: pd.DataFrame) -> pd.Series:
+    """Every row of a registered workload — these figures cover them all.
+
+    Asked of the workload registry rather than listed: a workload somebody
+    registers from a plugin is one of these figures' rows too.
+    """
+    return groups["mode"].isin(workload_slugs())

@@ -43,14 +43,17 @@ from statistics import mean, stdev
 import matplotlib.pyplot as plt
 import pandas as pd
 
-from fugue.core.executors import baseline_slug, parallel_slugs
+from fugue.core.executors import baseline_slug, parallel_slugs, pruning_schedulers
 from fugue.figs.gen_tables import load_registry
 from fugue.figs.i18n import pt
 from fugue.figs.plotter import (
     EXECUTOR_COLORS,
     EXECUTOR_LABELS,
+    FIG_WIDTH_IN,
     _save,
     filter_by_gpu,
+    keys_above,
+    style_axes,
 )
 
 
@@ -229,7 +232,6 @@ def _draw(ax: plt.Axes, table: pd.DataFrame) -> None:
 def _figure(
     table: pd.DataFrame,
     ylabel: str,
-    title: str,
     out_dir: Path,
     fname: str,
 ) -> None:
@@ -247,15 +249,13 @@ def _figure(
         # first results set that was not this project's campaign.
         print(f"  [quality] no comparable runs for {fname} — skipping.")
         return
-    n = len(table.exp_id.unique())
-    fig, ax = plt.subplots(figsize=(max(8, n * 0.9), 4.4))
+    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, 3.0), layout="constrained")
     _draw(ax, table)
     ax.set_ylabel(ylabel)
     ax.set_xlabel(pt("quality_xlabel"))
-    handles, labels = ax.get_legend_handles_labels()
-    fig.legend(handles, labels, loc="lower center", ncol=4, fontsize=8, frameon=False)
-    fig.suptitle(title)
-    _save(fig, out_dir, fname, tight_rect=(0, 0.06, 1, 1))
+    style_axes(ax, grid="y")
+    keys_above(ax, ax.get_legend_handles_labels()[0])
+    _save(fig, out_dir, fname)
 
 
 def generate(
@@ -270,12 +270,13 @@ def generate(
     # torch.compile changes the numerics slightly; keeping one setting makes
     # the comparison about the strategy and nothing else.
     df = df[df["compile"] == False]  # noqa: E712
-    # In HPO, Ray runs under four schedulers. Only FIFO trains every trial to
-    # the end, which is what the other three executors do, so it is the entry
-    # that makes this an equal-work comparison. The pruning schedulers trade
-    # accuracy for time on purpose; that belongs with the HPO timing results,
-    # not in a figure asking whether concurrency degrades what is learnt.
-    df = df[(df.executor != "ray") | df.scheduler.isna() | (df.scheduler == "fifo")]
+    # A pruning scheduler stops trials early, so its run did less work than
+    # the executors it would be compared against. It trades accuracy for time
+    # on purpose; that belongs with the HPO timing results, not in a figure
+    # asking whether concurrency degrades what is learnt. Which schedulers
+    # prune is the executor's own declaration, not "ray" and "fifo" spelled
+    # out here.
+    df = df[~df["scheduler"].isin(pruning_schedulers())]
     scores = collect(df, individual_raw)
 
     regression = regression_experiments()
@@ -294,14 +295,12 @@ def generate(
     _figure(
         deltas(clf, "acc", relative=False),
         pt("quality_acc_ylabel"),
-        pt("quality_acc_title"),
         out_dir,
         "quality_accuracy.png",
     )
     _figure(
         deltas(clf, "loss", relative=True),
         pt("quality_loss_ylabel"),
-        pt("quality_loss_title"),
         out_dir,
         "quality_loss.png",
     )

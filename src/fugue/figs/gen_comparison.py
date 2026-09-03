@@ -172,11 +172,16 @@ def _table_base(
         print("  No base data for table — skipping.")
         return
     reg = load_registry()
+    gpu_name = extract_gpu_name(groups)
     emit_table(
         out_dir,
         "table_base",
-        gen_base_merged_tex(agg, reg, parallel=parallel, out_format="tex"),
-        gen_base_merged_tex(agg, reg, parallel=parallel, out_format="pdf"),
+        gen_base_merged_tex(
+            agg, reg, parallel=parallel, out_format="tex", gpu_name=gpu_name
+        ),
+        gen_base_merged_tex(
+            agg, reg, parallel=parallel, out_format="pdf", gpu_name=gpu_name
+        ),
     )
 
 
@@ -191,11 +196,16 @@ def _table_hpo(
         print("  No HPO data for table — skipping.")
         return
     reg = load_registry()
+    gpu_name = extract_gpu_name(groups)
     emit_table(
         out_dir,
         "table_hpo",
-        gen_hpo_merged_tex(agg, reg, hpo_series=series, out_format="tex"),
-        gen_hpo_merged_tex(agg, reg, hpo_series=series, out_format="pdf"),
+        gen_hpo_merged_tex(
+            agg, reg, hpo_series=series, out_format="tex", gpu_name=gpu_name
+        ),
+        gen_hpo_merged_tex(
+            agg, reg, hpo_series=series, out_format="pdf", gpu_name=gpu_name
+        ),
     )
 
 

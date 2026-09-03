@@ -301,3 +301,14 @@ def test_one_experiment_still_yields_one() -> None:
 
     df = pd.DataFrame({"exp_id": ["X9"], "size": ["small"]})
     assert scatter_experiments(df) == ["X9"]
+
+
+def test_a_selection_that_already_fits_is_drawn_whole() -> None:
+    """``--experiments E02 E03`` used to be intersected with the curated four
+    and come back as one of them, or as none, without saying so."""
+    from fugue.figs.plotter import SCATTER_FOCUS, scatter_experiments
+
+    df = pd.DataFrame(
+        {"exp_id": [SCATTER_FOCUS[0], "E02"], "size": ["small", "medium"]}
+    )
+    assert scatter_experiments(df) == sorted([SCATTER_FOCUS[0], "E02"])

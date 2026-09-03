@@ -135,6 +135,15 @@ register_comparison(
 
 register_comparison(
     Comparison(
+        slug="tradeoffs",
+        help="what concurrency costs, on the axes where the cost varies",
+        default=True,
+        target="fugue.figs.tradeoffs:generate",
+        rows_target="fugue.figs.tradeoffs:rows",
+    )
+)
+register_comparison(
+    Comparison(
         slug="quality",
         help="what the concurrency cost in accuracy and loss",
         selectable_executors=False,
