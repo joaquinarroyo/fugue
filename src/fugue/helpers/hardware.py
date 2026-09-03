@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 import os
-import re
 import resource
 import threading
 import time
@@ -12,6 +11,8 @@ from dataclasses import dataclass
 from typing import Any
 
 import torch
+
+from fugue.helpers.gpu import gpu_key_from_name
 
 _NVML_OK = False
 pynvml: object | None = None
@@ -134,20 +135,15 @@ class HardwareInfo:
             "NVIDIA A100-SXM4-40GB"    -> "nvidia-a100-sxm4-40gb"
             "NVIDIA GeForce RTX 4090"  -> "nvidia-rtx-4090"
 
-        Drops vendor sub-brands ("tesla", "geforce") and ensures the
-        slug starts with "nvidia-".  Raises ``RuntimeError`` if no CUDA
-        device is available.
+        The derivation itself lives in :func:`helpers.gpu.gpu_key_from_name`,
+        where the figures can reach it without importing torch: they key the
+        same buckets off the device name the results recorded.
+
+        Raises ``RuntimeError`` if no CUDA device is available.
         """
         if not torch.cuda.is_available():
             raise RuntimeError("CUDA not available — cannot derive GPU key")
-        name = torch.cuda.get_device_name(gpu_index)
-        slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
-        tokens = [t for t in slug.split("-") if t and t not in {"tesla", "geforce"}]
-        if not tokens:
-            return "nvidia-unknown"
-        if tokens[0] != "nvidia":
-            tokens.insert(0, "nvidia")
-        return "-".join(tokens)
+        return gpu_key_from_name(torch.cuda.get_device_name(gpu_index))
 
     @staticmethod
     def _get_cpu_model() -> str | None:
