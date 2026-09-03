@@ -52,6 +52,7 @@ from fugue.figs.plotter import (
     FIG_WIDTH_IN,
     _save,
     filter_by_gpu,
+    keep_fullest_features,
     keys_above,
     style_axes,
 )
@@ -266,7 +267,7 @@ def generate(
 ) -> None:
     print(f"\n{'=' * 60}")
     print(f"  [quality] invariancia de accuracy y loss ({gpu_filter})")
-    df = filter_by_gpu(groups_raw, gpu_filter)
+    df, _ = keep_fullest_features(filter_by_gpu(groups_raw, gpu_filter))
     # torch.compile changes the numerics slightly; keeping one setting makes
     # the comparison about the strategy and nothing else.
     df = df[df["compile"] == False]  # noqa: E712

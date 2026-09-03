@@ -48,10 +48,9 @@ def _groups() -> pd.DataFrame:
 # ── The registry ─────────────────────────────────────────────────────────────
 
 
-def test_the_generic_pair_is_what_all_draws() -> None:
-    """A study answers a question about one particular thing, so a fresh set of
-    results must not sprout figures about it."""
-    assert cmp.default_slugs() == ["base", "hpo", "tradeoffs"]
+def test_every_comparison_is_registered() -> None:
+    """What is drawn is decided by the rows, not by a flag on the registration:
+    ``--comparison all`` offers all of them and the ones without data drop out."""
     assert set(cmp.comparison_slugs()) == {
         "base",
         "hpo",
@@ -141,7 +140,9 @@ def test_auto_resolves_the_gpu_against_that_comparison_s_rows() -> None:
         assert resolve_gpu_filter(df, "auto", spec.rows(df), label=slug) == expected
 
 
-def test_a_study_is_skipped_unless_named(capsys, tmp_path, monkeypatch) -> None:
+def test_a_comparison_can_still_be_narrowed_by_name(
+    capsys, tmp_path, monkeypatch
+) -> None:
     from fugue.figs import gen_all_plots
 
     monkeypatch.setattr(
@@ -157,4 +158,31 @@ def test_a_study_is_skipped_unless_named(capsys, tmp_path, monkeypatch) -> None:
         )
     gen_all_plots.main(["--out-dir", str(tmp_path), "--comparison", "base"])
     assert drawn == ["base"]
-    assert "[ablation] not requested" in capsys.readouterr().out
+    assert "ablation (not asked for)" in capsys.readouterr().out
+
+
+def test_a_comparison_without_rows_is_skipped_and_says_so(
+    capsys, tmp_path, monkeypatch
+) -> None:
+    """The lab that never ran a sweep gets no ablation figures, and is told why
+    rather than left to notice the missing directory."""
+    from fugue.figs import gen_all_plots
+
+    no_sweep = _groups()
+    no_sweep = no_sweep[no_sweep["features"] != "vf:0,s:0,fl:0"]
+    monkeypatch.setattr(
+        gen_all_plots, "load_data", lambda _: (no_sweep, pd.DataFrame())
+    )
+    drawn: list[str] = []
+    for spec in cmp.comparisons():
+        monkeypatch.setattr(
+            spec.__class__,
+            "generate",
+            lambda self, ctx: drawn.append(self.slug),
+            raising=False,
+        )
+    gen_all_plots.main(["--out-dir", str(tmp_path)])
+    out = capsys.readouterr().out
+    assert "ablation" not in drawn
+    assert "ablation (no rows in these results)" in out
+    assert "Drawn   :" in out
