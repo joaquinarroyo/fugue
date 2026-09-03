@@ -103,6 +103,27 @@ def test_build_passes_only_what_the_executor_declares(scratch_registry) -> None:
     assert seen["max_parallel"] == 2
 
 
+# ── Schedulers ───────────────────────────────────────────────────────────────
+
+
+def test_the_pruning_schedulers_are_the_ones_the_executor_declares() -> None:
+    """The quality figures used to spell this as ``executor != "ray" or
+    scheduler == "fifo"``: two literals in a module the executor cannot
+    correct. FIFO trains every trial to the end, so it is not in the set."""
+    pruning = reg.pruning_schedulers()
+    assert pruning == {"asha", "median", "hyperband"}
+    assert "fifo" not in pruning
+    assert pruning <= set(reg.scheduler_choices())
+
+
+def test_an_executor_without_schedulers_declares_no_pruning(
+    scratch_registry,
+) -> None:
+    reg.register_spec(reg.ExecutorSpec(slug="plain", label="Plain", cls=object))
+    assert "plain" not in reg.scheduled_slugs()
+    assert reg.pruning_schedulers() == {"asha", "median", "hyperband"}
+
+
 # ── Workloads ────────────────────────────────────────────────────────────────
 
 

@@ -211,6 +211,24 @@ def scheduler_choices() -> dict[str, str]:
     return choices
 
 
+def pruning_schedulers() -> set[str]:
+    """Schedulers that stop a trial before it has trained to the end.
+
+    Declared by the executor, because only it knows what its schedulers do.
+    A comparison that has to be equal-work — the quality figures, where the
+    question is whether concurrency changes what is learnt — drops these runs;
+    one about time keeps them, since trading accuracy for time is the whole
+    point of a pruning scheduler. The alternative in the figures was
+    ``executor != "ray" or scheduler == "fifo"``, which is that knowledge
+    spelled as two literals somewhere the executor cannot correct.
+    """
+    pruning: set[str] = set()
+    for spec in _REGISTRY.values():
+        if spec.supports_scheduler:
+            pruning.update(spec.options.get("prunes", ()))
+    return pruning
+
+
 def baseline_slug() -> str:
     """The executor speedups are measured against."""
     for spec in _REGISTRY.values():
@@ -308,7 +326,11 @@ register_spec(
                 "asha": "ASHA",
                 "median": "Median",
                 "hyperband": "HB",
-            }
+            },
+            # Of those, the ones that stop a trial early. FIFO is absent
+            # because it trains every trial to the end, which is what makes it
+            # the entry an equal-work comparison can use.
+            "prunes": ("asha", "median", "hyperband"),
         },
     )
 )
