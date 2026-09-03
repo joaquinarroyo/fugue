@@ -28,16 +28,12 @@ def get_lang() -> str:
 _TABLE: dict[str, dict[str, str]] = {
     "es": {
         "babel_lang": "spanish",
-        # Size group labels — base table
-        "size_small_base": r"Modelos peque\~{n}os  ($<100$\,MB/\emph{job})",
-        "size_medium_base": r"Modelos medianos  ($\approx\!230$\,MB/\emph{job})",
-        "size_large_base": r"Modelos grandes   ($\approx\!450$\,MB/\emph{job})",
-        # Size group labels — HPO table
-        "size_small_hpo": r"Modelos peque\~{n}os  ($<100$\,MB/\emph{job})",
-        "size_medium_hpo": r"Modelos medianos  ($\approx\!230$\,MB/\emph{job})",
-        "size_large_hpo": r"Modelos grandes   ($\approx\!450$\,MB/\emph{job})",
-        "size_mixed_base": r"Modelos mixtos",
-        "size_mixed_hpo": r"Modelos mixtos",
+        # Size group labels. The VRAM per job is not written here: it is
+        # measured, and figs.sizes reads it out of the profiles.
+        "size_small": r"Modelos peque\~{n}os",
+        "size_medium": r"Modelos medianos",
+        "size_large": r"Modelos grandes",
+        "size_mixed": r"Modelos mixtos",
         # A multi-model experiment names its shape: it has no single
         # model or dataset, so these fill the three identity columns.
         "multi_model": "Multi-modelo",
@@ -71,7 +67,7 @@ _TABLE: dict[str, dict[str, str]] = {
         "legend_vram": r"\quad\textbf{VRAM}\,(GB): pico de memoria de v\'{i}deo del grupo.",
         "legend_n_hpo": r"\textbf{$N$}: n\'{u}mero de trials HPO.",
         # Series notes (HPO legend)
-        "series_mps": r"\quad\textbf{MPS}: procesos paralelos con servicio CUDA MPS activo, scheduler na\"{i}ve.",
+        "series_mp": r"\quad\textbf{MPS}: procesos paralelos con servicio CUDA MPS activo, scheduler na\"{i}ve.",
         "series_fifo": r"\quad\textbf{FIFO}: Ray \emph{First In First Out}.",
         "series_asha": r"\quad\textbf{ASHA}: \emph{Asynchronous Successive Halving}.",
         "series_median": r"\quad\textbf{Median}: parada por mediana de curvas.",
@@ -97,16 +93,12 @@ _TABLE: dict[str, dict[str, str]] = {
     },
     "en": {
         "babel_lang": "english",
-        # Size group labels — base table
-        "size_small_base": r"Small models  ($<100$\,MB/\emph{job})",
-        "size_medium_base": r"Medium models  ($\approx\!230$\,MB/\emph{job})",
-        "size_large_base": r"Large models   ($\approx\!450$\,MB/\emph{job})",
-        # Size group labels — HPO table
-        "size_small_hpo": r"Small models  ($<100$\,MB/\emph{job})",
-        "size_medium_hpo": r"Medium models  ($\approx\!230$\,MB/\emph{job})",
-        "size_large_hpo": r"Large models   ($\approx\!450$\,MB/\emph{job})",
-        "size_mixed_base": r"Mixed models",
-        "size_mixed_hpo": r"Mixed models",
+        # Size group labels. The VRAM per job is not written here: it is
+        # measured, and figs.sizes reads it out of the profiles.
+        "size_small": r"Small models",
+        "size_medium": r"Medium models",
+        "size_large": r"Large models",
+        "size_mixed": r"Mixed models",
         # A multi-model experiment names its shape: it has no single
         # model or dataset, so these fill the three identity columns.
         "multi_model": "Multi-model",
@@ -140,7 +132,7 @@ _TABLE: dict[str, dict[str, str]] = {
         "legend_vram": r"\quad\textbf{VRAM}\,(GB): peak video memory for the group.",
         "legend_n_hpo": r"\textbf{$N$}: number of HPO trials.",
         # Series notes (HPO legend)
-        "series_mps": r"\quad\textbf{MPS}: parallel processes with CUDA MPS service active, na\"{i}ve scheduler.",
+        "series_mp": r"\quad\textbf{MPS}: parallel processes with CUDA MPS service active, na\"{i}ve scheduler.",
         "series_fifo": r"\quad\textbf{FIFO}: Ray \emph{First In First Out}.",
         "series_asha": r"\quad\textbf{ASHA}: \emph{Asynchronous Successive Halving}.",
         "series_median": r"\quad\textbf{Median}: median stopping.",
@@ -172,6 +164,17 @@ def tt(key: str) -> str:
     return _TABLE[_LANG][key]
 
 
+def has_tt(key: str) -> bool:
+    """Whether a LaTeX string is registered under this key.
+
+    Asked before adding a per-series legend note: the series are read out of
+    the executor registry, so a plugin's executor produces a key nobody wrote
+    a note for. That is a series without a note, not a KeyError — and it is
+    what the hardcoded list of five keys was standing in for.
+    """
+    return key in _TABLE[_LANG]
+
+
 # ── Plot strings (matplotlib) ─────────────────────────────────────────────────
 
 _PLOT: dict[str, dict[str, str]] = {
@@ -181,65 +184,69 @@ _PLOT: dict[str, dict[str, str]] = {
         # text, and a translator has no reason to know what it is worth.
         "quality_band": "±{sigmas} sd del Baseline",
         "quality_acc_ylabel": "Δ accuracy vs. Baseline (pp)",
-        "quality_acc_title": "Invariancia de la calidad frente a la ejecución secuencial",
         "quality_loss_ylabel": "Δ pérdida vs. Baseline (%)",
-        "quality_loss_title": "Invariancia de la pérdida de validación (cambio relativo)",
         # Size / legend
-        "size_small": "Modelos pequeños  (<100 MB/job)",
-        "size_medium": "Modelos medianos  (~230 MB/job)",
-        "size_large": "Modelos grandes   (~450 MB/job)",
-        "size_legend_header": "Tamaño de modelo (VRAM/job)",
-        "executor_legend_header": "Ejecutor",
+        "size_small": "Modelos pequeños",
+        "size_medium": "Modelos medianos",
+        "size_large": "Modelos grandes",
+        # What the marks mean — on the figure, not only in the caption
+        "evram_note": (
+            "Cada punto es un experimento ejecutado con una estrategia ·  En color pleno, "
+            "los que ninguna otra estrategia del mismo experimento supera en ambas métricas"
+        ),
+        "scatter_note": (
+            "Cada punto es un experimento ejecutado con una estrategia ·  La línea une, dentro "
+            "de cada experimento, los puntos que ninguna otra supera en tiempo y ocupación a la vez"
+        ),
+        # Trade-off figures
+        "tradeoff_xlabel": "Tiempo, relativo al Baseline",
+        "tradeoff_ylabel": "Potencia media, relativa al Baseline",
+        "tradeoff_note": (
+            "Cada punto es un experimento ejecutado con una estrategia ·  Las diagonales son "
+            "isocurvas de energía relativa, porque la energía es el producto de los dos ejes"
+        ),
+        "tradeoff_iso": "energía {level}",
+        "vram_law_xlabel": "Jobs del grupo (K)",
+        "vram_law_ylabel": "Pico de VRAM, relativo al Baseline",
+        "vram_law_upper": "cada job paga su memoria entera",
+        "vram_law_lower": "memoria de un solo job",
+        "vram_law_note": (
+            "El exponente ajustado dice dónde cae cada estrategia entre las dos referencias: "
+            "K¹ es no compartir nada, K⁰ es que el grupo cueste lo que un job"
+        ),
+        "profile_time": "Tiempo, relativo al Baseline",
+        "profile_vram": "Pico de VRAM, relativo al Baseline",
+        "profile_ylabel": "Experimentos que alcanzan ese factor",
+        "profile_note": (
+            "Cada curva acumula los experimentos de la campaña: a la altura de 0.5× se lee en "
+            "qué fracción de ellos la estrategia al menos redujo la métrica a la mitad"
+        ),
         # Shared axis
         "xlabel_experiment": "Experimento",
         # Wall-clock
         "wallclock_ylabel": "Tiempo de ejecución (s)",
-        "wallclock_title": "Tiempo Total de Ejecución por Ejecutor",
         # Throughput
         "throughput_ylabel": "Rendimiento (muestras/s)",
-        "throughput_title": "Rendimiento del Grupo por Ejecutor",
         # Energy
         "energy_ylabel": "Energía (J)",
-        "energy_title": "Consumo Energético por Ejecutor",
         # Energy efficiency
         "energy_eff_ylabel": "Eficiencia energética (muestras/J)",
-        "energy_eff_title": "Eficiencia Energética por Ejecutor",
         # Speedup
         "speedup_ylabel": "Speedup (vs. Baseline)",
-        "speedup_title": "Speedup Relativo al Baseline",
         # GPU utilization
         "gpu_util_ylabel": "Utilización GPU (%)",
-        "gpu_util_title": (
-            "Utilización Media de GPU por Ejecutor\n"
-            "(baseline: promedio por job ponderado en tiempo; mp/ray: monitor del dispositivo)"
-        ),
         # VRAM
         "vram_ylabel": "VRAM pico (MB)",
-        "vram_title": (
-            "VRAM Pico por Ejecutor\n"
-            "(baseline: máx por job; mp/ray: pico global del dispositivo durante el grupo)"
-        ),
         # Scatter
         "scatter_xlabel": "Utilización Media de GPU (%)",
         "scatter_ylabel": "Tiempo relativo al Baseline secuencial",
-        "scatter_title": (
-            "Tiempo obtenido vs. ocupación temporal de la GPU\n"
-            "El eje vertical es el resultado; el horizontal, lo que costó en ocupación"
-        ),
-        "scatter_ideal": "Mejor: abajo\ny, a igual altura, a la izquierda",
         # Energy vs VRAM
         "evram_xlabel": "Pico de VRAM, relativo al Baseline",
         "evram_ylabel": "Energía consumida, relativa al Baseline",
-        "evram_title": (
-            "Costo en memoria vs. costo en energía\n"
-            "Ideal: abajo-izquierda  (menos VRAM + menos energía que el Baseline)"
-        ),
         "evram_baseline": "Baseline secuencial",
         # Ablation plots
         "ablation_throughput_ylabel": "Rendimiento (muestras/s)",
-        "ablation_throughput_title": "Rendimiento por Configuraci\u00f3n del Modelo Unificado",
         "ablation_speedup_ylabel": "Speedup (vs. Baseline del Modelo Unificado)",
-        "ablation_speedup_title": "Ablaci\u00f3n del Modelo Unificado \u2014 Ramas de extensiones",
         "ablation_xlabel": "Configuraci\u00f3n",
         "ablation_heterogeneous": "Heterog\u00e9neos",
         "ablation_struct_homog": "Homog\u00e9neos estructurales",
@@ -255,65 +262,69 @@ _PLOT: dict[str, dict[str, str]] = {
         "quality_xlabel": "Experiment",
         "quality_band": "±{sigmas} sd of Baseline",
         "quality_acc_ylabel": "Δ accuracy vs. Baseline (pp)",
-        "quality_acc_title": "Quality is invariant to concurrent execution",
         "quality_loss_ylabel": "Δ loss vs. Baseline (%)",
-        "quality_loss_title": "Validation loss is invariant (relative change)",
         # Size / legend
-        "size_small": "Small models  (<100 MB/job)",
-        "size_medium": "Medium models  (~230 MB/job)",
-        "size_large": "Large models   (~450 MB/job)",
-        "size_legend_header": "Model size (VRAM/job)",
-        "executor_legend_header": "Executor",
+        "size_small": "Small models",
+        "size_medium": "Medium models",
+        "size_large": "Large models",
+        # What the marks mean — on the figure, not only in the caption
+        "evram_note": (
+            "Each point is one experiment run with one strategy ·  In full colour, those no "
+            "other strategy of the same experiment beats on both metrics"
+        ),
+        "scatter_note": (
+            "Each point is one experiment run with one strategy ·  The line joins, within each "
+            "experiment, the points no other beats on time and occupancy at once"
+        ),
+        # Trade-off figures
+        "tradeoff_xlabel": "Time, relative to the Baseline",
+        "tradeoff_ylabel": "Average power, relative to the Baseline",
+        "tradeoff_note": (
+            "Each point is one experiment run with one strategy ·  The diagonals are isocurves "
+            "of relative energy, since energy is the product of the two axes"
+        ),
+        "tradeoff_iso": "energy {level}",
+        "vram_law_xlabel": "Jobs in the group (K)",
+        "vram_law_ylabel": "Peak VRAM, relative to the Baseline",
+        "vram_law_upper": "every job pays its own memory",
+        "vram_law_lower": "the memory of a single job",
+        "vram_law_note": (
+            "The fitted exponent says where each strategy falls between the two references: "
+            "K¹ is sharing nothing, K⁰ is a group that costs what one job costs"
+        ),
+        "profile_time": "Time, relative to the Baseline",
+        "profile_vram": "Peak VRAM, relative to the Baseline",
+        "profile_ylabel": "Experiments reaching that factor",
+        "profile_note": (
+            "Each curve accumulates the experiments of the campaign: at 0.5× it reads as the "
+            "share of them where the strategy at least halved the metric"
+        ),
         # Shared axis
         "xlabel_experiment": "Experiment",
         # Wall-clock
         "wallclock_ylabel": "Wall-clock time (s)",
-        "wallclock_title": "Total Wall-Clock Time by Executor",
         # Throughput
         "throughput_ylabel": "Throughput (samples/s)",
-        "throughput_title": "Group Throughput by Executor",
         # Energy
         "energy_ylabel": "Energy (J)",
-        "energy_title": "Energy Consumption by Executor",
         # Energy efficiency
         "energy_eff_ylabel": "Energy Efficiency (samples/J)",
-        "energy_eff_title": "Energy Efficiency by Executor",
         # Speedup
         "speedup_ylabel": "Speedup (vs Baseline)",
-        "speedup_title": "Speedup Relative to Baseline",
         # GPU utilization
         "gpu_util_ylabel": "GPU Utilization (%)",
-        "gpu_util_title": (
-            "Mean GPU Utilization by Executor\n"
-            "(seq: time-weighted avg of per-job monitoring; mp/ray: device-level group monitor)"
-        ),
         # VRAM
         "vram_ylabel": "Peak VRAM (MB)",
-        "vram_title": (
-            "Peak VRAM by Executor\n"
-            "(seq: per-job max; mp/ray: device-wide peak across all parallel jobs)"
-        ),
         # Scatter
         "scatter_xlabel": "Mean GPU Utilization (%)",
         "scatter_ylabel": "Time relative to the sequential Baseline",
-        "scatter_title": (
-            "Time achieved vs. temporal occupancy of the GPU\n"
-            "The vertical axis is the result; the horizontal, what it cost in occupancy"
-        ),
-        "scatter_ideal": "Better: lower\nand, at equal height, further left",
         # Energy vs VRAM
         "evram_xlabel": "Peak VRAM, relative to the Baseline",
         "evram_ylabel": "Energy consumed, relative to the Baseline",
-        "evram_title": (
-            "Memory cost vs. energy cost\n"
-            "Ideal: bottom-left  (less VRAM + less energy than the Baseline)"
-        ),
         "evram_baseline": "Sequential baseline",
         # Ablation plots
         "ablation_throughput_ylabel": "Throughput (samples/s)",
-        "ablation_throughput_title": "Throughput by Unified Model Configuration",
         "ablation_speedup_ylabel": "Speedup (vs. Unified Model Baseline)",
-        "ablation_speedup_title": "Unified Model Ablation — Extension Branches",
         "ablation_xlabel": "Configuration",
         "ablation_heterogeneous": "Heterogeneous",
         "ablation_struct_homog": "Structurally homogeneous",

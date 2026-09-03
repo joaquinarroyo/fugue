@@ -44,7 +44,13 @@ from fugue.figs.gen_tables import (
     fmt_vram as _fmt_vram,
 )
 from fugue.figs.i18n import pt, tt
-from fugue.figs.plotter import _save, extract_gpu_name, filter_by_gpu
+from fugue.figs.plotter import (
+    FIG_WIDTH_IN,
+    _save,
+    extract_gpu_name,
+    filter_by_gpu,
+    style_axes,
+)
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -282,7 +288,11 @@ def _ablation_grid(exps: list[str], height_per_row: float) -> tuple:
     """
     rows = math.ceil(len(exps) / 2)
     fig, axes = plt.subplots(
-        rows, 2, figsize=(12, height_per_row * rows), squeeze=False
+        rows,
+        2,
+        figsize=(FIG_WIDTH_IN, height_per_row * rows * 0.52),
+        squeeze=False,
+        layout="constrained",
     )
     axes_flat = [axes[r][c] for r in range(rows) for c in range(2)]
     for spare in axes_flat[len(exps) :]:
@@ -339,18 +349,17 @@ def _plot_throughput(
         ax.set_yticks(_BRANCH_Y_POS)
         ax.set_yticklabels(ABLATION_CONFIG_LABELS, fontsize=9)
         ax.invert_yaxis()
-        ax.set_xlabel(pt("ablation_throughput_ylabel"), fontsize=9)
         desc = exp_description(exp_id).replace(r"\,", " ")
         ax.set_title(f"{exp_id}: {desc}", fontsize=10)
-        ax.grid(axis="x", alpha=0.3)
+        style_axes(ax, grid="x")
 
-    fig.suptitle(pt("ablation_throughput_title"), fontsize=12)
+    fig.supxlabel(pt("ablation_throughput_ylabel"), fontsize=8.5)
+
     _save(
         fig,
         out_dir,
         "ablation_throughput.png",
         gpu_name=gpu_name,
-        tight_rect=(0.05, 0, 1, 0.93),
     )
 
 
@@ -553,16 +562,17 @@ def _plot_speedup(
 
         desc = exp_description(exp_id).replace(r"\,", " ")
         ax.set_title(f"{exp_id}: {desc}", fontsize=10)
-        ax.set_ylabel(pt("ablation_speedup_ylabel"), fontsize=9)
-        ax.grid(alpha=0.3, axis="y")
+        style_axes(ax, grid="y")
 
-    fig.suptitle(pt("ablation_speedup_title"), fontsize=12)
+    # One label for the whole grid: repeated per panel, at page width each
+    # copy runs into the neighbouring column, and they all say the same.
+    fig.supylabel(pt("ablation_speedup_ylabel"), fontsize=8.5)
+
     _save(
         fig,
         out_dir,
         "ablation_speedup.png",
         gpu_name=gpu_name,
-        tight_rect=(0, 0.04, 1, 0.95),
     )
 
 

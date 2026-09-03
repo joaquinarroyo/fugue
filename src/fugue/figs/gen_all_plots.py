@@ -31,6 +31,7 @@ import pandas as pd
 from fugue.figs.comparisons import Context, comparison_slugs, comparisons, default_slugs
 from fugue.figs.i18n import set_lang
 from fugue.figs.plotter import load_data, resolve_gpu_filter
+from fugue.figs.sizes import set_campaign
 from fugue.helpers import paths
 
 
@@ -116,6 +117,10 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     print("Loading data ...")
     groups_raw, individual_raw = load_data(Path(args.runs_dir))
+    # The size classes are read off these results, not off the default runs
+    # directory: with --runs-dir they would otherwise describe another
+    # campaign than the one being drawn.
+    set_campaign(groups_raw)
 
     timestamp = pd.Timestamp.now().strftime("%Y-%m-%d_%H-%M-%S")
     root_dir = Path(args.out_dir) / timestamp

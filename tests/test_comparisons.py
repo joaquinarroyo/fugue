@@ -51,8 +51,14 @@ def _groups() -> pd.DataFrame:
 def test_the_generic_pair_is_what_all_draws() -> None:
     """A study answers a question about one particular thing, so a fresh set of
     results must not sprout figures about it."""
-    assert cmp.default_slugs() == ["base", "hpo"]
-    assert set(cmp.comparison_slugs()) == {"base", "hpo", "quality", "ablation"}
+    assert cmp.default_slugs() == ["base", "hpo", "tradeoffs"]
+    assert set(cmp.comparison_slugs()) == {
+        "base",
+        "hpo",
+        "quality",
+        "ablation",
+        "tradeoffs",
+    }
 
 
 def test_a_slug_cannot_be_registered_twice() -> None:
