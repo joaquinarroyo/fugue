@@ -47,10 +47,12 @@ from fugue.figs.plotter import (
     _best_scheduler,
     _save,
     build_vram_df,
+    compile_slices,
     experiments_for_modes,
     extract_gpu_name,
     figure_note,
     filter_by_gpu,
+    keep_fullest_features,
     keys_above,
     log_ratio_axis,
     place_labels,
@@ -93,8 +95,11 @@ def build_long(ctx: Context, compile_: bool) -> pd.DataFrame:
     baseline = baseline_slug()
     executors = ctx.executors or executor_slugs()
     exps = ctx.experiments or experiments_for_modes(ctx.groups, workload_slugs())
-    groups = filter_by_gpu(ctx.groups, ctx.gpu_filter)
-    individual = filter_by_gpu(ctx.individual, ctx.gpu_filter)
+    groups, kept = keep_fullest_features(
+        filter_by_gpu(ctx.groups, ctx.gpu_filter),
+        filter_by_gpu(ctx.individual, ctx.gpu_filter),
+    )
+    individual = ctx.individual if kept is None else kept
     gdf, idf = slice_by_compile(groups, individual, exps, compile_)
     gdf = _best_scheduler(gdf[gdf["executor"].isin(executors)])
     idf = idf[idf["executor"].isin(executors)] if not idf.empty else idf
@@ -184,7 +189,12 @@ def plot_power_time(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> No
     if df.empty:
         print("  Skipping power plot: no energy readings")
         return
-    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, 3.5), layout="constrained")
+    # Shorter than its siblings on purpose: stacked as a compile/no-compile
+    # pair at page width, anything taller cannot share a page with text and
+    # LaTeX answers by giving it a page of its own, leaving the previous one
+    # half empty. The power axis spans less than a factor of two, so it loses
+    # nothing by being squat.
+    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, 2.5), layout="constrained")
 
     lo_x, hi_x = float(df["t_rel"].min()), float(df["t_rel"].max())
     lo_y, hi_y = float(df["p_rel"].min()), float(df["p_rel"].max())
@@ -233,7 +243,13 @@ def plot_power_time(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> No
     log_ratio_axis(ax, "y", df["p_rel"], ticks=POWER_TICKS)
     # Same solver the sibling scatters use: two experiments at the same power
     # printed their names on top of each other.
-    place_labels(ax, labels, outliers["t_rel"].values, outliers["p_rel"].values)
+    place_labels(
+        ax,
+        labels,
+        outliers["t_rel"].values,
+        outliers["p_rel"].values,
+        max_move=8,
+    )
     ax.set_ylim(min(lo_y, 1.0) * 0.93, max(hi_y, 1.0) * 1.07)
 
     # Name each isocurve where it actually crosses the panel. Anchoring them
@@ -282,7 +298,9 @@ def plot_vram_law(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> None
     if sub.empty:
         print("  Skipping VRAM law: no job counts in the registry")
         return
-    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, 3.5), layout="constrained")
+    # Same reason as the power plane: a pair taller than this cannot share a
+    # page with text, and LaTeX answers by emptying the page before it.
+    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, 2.5), layout="constrained")
 
     ks = np.logspace(
         np.log10(sub["k"].min() * 0.85), np.log10(sub["k"].max() * 1.15), 32
@@ -420,7 +438,7 @@ def plot_profile(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> None:
 
 def generate(ctx: Context) -> None:
     """Draw the three figures, once per compile slice."""
-    for compile_ in (False, True):
+    for compile_ in compile_slices(ctx.groups):
         label = "compile" if compile_ else "nocompile"
         out_dir = ctx.out_dir / f"tradeoffs_{label}"
         df = build_long(ctx, compile_)

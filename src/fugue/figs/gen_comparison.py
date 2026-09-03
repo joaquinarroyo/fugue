@@ -23,6 +23,7 @@ from pathlib import Path
 import pandas as pd
 
 from fugue.core.executors import executor_slugs
+from fugue.core.workloads import scheduled_modes, unscheduled_modes
 from fugue.figs.comparisons import Context
 from fugue.figs.gen_tables import (
     BASE_PARALLEL,
@@ -36,12 +37,12 @@ from fugue.figs.gen_tables import (
     load_registry,
 )
 from fugue.figs.plotter import (
-    BASE_MODES,
-    HPO_MODES,
     add_series_key,
+    compile_slices,
     experiments_for_modes,
     extract_gpu_name,
     filter_by_gpu,
+    keep_fullest_features,
     make_series_palette,
     print_summary,
     run_all_plots,
@@ -78,8 +79,6 @@ def _plots_for_slice(
     no_summary: bool,
 ) -> None:
     """The eight-plot set for one compile slice."""
-    out_dir.mkdir(parents=True, exist_ok=True)
-
     gdf, idf = slice_by_compile(groups, individual, exps, compile_)
     gdf = gdf[gdf["executor"].isin(executors)]
     if not idf.empty:
@@ -109,6 +108,7 @@ def _plots_for_slice(
         print("  No data — skipping.")
         return
 
+    out_dir.mkdir(parents=True, exist_ok=True)
     gpu_name = extract_gpu_name(gdf)
     if gpu_name:
         print(f"  GPU         : {gpu_name}")
@@ -136,15 +136,21 @@ def generate(ctx: Context, spec: Spec) -> None:
         print(f"  [{spec.slug}] {spec.empty_note}")
         return
 
-    filtered = filter_by_gpu(ctx.groups, ctx.gpu_filter)
+    # Before the slices and before the table, so both draw the one
+    # configuration the comparison is about rather than the mean of every rung
+    # a sweep left in the results.
+    filtered, kept = keep_fullest_features(
+        filter_by_gpu(ctx.groups, ctx.gpu_filter), ctx.individual
+    )
+    individual = ctx.individual if kept is None else kept
 
-    for compile_ in (False, True):
+    for compile_ in compile_slices(filtered):
         subfolder = f"{spec.slug}_{'compile' if compile_ else 'nocompile'}"
         print("=" * 60)
         print(f"  [{spec.slug}/{'compile' if compile_ else 'nocompile'}] {subfolder}")
         _plots_for_slice(
             filtered,
-            ctx.individual,
+            individual,
             compile_=compile_,
             spec=spec,
             out_dir=ctx.out_dir / subfolder,
@@ -156,7 +162,7 @@ def generate(ctx: Context, spec: Spec) -> None:
 
     print("=" * 60)
     print(f"  [{spec.slug}/tables] table_{spec.slug} (nocompile + compile)")
-    spec.table(ctx.out_dir, filtered, ctx.individual, executors)
+    spec.table(ctx.out_dir, filtered, individual, executors)
     print()
 
 
@@ -211,7 +217,7 @@ def _table_hpo(
 
 BASE = Spec(
     slug="base",
-    modes=BASE_MODES,
+    modes=unscheduled_modes(),
     group_by=("executor",),
     table=_table_base,
     empty_note="No ensemble/CV/multi-model runs in the results — skipping.",
@@ -219,7 +225,7 @@ BASE = Spec(
 
 HPO = Spec(
     slug="hpo",
-    modes=HPO_MODES,
+    modes=scheduled_modes(),
     # An executor that schedules trials draws one series per scheduler.
     group_by=("executor", "scheduler"),
     table=_table_hpo,
@@ -240,8 +246,8 @@ def _rows_for(groups: pd.DataFrame, modes: tuple[str, ...]) -> pd.Series:
 
 
 def rows_base(groups: pd.DataFrame) -> pd.Series:
-    return _rows_for(groups, BASE_MODES)
+    return _rows_for(groups, unscheduled_modes())
 
 
 def rows_hpo(groups: pd.DataFrame) -> pd.Series:
-    return _rows_for(groups, HPO_MODES)
+    return _rows_for(groups, scheduled_modes())

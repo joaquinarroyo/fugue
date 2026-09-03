@@ -13,9 +13,12 @@ A comparison declares itself here instead:
 * ``rows(groups)`` says which rows it draws from, which is what ``--<slug>-gpu
   auto`` resolves against — so knowing that the ablation lives in a particular
   column belongs to the ablation, not to the driver;
-* ``default`` says whether ``--comparison all`` includes it. A study asks a
-  question about one specific thing, so it runs only when named: a fresh set of
-  results should not sprout figures about extensions nobody ran.
+Nothing declares whether it is drawn: a comparison whose ``rows`` select
+nothing is skipped, so a campaign without a sweep grows no ablation figures and
+one without scheduled workloads grows no HPO ones. That used to be a ``default``
+flag, which stood in for "we cannot tell from the data" — but ``rows`` can tell,
+and the flag made a plugin's own study invisible until somebody guessed its
+name.
 
 Both targets are import paths, resolved on first use, so listing what can be
 drawn costs nothing.
@@ -23,12 +26,14 @@ drawn costs nothing.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from pkgutil import resolve_name
 from typing import Any
 
 import pandas as pd
+
+from fugue.helpers.targets import resolve
 
 
 @dataclass(frozen=True)
@@ -55,26 +60,24 @@ class Comparison:
 
     slug: str
     help: str
-    #: Included in ``--comparison all``.
-    default: bool = False
     #: Offers ``--<slug>-executors``; false for a comparison whose series are
     #: not executors.
     selectable_executors: bool = True
-    #: ``"module:attr"`` of ``generate(ctx) -> None``.
-    target: str = ""
-    #: ``"module:attr"`` of ``rows(groups) -> Series[bool]``. Absent means
-    #: every row, which is the right answer for a comparison that filters
-    #: nothing out.
-    rows_target: str = ""
+    #: ``generate(ctx) -> None``, or the ``"module:attr"`` path of one.
+    target: str | Callable[[Context], None] = ""
+    #: ``rows(groups) -> Series[bool]``, or the ``"module:attr"`` path of one.
+    #: Absent means every row, which is the right answer for a comparison that
+    #: filters nothing out.
+    rows_target: str | Callable[[pd.DataFrame], Any] = ""
 
     def generate(self, ctx: Context) -> None:
-        resolve_name(self.target)(ctx)
+        resolve(self.target)(ctx)
 
     def rows(self, groups: pd.DataFrame) -> Any:
         """Mask of the rows this comparison draws from."""
         if not self.rows_target:
             return pd.Series(True, index=groups.index)
-        return resolve_name(self.rows_target)(groups)
+        return resolve(self.rows_target)(groups)
 
 
 _REGISTRY: dict[str, Comparison] = {}
@@ -104,11 +107,6 @@ def comparison_slugs() -> list[str]:
     return list(_REGISTRY)
 
 
-def default_slugs() -> list[str]:
-    """What ``--comparison all`` draws."""
-    return [spec.slug for spec in _REGISTRY.values() if spec.default]
-
-
 # ── Built-ins ────────────────────────────────────────────────────────────────
 # Registered by import path so that listing what can be drawn does not import
 # matplotlib. Order is the order they are drawn in.
@@ -117,7 +115,6 @@ register_comparison(
     Comparison(
         slug="base",
         help="executors on ensemble / CV / multi-model runs",
-        default=True,
         target="fugue.figs.gen_comparison:generate_base",
         rows_target="fugue.figs.gen_comparison:rows_base",
     )
@@ -127,7 +124,6 @@ register_comparison(
     Comparison(
         slug="hpo",
         help="executors and schedulers on hyperparameter sweeps",
-        default=True,
         target="fugue.figs.gen_comparison:generate_hpo",
         rows_target="fugue.figs.gen_comparison:rows_hpo",
     )
@@ -137,7 +133,6 @@ register_comparison(
     Comparison(
         slug="tradeoffs",
         help="what concurrency costs, on the axes where the cost varies",
-        default=True,
         target="fugue.figs.tradeoffs:generate",
         rows_target="fugue.figs.tradeoffs:rows",
     )

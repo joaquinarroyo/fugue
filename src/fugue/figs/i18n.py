@@ -53,10 +53,10 @@ _TABLE: dict[str, dict[str, str]] = {
         "header_no_compile": r"Sin \texttt{torch.compile}",
         "header_with_compile": r"Con \texttt{torch.compile}",
         # Caption templates for merged tables (with and without torch.compile in one table)
-        "caption_base_merged": r"Comparaci\'{{o}}n de {exec_names} contra el baseline secuencial"
+        "caption_base_merged": r"Comparaci\'{{o}}n de {exec_names} contra el \emph{{baseline}} secuencial"
         r" en experimentos de conjunto (\emph{{ensemble}}) y validaci\'{{o}}n cruzada (CV),"
         r" con y sin \texttt{{torch.compile}}.",
-        "caption_hpo_merged": r"Comparaci\'{{o}}n de {exec_names} contra el baseline secuencial"
+        "caption_hpo_merged": r"Comparaci\'{{o}}n de {exec_names} contra el \emph{{baseline}} secuencial"
         r" en experimentos HPO, con y sin \texttt{{torch.compile}}.{ray_note}",
         "caption_ray_note": "\n  En Ray se distingue por \\emph{trial scheduler}.",
         # Legend lines
@@ -65,9 +65,9 @@ _TABLE: dict[str, dict[str, str]] = {
         "legend_u": r"\quad\textbf{$U$}\,(\%): utilizaci\'{o}n media del dispositivo GPU.",
         "legend_spd": r"\quad\textbf{Spd}\,$=T_{\text{base}}/T_{\text{ejec}}$.",
         "legend_vram": r"\quad\textbf{VRAM}\,(GB): pico de memoria de v\'{i}deo del grupo.",
-        "legend_n_hpo": r"\textbf{$N$}: n\'{u}mero de trials HPO.",
+        "legend_n_hpo": r"\textbf{$N$}: n\'{u}mero de \emph{trials} HPO.",
         # Series notes (HPO legend)
-        "series_mp": r"\quad\textbf{MPS}: procesos paralelos con servicio CUDA MPS activo, scheduler na\"{i}ve.",
+        "series_mp": r"\quad\textbf{MPS}: procesos paralelos con servicio CUDA MPS activo, \emph{scheduler} na\"{i}ve.",
         "series_fifo": r"\quad\textbf{FIFO}: Ray \emph{First In First Out}.",
         "series_asha": r"\quad\textbf{ASHA}: \emph{Asynchronous Successive Halving}.",
         "series_median": r"\quad\textbf{Median}: parada por mediana de curvas.",
@@ -85,7 +85,7 @@ _TABLE: dict[str, dict[str, str]] = {
         r" (E15, E12) y homog\'eneos puros (E06, E01)."
         r" Cada nodo del \'arbol activa su extensi\'on sobre las del nodo padre"
         r" (configuraciones incrementales).",
-        "legend_spd_base": r"\quad\textbf{Spd}\,$=T_{\text{Baseline}}/T_{\text{config}}$: speedup relativo al tiempo de la configuraci\'on Baseline.",
+        "legend_spd_base": r"\quad\textbf{Spd}\,$=T_{\text{Baseline}}/T_{\text{config}}$: \emph{speedup} relativo al tiempo de la configuraci\'on \emph{Baseline}.",
         "ablation_heterogeneous": "Heterogéneos",
         "ablation_struct_homog": "Homogéneos estructurales",
         "ablation_pure_homog": "Homogéneos puros",

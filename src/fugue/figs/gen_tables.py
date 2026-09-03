@@ -34,15 +34,16 @@ from fugue.core.executors import (
     get_executor,
     parallel_slugs,
 )
+from fugue.core.workloads import unscheduled_modes
 from fugue.figs.i18n import (  # noqa: F401  (set_lang re-exported for callers)
     has_tt,
     set_lang,
     tt,
 )
 from fugue.figs.plotter import (
-    BASE_MODES,
     EXECUTOR_LABELS,
     extract_gpu_name,
+    keep_fullest_features,
 )
 from fugue.figs.sizes import (
     class_experiments,
@@ -425,7 +426,9 @@ def load_base(
     )
     # Same mode set the base figures use, or the table and the figure beside it
     # would disagree about which experiments the comparison covers.
-    sub = df[df["executor"].isin(all_execs) & df["mode"].isin(BASE_MODES)].copy()
+    sub = df[
+        df["executor"].isin(all_execs) & df["mode"].isin(unscheduled_modes())
+    ].copy()
     agg = (
         sub.groupby(["exp_id", "executor", "compile"])
         .agg(
@@ -965,6 +968,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     gpu_name = extract_gpu_name(groups)
     groups = _only(groups, gpu_name)
     individual = None if individual is None else _only(individual, gpu_name)
+    # The same cut the figures make: an executor that ran a sweep has several
+    # configurations in here, and averaging them prints a number no run has.
+    groups, individual = keep_fullest_features(groups, individual)
 
     if args.table in ("base", "all"):
         agg = load_base(groups, individual)

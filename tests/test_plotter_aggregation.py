@@ -240,7 +240,8 @@ def test_extract_gpu_name_takes_the_majority_when_mixed() -> None:
 def test_experiments_come_from_the_data_not_from_a_list() -> None:
     """The base/HPO split used to be two hardcoded id lists, so an experiment
     somebody else added was missing from every figure without a word."""
-    from fugue.figs.plotter import BASE_MODES, HPO_MODES, experiments_for_modes
+    from fugue.core.workloads import scheduled_modes, unscheduled_modes
+    from fugue.figs.plotter import experiments_for_modes
 
     df = pd.DataFrame(
         {
@@ -248,15 +249,24 @@ def test_experiments_come_from_the_data_not_from_a_list() -> None:
             "mode": ["ensemble", "cv", "hpo", "multi_model", "ensemble"],
         }
     )
-    assert experiments_for_modes(df, BASE_MODES) == ["E01", "E07", "E16", "E42"]
-    assert experiments_for_modes(df, HPO_MODES) == ["E12"]
+    assert experiments_for_modes(df, unscheduled_modes()) == [
+        "E01",
+        "E07",
+        "E16",
+        "E42",
+    ]
+    assert experiments_for_modes(df, scheduled_modes()) == ["E12"]
 
 
 def test_experiments_for_modes_survives_an_empty_or_trimmed_frame() -> None:
-    from fugue.figs.plotter import BASE_MODES, experiments_for_modes
+    from fugue.core.workloads import unscheduled_modes
+    from fugue.figs.plotter import experiments_for_modes
 
-    assert experiments_for_modes(pd.DataFrame(), BASE_MODES) == []
-    assert experiments_for_modes(pd.DataFrame({"exp_id": ["E01"]}), BASE_MODES) == []
+    assert experiments_for_modes(pd.DataFrame(), unscheduled_modes()) == []
+    assert (
+        experiments_for_modes(pd.DataFrame({"exp_id": ["E01"]}), unscheduled_modes())
+        == []
+    )
 
 
 def test_extract_gpu_name_is_none_without_usable_values() -> None:
