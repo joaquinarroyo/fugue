@@ -182,11 +182,27 @@ class FeatureSet:
         it used to be written out: the format is the declaration's business,
         and two copies of it are two chances for a resume to match a row the
         run will not write.
+
+        Read off the object, which is why ``build_target`` must return one that
+        exposes every feature under its declared ``name`` — a frozen dataclass
+        with those fields being the obvious shape. Reading the values passed in
+        instead would record what was *asked for* rather than what the executor
+        settled on, and a features object that turns one flag off because
+        another is on would then write a signature no resume can match.
         """
-        return ",".join(
-            f"{feature.key}:{int(getattr(features, feature.name))}"
-            for feature in self.features
-        )
+        tokens = []
+        for feature in self.features:
+            try:
+                value = getattr(features, feature.name)
+            except AttributeError:
+                raise TypeError(
+                    f"{type(features).__name__} does not expose {feature.name!r}, "
+                    f"so the signature of this run cannot be read back from it. "
+                    f"What {self.build_target!r} returns has to carry every "
+                    f"declared feature as an attribute of that name."
+                ) from None
+            tokens.append(f"{feature.key}:{int(value)}")
+        return ",".join(tokens)
 
     def signature(self, values: dict[str, bool]) -> str:
         """What a run with these settings records in the CSV.
