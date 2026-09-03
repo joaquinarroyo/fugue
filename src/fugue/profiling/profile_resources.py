@@ -952,6 +952,13 @@ def main(argv: Sequence[str] | None = None) -> None:
 
         profiles[key] = {
             "vram_mb": vram,
+            # What was measured, and by how much the stored budget exceeds it.
+            # `vram_mb` is a provisioning figure — the peak with a safety
+            # margin, rounded up — which is right for deciding how many jobs
+            # fit and wrong for reporting what a job costs. Without these two
+            # fields a reader of the file cannot tell one from the other.
+            "vram_peak_mb": round(r["vram_peak_mb"], 1),
+            "margin": args.margin,
             "ram_mb": ram,
             "ram_mb_marginal": ram_m,
             "ram_mb_compiled": ram_c,
