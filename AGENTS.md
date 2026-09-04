@@ -237,11 +237,17 @@ the same picture. The scatters were 2.45 and the trade-off panels 2.5 and 3.0,
 and those were the figures that read worst — a group of seven bars in 2.2 in is
 a comb.
 
-A bar chart grows by 0.9 in for every row its numbers need (see *Bar grammar*),
-so the ones with wide labels come out at 4.2 in. That is the only thing that
-changes the height, and it is the labels that decide it, not the author. The
-ablation grid is the exception in kind rather than in principle: it is a grid
-of six panels, each row drawn to the house height.
+A bar chart grows by `ROW_HEIGHT_IN` (0.45 in) for every row its numbers need
+(see *Bar grammar*) and stops at `FIG_HEIGHT_MAX_IN` (3.5 in). Both numbers
+come from the compiled document rather than from taste: it stacks two of these
+as a compile/no-compile pair, and past the ceiling the pair plus its captions
+no longer shares a page with text — LaTeX gives it a page of its own and
+empties the one before, which cost two pages and three half-empty ones the
+first time this was tried at 4.2 in. Past the ceiling wrapping still buys
+width; it pays for it in row height rather than in page count.
+
+The ablation grid is the exception in kind rather than in principle: it is a
+grid of six panels, each row drawn to the house height.
 
 ## Key order
 

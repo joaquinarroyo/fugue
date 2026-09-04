@@ -796,6 +796,14 @@ def compute_speedup(groups_df: pd.DataFrame) -> pd.DataFrame:
 #: compiled PDF, not predicted.
 ROW_HEIGHT_IN = 0.45
 
+#: And a ceiling on the result, in inches. The document stacks two of these as
+#: a compile/no-compile pair, and past this the pair plus its captions stops
+#: sharing a page with text: LaTeX then gives it a page of its own and leaves
+#: the previous one half empty, which cost two pages and three of these
+#: figures the first time. Wrapping buys width by giving up row height, and
+#: past the ceiling that is exactly what it does.
+FIG_HEIGHT_MAX_IN = 3.5
+
 #: The number over a bar, in points: as large as the house sets a tick, and
 #: never smaller than this. Below five points a figure printed at natural size
 #: stops being readable, and the answer is fewer bars per row rather than
@@ -803,8 +811,12 @@ ROW_HEIGHT_IN = 0.45
 LABEL_PT_MAX = 7.0
 LABEL_PT_MIN = 5.0
 
-#: White between two neighbouring labels, in inches. Touching is not fitting.
-LABEL_GAP_IN = 0.02
+#: White between two neighbouring labels, in inches. Not "do they overlap" —
+#: `2.31 2.54 2.31` with a hair between them is legible and reads as one
+#: number three times as long. A twentieth of an inch is about the width of the
+#: space in the type the labels are set in, which is the least that reads as a
+#: gap on the page.
+LABEL_GAP_IN = 0.05
 
 
 def fit_bar_labels(ax: plt.Axes) -> float:
@@ -1094,7 +1106,13 @@ def _draw_metric(
     fig, axes = plt.subplots(
         len(chunks),
         1,
-        figsize=(FIG_WIDTH_IN, FIG_HEIGHT_IN + (len(chunks) - 1) * ROW_HEIGHT_IN),
+        figsize=(
+            FIG_WIDTH_IN,
+            min(
+                FIG_HEIGHT_IN + (len(chunks) - 1) * ROW_HEIGHT_IN,
+                FIG_HEIGHT_MAX_IN,
+            ),
+        ),
         sharey=True,
         squeeze=False,
         layout="constrained",

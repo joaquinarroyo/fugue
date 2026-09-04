@@ -27,6 +27,7 @@ from PIL import Image  # noqa: E402
 from fugue.core.executors import executor_slugs  # noqa: E402
 from fugue.figs.plotter import (  # noqa: E402
     FIG_HEIGHT_IN,
+    FIG_HEIGHT_MAX_IN,
     FIG_WIDTH_IN,
     LABEL_PT_MAX,
     _bar_plot,
@@ -230,6 +231,9 @@ def test_the_groups_wrap_until_the_numbers_fit(tmp_path) -> None:
     ):
         assert narrow.height / 300 == pytest.approx(FIG_HEIGHT_IN, abs=0.25)
         assert wide.height > narrow.height
+        # And not by as much as it likes: past the ceiling a stacked pair stops
+        # sharing a page with text, which is two pages and a half-empty one.
+        assert wide.height / 300 <= FIG_HEIGHT_MAX_IN + 0.25
 
 
 # ── The key ──────────────────────────────────────────────────────────────────
