@@ -386,6 +386,10 @@ follow, and each is aimed at one of those numbers:
   the job's own `timeout-minutes` is the backstop behind it, not the guard. A
   deadlock used to cost the full 30 minutes.
 
+Together, on a warm cache: the tests job goes from 3 m 01 s to 1 m 45 s, mypy
+from 1 m 03 s to 56 s. The first run after a `pyproject.toml` change still
+pays about 70 s to write the new cache, which is the trade.
+
 What was considered and not done: marking the subprocess tests `slow` and
 running them only on `main`. They are the gate for a property `AGENTS.md`
 calls load-bearing — that the cheap paths import neither torch nor the heavy
