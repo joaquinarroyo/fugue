@@ -661,7 +661,10 @@ def gen_base_merged_tex(
         r"\begingroup",
         r"\scriptsize",
         r"\renewcommand{\arraystretch}{1.15}",
-        r"\setlength{\tabcolsep}{4pt}",
+        # Fourteen columns at 4 pt of gutter each side overflow the text
+        # block by 40 pt, which LaTeX reports and prints anyway. The gutter is
+        # what gives: the type stays at the size the rest of the document reads.
+        r"\setlength{\tabcolsep}{2.5pt}",
         r"\begin{tabular}{@{} l l l c c l r r r r r r r r @{}}",
         r"\toprule",
         (
@@ -811,7 +814,10 @@ def gen_hpo_merged_tex(
         r"\begingroup",
         r"\scriptsize",
         r"\renewcommand{\arraystretch}{1.15}",
-        r"\setlength{\tabcolsep}{4pt}",
+        # Fourteen columns at 4 pt of gutter each side overflow the text
+        # block by 40 pt, which LaTeX reports and prints anyway. The gutter is
+        # what gives: the type stays at the size the rest of the document reads.
+        r"\setlength{\tabcolsep}{2.5pt}",
         r"\begin{tabular}{@{} l l l c l r r r r r r r r @{}}",
         r"\toprule",
         (
