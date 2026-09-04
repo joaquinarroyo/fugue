@@ -7,11 +7,15 @@ different numbers in an already-rendered figure.
 
 from __future__ import annotations
 
+import colorsys
+
+import matplotlib.colors
 import numpy as np
 import pandas as pd
 import pytest
 
 from fugue.figs.plotter import (
+    EXECUTOR_COLORS,
     add_series_key,
     agg_groups,
     build_gpu_util_df,
@@ -216,10 +220,35 @@ def test_palette_falls_back_to_grey_for_an_unknown_series() -> None:
     assert palette["Mystery"] == "#999999"
 
 
-def test_compound_grouping_cycles_a_categorical_colormap() -> None:
+def test_compound_grouping_keeps_the_colour_of_each_executor() -> None:
+    """A scheduler splits Ray into four series; it does not repaint the rest.
+
+    Cycling a categorical map over every key gave the baseline, MPS and the
+    unified model one colour in the base figures and another in the HPO ones.
+    """
+    keys = ["Baseline", "MPS", "Ray (asha)", "Ray (fifo)"]
+    palette = make_series_palette(keys, ["executor", "scheduler"])
+    assert palette["Baseline"] == EXECUTOR_COLORS["seq"]
+    assert palette["MPS"] == EXECUTOR_COLORS["mp"]
+
+
+def test_the_variants_of_one_executor_are_shades_of_its_colour() -> None:
     keys = ["Ray (asha)", "Ray (fifo)", "Ray (median)"]
     palette = make_series_palette(keys, ["executor", "scheduler"])
-    assert len(set(palette.values())) == len(keys)
+
+    def hue(color: str) -> float:
+        return colorsys.rgb_to_hls(*matplotlib.colors.to_rgb(color))[0]
+
+    ray = hue(EXECUTOR_COLORS["ray"])
+    for shade in palette.values():
+        gap = abs(hue(shade) - ray)
+        assert min(gap, 1 - gap) < 0.01  # only the lightness moves, up to rounding
+    assert len(set(palette.values())) == len(keys)  # and it moves enough
+
+
+def test_a_series_naming_no_executor_still_gets_its_own_colour() -> None:
+    palette = make_series_palette(["compile=True", "compile=False"], ["compile"])
+    assert len(set(palette.values())) == 2
 
 
 # ── gpu name ─────────────────────────────────────────────────────────────────
