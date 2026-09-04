@@ -152,6 +152,7 @@ def _groups(**over) -> pd.DataFrame:
         "mode": ["ensemble"] * 3,
         "T_group": [10.0, 20.0, 5.0],
         "energy_group": [100.0, 200.0, 60.0],
+        "total_samples": [1000.0, 1000.0, 1000.0],
         "gpu_util_mean": [float("nan"), float("nan"), 90.0],
         "vram_peak_mb": [1024.0, 2048.0, 3072.0],
     }
@@ -210,6 +211,8 @@ def _agg_for_table() -> pd.DataFrame:
                     "compile": compile_,
                     "T_group": t,
                     "energy_group": t * 10,
+                    "total_samples": 1000.0,
+                    "samples_per_j": 1000.0 / (t * 10),
                     "gpu_util_mean": 50.0,
                     "vram_peak_mb": 1024.0,
                 }
@@ -283,6 +286,7 @@ def test_hpo_table_emits_a_tabular() -> None:
                     "compile": compile_,
                     "T_group": t,
                     "energy_group": t * 10,
+                    "total_samples": 1000.0,
                     "gpu_util_mean": 60.0,
                     "vram_peak_mb": 2048.0,
                 }
@@ -355,6 +359,7 @@ def _multi_model_agg() -> pd.DataFrame:
                 "compile": c,
                 "T_group": 100.0,
                 "energy_group": 1000.0,
+                "total_samples": 5000.0,
                 "gpu_util_mean": 50.0,
                 "vram_peak_mb": 1024.0,
             }

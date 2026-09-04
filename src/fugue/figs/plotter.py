@@ -1073,6 +1073,25 @@ def _fit_axis(ax: plt.Axes, agg: pd.DataFrame) -> None:
     ax.set_ylim(bottom=float(values.min()) * 0.55, top=float(values.max()) * 2.5)
 
 
+def _relative_to_baseline(agg: pd.DataFrame) -> pd.DataFrame:
+    """Divide every series by the baseline of its own experiment.
+
+    The deviation travels with it: a ratio of means is what the bar shows, and
+    the spread it carries has to be on the same scale as the bar or the whisker
+    means something else. An experiment with no baseline row drops out — there
+    is nothing to divide by, and a bar of NaN reads as a missing measurement
+    rather than as a missing reference.
+    """
+    base = agg[agg["series_key"] == EXECUTOR_LABELS.get(BASELINE)]
+    reference = base.set_index("exp_id")["mean"]
+    out = agg.copy()
+    divisor = out["exp_id"].map(reference)
+    out["mean"] = out["mean"] / divisor
+    if "std" in out.columns:
+        out["std"] = out["std"] / divisor
+    return out.dropna(subset=["mean"])
+
+
 def _metric_rows(experiments: list[str], rows: int) -> list[list[str]]:
     """The experiments split into *rows* runs of consecutive groups."""
     per_row = -(-len(experiments) // rows)
@@ -1285,6 +1304,14 @@ def plot_energy_efficiency(
         .reset_index()
         .rename(columns={series_col: "series_key"})
     )
+    # Relative to each experiment's own baseline, like the speedup it is read
+    # beside. Absolute, samples/J spans 1900x across the suite — E11 trains a
+    # ResNet-50 at 8 samples/J and E06 fifteen MLPs at 15 000 — which put the
+    # figure on a logarithmic axis to say something the chapter never argues:
+    # what it argues, in these words, is "the unified model spends 45 % of the
+    # sequential energy against 71 % for MPS". That is this figure. The
+    # magnitude is in the tables.
+    agg = _relative_to_baseline(agg)
     from fugue.figs.i18n import pt
 
     _metric_figure(
@@ -1292,10 +1319,11 @@ def plot_energy_efficiency(
         experiments,
         series_keys,
         series_colors,
-        pt("energy_eff_ylabel"),
+        pt("energy_eff_rel_ylabel"),
         output_dir,
         "energy_efficiency.png",
         gpu_name=gpu_name,
+        reference=1.0,
     )
 
 

@@ -46,6 +46,7 @@ _TABLE: dict[str, dict[str, str]] = {
         "col_n": "$N$",
         "col_executor": "Ejecutor",
         "col_time": "Tiempo",
+        "col_eff": "Ef.",
         # Compile labels
         "compile_yes": r"con compilaci\'{o}n de modelos",
         "compile_no": r"sin compilaci\'{o}n de modelos",
@@ -63,6 +64,7 @@ _TABLE: dict[str, dict[str, str]] = {
         "legend_n": r"\textbf{$N$}: n\'{u}mero de \emph{jobs} del grupo.",
         "legend_t": r"\quad\textbf{Tiempo}\,(s): tiempo total del grupo.",
         "legend_u": r"\quad\textbf{$U$}\,(\%): utilizaci\'{o}n media del dispositivo GPU.",
+        "legend_eff": r"\quad\textbf{Ef.}: eficiencia energ\'{e}tica del grupo, en muestras por joule.",
         "legend_spd": r"\quad\textbf{Spd}\,$=T_{\text{base}}/T_{\text{ejec}}$.",
         "legend_vram": r"\quad\textbf{VRAM}\,(GB): pico de memoria de v\'{i}deo del grupo.",
         "legend_n_hpo": r"\textbf{$N$}: n\'{u}mero de \emph{trials} HPO.",
@@ -111,6 +113,7 @@ _TABLE: dict[str, dict[str, str]] = {
         "col_n": "$N$",
         "col_executor": "Executor",
         "col_time": "Time",
+        "col_eff": "Eff.",
         # Compile labels
         "compile_yes": "with model compilation",
         "compile_no": "without model compilation",
@@ -128,6 +131,7 @@ _TABLE: dict[str, dict[str, str]] = {
         "legend_n": r"\textbf{$N$}: number of \emph{jobs} in the group.",
         "legend_t": r"\quad\textbf{Time}\,(s): total wall-clock time.",
         "legend_u": r"\quad\textbf{$U$}\,(\%): mean GPU utilization.",
+        "legend_eff": r"\quad\textbf{Eff.}: the group's energy efficiency, in samples per joule.",
         "legend_spd": r"\quad\textbf{Spd}\,$=T_{\text{base}}/T_{\text{exec}}$.",
         "legend_vram": r"\quad\textbf{VRAM}\,(GB): peak video memory for the group.",
         "legend_n_hpo": r"\textbf{$N$}: number of HPO trials.",
@@ -215,6 +219,7 @@ _PLOT: dict[str, dict[str, str]] = {
         "energy_ylabel": "Energía (J)",
         # Energy efficiency
         "energy_eff_ylabel": "Eficiencia energética (muestras/J)",
+        "energy_eff_rel_ylabel": "Eficiencia energética, relativa al Baseline",
         # Speedup
         "speedup_ylabel": "Speedup (vs. Baseline)",
         # GPU utilization
@@ -273,6 +278,7 @@ _PLOT: dict[str, dict[str, str]] = {
         "energy_ylabel": "Energy (J)",
         # Energy efficiency
         "energy_eff_ylabel": "Energy Efficiency (samples/J)",
+        "energy_eff_rel_ylabel": "Energy efficiency, relative to the Baseline",
         # Speedup
         "speedup_ylabel": "Speedup (vs Baseline)",
         # GPU utilization
