@@ -80,9 +80,16 @@ class HardwareInfo:
             Dictionary containing torch version, CUDA version, GPU name, driver version,
             CPU info, and GPU VRAM total
         """
+        from fugue.helpers.utils import Utils
+
         info: dict[str, Any] = {
             "torch_version": getattr(torch, "__version__", None),
             "cuda_version": getattr(torch.version, "cuda", None),
+            # Which of the two modes the run used. cudnn benchmark picks its
+            # convolution algorithms by timing them, so a run recorded without
+            # this column cannot say whether a difference in its output came
+            # from the strategy or from how contended the device was.
+            "determinism": Utils.determinism_mode(),
         }
 
         # CPU information
@@ -282,6 +289,7 @@ def estimate_max_parallel(
     _cached_cpus: int | None = None,
     ram_marginal_mb: float | None = None,
     _cuda_context_mb: float | None = None,
+    floor_at_one: bool = True,
 ) -> int:
     (
         """
@@ -307,8 +315,12 @@ def estimate_max_parallel(
         _cached_ram: Pre-read available RAM in MB (skips /proc/meminfo read)
         _cached_vram: Pre-read free VRAM in MB (skips NVML call)
         _cached_cpus: Pre-read CPU count (skips os.cpu_count())
+        floor_at_one: Report at least 1, which is what a caller sizing a run
+            wants. Pass False to let the answer reach 0, which is the only
+            way to learn that not even one job fits — `optimize_cluster_layout`
+            needs that to tell a worker count that fits from one that does not.
     Returns:
-        Maximum number of parallel jobs (minimum value is 1)
+        Maximum number of parallel jobs (0 only when floor_at_one is False)
     """
         ""
     )
@@ -326,8 +338,12 @@ def estimate_max_parallel(
     WORKER_WEIGHT = 0.25  # I/O-bound DataLoader workers
     OVERSUB = 2  # moderate oversubscription
     eff_cores_per_job = MAIN_WEIGHT + 2 * max(num_workers, 0) * WORKER_WEIGHT
+    # A floor of one says "at least one job fits" whatever the budget, which
+    # is what a caller sizing a run wants to hear. A caller *choosing* the
+    # budget needs the opposite — see `floor_at_one`.
+    floor = 1 if floor_at_one else 0
     cpu_limit = max(
-        1,
+        floor,
         math.floor((cpus * OVERSUB) / eff_cores_per_job),
     )
     limits.append(cpu_limit)
@@ -343,15 +359,22 @@ def estimate_max_parallel(
         overhead_note = (
             f" (- {ray_overhead_mb:.0f}MB overhead)" if ray_overhead_mb > 0 else ""
         )
-        if ram_marginal_mb is not None and ram_marginal_mb < ram_mb:
+        # A marginal of 0 is not a cheap second job, it is a broken profile:
+        # `_compute_marginal_costs` clamps each delta at 0 and feeds on a
+        # running minimum, so one deep transient during the first process can
+        # zero every later cost. Admitted, it made `marginal_cost` zero at
+        # num_workers=0 — the first count `optimize_cluster_layout` tries — and
+        # the division below raised ZeroDivisionError; with workers it gave an
+        # absurd concurrency and an OOM instead.
+        if ram_marginal_mb is not None and 0 < ram_marginal_mb < ram_mb:
             # Two-value model: first job pays ram_mb (cold), rest pay ram_marginal_mb (warm)
             first_cost = ram_mb + worker_overhead
             marginal_cost = ram_marginal_mb + worker_overhead
             if usable_ram < first_cost:
-                ram_limit = 1
+                ram_limit = floor
             else:
                 ram_limit = max(
-                    1, 1 + math.floor((usable_ram - first_cost) / marginal_cost)
+                    floor, 1 + math.floor((usable_ram - first_cost) / marginal_cost)
                 )
             reasons.append(
                 f"RAM: {avail_ram:.0f} MB free{overhead_note} × {ram_safety:.0%} | "
@@ -360,7 +383,7 @@ def estimate_max_parallel(
         else:
             # Uniform model: all jobs pay ram_mb
             ram_per_job = ram_mb + worker_overhead
-            ram_limit = max(1, math.floor(usable_ram / ram_per_job))
+            ram_limit = max(floor, math.floor(usable_ram / ram_per_job))
             reasons.append(
                 f"RAM: {avail_ram:.0f} MB free{overhead_note} × {ram_safety:.0%} / "
                 f"{ram_per_job:.0f} MB/job = {ram_limit}"
@@ -381,7 +404,7 @@ def estimate_max_parallel(
         else:
             ctx_overhead = get_cuda_context_mb(gpu_index)
         vram_per_job = vram_mb + ctx_overhead
-        vram_limit = max(1, math.floor(usable_vram / vram_per_job))
+        vram_limit = max(floor, math.floor(usable_vram / vram_per_job))
         limits.append(vram_limit)
         reasons.append(
             f"VRAM: {free_vram:.0f} MB free × {vram_safety:.0%} / "
@@ -389,7 +412,7 @@ def estimate_max_parallel(
         )
 
     result = min(limits) if limits else 1
-    result = max(1, result)
+    result = max(floor, result)
     if verbose:
         print(
             f"  [AUTO] estimate_max_parallel(vram={vram_mb}MB, ram={ram_mb}MB, "
@@ -495,11 +518,24 @@ def optimize_cluster_layout(
             _cached_cpus=_cached_cpus,
             ram_marginal_mb=ram_marginal_mb,
             _cuda_context_mb=_cuda_context_mb,
+            floor_at_one=False,
         )
+        # A worker count that does not leave room for a single job is not a
+        # layout, and the floored estimate could not say so: it reported 1
+        # for a budget it had already blown, which then tied with every
+        # feasible count and lost only on having fewer workers.
+        if hw_jobs < 1:
+            continue
         effective = min(max_jobs, hw_jobs) if max_jobs is not None else hw_jobs
-        if effective > best["jobs"] or (
-            effective == best["jobs"] and w > best["workers"]
-        ):
+        # More workers on a tie, which is right once the ties are only between
+        # counts that fit: when the cap is what binds rather than the hardware,
+        # the spare capacity is free and belongs in the input pipeline. What
+        # made this degenerate was the feasibility test above being absent —
+        # `effective` is constant whenever the cap binds at every worker count,
+        # so every `w` tied and the largest won regardless of budget, and a
+        # caller passing max_jobs=1 (which the unified model does on every run)
+        # came back with `workers = os.cpu_count()`, unchecked against RAM.
+        if (effective, w) > (best["jobs"], best["workers"]):
             best = {"jobs": effective, "workers": w}
 
     if verbose:

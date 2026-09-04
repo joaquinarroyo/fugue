@@ -530,6 +530,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--seed", type=int, default=42, help="Random seed for reproducibility"
     )
     p.add_argument("--gpu", type=int, default=0, help="GPU ID to use (default: 0)")
+    p.add_argument(
+        "--deterministic",
+        action="store_true",
+        help=(
+            "Reproducible kernels instead of cudnn benchmark mode. Costs "
+            "throughput, so it is off for wall-clock measurements; turn it on "
+            "when what is being compared across strategies is the model's "
+            "output rather than its speed. Either way the mode is recorded in "
+            "the results"
+        ),
+    )
     p.add_argument("--split-seed", type=int, default=0, help="Seed for data splitting")
     # Manual layout. Without a RAM/VRAM profile the estimator has nothing to
     # divide by and runs everything at once; these two are how you walk the
@@ -739,6 +750,8 @@ def run(argv: Sequence[str] | None = None) -> int:
     # three need a child process per cell to be able to kill and re-run one.
     if len(cells) > 1 or args.passes > 1 or args.resume or args.retries > 1:
         shared = ["--seed", str(args.seed), "--gpu", str(args.gpu)]
+        if getattr(args, "deterministic", False):
+            shared.append("--deterministic")
         shared += ["--split-seed", str(args.split_seed)]
         if adhoc:
             shared += _adhoc_argv(args)
@@ -765,6 +778,12 @@ def run(argv: Sequence[str] | None = None) -> int:
         )
 
     cell = cells[0]
+    # Once, here, before anything builds a model: the backend mode is a
+    # property of the process, and `Utils.set_seed` runs per job inside the
+    # executors where nothing knows what the run was asked for.
+    from fugue.helpers.utils import Utils
+
+    Utils.set_determinism(bool(getattr(args, "deterministic", False)))
     features = _features_for(cell.executor, args)
     if features is not None:
         # The signature comes from the declaration, not from the built object:

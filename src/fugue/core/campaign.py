@@ -153,6 +153,21 @@ class Matrix:
     watchdog_interval: float = 120.0
     watchdog_strikes: int = 3
 
+    @property
+    def gpu_index(self) -> int:
+        """The card the cells run on, read back out of the flags they carry.
+
+        The watchdog has to watch the same one: it queried device 0 whatever
+        `--gpu` said, so on any other card it saw an idle GPU throughout and
+        the "hung" verdict rested on the CPU check alone — which fires during
+        a torch.compile, the exact case the two-signal rule exists to survive.
+        """
+        for flag, value in zip(self.shared, self.shared[1:]):
+            if flag == "--gpu":
+                with contextlib.suppress(ValueError):
+                    return int(value)
+        return 0
+
 
 def expand(args) -> list[Cell]:
     """Cartesian product of the selectors, in registry order.
@@ -244,11 +259,12 @@ def done_count(cell: Cell, since: str, groups_csv: Path | None = None) -> int:
     return n
 
 
-def _gpu_is_idle() -> bool:
+def _gpu_is_idle(gpu_index: int = 0) -> bool:
     try:
         out = subprocess.run(
             [
                 "nvidia-smi",
+                f"--id={gpu_index}",
                 "--query-gpu=utilization.gpu",
                 "--format=csv,noheader,nounits",
             ],
@@ -275,7 +291,9 @@ def _cpu_time(pid: int) -> str | None:
         return None
 
 
-def _wait_with_watchdog(proc: subprocess.Popen, interval: float, strikes: int) -> int:
+def _wait_with_watchdog(
+    proc: subprocess.Popen, interval: float, strikes: int, gpu_index: int = 0
+) -> int:
     """Wait for a cell, killing it if it stops using both the CPU and the GPU.
 
     Requiring *both* matters: frozen CPU time alone fires while torch.compile
@@ -292,7 +310,7 @@ def _wait_with_watchdog(proc: subprocess.Popen, interval: float, strikes: int) -
         except subprocess.TimeoutExpired:
             pass
         current = _cpu_time(proc.pid)
-        if current is not None and current == previous and _gpu_is_idle():
+        if current is not None and current == previous and _gpu_is_idle(gpu_index):
             quiet += 1
             if quiet >= strikes:
                 print(
@@ -364,7 +382,10 @@ def run_matrix(matrix: Matrix) -> int:
                 proc = subprocess.Popen(argv, start_new_session=True)
                 try:
                     code = _wait_with_watchdog(
-                        proc, matrix.watchdog_interval, matrix.watchdog_strikes
+                        proc,
+                        matrix.watchdog_interval,
+                        matrix.watchdog_strikes,
+                        matrix.gpu_index,
                     )
                 except KeyboardInterrupt:
                     print(

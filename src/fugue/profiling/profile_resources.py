@@ -37,6 +37,7 @@ from torch.utils.data import DataLoader
 logging.getLogger("torch._inductor").setLevel(logging.ERROR)
 
 from fugue.core.executors import MPSExecutor, RayExecutor
+from fugue.core.workloads import workload_class
 from fugue.helpers import paths
 from fugue.helpers.hardware import HardwareInfo
 from fugue.helpers.registries import Registries
@@ -90,39 +91,52 @@ def build_profile_configs() -> list[dict[str, Any]]:
             }
         )
 
-    for _, exp in sorted(Registries.RUNS.items()):
-        if exp.get("type") == "multi_model":
-            for entry in exp.get("models", []):
-                _add_or_merge(
-                    model=entry["name"],
-                    dataset=entry["dataset"],
-                    batch_size=entry["batch_size"],
-                    lr=entry.get("lr", 0.001),
-                    amp=entry.get("amp", exp.get("amp", False)),
-                    task=entry.get("task", exp.get("task", "classification")),
-                )
+    # Which models an experiment trains is the workload's business, asked of it
+    # exactly as `fugue validate` does. Special-casing the `multi_model` slug
+    # and reading `exp["model"]` for everything else meant a registered
+    # workload of the same shape — several models, no single top-level one —
+    # killed the whole command with a bare KeyError before measuring anything.
+    for exp_id, exp in sorted(Registries.RUNS.items()):
+        try:
+            workload = workload_class(exp.get("type"))
+        except ValueError as exc:
+            print(f"  [WARN] {exp_id}: {exc} — skipping")
             continue
 
-        model = exp["model"]
-        dataset = exp["dataset"]
+        # A search space widens the batch size: the profile has to cover the
+        # largest one the sweep can pick, not the nominal one.
+        default_bs = exp.get("batch_size", 64)
+        if exp.get("type") == "hpo" and "search_space" in exp:
+            default_bs = max(exp["search_space"].get("batch_size", [default_bs]))
 
-        if exp["type"] == "hpo" and "search_space" in exp:
-            max_bs = max(
-                exp["search_space"].get("batch_size", [exp.get("batch_size", 64)])
+        for model, dataset in workload.model_dataset_pairs(exp):
+            if not model or not dataset:
+                continue
+            entry = _entry_for(exp, model, dataset)
+            _add_or_merge(
+                model=model,
+                dataset=dataset,
+                batch_size=entry.get("batch_size", default_bs),
+                lr=entry.get("lr", exp.get("lr", 0.001)),
+                amp=entry.get("amp", exp.get("amp", False)),
+                task=entry.get("task", exp.get("task", "classification")),
             )
-        else:
-            max_bs = exp["batch_size"]
-
-        _add_or_merge(
-            model=model,
-            dataset=dataset,
-            batch_size=max_bs,
-            lr=exp.get("lr", 0.001),
-            amp=exp.get("amp", False),
-            task=exp.get("task", "classification"),
-        )
 
     return configs
+
+
+def _entry_for(exp: dict[str, Any], model: str, dataset: str) -> dict[str, Any]:
+    """The per-model block of a multi-model definition, or an empty one.
+
+    A workload that lists its models gives each its own batch size and task;
+    one with a single top-level model has none, and every field falls back to
+    the experiment. Matched on the pair rather than by index because
+    ``model_dataset_pairs`` promises the pairs, not their order in the file.
+    """
+    for entry in exp.get("models") or []:
+        if entry.get("name") == model and entry.get("dataset") == dataset:
+            return entry
+    return {}
 
 
 # ============================================================
