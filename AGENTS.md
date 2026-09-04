@@ -53,6 +53,7 @@ ruff check .                     # lint only
 ruff format .                    # auto-format
 mypy                             # type check (paths from pyproject.toml)
 pytest tests/                    # unit tests
+pytest tests/ -n auto            # in parallel: much of the suite waits on subprocesses
 pytest tests/ --cov              # + coverage (floor: 40%, see pyproject)
 
 # Compile the thesis (separate repo; tectonic is at /opt/homebrew/bin/tectonic)
@@ -364,6 +365,31 @@ One deliberate asymmetry between jobs, and one property that used to be one:
 
 Path filters skip CI on docs-only changes (`*.md`, `*.pdf`, `*.png`, `*.tex`, `figs/2026-*`, `runs/`).
 Concurrency cancels in-flight runs when a new commit lands on the same ref.
+
+### What the minutes go to
+
+Metered on a private repository, so measured rather than assumed. A run of the
+tests job spent 83 s installing and 88 s testing, and `--durations=25` said 70
+of those 88 seconds sat in 25 tests — every one of them a test that spawns a
+fresh interpreter to prove what an import does *not* pull in. Three things
+follow, and each is aimed at one of those numbers:
+
+- **The environment is cached, not just the wheels.** `cache: pip` saves the
+  download and unpacks it again on every run. The `actions/cache` entry over
+  `pythonLocation` keeps the installed site-packages, keyed on `pyproject.toml`
+  so a change to the pins misses and rebuilds.
+- **The suite runs on two workers** (`-n auto`; a hosted runner has two vCPUs).
+  A test blocked on a subprocess is not using its core, which is what the
+  second worker fills — the reason parallelism pays here despite the core
+  count.
+- **A hung test costs a test.** `timeout = 300` in `[tool.pytest.ini_options]`;
+  the job's own `timeout-minutes` is the backstop behind it, not the guard. A
+  deadlock used to cost the full 30 minutes.
+
+What was considered and not done: marking the subprocess tests `slow` and
+running them only on `main`. They are the gate for a property `AGENTS.md`
+calls load-bearing — that the cheap paths import neither torch nor the heavy
+dependencies — and a gate that does not block a merge is not one.
 
 ## Releasing
 
