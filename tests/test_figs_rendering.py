@@ -2,10 +2,10 @@
 
 Nothing in this suite rendered one until a review found four bars of visibly
 different length printing the same number in a shipped figure, and every check
-that would have caught it was a check nobody had written: the value labels are
-the only numeric channel of the small-multiple grids, the file inventory is
-what a thesis ``\\includegraphics`` depends on, and the page width is the
-package's one hard layout invariant (``AGENTS.md``, "Figure size").
+that would have caught it was a check nobody had written: a value label has to
+distinguish the values it labels, the file inventory is what a thesis
+``\\includegraphics`` depends on, and the page width is the package's one hard
+layout invariant (``AGENTS.md``, "Figure size").
 
 The frames are tiny and synthetic on purpose. What is under test is the
 drawing code, not the campaign, and a fixture that has to be regenerated with
@@ -166,13 +166,10 @@ def test_every_bar_starts_at_zero() -> None:
 
 
 def test_the_bars_stand_up_and_the_metric_is_the_vertical_axis() -> None:
-    """The orientation rule, which used to be whatever the figure was born as.
-
-    A bar lies down when it carries its own name beside it — the ablation
-    ladder, whose six configurations are named at the left of each bar. These
-    panels name their series once, in the key above the grid, so there is no
-    long label to rotate and the metric goes where a reader of a bar chart
-    looks for it. See *Bar orientation* in ``figs/plotter.py``.
+    """The rule, which used to be whatever the figure was born as: bars stand
+    up, the category is the horizontal axis, the value is read off the
+    vertical one. Every bar chart in the package, ablation ladder included.
+    See *Bar grammar* in ``figs/plotter.py``.
     """
     fig = metric_panels(_grid(4), _exps(4), SERIES, COLORS, "metric")
     assert fig is not None
@@ -234,3 +231,26 @@ def test_what_is_not_a_strategy_closes_the_key() -> None:
         "Modelos pequeños",
         "cada job paga su memoria entera",
     ]
+
+
+def test_the_number_over_a_bar_is_dropped_once_the_grid_fills_up() -> None:
+    """The same threshold `_bar_plot` has always had, and for the same reason.
+
+    Four series over eleven experiments is forty-four numbers in a figure six
+    inches wide; rotating them to fit was answering the wrong question. Past the
+    threshold the axis carries the magnitude and the table carries the digits.
+    """
+    sparse = metric_panels(_grid(2), _exps(2), SERIES, COLORS, "metric")
+    crowded = metric_panels(_grid(11), _exps(11), SERIES, COLORS, "metric")
+    assert sparse is not None and crowded is not None
+
+    def numbers(fig) -> list[str]:
+        return [
+            t.get_text()
+            for ax in fig.axes
+            for t in ax.texts
+            if t.get_text() not in ("", ax.get_title())
+        ]
+
+    assert numbers(sparse), "a grid with room for its numbers should print them"
+    assert not numbers(crowded)
