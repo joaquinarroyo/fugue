@@ -42,15 +42,16 @@ from fugue.figs.plotter import (
     EXECUTOR_COLORS,
     EXECUTOR_LABELS,
     FIG_WIDTH_IN,
-    NOTE_COLOR,
     RATIO_TICKS,
+    SUMMARY_SIZE,
     _best_scheduler,
     _save,
     build_vram_df,
     compile_slices,
+    exp_sizes,
     experiments_for_modes,
     extract_gpu_name,
-    figure_note,
+    faceted_scatter,
     filter_by_gpu,
     fit_labels,
     keep_fullest_features,
@@ -71,11 +72,6 @@ EDP_LEVELS = RATIO_TICKS
 #: Power sits in a narrow band around 1, so the ratio ticks the wider figures
 #: use would leave that axis with two labels.
 POWER_TICKS = (0.5, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 3.0)
-
-#: A deviation smaller than this is not worth a name whatever the spread of
-#: the rest: below a few percent, a ratio is repetition noise rather than a
-#: property of the strategy.
-POWER_FLOOR = 1.05
 
 
 def _plt():
@@ -184,114 +180,108 @@ def plot_power_time(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> No
     straight line of slope -1 here and the figure carries a third metric
     without spending an axis on it. Following the plane used for the same
     comparison in the MPS/MIG co-execution literature.
+
+    Faceted by size class like its two siblings, and for the same reason: the
+    question underneath is what a strategy costs on one axis to save on the
+    other, and the answer turns out to depend on how big the models are. One
+    panel held all forty-five points and said only "power is about 1x".
     """
-    plt = _plt()
-    df = df.dropna(subset=["p_rel"])
+    df = df.dropna(subset=["p_rel"]).copy()
     if df.empty:
         print("  Skipping power plot: no energy readings")
         return
-    # Shorter than its siblings on purpose: stacked as a compile/no-compile
-    # pair at page width, anything taller cannot share a page with text and
-    # LaTeX answers by giving it a page of its own, leaving the previous one
-    # half empty. The power axis spans less than a factor of two, so it loses
-    # nothing by being squat.
-    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, 2.5), layout="constrained")
+    df["x"], df["y"] = df["t_rel"], df["p_rel"]
+    df = df.reset_index(drop=True)
+    df["size"] = exp_sizes(df)
 
-    lo_x, hi_x = float(df["t_rel"].min()), float(df["t_rel"].max())
-    lo_y, hi_y = float(df["p_rel"].min()), float(df["p_rel"].max())
     # Only the levels the data reaches, and at most a handful: every round
     # ratio drawn at once is a hatch pattern, not a reference.
     lo_e, hi_e = float(df["e_rel"].min()), float(df["e_rel"].max())
     levels = [level for level in EDP_LEVELS if lo_e * 0.9 <= level <= hi_e * 1.1]
-    while len(levels) > 5:
+    # Three at most, because there are three dash patterns to tell them
+    # apart with, and a fourth grey diagonal is a hatch rather than a
+    # reference.
+    while len(levels) > 3:
         levels = levels[::2]
-    span = np.logspace(np.log10(lo_x * 0.7), np.log10(hi_x * 1.4), 64)
-    for level in levels:
-        ax.plot(span, level / span, color="#e0e0e0", lw=1.0, zorder=1)
-
-    ax.axhline(1.0, color="#d8d8d8", lw=1, zorder=1)
-    ax.axvline(1.0, color="#d8d8d8", lw=1, zorder=1)
-    ax.scatter([1.0], [1.0], marker="*", s=80, color="#3a3a3a", zorder=4)
-
-    for exc, grp in df.groupby("executor"):
-        ax.scatter(
-            grp["t_rel"],
-            grp["p_rel"],
-            color=EXECUTOR_COLORS.get(exc, "#999999"),
-            s=34,
-            edgecolors="white",
-            linewidths=0.9,
-            zorder=3,
-        )
-
-    # The band that matters is narrow: almost every run draws the power of its
-    # baseline, and the figure exists for the few that do not. Those get a
-    # name; the cluster at 1x does not need thirty of them.
-    # Which points get a name is read off the spread, not off a threshold
-    # tuned to one campaign: a run stands out when its distance from the
-    # baseline's power is past the bulk of the others by the usual box-plot
-    # rule, and past the floor below which a ratio is noise.
-    deviation = (df["p_rel"].apply(float).apply(np.log)).abs()
-    q1, q3 = deviation.quantile([0.25, 0.75])
-    cutoff = max(float(q3 + 1.5 * (q3 - q1)), float(np.log(POWER_FLOOR)))
-    outliers = df[deviation > cutoff]
-    labels = [
-        point_label(ax, r["t_rel"], r["p_rel"], r["exp_id"], muted=False)
-        for _idx, r in outliers.iterrows()
-    ]
-
-    log_ratio_axis(ax, "x", df["t_rel"])
-    log_ratio_axis(ax, "y", df["p_rel"], ticks=POWER_TICKS)
-    # The frame is settled before the names are placed, not after. The solver
-    # works against the limits in force while it runs, so raising the ceiling
-    # afterwards carried every label it had parked near the top out of the
-    # panel — which is how E15's name ended up above the axes, joined to its
-    # point by a leader line crossing the whole figure. The headroom is a
-    # little more generous than the data needs for the same reason: the labels
-    # sit above their markers and have to fit somewhere.
-    ax.set_ylim(min(lo_y, 1.0) * 0.92, max(hi_y, 1.0) * 1.13)
-    # Same solver the sibling scatters use: two experiments at the same power
-    # printed their names on top of each other.
-    place_labels(
-        ax,
-        labels,
-        outliers["t_rel"].values,
-        outliers["p_rel"].values,
-        max_move=8,
+    span = np.logspace(
+        np.log10(float(df["x"].min()) * 0.7),
+        np.log10(float(df["x"].max()) * 1.4),
+        64,
     )
-    # And whatever it could not fit inside the panel, the panel grows to hold.
-    fit_labels(ax, labels)
 
-    # Name each isocurve where it actually crosses the panel. Anchoring them
-    # all at the same x put three of the four labels outside the frame.
-    x0, x1 = ax.get_xlim()
-    y0, y1 = ax.get_ylim()
-    for level in levels:
-        left, right = max(x0, level / y1), min(x1, level / y0)
-        if right <= left:
-            continue
-        # At the upper end of the visible stretch, where the cloud is not.
-        anchor = left * 1.04
-        ax.annotate(
-            pt("tradeoff_iso").format(level=f"{level:g}"),
-            (anchor, level / anchor),
-            textcoords="offset points",
-            xytext=(3, -9),
-            ha="left",
-            fontsize=5.5,
-            color=NOTE_COLOR,
-            zorder=1,
-        )
+    # One dash pattern per level, so a curve identifies itself. The level used
+    # to be written beside the line, which put grey strings across the data in
+    # the one panel that had room and left the other two unexplained; and the
+    # panels share their axes, so the same curve is in the same place in all
+    # three and the words only had to exist once. In the key they exist once
+    # and belong to every panel.
+    styles = ((0, (1, 1.8)), (0, (4, 2.2)), "solid")[-len(levels) :]
 
-    ax.set_xlabel(pt("tradeoff_xlabel"), fontsize=8.5, labelpad=6)
-    ax.set_ylabel(pt("tradeoff_ylabel"), fontsize=8.5, labelpad=6)
-    style_axes(ax)
-    keys_above(ax, _exec_keys(df))
-    figure_note(fig, pt("tradeoff_note"))
+    def isocurves(ax, index: int) -> None:
+        """The third metric, as the lines where it is constant.
+
+        Energy is the product of the two axes, so a fixed energy ratio is a
+        straight line of slope -1 here and the figure carries a third metric
+        without spending an axis on it.
+        """
+        for level, style in zip(levels, styles):
+            # Above the grid, not under it. `style_axes` sets axisbelow, which
+            # parks the grid at 0.5, so a reference at 0 is drawn beneath the
+            # ruling it is meant to be read against — and a dash pattern
+            # crossed by grid lines stops being a dash pattern.
+            ax.plot(span, level / span, color="#d0d0d0", lw=1.0, ls=style, zorder=0.8)
+
+    fig = faceted_scatter(
+        df,
+        xlabel=pt("tradeoff_xlabel"),
+        ylabel=pt("tradeoff_ylabel"),
+        x_is_ratio=True,
+        gpu_name=gpu_name,
+        baseline_star=True,
+        # Power spans less than a factor of two, so the ratio ticks the wider
+        # figures use would leave this axis with two labels.
+        y_ticks=POWER_TICKS,
+        underlay=isocurves,
+        extra_keys=[
+            _plt().Line2D(
+                [0],
+                [0],
+                color="#c8c8c8",
+                lw=1.4,
+                ls=style,
+                label=pt("tradeoff_iso").format(level=f"{level:g}"),
+            )
+            for level, style in zip(levels, styles)
+        ],
+    )
+    if fig is None:
+        print("  Skipping power plot: no size class to draw")
+        return
     _save(fig, out_dir, "tradeoff_power_time.png", gpu_name=gpu_name)
 
 
 # ── 2. The memory law ────────────────────────────────────────────────────────
+
+
+#: Two points of one column closer than this in log VRAM hide each other
+#: outright, so they get pushed apart. Deliberately well under a marker
+#: diameter, which over these panels is about 0.15: half-overlapping pairs are
+#: common and still readable, and nudging every one of them turned the columns
+#: into fans and made the K axis look approximate.
+COLLISION_GAP = 0.025
+
+#: How far apart, as a factor on K. Small enough that the pair still reads as
+#: one column and nobody mistakes it for a different job count.
+COLLISION_NUDGE = 0.028
+
+
+def _spread(frame: pd.DataFrame, rows: list) -> None:
+    """Fan a stack of coincident points out along x, centred on their column."""
+    if len(rows) < 2:
+        return
+    offsets = np.linspace(-1.0, 1.0, len(rows))
+    for row, offset in zip(rows, offsets):
+        frame.loc[row, "k_drawn"] *= 1 + COLLISION_NUDGE * offset
 
 
 def plot_vram_law(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> None:
@@ -327,14 +317,51 @@ def plot_vram_law(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> None
     ax.plot(ks, ks, color="#d0d0d0", lw=1.1, ls=(0, (5, 3)), zorder=1)
     ax.axhline(1.0, color="#d0d0d0", lw=1.1, zorder=1)
 
+    # Two runs of the same column that landed on the same memory sit exactly on
+    # top of each other, and one of them is invisible — E14's pair at K=8 is
+    # the case in this campaign. They get pushed apart along x, symmetrically,
+    # by a factor small enough that nobody reads it as a different K: the
+    # column is a category, and the axis it sits on is only there to order the
+    # categories.
+    sub = sub.copy()
+    sub["k_drawn"] = sub["k"].astype(float)
+    for _k, column in sub.groupby("k"):
+        order = column.sort_values("v_rel").index
+        stacked, previous = [], None
+        for i in order:
+            here = np.log(sub.loc[i, "v_rel"])
+            if previous is not None and here - previous > COLLISION_GAP:
+                _spread(sub, stacked)
+                stacked = []
+            stacked.append(i)
+            previous = here
+        _spread(sub, stacked)
+
+    # Best and worst of every column, which is this figure's version of the
+    # rule its siblings use: they name the best and the worst of each panel,
+    # and here the comparison that means something is between the strategies
+    # that ran the *same number of jobs*. Comparing across K would be
+    # comparing a group of two against a group of fifteen.
+    #
+    # The baseline is not among them — it is the reference every ratio is
+    # taken against, so it cannot be the best or the worst of anything, and
+    # `build_long` has already dropped it.
+    named = pd.concat(
+        [
+            column.loc[sorted({column["v_rel"].idxmin(), column["v_rel"].idxmax()})]
+            for _k, column in sub.groupby("k")
+            if len(column) > 1
+        ]
+    )
+
     keys = []
     for exc, grp in sub.groupby("executor"):
         colour = EXECUTOR_COLORS.get(exc, "#999999")
         ax.scatter(
-            grp["k"],
+            grp["k_drawn"],
             grp["v_rel"],
             color=colour,
-            s=34,
+            s=SUMMARY_SIZE,
             edgecolors="white",
             linewidths=0.9,
             zorder=3,
@@ -361,11 +388,29 @@ def plot_vram_law(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> None
             )
         )
 
+    ax.scatter(
+        named["k_drawn"],
+        named["v_rel"],
+        c=[EXECUTOR_COLORS.get(e, "#999999") for e in named["executor"]],
+        edgecolors="#2b2b2b",
+        s=SUMMARY_SIZE,
+        linewidths=0.6,
+        zorder=4,
+    )
+    labels = [
+        point_label(ax, r.k_drawn, r.v_rel, r.exp_id, muted=False)
+        for r in named.itertuples()
+    ]
+
     # The y = K reference runs far above the data, and letting it drive the
     # autoscale left the top third of the panel empty with the fitted curves
     # squashed below. The axis belongs to the measurements.
     ax.set_ylim(float(sub["v_rel"].min()) * 0.85, float(sub["v_rel"].max()) * 1.2)
     ax.set_xscale("log")
+    # White at the right edge. Without it the last column's name runs into the
+    # frame, and a figure that ends flush against its own border reads as
+    # cropped.
+    ax.set_xlim(float(sub["k"].min()) * 0.80, float(sub["k"].max()) * 1.45)
     ax.set_xticks(sorted(sub["k"].unique()))
     ax.set_xticklabels([f"{int(k)}" for k in sorted(sub["k"].unique())])
     ax.xaxis.set_minor_formatter(plt.NullFormatter())
@@ -388,11 +433,21 @@ def plot_vram_law(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> None
         )
     ]
 
+    if labels:
+        place_labels(
+            ax,
+            labels,
+            named["k_drawn"].values,
+            named["v_rel"].values,
+            max_move=3,
+            leader=False,
+        )
+        fit_labels(ax, labels)
+
     ax.set_xlabel(pt("vram_law_xlabel"), fontsize=8.5, labelpad=6)
     ax.set_ylabel(pt("vram_law_ylabel"), fontsize=8.5, labelpad=6)
     style_axes(ax)
     keys_above(ax, keys)
-    figure_note(fig, pt("vram_law_note"))
     _save(fig, out_dir, "tradeoff_vram_law.png", gpu_name=gpu_name)
 
 
@@ -444,7 +499,6 @@ def plot_profile(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> None:
         style_axes(ax)
     axes[0].set_ylabel(pt("profile_ylabel"), fontsize=8.5, labelpad=6)
     keys_above(axes[0], _exec_keys(df))
-    figure_note(fig, pt("profile_note"))
     _save(fig, out_dir, "tradeoff_profile.png", gpu_name=gpu_name)
 
 
