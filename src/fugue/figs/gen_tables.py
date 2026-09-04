@@ -627,12 +627,16 @@ def _compile_spanner(lead: int, per_block: int, ncols: int) -> list[str]:
     block printed outside the span that names it.
     """
     first, mid = lead + 1, lead + per_block
+
+    def spanning(title: str) -> str:
+        return rf"\multicolumn{{{per_block}}}{{c}}{{\textbf{{{title}}}}}"
+
     return [
         "& " * lead
-        + r"\multicolumn{" + str(per_block) + r"}{c}{\textbf{"
-        + tt("header_no_compile") + r"}} & "
-        + r"\multicolumn{" + str(per_block) + r"}{c}{\textbf{"
-        + tt("header_with_compile") + r"}} \\",
+        + spanning(tt("header_no_compile"))
+        + " & "
+        + spanning(tt("header_with_compile"))
+        + r" \\",
         rf"\cmidrule(lr){{{first}-{mid}}}\cmidrule(lr){{{mid + 1}-{ncols}}}",
     ]
 
