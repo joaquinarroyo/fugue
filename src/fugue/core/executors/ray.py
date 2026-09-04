@@ -367,11 +367,30 @@ class RayExecutor(ExecutionStrategy):
             ),
         )
         result_grid = tuner.fit()
-        return [self._build_result_from_tune(r) for r in result_grid]
+        # ResultGrid defines __getitem__ and __len__ but no __iter__, so this
+        # iterates through Python's legacy sequence protocol — correct at
+        # runtime (the delegate is a plain list, and its IndexError ends the
+        # loop) and invisible to mypy, which does not implement that fallback.
+        return [
+            self._build_result_from_tune(r, gpu_index)
+            for r in result_grid  # type: ignore[attr-defined]
+        ]
 
     @staticmethod
-    def _build_result_from_tune(tune_result) -> dict[str, Any]:
-        """Convert a Ray Tune Result to the standard benchmark result dict."""
+    def _build_result_from_tune(tune_result, gpu_index: int = 0) -> dict[str, Any]:
+        """Convert a Ray Tune Result to the standard benchmark result dict.
+
+        A trial that raised carries its exception in ``.error`` and an empty
+        metrics dict. Read without that check, the empty dict synthesised a row
+        of zeros — no time, no samples, ``epochs_run = 1`` — which then satisfied
+        ``epochs_run < max_epochs`` and was written down as *early stopped*: an
+        infrastructure failure recorded as a scheduler's pruning decision, with
+        its zero samples pulling the group's throughput down.
+        """
+        error = getattr(tune_result, "error", None)
+        if error is not None:
+            job_id = (tune_result.config or {}).get("job_dict", {}).get("job_id", "?")
+            raise RuntimeError(f"Ray Tune trial {job_id} failed: {error}")
         metrics = tune_result.metrics or {}
         config = tune_result.config or {}
         job_dict = config.get("job_dict", {})
@@ -405,7 +424,10 @@ class RayExecutor(ExecutionStrategy):
             "final_val_loss": metrics.get("val_loss"),
             "final_val_acc": metrics.get("val_acc"),
             "gpu_samples": [],
-            "env": HardwareInfo.get_env_info(gpu_index=0),
+            # The card this ran on, not device 0: hardcoded, every HPO row of a
+            # `--gpu 1` run recorded the name, driver and VRAM of a card it
+            # never touched.
+            "env": HardwareInfo.get_env_info(gpu_index=gpu_index),
             "seed": job_dict.get("seed"),
             "early_stopped": early_stopped,
             "epochs_run": epochs_run,
@@ -544,7 +566,10 @@ class TrainActor:
             torch.cuda.set_per_process_memory_fraction(
                 min(1.0, 1.2 / eff_parallel), gpu_index
             )
-        torch.backends.cudnn.benchmark = True
+        # Benchmark mode unless this run asked for determinism, which
+        # Utils.set_seed has already recorded in cudnn.deterministic:
+        # assigning True unconditionally made the request a no-op.
+        torch.backends.cudnn.benchmark = not torch.backends.cudnn.deterministic
 
         # ── Datasets (lazy, keyed by name) ────────────────────────────
         # Homogeneous workloads pre-load the only dataset they will see;
@@ -708,7 +733,10 @@ class HpoTrainable:
             torch.cuda.empty_cache()
         elif device.type == "cuda":
             torch.cuda.empty_cache()
-        torch.backends.cudnn.benchmark = True
+        # Benchmark mode unless this run asked for determinism, which
+        # Utils.set_seed has already recorded in cudnn.deterministic:
+        # assigning True unconditionally made the request a no-op.
+        torch.backends.cudnn.benchmark = not torch.backends.cudnn.deterministic
 
         train_ds, _, n_classes, in_shape = Registries.get_dataset(job.dataset)
         train_subset, val_subset = Splitter.make_split(train_ds, job.split)
@@ -730,16 +758,25 @@ class HpoTrainable:
             job, model, device
         )
         train_size = len(train_subset)
-        t0 = time.time()
+        # Training time only, which is what every other execution path reports.
+        # The per-epoch validation this trainable runs is the scheduler's input,
+        # not the workload: `_run_training_loop` — used by seq, mp and Ray's own
+        # ActorPool — stops its clock before evaluating, so leaving it in here
+        # made `total_time_s` and `throughput_sps` mean one thing for the ray
+        # rows of an experiment and another for the seq and mp rows of the same
+        # one. Accumulated per epoch rather than measured from a single t0,
+        # since the eval has to be excluded once per epoch.
+        elapsed = 0.0
         for epoch in range(job.epochs):
+            t0 = time.time()
             TrainingManager._run_one_epoch(
                 model, train_loader, opt, scaler, crit, device, device_type, job
             )
+            elapsed += time.time() - t0
             print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
             val_metrics = TrainingManager._evaluate(
                 model, val_loader, device, task=job.task
             )
-            elapsed = time.time() - t0
             ray.tune.report(
                 {
                     "val_loss": val_metrics["loss"],

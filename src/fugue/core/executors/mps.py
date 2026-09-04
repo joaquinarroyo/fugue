@@ -247,10 +247,23 @@ class MPSExecutor(ExecutionStrategy):
             while launched < min(eff_parallel, K):
                 _launch(launched)
 
-            while len(results) < K:
+            # The tag is the whole point of the protocol: a worker that raised
+            # puts ("err", {...}) and one that trained puts ("ok", res). Both
+            # used to be appended to `results` unread, and nothing downstream
+            # could tell them apart — `_build_group_metrics` sums
+            # `total_samples` with a default of 0, so a crashed job contributed
+            # nothing to the numerator while the group's wall clock kept the
+            # full denominator. The row that came out looked like a slow group
+            # rather than a failed one, `run()` still returned 0, and
+            # `--resume` counted the cell as done.
+            failures: list[dict[str, Any]] = []
+
+            def _record(tag: str, payload: dict[str, Any]) -> None:
+                (results if tag == "ok" else failures).append(payload)
+
+            while len(results) + len(failures) < K:
                 try:
-                    tag, payload = q.get(timeout=1.0)
-                    results.append(payload)
+                    _record(*q.get(timeout=1.0))
                     # Prune finished processes and fill the freed slot
                     running_procs[:] = [p for p in running_procs if p.is_alive()]
                     if launched < K:
@@ -261,8 +274,7 @@ class MPSExecutor(ExecutionStrategy):
                         # All active processes died; drain any remaining results
                         while True:
                             try:
-                                _, payload = q.get_nowait()
-                                results.append(payload)
+                                _record(*q.get_nowait())
                             except _queue.Empty:
                                 break
                         break
@@ -278,6 +290,27 @@ class MPSExecutor(ExecutionStrategy):
             T_group = time.perf_counter() - t0
             group_mon.stop()
             gpu_group = group_mon.summary()
+
+            # A group that did not finish does not get a group row. Everything
+            # derived from one — throughput, energy per sample, the resume
+            # bookkeeping — is only meaningful over K completed jobs, and the
+            # second way to get here is worse than a raised exception: workers
+            # killed without reporting (OOM killer, segfault) leave the loop
+            # through `not running_procs` with fewer results than jobs, and the
+            # row went out claiming the full K anyway.
+            missing = K - len(results)
+            if missing:
+                reasons = (
+                    "; ".join(
+                        f"{f.get('job_id', '?')}: {f.get('error', 'died without reporting')}"
+                        for f in failures
+                    )
+                    or "no worker reported"
+                )
+                raise RuntimeError(
+                    f"MPS group {group_id}: {missing} of {K} jobs did not complete "
+                    f"({reasons})"
+                )
 
             return results, self.finish(
                 jobs,
@@ -394,16 +427,25 @@ class MPSManager:
                     shutil.rmtree(d, ignore_errors=True)
                 os.makedirs(d, exist_ok=True)
 
-            # Required environment for daemon AND future child processes
-            os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu_index)
+            # The pipe and log directories are how a client finds the server,
+            # so they belong in this process's environment and are inherited by
+            # every worker.
             os.environ["CUDA_MPS_PIPE_DIRECTORY"] = MPSManager.PIPE_DIR
             os.environ["CUDA_MPS_LOG_DIRECTORY"] = MPSManager.LOG_DIR
 
-            # Start daemon
+            # CUDA_VISIBLE_DEVICES goes to the daemon and stops there. Setting
+            # it on this process was invisible for --gpu 0, where the remap is
+            # the identity, and broke every other value: the workers inherited
+            # a view holding one device at index 0 and then asked for
+            # cuda:gpu_index, which is an invalid ordinal — K workers dying
+            # before they train. Everything else in this codebase addresses the
+            # card by its real index (NVML ignores the variable anyway), so the
+            # variable is scoped to the one process that needs it.
             subprocess.run(
                 ["nvidia-cuda-mps-control", "-d"],
                 check=True,
                 capture_output=True,
+                env={**os.environ, "CUDA_VISIBLE_DEVICES": str(gpu_index)},
             )
 
             # Wait until the control socket appears (daemon is ready to accept)
