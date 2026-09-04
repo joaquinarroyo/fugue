@@ -183,6 +183,38 @@ cannot share a page with text and LaTeX answers by giving it a page of its own
 and leaving the previous one half empty. The single-panel figures have more
 room.
 
+## Bar orientation
+
+One rule, so the answer does not depend on the month a figure was written in:
+
+> A bar lies down when it carries its own name beside it. Otherwise it stands
+> up.
+
+The name is what decides, because a category name is horizontal text. The
+ablation ladder (`src/fugue/figs/studies/ablation.py`) writes six configuration
+names at the left of its bars, so it stays horizontal. Everything in
+`src/fugue/figs/plotter.py` names its series once and away from them — in the
+key above the grid, or on a tick under each group — so nothing has to be
+rotated to stand the bars up, and the metric returns to the vertical axis,
+which is where a reader of a bar chart looks for it.
+
+The two orientations used to coexist with no criterion behind them. The rule
+lives next to the drawing, at the top of `src/fugue/figs/plotter.py`.
+
+## Key order
+
+Every key reads in the same order, whatever the figure iterated over to build
+it: the reference first, then the strategies in the order the executor
+registry declares them, then what is not a strategy — size classes, the
+reference laws, the isocurves — in the order the figure appended it.
+
+`keys_above()` sorts what it is handed rather than trusting the caller
+(`key_rank`), and the bar drawers order their series by the same rank, so the
+bars and the names of the bars cannot disagree. Before that, the scatters
+sorted their key alphabetically and the trade-offs followed the rows, which
+put *MPS, Ray, Baseline, Modelo Unificado* on one figure and another order on
+the one beside it.
+
 ## Configuration (environment)
 
 Nothing below is required; each has a working default. They exist so a clone
