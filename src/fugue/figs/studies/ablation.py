@@ -416,7 +416,7 @@ def _plot_throughput(
 ) -> None:
     n_configs = len(ABLATION_CONFIG_LABELS)
 
-    fig, axes_flat, labelled = _ablation_grid(exps, height_per_row=3.4)
+    fig, axes_flat, labelled = _ablation_grid(exps, height_per_row=3.85)
 
     for ax, exp_id in zip(axes_flat, exps):
         vals = [_get_throughput(agg, exp_id, i) for i in range(n_configs)]

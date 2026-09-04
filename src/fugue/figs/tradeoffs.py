@@ -41,6 +41,7 @@ from fugue.figs.i18n import pt
 from fugue.figs.plotter import (
     EXECUTOR_COLORS,
     EXECUTOR_LABELS,
+    FIG_HEIGHT_IN,
     FIG_WIDTH_IN,
     RATIO_TICKS,
     SUMMARY_SIZE,
@@ -300,7 +301,7 @@ def plot_vram_law(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> None
         return
     # Same reason as the power plane: a pair taller than this cannot share a
     # page with text, and LaTeX answers by emptying the page before it.
-    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, 2.5), layout="constrained")
+    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, FIG_HEIGHT_IN), layout="constrained")
 
     ks = np.logspace(
         np.log10(sub["k"].min() * 0.85), np.log10(sub["k"].max() * 1.15), 32
@@ -466,7 +467,9 @@ def plot_profile(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> None:
     """
     plt = _plt()
     panels = (("t_rel", pt("profile_time")), ("v_rel", pt("profile_vram")))
-    fig, axes = plt.subplots(1, 2, figsize=(FIG_WIDTH_IN, 3.0), layout="constrained")
+    fig, axes = plt.subplots(
+        1, 2, figsize=(FIG_WIDTH_IN, FIG_HEIGHT_IN), layout="constrained"
+    )
 
     # One denominator for every curve: the experiments the slice covers. A
     # curve normalised by its own count would read as "share of the campaign"

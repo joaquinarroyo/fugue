@@ -39,7 +39,7 @@ import pandas as pd
 from adjustText import adjust_text
 from matplotlib import patheffects
 from matplotlib.layout_engine import ConstrainedLayoutEngine
-from matplotlib.ticker import FuncFormatter, MaxNLocator, NullFormatter
+from matplotlib.ticker import FuncFormatter, NullFormatter
 
 from fugue.core.executors import (
     baseline_slug,
@@ -80,10 +80,13 @@ matplotlib.rcParams.update(
 #: one. Measured from the document's geometry (A4, 2.5 cm margins).
 FIG_WIDTH_IN = 6.3
 
-#: Tallest a small-multiple grid may be drawn, in inches. Two of them stack as
-#: a compile/no-compile pair inside a text block of 9.5, and the caption and the
-#: subfigure labels take their share of that.
-PANEL_GRID_MAX_IN = 3.6
+#: Height of a figure, in inches, and one number for the whole package. Every
+#: figure here is drawn at the same size, so that two of them side by side in
+#: the document are two readings of the same picture rather than two pictures.
+#: 3.3 in is what the bar charts have always been, and it is the height at
+#: which a group of seven bars is still seven bars rather than a comb: the
+#: shorter figures were the ones that read worst.
+FIG_HEIGHT_IN = 3.3
 
 # ── Bar grammar ──────────────────────────────────────────────────────────────
 #
@@ -92,8 +95,8 @@ PANEL_GRID_MAX_IN = 3.6
 #   Bars stand up. The category goes on the horizontal axis, the series in the
 #   key above, and the value is read off the vertical axis.
 #
-# That is `_bar_plot` (a group of bars per experiment), `metric_panels` (a
-# panel per experiment), `figs/gen_quality.py` and the ablation ladder in
+# That is `_bar_plot` — every metric, a group of bars per experiment —
+# `figs/gen_quality.py` and the ablation ladder in
 # `figs/studies/ablation.py`, which was the last one lying down: its six
 # configurations are named under their own bars, tilted, which costs less than
 # the second orientation cost the reader.
@@ -107,6 +110,12 @@ PANEL_GRID_MAX_IN = 3.6
 #
 # It used to be "a bar lies down when it carries its own name beside it", and
 # the result was three bar languages in one document.
+
+#: How far the experiments may spread before the shared axis goes logarithmic.
+#: Under it a linear axis reads fine; over it the campaign is two bars and nine
+#: hairlines — E06 runs at 455 000 samples/s and E11 at 526, and on a linear
+#: axis nine of the eleven experiments are a pixel tall.
+LOG_SPREAD = 20.0
 
 #: Ink for the furniture: grid, spines, ticks, notes.
 GRID_COLOR = "#efefef"
@@ -793,13 +802,16 @@ def _bar_plot(
 
     Bars, on a linear axis, always. A bar encodes its value as a length
     measured from zero, so it can only be drawn where zero is on the frame.
-    The metrics that need orders of magnitude used to get a logarithmic axis
-    here and the bars then started wherever the autoscale landed, which drew a
-    run at 197 s against one at 289 s — a ratio of 0.68 — at a quarter of its
-    height; the answer of the day was to swap them for markers, honest and
-    unreadable. Those metrics moved to :func:`metric_panels`, which gives each
-    experiment a linear axis of its own. What stays here is what one shared
-    axis can carry: speedup, utilisation, ratios.
+    A logarithmic axis was tried and the bars then started wherever the
+    autoscale landed, which drew a run at 197 s against one at 289 s — a ratio
+    of 0.68 — at a quarter of its height; the answer of the day was to swap
+    them for markers, honest and unreadable.
+
+    Every metric is drawn here now: wall-clock, throughput, energy, efficiency
+    and VRAM used to get a panel each, a second chart language for the same
+    data. What one shared axis costs on a metric that spans two orders of
+    magnitude is that the small experiments sit near the floor — which is what
+    the campaign looks like, and the axis says so.
 
     *df* must have a ``series_key`` column identifying each plot series.
     """
@@ -947,163 +959,6 @@ def tick_number(value: float) -> str:
     return text + unit
 
 
-def metric_panels(
-    df: pd.DataFrame,
-    experiments: list[str],
-    series_keys: list[str],
-    series_colors: dict[str, str],
-    label: str,
-    *,
-    metric_mean: str = "mean",
-    metric_std: str | None = "std",
-) -> plt.Figure | None:
-    """One panel per experiment: bars from zero, on the panel's own axis.
-
-    Everything drawn this way spans orders of magnitude across the suite —
-    time from 14 s to 1900 s, throughput from 500 to 300 000 samples/s — and
-    that used to put the whole campaign on one logarithmic axis. Nothing
-    bar-shaped survives there: a bar is a length measured from zero and a log
-    axis has no zero, so the bars began wherever the autoscale landed and
-    encoded the frame rather than the data. Markers were the honest answer and
-    a poor figure: forty dots in a row, with nothing saying which four belong
-    to the same workload.
-
-    Small multiples settle both. Each experiment gets a panel and a linear
-    axis of its own, so every bar is again a length from zero, and the
-    comparison the figure exists for — which strategy wins *this* workload —
-    is the one comparison inside a panel. What it gives up is reading absolute
-    values across panels, which the shared log axis could not support either.
-
-    Series are drawn left to right in the order of the key above, and are not
-    named per panel: eleven repetitions of the same four names is the width of
-    a column spent on something the colours already say. Which is also why the
-    bars stand up rather than lie down — see *Bar grammar* at the top of this
-    module.
-    """
-    series_col = "series_key" if "series_key" in df.columns else "executor"
-    seen = set(df[series_col].unique())
-    # In the order of the key above — see :func:`_bar_plot`, same reason.
-    present = sorted((sk for sk in series_keys if sk in seen), key=key_rank)
-    if not present or not experiments:
-        return None
-
-    n = len(present)
-    # How wide the grid is, is a question about the page and not about the
-    # data: two of these are stacked as a compile/no-compile pair at text
-    # width, so the whole grid has to stay under about half the text block or
-    # LaTeX gives the pair a page of its own and empties the one before it.
-    # More columns is the cheap way to buy that height back — the panels get
-    # narrower, and what a panel needs is a bar and the number at its tip.
-    cols = 2 if len(experiments) <= 4 else (3 if len(experiments) <= 6 else 4)
-    rows = -(-len(experiments) // cols)
-    small = cols >= 4
-    # And a ceiling on the result. The height follows the row count — with the
-    # bars standing up, a fifth series widens a panel rather than lengthening
-    # it, and the width is the page's — and two of these are stacked as a
-    # compile/no-compile pair at text width, so an unbounded grid is a pair
-    # that outgrows the page. Past the ceiling the panels compress, which is
-    # the part that degrades gracefully.
-    # And a floor, which is the label's doing: it is set on its side, so its
-    # length competes with the figure's height. "Eficiencia energética
-    # (muestras/J)" is about 2.2 in of type at 8.5 pt, and in a two-row grid of
-    # 2.18 in matplotlib cropped it rather than shrinking it. Cheaper to give
-    # the grid the height its own label needs than to shrink the house type.
-    label_in = len(label) * 8.5 * 0.55 / 72 + 0.12
-    height = min(max(rows * 0.92 + 0.34, label_in), PANEL_GRID_MAX_IN)
-    fig, axes = plt.subplots(
-        rows,
-        cols,
-        figsize=(FIG_WIDTH_IN, height),
-        squeeze=False,
-        layout="constrained",
-    )
-    flat = [axes[r][c] for r in range(rows) for c in range(cols)]
-    for spare in flat[len(experiments) :]:
-        spare.axis("off")
-
-    # The same rule as :func:`_bar_plot`: a number over every bar stops being
-    # readable once the grid fills the column, and past that the axis carries
-    # the value and the table beside the figure carries the digits.
-    show_labels = len(experiments) * max(n, 1) <= 24
-    positions = np.arange(n)
-    has_std = bool(metric_std) and metric_std in df.columns
-    for ax, exp_id in zip(flat, experiments):
-        sub = df[df["exp_id"] == exp_id].set_index(series_col)
-        values, errors, colours, xs = [], [], [], []
-        for x, sk in zip(positions, present):
-            if sk not in sub.index:
-                continue
-            value = sub.loc[sk, metric_mean]
-            if pd.isna(value) or value <= 0:
-                continue
-            spread = sub.loc[sk, metric_std] if has_std else 0.0
-            xs.append(x)
-            values.append(float(value))
-            errors.append(0.0 if pd.isna(spread) else float(spread))
-            colours.append(series_colors.get(sk, "#999999"))
-
-        if not values:
-            ax.axis("off")
-            continue
-
-        ax.bar(
-            xs,
-            values,
-            width=0.68,
-            color=colours,
-            yerr=errors,
-            error_kw={"elinewidth": 0.8, "alpha": 0.6, "capsize": 1.6},
-        )
-        top = max(v + e for v, e in zip(values, errors))
-        if show_labels:
-            for x, value, spread in zip(xs, values, errors):
-                ax.text(
-                    x,
-                    value + spread + top * 0.04,
-                    compact_number(value),
-                    ha="center",
-                    va="bottom",
-                    fontsize=6.0 if small else 6.5,
-                    color="#3a3a3a",
-                )
-        # Room for the number above the tip, when there is one. Without it the
-        # tallest bar's label is the thing that raises the axes, and every
-        # panel ends up with a different amount of air over it.
-        ax.set_ylim(0, top * (1.30 if show_labels else 1.06))
-        # A missing series leaves its slot empty rather than closing the gap:
-        # the columns have to mean the same thing in every panel for the key
-        # above to identify them.
-        ax.set_xlim(-0.5, n - 0.5)
-        ax.set_xticks([])
-        ax.set_title(exp_id, fontsize=7.5 if small else 8, color="#4a4a4a", pad=3)
-        # Three ticks rather than two when the numbers are gone: the axis is
-        # then the only thing that says how much a bar is worth.
-        ticks = (2 if small else 3) if show_labels else 3
-        ax.yaxis.set_major_locator(MaxNLocator(nbins=ticks, min_n_ticks=2))
-        ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _pos: tick_number(v)))
-        style_axes(ax, grid="y")
-        ax.tick_params(labelsize=6.0 if small else 6.5)
-
-    handles = [
-        plt.Line2D(
-            [0],
-            [0],
-            marker="s",
-            linestyle="none",
-            markerfacecolor=series_colors.get(sk, "#999999"),
-            markeredgecolor="white",
-            markersize=6,
-            label=sk,
-        )
-        for sk in present
-    ]
-    keys_above(flat[0], handles)
-    # The metric is on the vertical axis now, which is where the i18n keys
-    # said it was all along: `wallclock_ylabel`, `throughput_ylabel`.
-    fig.supylabel(label, fontsize=8.5)
-    return fig
-
-
 def _save(
     fig: plt.Figure,
     output_dir: Path,
@@ -1130,6 +985,66 @@ def _save(
 # ── Individual plot functions ────────────────────────────────────────────────
 
 
+def _fit_axis(ax: plt.Axes, agg: pd.DataFrame) -> None:
+    """Linear, unless the campaign does not fit on one linear axis.
+
+    The threshold is :data:`LOG_SPREAD` and it is asked of the data, not
+    decided per figure: throughput across the eleven base experiments spans
+    215x, and drawn linearly nine of them are a hairline under E05 and E06.
+    Speedup, utilisation and the ratios never come near it and stay linear.
+
+    What a logarithmic axis costs is that a bar's *length* stops being its
+    value — the axis has no zero, so the bars start where the frame does. What
+    it buys is that every experiment is visible and the comparison the figure
+    exists for, which strategy wins *this* workload, is back on the page. The
+    tip is what to read, and the ticks say so.
+    """
+    values = agg.loc[agg["mean"] > 0, "mean"]
+    if values.empty or values.max() / values.min() <= LOG_SPREAD:
+        return
+    ax.set_yscale("log")
+    ax.set_ylim(bottom=float(values.min()) * 0.6, top=float(values.max()) * 1.6)
+
+
+def _metric_figure(
+    agg: pd.DataFrame,
+    experiments: list[str],
+    series_keys: list[str],
+    series_colors: dict[str, str],
+    label: str,
+    output_dir: Path,
+    fname: str,
+    gpu_name: str | None = None,
+    fmt: str = ".1f",
+) -> None:
+    """The house bar chart: one axis, a group of bars per experiment.
+
+    Every metric is drawn this way — wall-clock, throughput, energy, energy
+    efficiency, VRAM, speedup, utilisation — so that two figures read side by
+    side are two readings of one picture. They used to be small multiples, a
+    panel per experiment with its own axis, which is a second chart language
+    for the same data.
+
+    What one shared axis costs is what it always cost: a metric that spans two
+    orders of magnitude across the suite puts the small experiments near the
+    floor. The axis says so, which is a fact about the campaign rather than
+    something for the drawing to hide.
+    """
+    if agg.empty or not experiments:
+        print(f"  Skipping {fname}: no series to draw")
+        return
+    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, FIG_HEIGHT_IN), layout="constrained")
+    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=fmt)
+    _fit_axis(ax, agg)
+    # Thousands rather than a `1e5` offset parked above the axis.
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _pos: tick_number(v)))
+    from fugue.figs.i18n import pt
+
+    ax.set_xlabel(pt("xlabel_experiment"))
+    ax.set_ylabel(label)
+    _save(fig, output_dir, fname, gpu_name=gpu_name)
+
+
 def plot_wallclock(
     groups_df: pd.DataFrame,
     experiments: list[str],
@@ -1140,14 +1055,16 @@ def plot_wallclock(
 ) -> None:
     from fugue.figs.i18n import pt
 
-    agg = agg_groups(groups_df, "T_group")
-    fig = metric_panels(
-        agg, experiments, series_keys, series_colors, pt("wallclock_ylabel")
+    _metric_figure(
+        agg_groups(groups_df, "T_group"),
+        experiments,
+        series_keys,
+        series_colors,
+        pt("wallclock_ylabel"),
+        output_dir,
+        "wallclock.png",
+        gpu_name=gpu_name,
     )
-    if fig is None:
-        print("  Skipping wall-clock plot: no series to draw")
-        return
-    _save(fig, output_dir, "wallclock.png", gpu_name=gpu_name)
 
 
 def plot_throughput(
@@ -1160,14 +1077,16 @@ def plot_throughput(
 ) -> None:
     from fugue.figs.i18n import pt
 
-    agg = agg_groups(groups_df, "throughput_group")
-    fig = metric_panels(
-        agg, experiments, series_keys, series_colors, pt("throughput_ylabel")
+    _metric_figure(
+        agg_groups(groups_df, "throughput_group"),
+        experiments,
+        series_keys,
+        series_colors,
+        pt("throughput_ylabel"),
+        output_dir,
+        "throughput.png",
+        gpu_name=gpu_name,
     )
-    if fig is None:
-        print("  Skipping throughput plot: no series to draw")
-        return
-    _save(fig, output_dir, "throughput.png", gpu_name=gpu_name)
 
 
 def plot_energy(
@@ -1180,14 +1099,16 @@ def plot_energy(
 ) -> None:
     from fugue.figs.i18n import pt
 
-    agg = agg_groups(groups_df, "energy_group")
-    fig = metric_panels(
-        agg, experiments, series_keys, series_colors, pt("energy_ylabel")
+    _metric_figure(
+        agg_groups(groups_df, "energy_group"),
+        experiments,
+        series_keys,
+        series_colors,
+        pt("energy_ylabel"),
+        output_dir,
+        "energy.png",
+        gpu_name=gpu_name,
     )
-    if fig is None:
-        print("  Skipping energy plot: no series to draw")
-        return
-    _save(fig, output_dir, "energy.png", gpu_name=gpu_name)
 
 
 def plot_energy_efficiency(
@@ -1209,13 +1130,16 @@ def plot_energy_efficiency(
     )
     from fugue.figs.i18n import pt
 
-    fig = metric_panels(
-        agg, experiments, series_keys, series_colors, pt("energy_eff_ylabel")
+    _metric_figure(
+        agg,
+        experiments,
+        series_keys,
+        series_colors,
+        pt("energy_eff_ylabel"),
+        output_dir,
+        "energy_efficiency.png",
+        gpu_name=gpu_name,
     )
-    if fig is None:
-        print("  Skipping energy-efficiency plot: no series to draw")
-        return
-    _save(fig, output_dir, "energy_efficiency.png", gpu_name=gpu_name)
 
 
 def plot_speedup(
@@ -1250,7 +1174,7 @@ def plot_speedup(
         .rename(columns={series_col: "series_key"})
     )
     agg["mean"] = agg["T_seq_mean"] / agg["T_group_mean"]
-    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, 3.3), layout="constrained")
+    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, FIG_HEIGHT_IN), layout="constrained")
     _bar_plot(
         ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".2f"
     )
@@ -1312,7 +1236,7 @@ def plot_ratio(
         print("  Skipping ratio plot: no other series found")
         return
 
-    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, 3.3), layout="constrained")
+    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, FIG_HEIGHT_IN), layout="constrained")
     _bar_plot(
         ax, agg, experiments, other_series, series_colors, "mean", "std", fmt=".2f"
     )
@@ -1345,7 +1269,7 @@ def plot_gpu_util(
         .rename(columns={series_col: "series_key"})
     )
 
-    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, 3.3), layout="constrained")
+    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, FIG_HEIGHT_IN), layout="constrained")
     _bar_plot(
         ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".1f"
     )
@@ -1383,11 +1307,16 @@ def plot_vram(
 
     from fugue.figs.i18n import pt
 
-    fig = metric_panels(agg, experiments, series_keys, series_colors, pt("vram_ylabel"))
-    if fig is None:
-        print("  Skipping VRAM plot: no series to draw")
-        return
-    _save(fig, output_dir, "vram_peak.png", gpu_name=gpu_name)
+    _metric_figure(
+        agg,
+        experiments,
+        series_keys,
+        series_colors,
+        pt("vram_ylabel"),
+        output_dir,
+        "vram_peak.png",
+        gpu_name=gpu_name,
+    )
 
 
 # ── Scatter helpers ──────────────────────────────────────────────────────────
@@ -1866,7 +1795,7 @@ def faceted_scatter(
     fig, axes = plt.subplots(
         1,
         len(sizes),
-        figsize=(FIG_WIDTH_IN, 2.45),
+        figsize=(FIG_WIDTH_IN, FIG_HEIGHT_IN),
         sharex=True,
         sharey=True,
         squeeze=False,

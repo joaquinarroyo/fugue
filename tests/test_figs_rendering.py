@@ -22,14 +22,18 @@ matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.patches import Rectangle  # noqa: E402
+from PIL import Image  # noqa: E402
 
 from fugue.core.executors import executor_slugs  # noqa: E402
 from fugue.figs.plotter import (  # noqa: E402
+    FIG_HEIGHT_IN,
     FIG_WIDTH_IN,
+    _bar_plot,
+    _fit_axis,
+    _metric_figure,
     compact_number,
     executor_label,
     keys_above,
-    metric_panels,
     tick_number,
 )
 
@@ -110,80 +114,84 @@ def _grid(n_exps: int, series=SERIES) -> pd.DataFrame:
     )
 
 
-@pytest.mark.parametrize("n_exps", [1, 4, 6, 11])
-def test_grid_stays_within_the_page_width(n_exps) -> None:
-    """The package's one hard layout invariant, unguarded until now."""
-    fig = metric_panels(_grid(n_exps), _exps(n_exps), SERIES, COLORS, "metric")
-    assert fig is not None
-    assert fig.get_size_inches()[0] == pytest.approx(FIG_WIDTH_IN)
-
-
-def test_grid_height_is_bounded() -> None:
-    """Two of these stack as a compile/no-compile pair inside a 9.5 in block."""
-    series = [f"s{i}" for i in range(7)]
-    colors = dict.fromkeys(series, "#888888")
-    fig = metric_panels(_grid(9, series), _exps(9), series, colors, "metric")
-    assert fig is not None
-    assert fig.get_size_inches()[1] * 2 < 9.5
-
-
 def _exps(n: int) -> list[str]:
     return [f"E{i:02d}" for i in range(1, n + 1)]
 
 
-def test_a_series_missing_from_one_experiment_keeps_its_slot() -> None:
-    """Columns have to mean the same thing in every panel: the key names them once."""
+def _drawn(agg: pd.DataFrame, experiments: list[str], series=SERIES):
+    """Draw the house bar chart on a bare axes and hand it back to be read."""
+    fig, ax = plt.subplots()
+    _bar_plot(ax, agg, experiments, series, COLORS, "mean", "std")
+    return fig, ax
+
+
+def _bars(ax) -> list[Rectangle]:
+    return [p for p in ax.patches if isinstance(p, Rectangle)]
+
+
+def test_the_figure_is_the_page_width_and_the_house_height(tmp_path) -> None:
+    """The package's one hard layout invariant, and now a single height with
+    it: two figures side by side in the document have to be two readings of the
+    same picture."""
+    _metric_figure(
+        _grid(11), _exps(11), SERIES, COLORS, "metric", tmp_path, "metric.png"
+    )
+    with Image.open(tmp_path / "metric.png") as im:
+        width_in, height_in = im.width / 300, im.height / 300
+    assert width_in == pytest.approx(FIG_WIDTH_IN, abs=0.1)
+    assert height_in == pytest.approx(FIG_HEIGHT_IN, abs=0.25)
+
+
+def test_nothing_to_draw_at_all_writes_no_file(tmp_path) -> None:
+    """The callers print a skip line; the document must not get a blank page."""
+    _metric_figure(_grid(2), [], SERIES, COLORS, "metric", tmp_path, "empty.png")
+    _metric_figure(
+        _grid(2).iloc[:0], _exps(2), SERIES, COLORS, "metric", tmp_path, "empty.png"
+    )
+    assert not list(tmp_path.glob("*.png"))
+
+
+def test_a_series_missing_from_one_experiment_leaves_its_slot_empty() -> None:
+    """Every group has the same bars in the same order, so a gap reads as a gap
+    rather than shifting the series next to it under another name."""
     df = _grid(2)
     df = df[~((df["exp_id"] == "E01") & (df["series_key"] == "mp"))]
-    fig = metric_panels(df, _exps(2), SERIES, COLORS, "metric")
-    assert fig is not None
-    drawn = [ax for ax in fig.axes if ax.get_title()]
-    assert {ax.get_title() for ax in drawn} == {"E01", "E02"}
-    for ax in drawn:
-        assert ax.get_xlim() == (-0.5, len(SERIES) - 0.5)
+    fig, ax = _drawn(df, _exps(2))
+    bars = _bars(ax)
+    assert len(bars) == 2 * len(SERIES)
+    assert [round(b.get_height(), 6) for b in bars].count(0.0) == 1
+    plt.close(fig)
 
 
-def test_a_panel_with_nothing_to_draw_is_switched_off() -> None:
-    df = _agg([("E01", "seq", float("nan")), ("E02", "seq", 5.0)])
-    fig = metric_panels(df, ["E01", "E02"], ["seq"], COLORS, "metric")
-    assert fig is not None
-    assert [ax.get_title() for ax in fig.axes if ax.axison] == ["E02"]
+def test_the_categories_are_the_experiments_on_the_horizontal_axis() -> None:
+    fig, ax = _drawn(_grid(4), _exps(4))
+    assert [t.get_text() for t in ax.get_xticklabels()] == _exps(4)
+    plt.close(fig)
 
 
-def test_nothing_to_draw_at_all_returns_none() -> None:
-    """The callers print a skip line; they must not be handed a blank figure."""
-    assert metric_panels(_grid(2), [], SERIES, COLORS, "metric") is None
-    assert metric_panels(_grid(2), _exps(2), [], COLORS, "metric") is None
+def test_every_bar_starts_at_zero_and_stands_up() -> None:
+    """A bar is a length measured from zero, which is why the axis is linear
+    and why they are not lying down. See *Bar grammar* in ``figs/plotter.py``."""
+    fig, ax = _drawn(_grid(4), _exps(4))
+    assert ax.get_yscale() == "linear"
+    bars = _bars(ax)
+    assert bars and {round(b.get_y(), 6) for b in bars} == {0.0}
+    plt.close(fig)
 
 
-def test_every_bar_starts_at_zero() -> None:
-    """The reason these are small multiples rather than one shared log axis."""
-    fig = metric_panels(_grid(4), _exps(4), SERIES, COLORS, "metric")
-    assert fig is not None
-    for ax in (a for a in fig.axes if a.get_title()):
-        assert ax.get_ylim()[0] == 0
-        assert ax.get_yscale() == "linear"
+def test_the_number_over_a_bar_is_dropped_once_the_chart_fills_up() -> None:
+    """The threshold `_bar_plot` has always had, now the only rule about it.
 
-
-def test_the_bars_stand_up_and_the_metric_is_the_vertical_axis() -> None:
-    """The rule, which used to be whatever the figure was born as: bars stand
-    up, the category is the horizontal axis, the value is read off the
-    vertical one. Every bar chart in the package, ablation ladder included.
-    See *Bar grammar* in ``figs/plotter.py``.
+    Four series over eleven experiments is forty-four numbers in a figure six
+    inches wide; past that the axis carries the magnitude and the table beside
+    the figure carries the digits.
     """
-    fig = metric_panels(_grid(4), _exps(4), SERIES, COLORS, "metric")
-    assert fig is not None
-    assert fig.get_supylabel() == "metric"
-    assert not fig.get_supxlabel()
-    for ax in (a for a in fig.axes if a.get_title()):
-        # Every bar sits on y = 0 and rises; a horizontal one would have its
-        # base on the vertical axis instead.
-        bars = [p for p in ax.patches if isinstance(p, Rectangle)]
-        assert bars and {round(bar.get_y(), 6) for bar in bars} == {0.0}
-        # And the categories are the x positions, unlabelled: the key names
-        # them, so a tick under each bar would be the same four words eleven
-        # times over.
-        assert list(ax.get_xticks()) == []
+    sparse_fig, sparse = _drawn(_grid(2), _exps(2))
+    crowded_fig, crowded = _drawn(_grid(11), _exps(11))
+    assert [t.get_text() for t in sparse.texts]
+    assert not [t.get_text() for t in crowded.texts]
+    plt.close(sparse_fig)
+    plt.close(crowded_fig)
 
 
 # ── The key ──────────────────────────────────────────────────────────────────
@@ -233,24 +241,29 @@ def test_what_is_not_a_strategy_closes_the_key() -> None:
     ]
 
 
-def test_the_number_over_a_bar_is_dropped_once_the_grid_fills_up() -> None:
-    """The same threshold `_bar_plot` has always had, and for the same reason.
+def test_the_axis_goes_logarithmic_when_the_campaign_does_not_fit_on_a_linear_one() -> (
+    None
+):
+    """`LOG_SPREAD` is asked of the data, not decided figure by figure.
 
-    Four series over eleven experiments is forty-four numbers in a figure six
-    inches wide; rotating them to fit was answering the wrong question. Past the
-    threshold the axis carries the magnitude and the table carries the digits.
+    Throughput over the eleven base experiments spans 866x: on a linear axis
+    nine of them are a hairline under E05 and E06. The HPO figures span under
+    15x and stay linear, which is why the two look like the same chart.
     """
-    sparse = metric_panels(_grid(2), _exps(2), SERIES, COLORS, "metric")
-    crowded = metric_panels(_grid(11), _exps(11), SERIES, COLORS, "metric")
-    assert sparse is not None and crowded is not None
+    tight = _grid(4)  # 100 to 700: one axis holds it
+    fig, ax = plt.subplots()
+    _bar_plot(ax, tight, _exps(4), SERIES, COLORS, "mean", "std")
+    _fit_axis(ax, tight)
+    assert ax.get_yscale() == "linear"
+    plt.close(fig)
 
-    def numbers(fig) -> list[str]:
-        return [
-            t.get_text()
-            for ax in fig.axes
-            for t in ax.texts
-            if t.get_text() not in ("", ax.get_title())
-        ]
-
-    assert numbers(sparse), "a grid with room for its numbers should print them"
-    assert not numbers(crowded)
+    wide = tight.copy()
+    wide.loc[wide["exp_id"] == "E04", "mean"] *= 1000
+    fig, ax = plt.subplots()
+    _bar_plot(ax, wide, _exps(4), SERIES, COLORS, "mean", "std")
+    _fit_axis(ax, wide)
+    assert ax.get_yscale() == "log"
+    # Every bar still inside the frame, which is the point of moving the floor.
+    bottom, top = ax.get_ylim()
+    assert bottom < wide["mean"].min() and top > wide["mean"].max()
+    plt.close(fig)
