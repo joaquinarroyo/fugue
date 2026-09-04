@@ -788,21 +788,13 @@ def compute_speedup(groups_df: pd.DataFrame) -> pd.DataFrame:
 # ── Plotting helpers ─────────────────────────────────────────────────────────
 
 
-#: What a second row of groups adds to the height, in inches. Not the height of
-#: a row: the rows share the figure, so this is what the figure grows by. It is
-#: the page that fixes it — the document stacks two of these as a
-#: compile/no-compile pair, and at 0.9 the pair stopped sharing a page with
-#: text, which cost two pages and left half of another empty. Measured on the
-#: compiled PDF, not predicted.
-ROW_HEIGHT_IN = 0.45
-
-#: And a ceiling on the result, in inches. The document stacks two of these as
-#: a compile/no-compile pair, and past this the pair plus its captions stops
-#: sharing a page with text: LaTeX then gives it a page of its own and leaves
-#: the previous one half empty, which cost two pages and three of these
-#: figures the first time. Wrapping buys width by giving up row height, and
-#: past the ceiling that is exactly what it does.
-FIG_HEIGHT_MAX_IN = 3.5
+#: Wrapping the groups over more rows buys width and pays for it in row
+#: height: the figure stays at :data:`FIG_HEIGHT_IN`, always. It was tried the
+#: other way — a taller figure per extra row — and the document answered: at
+#: 4.2 in a compile/no-compile pair stops sharing a page with text, which cost
+#: two pages and three half-empty ones; at 3.5 in the speedup pair cost one
+#: more. At the house height nothing moves, because nothing is a different
+#: size than it was.
 
 #: The number over a bar, in points: as large as the house sets a tick, and
 #: never smaller than this. Below five points a figure printed at natural size
@@ -1108,13 +1100,7 @@ def _draw_metric(
     fig, axes = plt.subplots(
         len(chunks),
         1,
-        figsize=(
-            FIG_WIDTH_IN,
-            min(
-                FIG_HEIGHT_IN + (len(chunks) - 1) * ROW_HEIGHT_IN,
-                FIG_HEIGHT_MAX_IN,
-            ),
-        ),
+        figsize=(FIG_WIDTH_IN, FIG_HEIGHT_IN),
         sharey=True,
         squeeze=False,
         layout="constrained",
