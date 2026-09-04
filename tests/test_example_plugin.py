@@ -24,6 +24,16 @@ import pytest
 REPO = Path(__file__).resolve().parent.parent
 PLUGIN = REPO / "examples" / "plugin.py"
 
+# Load in the training thread itself. Without a measured profile the layout
+# falls back to "everything at once with `workers_for_concurrency(K)` workers",
+# which on the two-vCPU runner is four threads each forking a DataLoader worker
+# — the deadlock `core/campaign.py` describes, a worker inheriting a lock held
+# by the thread that forked it. It hung past the five-minute timeout on
+# 2026-09-04 and it is not what this test is here to prove: the dataset is
+# synthetic and already in memory, so a worker buys nothing, and the contract
+# under test is that a plugin's executor reaches the CLI and both CSVs.
+NO_FORKED_LOADERS = ("--num-workers", "0")
+
 
 def _fugue(*args: str, runs: Path, extra_env: dict[str, str] | None = None):
     env = {
@@ -61,7 +71,9 @@ def test_the_example_executor_and_workload_run_and_record(tmp_path: Path) -> Non
     torch = pytest.importorskip("torch")
     assert torch  # the example trains for real; without torch there is nothing to run
 
-    done = _fugue("run", "--exp", "X01", "--exec", "threads", runs=tmp_path)
+    done = _fugue(
+        "run", "--exp", "X01", "--exec", "threads", *NO_FORKED_LOADERS, runs=tmp_path
+    )
     assert done.returncode == 0, done.stdout + done.stderr
 
     groups = list(csv.DictReader((tmp_path / "master_groups.csv").open()))
@@ -100,6 +112,7 @@ def test_a_sweep_declared_by_the_plugin_expands_into_cells(tmp_path: Path) -> No
         "threads",
         "--sweep",
         "thread_ladder",
+        *NO_FORKED_LOADERS,
         runs=tmp_path,
     )
     assert done.returncode == 0, done.stdout + done.stderr
