@@ -26,6 +26,7 @@ from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from fugue.core.executors import (
@@ -339,6 +340,38 @@ def fmt_spd(val: float, best: bool = False) -> str:
     return _cell(txt, bold=best)
 
 
+def _samples_agg(df: pd.DataFrame) -> dict:
+    """``total_samples`` for the aggregation, when the results carry it.
+
+    Every run this project recorded does; a frame assembled by hand for a test,
+    or a CSV from before the column existed, does not, and a table that refuses
+    to be built over that is worse than one with a dash in a column.
+    """
+    return {"total_samples": ("total_samples", "mean")} if "total_samples" in df else {}
+
+
+def _samples_per_joule(agg: pd.DataFrame) -> pd.Series:
+    """Efficiency per aggregated cell, or NaN where the samples are missing."""
+    if "total_samples" not in agg:
+        return pd.Series(np.nan, index=agg.index)
+    return agg["total_samples"] / agg["energy_group"].replace(0, np.nan)
+
+
+def fmt_eff(val: float) -> str:
+    """Samples per joule, in the width of a column.
+
+    Three digits and no more: the suite runs from 8 samples/J to 15 000, and
+    the reader compares within a row rather than counting digits across one.
+    """
+    if math.isnan(val):
+        return "---"
+    if val >= 9_999.5:
+        return f"{val / 1e3:.1f}k"
+    if val >= 999.5:
+        return f"{val / 1e3:.2f}k"
+    return f"{val:.0f}" if val >= 100 else f"{val:.1f}"
+
+
 def fmt_vram(val_mb: float) -> str:
     if math.isnan(val_mb):
         return "---"
@@ -436,9 +469,13 @@ def load_base(
             energy_group=("energy_group", "mean"),
             gpu_util_mean=("gpu_util_mean", "mean"),
             vram_peak_mb=("vram_peak_mb", "mean"),
+            **_samples_agg(sub),
         )
         .reset_index()
     )
+    # What the efficiency figure draws, in the units the figure gave up when it
+    # went relative: the table is where the magnitude lives now.
+    agg["samples_per_j"] = _samples_per_joule(agg)
     seq_util = _seq_util_from_individual(individual)
     if not seq_util.empty:
         agg = agg.merge(
@@ -484,9 +521,13 @@ def load_hpo(
             energy_group=("energy_group", "mean"),
             gpu_util_mean=("gpu_util_mean", "mean"),
             vram_peak_mb=("vram_peak_mb", "mean"),
+            **_samples_agg(sub),
         )
         .reset_index()
     )
+    # What the efficiency figure draws, in the units the figure gave up when it
+    # went relative: the table is where the magnitude lives now.
+    agg["samples_per_j"] = _samples_per_joule(agg)
     seq_util = _seq_util_from_individual(individual)
     if not seq_util.empty:
         agg = agg.merge(
@@ -506,6 +547,7 @@ def _exec_row_cells(
     name: str,
     T_data: dict[str, dict[bool, float]],
     U_data: dict[str, dict[bool, float]],
+    E_data: dict[str, dict[bool, float]],
     T_seq: dict[bool, float],
     best_per_compile: dict[bool, str | None],
     best_keys: set[str | None],
@@ -525,19 +567,23 @@ def _exec_row_cells(
     for c in (False, True):
         T = T_data[key][c]
         U = U_data[key][c]
+        E = E_data[key][c]
         if key == baseline_slug():
-            cells += [fmt_T(T), fmt_util(U), "---"]
+            cells += [fmt_T(T), fmt_util(U), fmt_eff(E), "---"]
             continue
         Ts = T_seq[c]
         spd = Ts / T if (T > 0 and not math.isnan(Ts)) else float("nan")
         if best_per_compile[c] != key:
-            cells += [fmt_T(T), fmt_util(U), fmt_spd(spd)]
+            cells += [fmt_T(T), fmt_util(U), fmt_eff(E), fmt_spd(spd)]
             continue
         # Without a baseline there is no speedup to be best at, and a
         # highlighted "---" reads as a result.
         cells += [
             r"\cellcolor{best}" + _cell(fmt_T(T), bold=True),
             r"\cellcolor{best}" + _cell(fmt_util(U), bold=True),
+            r"\cellcolor{best}" + _cell(fmt_eff(E), bold=True)
+            if not math.isnan(E)
+            else fmt_eff(E),
             r"\cellcolor{best}" + _cell(fmt_spd(spd), bold=True)
             if not math.isnan(spd)
             else fmt_spd(spd),
@@ -564,6 +610,7 @@ def _legend_block(extra_lines: list[str] | None = None) -> str:
         tt("legend_n"),
         tt("legend_t"),
         tt("legend_u"),
+        tt("legend_eff"),
         tt("legend_spd"),
     ]
     if extra_lines:
@@ -595,8 +642,8 @@ def gen_base_merged_tex(
     all_execs: list[tuple[str, str]] = [_baseline_row()] + list(parallel)
     n_info = 5  # Exp, Modelo, Dataset, Tipo, N
     n_label = 1  # Executor
-    n_data = 6  # T,U,Spd × 2 compile variants
-    ncols = n_info + n_label + n_data  # 12
+    n_data = 8  # T,U,Ef,Spd × 2 compile variants
+    ncols = n_info + n_label + n_data  # 14
 
     def get(exp_id: str, executor: str, compile_: bool, col: str) -> float:
         r = agg[
@@ -604,14 +651,18 @@ def gen_base_merged_tex(
             & (agg["executor"] == executor)
             & (agg["compile"] == compile_)
         ]
-        return float(r[col].iloc[0]) if not r.empty else float("nan")
+        if r.empty or col not in r:
+            # A column the results predate — efficiency, before the samples
+            # were recorded — reads as a dash rather than as a crash.
+            return float("nan")
+        return float(r[col].iloc[0])
 
     body: list[str] = [
         r"\begingroup",
         r"\scriptsize",
         r"\renewcommand{\arraystretch}{1.15}",
         r"\setlength{\tabcolsep}{4pt}",
-        r"\begin{tabular}{@{} l l l c c l r r r r r r @{}}",
+        r"\begin{tabular}{@{} l l l c c l r r r r r r r r @{}}",
         r"\toprule",
         (
             r" & & & & & & "
@@ -623,8 +674,8 @@ def gen_base_merged_tex(
             f"\\textbf{{{tt('col_exp')}}} & \\textbf{{{tt('col_model')}}} & "
             f"\\textbf{{{tt('col_dataset')}}} & \\textbf{{{tt('col_type')}}} & "
             f"\\textbf{{{tt('col_n')}}} & \\textbf{{{tt('col_executor')}}} & "
-            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{Spd}} & "
-            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{Spd}} \\\\"
+            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}} & \\textbf{{Spd}} & "
+            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}} & \\textbf{{Spd}} \\\\"
         ),
         r"\midrule",
     ]
@@ -650,10 +701,14 @@ def gen_base_merged_tex(
             # Pull T/U for every (executor, compile) cell.
             T_data: dict[str, dict[bool, float]] = {}
             U_data: dict[str, dict[bool, float]] = {}
+            E_data: dict[str, dict[bool, float]] = {}
             for key, _ in all_execs:
                 T_data[key] = {c: get(exp_id, key, c, "T_group") for c in (False, True)}
                 U_data[key] = {
                     c: get(exp_id, key, c, "gpu_util_mean") for c in (False, True)
+                }
+                E_data[key] = {
+                    c: get(exp_id, key, c, "samples_per_j") for c in (False, True)
                 }
 
             # Seq baseline for each compile axis (fall back nocompile→compile).
@@ -676,7 +731,14 @@ def gen_base_merged_tex(
                     else ["", "", "", "", ""]
                 )
                 exec_label, cells = _exec_row_cells(
-                    key, name, T_data, U_data, T_seq, best_per_compile, best_keys
+                    key,
+                    name,
+                    T_data,
+                    U_data,
+                    E_data,
+                    T_seq,
+                    best_per_compile,
+                    best_keys,
                 )
 
                 line = " & ".join(info + [exec_label] + cells) + r" \\"
@@ -730,8 +792,8 @@ def gen_hpo_merged_tex(
     ]
     n_info = 4  # Exp, Modelo, Dataset, N
     n_label = 1  # Executor
-    n_data = 6  # T,U,Spd × 2 compile variants
-    ncols = n_info + n_label + n_data  # 11
+    n_data = 8  # T,U,Ef,Spd × 2 compile variants
+    ncols = n_info + n_label + n_data  # 13
 
     def get(exp_id: str, series: str, compile_: bool, col: str) -> float:
         r = agg[
@@ -739,14 +801,18 @@ def gen_hpo_merged_tex(
             & (agg["series"] == series)
             & (agg["compile"] == compile_)
         ]
-        return float(r[col].iloc[0]) if not r.empty else float("nan")
+        if r.empty or col not in r:
+            # A column the results predate — efficiency, before the samples
+            # were recorded — reads as a dash rather than as a crash.
+            return float("nan")
+        return float(r[col].iloc[0])
 
     body: list[str] = [
         r"\begingroup",
         r"\scriptsize",
         r"\renewcommand{\arraystretch}{1.15}",
         r"\setlength{\tabcolsep}{4pt}",
-        r"\begin{tabular}{@{} l l l c l r r r r r r @{}}",
+        r"\begin{tabular}{@{} l l l c l r r r r r r r r @{}}",
         r"\toprule",
         (
             r" & & & & & "
@@ -758,8 +824,8 @@ def gen_hpo_merged_tex(
             f"\\textbf{{{tt('col_exp')}}} & \\textbf{{{tt('col_model')}}} & "
             f"\\textbf{{{tt('col_dataset')}}} & \\textbf{{{tt('col_n')}}} & "
             f"\\textbf{{{tt('col_executor')}}} & "
-            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{Spd}} & "
-            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{Spd}} \\\\"
+            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}} & \\textbf{{Spd}} & "
+            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}} & \\textbf{{Spd}} \\\\"
         ),
         r"\midrule",
     ]
@@ -783,10 +849,14 @@ def gen_hpo_merged_tex(
 
             T_data: dict[str, dict[bool, float]] = {}
             U_data: dict[str, dict[bool, float]] = {}
+            E_data: dict[str, dict[bool, float]] = {}
             for key, _ in all_rows:
                 T_data[key] = {c: get(exp_id, key, c, "T_group") for c in (False, True)}
                 U_data[key] = {
                     c: get(exp_id, key, c, "gpu_util_mean") for c in (False, True)
+                }
+                E_data[key] = {
+                    c: get(exp_id, key, c, "samples_per_j") for c in (False, True)
                 }
 
             T_seq = {c: T_data[baseline_slug()][c] for c in (False, True)}
@@ -803,7 +873,14 @@ def gen_hpo_merged_tex(
             for j, (key, name) in enumerate(all_rows):
                 info = [exp_id, model, dataset, str(K)] if j == 0 else ["", "", "", ""]
                 exec_label, cells = _exec_row_cells(
-                    key, name, T_data, U_data, T_seq, best_per_compile, best_keys
+                    key,
+                    name,
+                    T_data,
+                    U_data,
+                    E_data,
+                    T_seq,
+                    best_per_compile,
+                    best_keys,
                 )
 
                 line = " & ".join(info + [exec_label] + cells) + r" \\"
@@ -826,6 +903,7 @@ def gen_hpo_merged_tex(
         tt("legend_n_hpo"),
         tt("legend_t"),
         tt("legend_u"),
+        tt("legend_eff"),
         tt("legend_spd"),
         *series_notes,
     ]
