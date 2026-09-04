@@ -49,6 +49,7 @@ from fugue.figs.i18n import pt, tt
 from fugue.figs.plotter import (
     FIG_WIDTH_IN,
     _save,
+    compact_number,
     extract_gpu_name,
     filter_by_gpu,
     fit_labels,
@@ -435,6 +436,21 @@ def _plot_throughput(
                 width=0.6,
             )
 
+            if not math.isnan(val) and val > 0:
+                # Same as every other bar chart in the package: the value,
+                # abbreviated, over its own bar. Six bars in a half-width panel
+                # leave room for it upright.
+                ax.annotate(
+                    compact_number(val),
+                    (_BRANCH_POS[i], val),
+                    textcoords="offset points",
+                    xytext=(0, 3),
+                    ha="center",
+                    va="bottom",
+                    fontsize=6.5,
+                    color="#3a3a3a",
+                )
+
         # Where one branch of the ladder ends and the next begins.
         for x in _BRANCH_SEPARATORS:
             ax.axvline(x=x, color="#cccccc", linestyle="--", linewidth=0.8)
@@ -451,7 +467,8 @@ def _plot_throughput(
         )
         ax.set_xlim(_BRANCH_POS[0] - 0.55, _BRANCH_POS[-1] + 0.55)
         if top > 0:
-            ax.set_ylim(0, top * 1.06)
+            # Room for the label over the tallest bar.
+            ax.set_ylim(0, top * 1.18)
         # Thousands on the ticks: spelled out they are six digits each, which
         # matplotlib answers past a million by moving the magnitude into a
         # loose `1e6` printed beside the panel.

@@ -28,11 +28,13 @@ from fugue.core.executors import executor_slugs  # noqa: E402
 from fugue.figs.plotter import (  # noqa: E402
     FIG_HEIGHT_IN,
     FIG_WIDTH_IN,
+    LABEL_PT_MAX,
     _bar_plot,
     _fit_axis,
     _metric_figure,
     compact_number,
     executor_label,
+    fit_bar_labels,
     keys_above,
     tick_number,
 )
@@ -130,12 +132,11 @@ def _bars(ax) -> list[Rectangle]:
 
 
 def test_the_figure_is_the_page_width_and_the_house_height(tmp_path) -> None:
-    """The package's one hard layout invariant, and now a single height with
-    it: two figures side by side in the document have to be two readings of the
-    same picture."""
-    _metric_figure(
-        _grid(11), _exps(11), SERIES, COLORS, "metric", tmp_path, "metric.png"
-    )
+    """The package's one hard layout invariant, and a single height with it:
+    two figures side by side in the document have to be two readings of the
+    same picture. A chart whose numbers need another row is taller by that
+    row — see the wrapping test below."""
+    _metric_figure(_grid(3), _exps(3), SERIES, COLORS, "metric", tmp_path, "metric.png")
     with Image.open(tmp_path / "metric.png") as im:
         width_in, height_in = im.width / 300, im.height / 300
     assert width_in == pytest.approx(FIG_WIDTH_IN, abs=0.1)
@@ -179,19 +180,56 @@ def test_every_bar_starts_at_zero_and_stands_up() -> None:
     plt.close(fig)
 
 
-def test_the_number_over_a_bar_is_dropped_once_the_chart_fills_up() -> None:
-    """The threshold `_bar_plot` has always had, now the only rule about it.
+def test_every_bar_carries_its_value_abbreviated() -> None:
+    """`1.67k`, not `1667.2`, and upright over every bar."""
+    fig, ax = _drawn(_grid(4), _exps(4))
+    assert len(ax.texts) == 4 * len(SERIES)
+    assert {t.get_rotation() for t in ax.texts} == {0.0}
+    plt.close(fig)
 
-    Four series over eleven experiments is forty-four numbers in a figure six
-    inches wide; past that the axis carries the magnitude and the table beside
-    the figure carries the digits.
+    fig, ax = _drawn(_agg([("E01", "seq", 1667.2)]), ["E01"])
+    assert {t.get_text() for t in ax.texts} == {"1.67k"}
+    plt.close(fig)
+
+
+def test_the_labels_are_set_as_large_as_they_fit_and_no_larger() -> None:
+    """The size is measured off the drawn boxes, not chosen.
+
+    Two labels side by side at very different heights do not collide, which on
+    a logarithmic axis is most of them — so the check is whether the boxes
+    overlap, not how far apart the bars are. What has to hold is that the
+    answer never grows as the chart fills: more bars, no more room.
     """
-    sparse_fig, sparse = _drawn(_grid(2), _exps(2))
-    crowded_fig, crowded = _drawn(_grid(11), _exps(11))
-    assert [t.get_text() for t in sparse.texts]
-    assert not [t.get_text() for t in crowded.texts]
-    plt.close(sparse_fig)
-    plt.close(crowded_fig)
+    sizes = []
+    for n_exps in (2, 5, 9):
+        fig, ax = _drawn(_grid(n_exps), _exps(n_exps))
+        sizes.append(fit_bar_labels(ax))
+        plt.close(fig)
+    assert sizes[0] == LABEL_PT_MAX
+    assert sizes[0] >= sizes[1] >= sizes[2]
+
+
+def test_a_chart_with_no_room_at_all_loses_its_labels() -> None:
+    """Which is what tells `_metric_figure` to wrap the groups over a row."""
+    fig, ax = plt.subplots(figsize=(1.2, 3.3))  # a sixth of the page
+    _bar_plot(ax, _grid(11), _exps(11), SERIES, COLORS, "mean", "std")
+    assert fit_bar_labels(ax) == 0.0
+    assert not ax.texts
+    plt.close(fig)
+
+
+def test_the_groups_wrap_until_the_numbers_fit(tmp_path) -> None:
+    """Eleven experiments by four strategies is forty-four numbers along 5.8
+    inches, and one row cannot hold them; the figure is drawn again with the
+    groups wrapped, which is why it comes out taller than the house height."""
+    _metric_figure(_grid(11), _exps(11), SERIES, COLORS, "metric", tmp_path, "wide.png")
+    _metric_figure(_grid(2), _exps(2), SERIES, COLORS, "metric", tmp_path, "narrow.png")
+    with (
+        Image.open(tmp_path / "wide.png") as wide,
+        Image.open(tmp_path / "narrow.png") as narrow,
+    ):
+        assert narrow.height / 300 == pytest.approx(FIG_HEIGHT_IN, abs=0.25)
+        assert wide.height > narrow.height
 
 
 # ── The key ──────────────────────────────────────────────────────────────────
