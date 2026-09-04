@@ -68,6 +68,12 @@ dependencies = [
     "pre-commit",
     "pytest",
     "pytest-cov",
+    # The suite is 696 tests and a quarter of its time is spent waiting on the
+    # subprocesses the isolation tests spawn, which is time a second worker can
+    # use. `pytest-timeout` is the other half of the same problem: a test that
+    # hangs has to cost a test, not the job's whole time budget.
+    "pytest-xdist",
+    "pytest-timeout",
     "types-PyYAML",
 ]
 
@@ -113,6 +119,16 @@ where = ["src"]
 # It used to be a JSON shipped inside the package, which meant adding an
 # experiment was an edit inside an installed distribution.
 fugue = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# A hung test costs a test, not a job. On 2026-09-04 a run deadlocked at 17%
+# of the suite and sat there until the 30-minute job timeout killed it, which
+# on a private repository is thirty billed minutes that prove nothing. Five
+# minutes is more than twenty times the slowest test measured (12.8 s), so
+# nothing legitimate reaches it — including on the GPU box, where these are
+# still unit tests and not a campaign.
+timeout = 300
 
 [tool.coverage.run]
 source = ["fugue"]

@@ -73,6 +73,22 @@ jobs:
           python-version: "3.13"  # the floor the package declares
           cache: pip
           cache-dependency-path: pyproject.toml
+      # The environment, not only the wheels. `cache: pip` above saves the
+      # download and pays the unpack again every run — 40 of this job's 63
+      # seconds — for a dependency set that changes when pyproject does and
+      # not otherwise. Keyed on pyproject, and `restore-keys` still hands over
+      # the closest older environment on a miss, so the install below only has
+      # to move the pins that actually changed.
+      #
+      # `pythonLocation` rather than a venv of our own: setup-python already
+      # puts the interpreter and its site-packages in one directory whose path
+      # carries the exact patch version, so a 3.13.15 environment cannot be
+      # restored on top of a 3.13.16 interpreter.
+      - uses: actions/cache@v6
+        with:
+          path: ${{ env.pythonLocation }}
+          key: mypy-env-${{ env.pythonLocation }}-${{ hashFiles('pyproject.toml') }}
+          restore-keys: mypy-env-${{ env.pythonLocation }}-
       # torch on purpose. This job used to skip it and lean on
       # [tool.mypy.overrides] to ignore the missing import, which made the gate
       # green while hiding 38 real errors: with torch absent every
@@ -95,7 +111,12 @@ jobs:
   tests:
     name: pytest ${{ matrix.python-version }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The suite takes about a minute and a half. Thirty minutes was room for a
+    # hang to sit in, and one did: a run on 2026-09-04 deadlocked at 17% and
+    # spent the whole half hour before the timeout ended it, on a repository
+    # where those minutes are billed. The per-test `timeout` in pyproject is
+    # the real guard — this is the backstop behind it.
+    timeout-minutes: 10
     permissions:
       contents: read
     strategy:
@@ -116,6 +137,24 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
 
+      # The environment, not only the wheels. `cache: pip` above saves the
+      # download and pays the unpack again every run: 83 of this job's 181
+      # seconds went to installing a dependency set — ray, transformers,
+      # datasets and the torch trio — that changes when pyproject does and not
+      # otherwise. On a miss `restore-keys` still hands over the closest older
+      # environment, so the install below only has to move the pins that
+      # changed rather than resolve everything again.
+      #
+      # `pythonLocation` rather than a venv of our own: setup-python already
+      # puts the interpreter and its site-packages in one directory whose path
+      # carries the exact patch version, so a 3.13.15 environment cannot be
+      # restored on top of a 3.13.16 interpreter.
+      - uses: actions/cache@v6
+        with:
+          path: ${{ env.pythonLocation }}
+          key: tests-env-${{ env.pythonLocation }}-${{ hashFiles('pyproject.toml') }}
+          restore-keys: tests-env-${{ env.pythonLocation }}-
+
       # The torch trio first and from the CPU index — the pins are read out of
       # pyproject rather than written again here, so pip sees them already
       # satisfied on the next line and never reaches for the CUDA build, which
@@ -134,15 +173,21 @@ jobs:
 
       # Thresholds live in [tool.coverage.report] in pyproject.toml.
       #
-      # `--durations` because the alternative is guessing at which half of this
-      # job is the slow one. The run that hit the 30-minute timeout on
-      # 2026-09-04 reported only that it was at 17% of the suite, which does
-      # not say whether the cost is spread over 696 tests or sitting in one.
-      # `nproc` for the same reason: how many workers a parallel runner could
-      # use is a property of the machine, not something to assume.
-      - run: |
-          nproc
-          pytest tests/ --cov --cov-report=term-missing:skip-covered --durations=25
+      # `-n auto` is two workers here: a hosted runner on a private repository
+      # has two vCPUs, which the measuring commit printed rather than assumed.
+      # Two is enough because of *what* the slow tests are: 70 of the 88
+      # seconds sat in 25 tests, and every one of them spawns a fresh
+      # interpreter — the torch-free and lazy-import checks, the example
+      # plugin, the docs checks — so the worker running them is waiting on a
+      # subprocess rather than using its core. That is the gap the second
+      # worker fills. Nothing is shared between test files beyond `tmp_path`,
+      # which is per test already.
+      #
+      # `--durations` stays. It is what turned "the suite is slow" into the
+      # sentence above, and it costs nothing to keep answering the question.
+      - run: >
+          pytest tests/ --cov --cov-report=term-missing:skip-covered
+          -n auto --durations=25
       - name: Coverage summary
         if: always()
         run: |
