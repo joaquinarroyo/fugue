@@ -13,7 +13,7 @@ declaration still read as one thing from the outside.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from fugue.core.executors.features import Feature, FeatureSet, Rung, Sweep
 
@@ -68,6 +68,19 @@ class UnifiedModelFeatures:
             streams=False,
             fused_loss=False,
         )
+
+    def for_compile(self, compiled: bool) -> UnifiedModelFeatures:
+        """This set as the executor will actually run it, given ``--compile``.
+
+        Streams and CUDA Graph capture are mutually exclusive, so the bucket
+        forces the ambient stream off whenever the run compiles. Nothing
+        normalised the *features object* to match, and it is the object the
+        signature is read back from — so a compiled production run recorded
+        ``s:1`` while executing exactly the ablation's D+FL rung, which records
+        ``s:0``. Two signatures for one behaviour, and ``--resume`` looks for
+        the string.
+        """
+        return replace(self, streams=self.streams and not compiled)
 
     def to_csv_str(self) -> str:
         """Compact representation for the master_groups CSV column.

@@ -38,6 +38,7 @@ from torch.utils.data import DataLoader
 from fugue.core.executors.base import ExecutionStrategy
 from fugue.core.executors.unified_features import UnifiedModelFeatures
 from fugue.helpers.hardware import (
+    HardwareBudget,
     HardwareInfo,
     optimize_cluster_layout,
     workers_for_concurrency,
@@ -577,8 +578,26 @@ def _setup_device(gpu_index: int) -> tuple[torch.device, str]:
     device, device_type = Utils.get_device(gpu_index)
     if device.type == "cuda":
         torch.cuda.empty_cache()
-    torch.backends.cudnn.benchmark = True
+    # Benchmark mode unless this run asked for determinism, which
+    # Utils.set_seed has already recorded in cudnn.deterministic:
+    # assigning True unconditionally made the request a no-op.
+    torch.backends.cudnn.benchmark = not torch.backends.cudnn.deterministic
     return device, device_type
+
+
+def _trained_samples(loader: DataLoader, dataset_size: int) -> int:
+    """How many samples an epoch of *loader* actually trains on.
+
+    Not ``len(dataset)``: every loader on the bucket path is built with
+    ``drop_last_train=True``, needed for the static shapes the vectorised loss
+    and the CUDA Graph capture require, so the tail batch of each epoch is
+    never seen. Counting the dataset credited the unified model with samples it
+    dropped — small (under half a percent on a 3-fold CV) but systematic, and
+    in the direction that flatters its throughput.
+    """
+    if loader.drop_last:
+        return len(loader) * (loader.batch_size or 0)
+    return dataset_size
 
 
 def _stacked_ops(task: str):
@@ -846,17 +865,22 @@ class _BucketState:
         # DataLoader suffices — saves K× input GPU memory and K prefetch
         # queues.  Applies to ensemble (identical fold) and HPO trials that
         # vary only hyperparameters, not data splits.
-        self.shared_loader: bool = all(j.split == ref.split for j in jobs)
-        # Workers allocation: 1 shared loader gets the full budget;
-        # K separate loaders split it (with a floor of 2 to avoid 0-worker
-        # loaders that block the GPU enqueue loop). Matches b0b222d behaviour
-        # where UnifiedTrainerEnsemble used `num_workers` directly and
-        # UnifiedTrainerHomogeneous used `num_workers // K_total`.
+        # Asked of the spec rather than compared field by field: a workload
+        # mints a distinct split_id per job as an identifier, so K HPO trials
+        # over one partition carry K unequal specs and `==` said they differed.
+        self.shared_loader: bool = all(
+            j.split.same_partition_as(ref.split) for j in jobs
+        )
+        # Workers allocation: 1 shared loader gets the full budget; K separate
+        # loaders split it. The budget is a total, so the split is a division
+        # and nothing more — the floor of 2 that used to be here was applied to
+        # *each* loader, which turned a budget of 8 over 6 jobs into 12 worker
+        # processes for the training loaders and 12 more once the validation
+        # ones spawn. A bucket that cannot afford a worker per loader gets
+        # zero, which is what the budget says.
         K_bucket = len(jobs)
         workers_per_loader = (
-            num_workers
-            if self.shared_loader
-            else max(min(2, num_workers), num_workers // K_bucket)
+            num_workers if self.shared_loader else max(0, num_workers // K_bucket)
         )
         if self.shared_loader:
             Utils.set_seed(seeds[0])
@@ -891,7 +915,7 @@ class _BucketState:
             n_jobs = len(jobs)
             loaders = [tl] * n_jobs
             val_loaders = [vl] * n_jobs
-            sizes = [len(tr)] * n_jobs
+            sizes = [_trained_samples(tl, len(tr))] * n_jobs
         else:
             # K separate DataLoaders — splits differ (CV folds, varied data splits).
             for i, job in enumerate(jobs):
@@ -920,7 +944,7 @@ class _BucketState:
                 )
                 loaders.append(tl)
                 val_loaders.append(vl)
-                sizes.append(len(tr))
+                sizes.append(_trained_samples(tl, len(tr)))
 
         # Streams are dropped when compile is on; see MultiModel docstring.
         # Also dropped when the streams ablation flag is off (paper baseline).
@@ -1581,6 +1605,47 @@ class UnifiedModelExecutor(ExecutionStrategy):
             features if features is not None else UnifiedModelFeatures.full()
         )
 
+    @classmethod
+    def plan_layout(
+        cls,
+        *,
+        vram_mb: float,
+        ram_mb: float,
+        ram_marginal_mb: float | None,
+        K: int,
+        gpu_index: int,
+        num_workers: int | None = None,
+        hardware: HardwareBudget | None = None,
+        verbose: bool = True,
+    ) -> dict:
+        """One process holding K sub-models, which is what this executor runs.
+
+        The inherited default charges each unit a full subprocess: it asks how
+        many *processes* fit, and answers with a concurrency below K. That is
+        the right model for MPS and for Ray, and the wrong one here — there is
+        one process, it holds every sub-model in the bucket, and the memory it
+        needs is the sum of their VRAM against a single copy of the host RAM.
+        `execute` has always known this and called `optimize_cluster_layout`
+        with `max_jobs=1` directly, so the simulator and the executor gave
+        different answers for the same profile — `fugue simulate` reported 2 of
+        7 sub-models for E02 where the executor runs all 7. A predictor that
+        reimplements what it predicts is right only until the two drift, so the
+        prediction is the executor's own call now.
+        """
+        layout = optimize_cluster_layout(
+            vram_mb=vram_mb * K,
+            ram_mb=ram_mb,
+            gpu_index=gpu_index,
+            max_jobs=1,
+            ram_marginal_mb=ram_marginal_mb,
+            hardware=hardware,
+            verbose=verbose,
+        )
+        # "jobs" is the concurrency the caller reads. One process, but it holds
+        # the whole bucket: the unit this executor is measured in is the
+        # sub-model, and all K of them are co-resident.
+        return {"jobs": K if layout["jobs"] else 0, "workers": layout["workers"]}
+
     def execute(
         self,
         jobs: list[JobSpec],
@@ -1769,5 +1834,9 @@ class UnifiedModelExecutor(ExecutionStrategy):
             # produced them. Declared in this executor's spec as ``records``;
             # it used to be assigned onto the dict afterwards, which is a
             # mechanism no other executor could reach.
-            features=self._features.to_csv_str(),
+            #
+            # Normalised against --compile first: the bucket forces streams off
+            # when compiling, and the column has to say what ran, not what was
+            # asked for.
+            features=self._features.for_compile(bool(all_jobs[0].compile)).to_csv_str(),
         )

@@ -25,13 +25,27 @@ class _Result:
         self.stderr = ""
 
 
+class _Invocation(list):
+    """The argv of one subprocess call, carrying the env it was given.
+
+    A list subclass so the existing assertions on ``calls`` keep reading as
+    lists of argv, while the environment — which is the whole subject of
+    :func:`test_start_scopes_cuda_visible_devices_to_the_daemon` — is reachable
+    on the same object.
+    """
+
+    def __init__(self, cmd: list[str], env: dict[str, str] | None) -> None:
+        super().__init__(cmd)
+        self.env = env
+
+
 @pytest.fixture
-def calls(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+def calls(monkeypatch: pytest.MonkeyPatch) -> list[_Invocation]:
     """Record every subprocess invocation instead of running it."""
-    recorded: list[list[str]] = []
+    recorded: list[_Invocation] = []
 
     def fake_run(cmd: list[str], *args: Any, **kwargs: Any) -> _Result:
-        recorded.append(list(cmd))
+        recorded.append(_Invocation(cmd, kwargs.get("env")))
         return _Result(0)
 
     monkeypatch.setattr(subprocess, "run", fake_run)
@@ -71,7 +85,7 @@ def test_is_running_false_when_pgrep_is_unavailable(
 
 
 def test_start_is_a_noop_when_the_daemon_is_already_healthy(
-    monkeypatch: pytest.MonkeyPatch, calls: list[list[str]]
+    monkeypatch: pytest.MonkeyPatch, calls: list[_Invocation]
 ) -> None:
     """Restarting a working daemon would tear down every client attached to it."""
     monkeypatch.setattr(MPSManager, "is_running", staticmethod(lambda: True))
@@ -81,7 +95,7 @@ def test_start_is_a_noop_when_the_daemon_is_already_healthy(
 
 
 def test_start_restarts_a_healthy_daemon_when_forced(
-    monkeypatch: pytest.MonkeyPatch, tmp_path, calls: list[list[str]]
+    monkeypatch: pytest.MonkeyPatch, tmp_path, calls: list[_Invocation]
 ) -> None:
     monkeypatch.setattr(MPSManager, "PIPE_DIR", str(tmp_path / "pipe"))
     monkeypatch.setattr(MPSManager, "LOG_DIR", str(tmp_path / "log"))
@@ -94,12 +108,7 @@ def test_start_restarts_a_healthy_daemon_when_forced(
     assert calls, "a forced restart must reach the daemon"
 
 
-def test_start_exports_the_environment_the_workers_inherit(
-    monkeypatch: pytest.MonkeyPatch, tmp_path, calls: list[list[str]]
-) -> None:
-    """Worker processes find the daemon through these three variables. If they
-    are not set, every worker opens its own CUDA context and the run measures
-    plain multiprocessing while claiming to measure MPS."""
+def _start_on(monkeypatch, tmp_path, gpu_index: int) -> tuple[str, str]:
     pipe = str(tmp_path / "pipe")
     log = str(tmp_path / "log")
     monkeypatch.setattr(MPSManager, "PIPE_DIR", pipe)
@@ -112,16 +121,45 @@ def test_start_exports_the_environment_the_workers_inherit(
         "CUDA_MPS_LOG_DIRECTORY",
     ):
         monkeypatch.delenv(var, raising=False)
+    MPSManager.start(gpu_index=gpu_index, timeout=0.01)
+    return pipe, log
 
-    MPSManager.start(gpu_index=3, timeout=0.01)
 
-    assert os.environ["CUDA_VISIBLE_DEVICES"] == "3"
+def test_start_exports_the_environment_the_workers_inherit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, calls: list[_Invocation]
+) -> None:
+    """Worker processes find the daemon through these two variables. If they
+    are not set, every worker opens its own CUDA context and the run measures
+    plain multiprocessing while claiming to measure MPS."""
+    pipe, log = _start_on(monkeypatch, tmp_path, gpu_index=3)
+
     assert os.environ["CUDA_MPS_PIPE_DIRECTORY"] == pipe
     assert os.environ["CUDA_MPS_LOG_DIRECTORY"] == log
 
 
+def test_start_scopes_cuda_visible_devices_to_the_daemon(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, calls: list[_Invocation]
+) -> None:
+    """The daemon gets it; this process does not, and neither do the workers.
+
+    Exporting it here was invisible for ``--gpu 0``, where the remap is the
+    identity, and broke every other value: the workers inherited a view holding
+    one device at index 0 and then asked for ``cuda:gpu_index``, which is an
+    invalid ordinal — every worker dying before it trains, and (before the
+    result tags were read) a group row written as if they had not.
+    """
+    _start_on(monkeypatch, tmp_path, gpu_index=3)
+
+    assert "CUDA_VISIBLE_DEVICES" not in os.environ
+    daemon = next(c for c in calls if c[0] == "nvidia-cuda-mps-control")
+    assert daemon.env is not None
+    assert daemon.env["CUDA_VISIBLE_DEVICES"] == "3"
+    # And it still finds its own pipe directory.
+    assert daemon.env["CUDA_MPS_PIPE_DIRECTORY"] == str(tmp_path / "pipe")
+
+
 def test_start_creates_the_pipe_and_log_directories(
-    monkeypatch: pytest.MonkeyPatch, tmp_path, calls: list[list[str]]
+    monkeypatch: pytest.MonkeyPatch, tmp_path, calls: list[_Invocation]
 ) -> None:
     pipe = tmp_path / "pipe"
     log = tmp_path / "log"
@@ -135,7 +173,7 @@ def test_start_creates_the_pipe_and_log_directories(
 
 
 def test_start_launches_the_control_daemon(
-    monkeypatch: pytest.MonkeyPatch, tmp_path, calls: list[list[str]]
+    monkeypatch: pytest.MonkeyPatch, tmp_path, calls: list[_Invocation]
 ) -> None:
     monkeypatch.setattr(MPSManager, "PIPE_DIR", str(tmp_path / "pipe"))
     monkeypatch.setattr(MPSManager, "LOG_DIR", str(tmp_path / "log"))
@@ -150,7 +188,7 @@ def test_start_launches_the_control_daemon(
 
 
 def test_stop_terminates_the_server(
-    monkeypatch: pytest.MonkeyPatch, calls: list[list[str]]
+    monkeypatch: pytest.MonkeyPatch, calls: list[_Invocation]
 ) -> None:
     monkeypatch.setattr(mps_mod.time, "sleep", lambda s: None)
     MPSManager.stop()
@@ -192,7 +230,7 @@ def test_set_compute_mode_falls_back_to_non_interactive_sudo(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A plain nvidia-smi fails without root; sudo -n must never prompt."""
-    calls: list[list[str]] = []
+    calls: list[_Invocation] = []
 
     def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         calls.append(cmd)

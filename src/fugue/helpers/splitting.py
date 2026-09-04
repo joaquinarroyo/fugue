@@ -14,7 +14,7 @@ grouped — instead of editing this file. See :func:`register_split`.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -53,6 +53,23 @@ class SplitSpec:
     holdout: float = 0.2  # only for holdout, fraction for validation
     train_frac: float = 1.0  # any kind: how much of the train side to use
 
+    def same_partition_as(self, other: SplitSpec) -> bool:
+        """Whether both specs cut the dataset the same way.
+
+        Not ``==``: ``split_id`` is a fold index for kfold and a bare
+        identifier for the kinds that ignore it, and workloads mint one per job
+        regardless — HPO gives every trial its own. Comparing whole specs
+        therefore answered "different partition" for K trials that share one,
+        which is how the unified model's shared-DataLoader fast path came to be
+        unreachable for every HPO experiment: K loaders over identical subsets,
+        K sets of worker processes, and a stack of K identical batches per step.
+        """
+        if self.kind != other.kind:
+            return False
+        if self.kind in _ID_BLIND:
+            return replace(self, split_id=0) == replace(other, split_id=0)
+        return self == other
+
 
 class Split(NamedTuple):
     """What a split produces.
@@ -74,8 +91,24 @@ type SplitFn = Callable[[Any, SplitSpec], tuple]
 _SPLITS: dict[str, SplitFn] = {}
 
 
-def register_split(kind: str) -> Callable[[SplitFn], SplitFn]:
+#: Kinds whose partition does not depend on ``split_id``. Registered here
+#: rather than inferred, because only the split function knows which fields it
+#: reads — and a caller asking "do these two specs produce the same partition?"
+#: cannot find out by comparing the specs.
+_ID_BLIND: set[str] = set()
+
+
+def register_split(
+    kind: str, *, ignores_split_id: bool = False
+) -> Callable[[SplitFn], SplitFn]:
     """Register a way of partitioning a dataset under ``kind``.
+
+    ``ignores_split_id`` declares that this kind produces the same partition
+    for every ``split_id``, which is what :meth:`SplitSpec.same_partition_as`
+    reads. It matters because workloads mint a distinct ``split_id`` per job as
+    an identifier — HPO gives every trial its own — so two jobs that share a
+    partition can carry specs that are unequal, and a caller comparing specs
+    concludes they do not.
 
     The last extension point that was not one. A workload decides which split
     each of its jobs gets, so a workload from a plugin needing a split this
@@ -92,6 +125,8 @@ def register_split(kind: str) -> Callable[[SplitFn], SplitFn]:
         if kind in _SPLITS:
             raise ValueError(f"split kind {kind!r} is already registered")
         _SPLITS[kind] = fn
+        if ignores_split_id:
+            _ID_BLIND.add(kind)
         return fn
 
     return wrap
@@ -108,13 +143,13 @@ def _shuffled_indices(n: int, seed: int) -> np.ndarray:
     return idx
 
 
-@register_split("fixed")
+@register_split("fixed", ignores_split_id=True)
 def _fixed_split(dataset: Any, spec: SplitSpec) -> Split:
     """The dataset's own train/test, uncut."""
     return Split(None, None)
 
 
-@register_split("holdout")
+@register_split("holdout", ignores_split_id=True)
 def _holdout_split(dataset: Any, spec: SplitSpec) -> Split:
     """A random ``holdout`` fraction for validation, the rest for training."""
     n = len(dataset)

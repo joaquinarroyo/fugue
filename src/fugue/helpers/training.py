@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -121,8 +122,19 @@ class TrainingManager:
         val_loader: DataLoader,
         device: torch.device,
         device_type: str,
+        on_training_end: Callable[[], None] | None = None,
     ) -> tuple[float, dict, dict]:
-        """Run the full epoch loop and return (total_time_s, train_metrics, val_metrics)."""
+        """Run the full epoch loop and return (total_time_s, train_metrics, val_metrics).
+
+        ``on_training_end`` fires the instant the clock stops and before the two
+        evaluation passes, so a caller sampling the device can close the same
+        window it is about to pair with ``total_time_s``. Without it the GPU
+        monitor kept running through a full pass over the train set and one over
+        the val set, and the energy, utilisation and peak VRAM it reported
+        covered a strictly longer interval than the time beside them: one E02
+        job recorded 65.2 s and 4514.7 J, i.e. 69.2 W, against 63.4 W for the
+        same group measured over its own wall clock.
+        """
         opt, scaler, crit = TrainingManager._make_optimizer_scaler_crit(
             job, model, device
         )
@@ -133,6 +145,8 @@ class TrainingManager:
             )
             print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
         total_time_s = time.time() - t0
+        if on_training_end is not None:
+            on_training_end()
         train_metrics = TrainingManager._evaluate(
             model, train_loader, device, task=job.task
         )
@@ -320,7 +334,10 @@ class TrainingManager:
 
         if device.type == "cuda":
             torch.cuda.empty_cache()
-        torch.backends.cudnn.benchmark = True
+        # Benchmark mode unless this run asked for determinism, which
+        # Utils.set_seed has already recorded in cudnn.deterministic:
+        # assigning True unconditionally made the request a no-op.
+        torch.backends.cudnn.benchmark = not torch.backends.cudnn.deterministic
 
         # num_workers priority: direct param > auto-detect
         if num_workers is None:
@@ -356,11 +373,14 @@ class TrainingManager:
 
         train_size = len(train_subset)
         total_time_s, train_metrics, val_metrics = TrainingManager._run_training_loop(
-            job, model, train_loader, val_loader, device, device_type
+            job,
+            model,
+            train_loader,
+            val_loader,
+            device,
+            device_type,
+            on_training_end=gpu_mon.stop if gpu_mon is not None else None,
         )
-
-        if gpu_mon is not None:
-            gpu_mon.stop()
 
         # Compute benchmark metrics
         total_samples = train_size * job.epochs
