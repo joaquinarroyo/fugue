@@ -14,18 +14,23 @@ and the two halves of a comparison stopped being the same experiment.
 Registering both under one slug is what makes that impossible to get half-right:
 a spec with no stacked builder is refused by the unified executor, by name,
 instead of falling through.
+
+The three built-ins live in ``helpers/optimizer_builders.py`` and are named
+here by import path, resolved when one is asked for: reading the table must not
+import torch, and ``optim.SGD`` is torch. Same rule as the executor, task and
+workload registries.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import torch
-import torch.optim as optim
+from fugue.helpers.targets import resolve
 
-from fugue.helpers.stacked_optim import StackedAdam, StackedSGD, per_submodel_tensor
+if TYPE_CHECKING:
+    import torch.optim as optim
 
 
 @dataclass(frozen=True)
@@ -52,6 +57,16 @@ class OptimizerSpec:
 
 _OPTIMIZERS: dict[str, OptimizerSpec] = {}
 
+#: The built-ins, by import path, resolved when one is asked for. Same reason
+#: as the task registry next door: reading which optimizers exist must not
+#: import torch, and ``optim.SGD`` is torch. They live in
+#: ``helpers/optimizer_builders.py``.
+_BUILTINS: dict[str, str] = {
+    "sgd": "fugue.helpers.optimizer_builders:SGD",
+    "adam": "fugue.helpers.optimizer_builders:ADAM",
+    "adamw": "fugue.helpers.optimizer_builders:ADAMW",
+}
+
 
 def register_optimizer(spec: OptimizerSpec) -> OptimizerSpec:
     """Add an optimizer to the registry, keyed case-insensitively.
@@ -62,82 +77,32 @@ def register_optimizer(spec: OptimizerSpec) -> OptimizerSpec:
     capitalised name unreachable under every spelling, including its own.
     """
     key = spec.slug.lower()
-    if key in _OPTIMIZERS:
+    if key in _OPTIMIZERS or key in _BUILTINS:
         raise ValueError(f"optimizer {spec.slug!r} is already registered")
     _OPTIMIZERS[key] = spec
     return spec
 
 
 def get_optimizer(slug: str) -> OptimizerSpec:
+    """The optimizer registered under *slug*, importing it if it is a built-in."""
     key = slug.lower()
-    if key not in _OPTIMIZERS:
-        known = ", ".join(optimizer_slugs())
-        raise ValueError(f"unknown optimizer {slug!r}. Registered: {known}")
-    return _OPTIMIZERS[key]
+    if key in _OPTIMIZERS:
+        return _OPTIMIZERS[key]
+    if key in _BUILTINS:
+        spec = resolve(_BUILTINS[key])
+        assert isinstance(spec, OptimizerSpec)
+        # Memoised: a run asks for its optimizer once per job.
+        _OPTIMIZERS[key] = spec
+        return spec
+    known = ", ".join(optimizer_slugs())
+    raise ValueError(f"unknown optimizer {slug!r}. Registered: {known}")
 
 
 def optimizer_slugs() -> list[str]:
-    return list(_OPTIMIZERS)
+    """Every optimizer that can be asked for, built-in or from a plugin."""
+    return list(dict.fromkeys([*_BUILTINS, *_OPTIMIZERS]))
 
 
 def build_optimizer(slug: str, params, lr: float, **kwargs) -> optim.Optimizer:
     """The per-job optimizer: one model, one learning rate."""
     return get_optimizer(slug).build(params, lr=lr, **kwargs)
-
-
-# ── Stacked builders: the same optimizers over K sub-models at once ──────────
-
-
-def build_stacked_sgd(*, params, lr, vec, kwargs_per_job, **_) -> torch.optim.Optimizer:
-    """SGD over stacked parameters, with a per-sub-model lr/momentum/decay."""
-    return StackedSGD(
-        params,
-        lr=lr,
-        momentum=vec("momentum", 0.0),
-        weight_decay=vec("weight_decay", 0.0),
-        # Scalars: they change the update rule rather than scale it, and a
-        # bucket that disagrees on them was rejected above.
-        dampening=float(kwargs_per_job[0].get("dampening", 0.0)),
-        nesterov=bool(kwargs_per_job[0].get("nesterov", False)),
-    )
-
-
-def build_stacked_adam(
-    *, name, params, lr, vec, kwargs_per_job, device, dtype
-) -> torch.optim.Optimizer:
-    """Adam/AdamW over stacked parameters. torch defaults: Adam decays nothing,
-    AdamW decays 1e-2, and that difference is the whole of ``decoupled``."""
-    decoupled = name == "adamw"
-    betas = [kw.get("betas", (0.9, 0.999)) for kw in kwargs_per_job]
-    return StackedAdam(
-        params,
-        lr=lr,
-        beta1=per_submodel_tensor([float(b[0]) for b in betas], device, dtype),
-        beta2=per_submodel_tensor([float(b[1]) for b in betas], device, dtype),
-        eps=vec("eps", 1e-8),
-        weight_decay=vec("weight_decay", 1e-2 if decoupled else 0.0),
-        decoupled=decoupled,
-    )
-
-
-register_optimizer(
-    OptimizerSpec(
-        slug="sgd",
-        build=optim.SGD,
-        build_stacked=build_stacked_sgd,
-    )
-)
-register_optimizer(
-    OptimizerSpec(
-        slug="adam",
-        build=optim.Adam,
-        build_stacked=build_stacked_adam,
-    )
-)
-register_optimizer(
-    OptimizerSpec(
-        slug="adamw",
-        build=optim.AdamW,
-        build_stacked=build_stacked_adam,
-    )
-)

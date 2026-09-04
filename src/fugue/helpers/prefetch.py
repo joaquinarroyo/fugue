@@ -32,7 +32,11 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from fugue.helpers import paths
-from fugue.helpers.registries import Registries
+
+# `Registries` is imported where it is used, not here: it pulls torch, and the
+# only thing `fugue prefetch --help` has to do is print a page of flags. The
+# download itself imports it, by which point the process is going to build
+# datasets anyway.
 
 #: Registered datasets no experiment mentions. Nothing needs them; they are
 #: here so `--all` can warm a machine completely.
@@ -172,6 +176,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         print("CIFAR tarballs (slow mirror, fetched in parallel)")
         print("-" * 60)
         _fetch_cifar_tarballs(root)
+
+    from fugue.helpers.registries import Registries
 
     print()
     print(f"Prefetching {len(targets)} datasets into {root}/")

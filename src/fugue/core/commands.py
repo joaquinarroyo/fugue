@@ -26,7 +26,13 @@ from collections.abc import Sequence
 # Sub-command → ("module:attribute", one-line help). The attribute is called
 # with the remaining argv and may return an exit code (None means 0).
 _COMMANDS: dict[str, tuple[str, str]] = {
-    "run": ("fugue.core.cli:run", "Run experiments: one, a range, or a whole matrix"),
+    # The parser, not the runner: `fugue run --help` and a rejected flag are
+    # answered without importing torch. `core/parser.py` reaches for
+    # `core/cli.py` once there is a run to start.
+    "run": (
+        "fugue.core.parser:run",
+        "Run experiments: one, a range, or a whole matrix",
+    ),
     "list": ("fugue.core.commands:_list", "List available experiments"),
     "validate": (
         "fugue.core.commands:_validate",
