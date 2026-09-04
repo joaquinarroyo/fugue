@@ -490,12 +490,15 @@ def plot_vram_law(
 # ── 3. On how many workloads, not by how much on average ─────────────────────
 
 
+#: How the two compile configurations are told apart on the profile: solid is
+#: the run that did not compile, dashed the one that did. A curve is a line, so
+#: the factor goes into the one channel a line has left — which is what HFTA
+#: does with precision in its Fig. 4, and what the bar figures do with shade.
+PROFILE_STYLES = {False: "solid", True: (0, (4, 2.2))}
+
+
 def plot_profile(
-    df: pd.DataFrame,
-    out_dir: Path,
-    gpu_name: str | None,
-    *,
-    scale_df: pd.DataFrame | None = None,
+    slices: dict[bool, pd.DataFrame], out_dir: Path, gpu_name: str | None
 ) -> None:
     """For each factor, on what fraction of the workloads a strategy reaches it.
 
@@ -505,41 +508,48 @@ def plot_profile(
     halved the metric. Ratios are taken against the fixed sequential baseline
     rather than against the best strategy, so a curve does not move when
     another strategy is added or removed.
+
+    Both compile configurations are drawn here, in one panel each, because a
+    curve has a style to spare and the alternative is the pair this package no
+    longer makes: two panels the reader compares by memory. Its siblings keep
+    the pair — they are clouds of points, and a second cloud over the first is
+    not a comparison.
     """
     plt = _plt()
     panels = (("t_rel", pt("profile_time")), ("v_rel", pt("profile_vram")))
     fig, axes = plt.subplots(
         1, 2, figsize=(FIG_WIDTH_IN, FIG_HEIGHT_IN), layout="constrained"
     )
+    both = pd.concat(slices.values(), ignore_index=True)
 
-    # One denominator for every curve: the experiments the slice covers. A
-    # curve normalised by its own count would read as "share of the campaign"
-    # while measuring a share of whatever that executor happened to record,
-    # and the curves are compared against each other.
-    total = df["exp_id"].nunique()
     for ax, (col, title) in zip(axes, panels):
-        sub = df.dropna(subset=[col])
-        # The horizontal axis spans every compile slice, when the caller has
-        # them: the document stacks the two and the curves are read against
-        # each other across the pair.
-        extent = sub if scale_df is None else scale_df.dropna(subset=[col])
-        if extent.empty:
-            extent = sub
-        for exc, grp in sub.groupby("executor"):
-            ratios = np.sort(grp[col].to_numpy())
-            share = np.arange(1, len(ratios) + 1) / total
-            # Out to the right edge: once a strategy reaches 100 % it stays
-            # there, and stopping at its last point made the three curves look
-            # like they had different supports.
-            edge = float(extent[col].max()) * 1.15
-            ax.step(
-                np.concatenate([ratios, [edge]]),
-                np.concatenate([share, share[-1:]]),
-                where="post",
-                color=EXECUTOR_COLORS.get(exc, "#999999"),
-                lw=1.8,
-                solid_joinstyle="round",
-            )
+        extent = both.dropna(subset=[col])
+        for compiled, df in slices.items():
+            sub = df.dropna(subset=[col])
+            if sub.empty:
+                continue
+            # One denominator for every curve: the experiments the slice
+            # covers. A curve normalised by its own count would read as "share
+            # of the campaign" while measuring a share of whatever that
+            # executor happened to record, and the curves are compared against
+            # each other.
+            total = df["exp_id"].nunique()
+            for exc, grp in sub.groupby("executor"):
+                ratios = np.sort(grp[col].to_numpy())
+                share = np.arange(1, len(ratios) + 1) / total
+                # Out to the right edge: once a strategy reaches 100 % it stays
+                # there, and stopping at its last point made the curves look
+                # like they had different supports.
+                edge = float(extent[col].max()) * 1.15
+                ax.step(
+                    np.concatenate([ratios, [edge]]),
+                    np.concatenate([share, share[-1:]]),
+                    where="post",
+                    color=EXECUTOR_COLORS.get(exc, "#999999"),
+                    lw=1.8,
+                    ls=PROFILE_STYLES[compiled],
+                    solid_joinstyle="round",
+                )
         ax.axvline(1.0, color="#d8d8d8", lw=1, zorder=1)
         log_ratio_axis(ax, "x", extent[col])
         ax.set_ylim(0, 1.02)
@@ -548,8 +558,28 @@ def plot_profile(
         ax.set_xlabel(title, fontsize=8.5, labelpad=6)
         style_axes(ax)
     axes[0].set_ylabel(pt("profile_ylabel"), fontsize=8.5, labelpad=6)
-    keys_above(axes[0], _exec_keys(df))
+    keys_above(axes[0], _exec_keys(both) + _style_keys(slices))
     _save(fig, out_dir, "tradeoff_profile.png", gpu_name=gpu_name)
+
+
+def _style_keys(slices: dict[bool, pd.DataFrame]) -> list:
+    """The two configurations, named once for every curve that uses them.
+
+    Grey on purpose: what the entry stands for is the dash, and drawn in one
+    strategy's colour it would read as that strategy.
+    """
+    plt = _plt()
+    return [
+        plt.Line2D(
+            [0],
+            [0],
+            color="#a0a0a0",
+            lw=1.8,
+            ls=PROFILE_STYLES[compiled],
+            label=pt("compile_on" if compiled else "compile_off"),
+        )
+        for compiled in slices
+    ]
 
 
 def generate(ctx: Context) -> None:
@@ -567,6 +597,7 @@ def generate(ctx: Context) -> None:
     drawn = [frame for frame in slices.values() if not frame.empty]
     both = pd.concat(drawn, ignore_index=True) if drawn else pd.DataFrame()
 
+    gpu_name = extract_gpu_name(ctx.groups)
     for compile_, df in slices.items():
         label = "compile" if compile_ else "nocompile"
         out_dir = ctx.out_dir / f"tradeoffs_{label}"
@@ -576,10 +607,18 @@ def generate(ctx: Context) -> None:
             print("  No data — skipping.")
             continue
         out_dir.mkdir(parents=True, exist_ok=True)
-        gpu_name = extract_gpu_name(ctx.groups)
         plot_power_time(df, out_dir, gpu_name, scale_df=both)
         plot_vram_law(df, out_dir, gpu_name, scale_df=both)
-        plot_profile(df, out_dir, gpu_name, scale_df=both)
+
+    # The profile takes the factor into its line style, so it is drawn once
+    # from every slice and lands beside them rather than inside either.
+    drawn_slices = {c: d for c, d in slices.items() if not d.empty}
+    if drawn_slices:
+        out_dir = ctx.out_dir / "tradeoffs"
+        print(f"\n{'=' * 60}")
+        print(f"  [tradeoffs/profile] {len(drawn_slices)} configurations in one panel")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        plot_profile(drawn_slices, out_dir, gpu_name)
 
 
 def rows(groups: pd.DataFrame) -> pd.Series:
