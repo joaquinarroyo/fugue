@@ -82,6 +82,11 @@ matplotlib.rcParams.update(
 #: one. Measured from the document's geometry (A4, 2.5 cm margins).
 FIG_WIDTH_IN = 6.3
 
+#: Tallest a small-multiple grid may be drawn, in inches. Two of them stack as
+#: a compile/no-compile pair inside a text block of 9.5, and the caption and the
+#: subfigure labels take their share of that.
+PANEL_GRID_MAX_IN = 3.6
+
 #: Ink for the furniture: grid, spines, ticks, notes.
 GRID_COLOR = "#efefef"
 SPINE_COLOR = "#e2e2e2"
@@ -840,8 +845,15 @@ def compact_number(value: float) -> str:
     # panels where the bars are visibly different lengths.
     if magnitude >= 1e5:
         return f"{value / 1e3:.0f}k"
-    if magnitude >= 999.5:
+    if magnitude >= 9_999.5:
         return f"{value / 1e3:.1f}k"
+    if magnitude >= 999.5:
+        # Two decimals, not one: below ten thousand a single one leaves two
+        # significant figures, and 1667, 1688, 1740 and 1743 samples/s then
+        # print as four identical "1.7k" beside four bars of visibly
+        # different length — in the panel whose only numeric channel is this
+        # label, since the grids carry no per-bar axis.
+        return f"{value / 1e3:.2f}k"
     if magnitude >= 99.95:
         return f"{value:.0f}"
     if magnitude >= 9.995:
@@ -849,15 +861,22 @@ def compact_number(value: float) -> str:
     return f"{value:.2f}"
 
 
-def _tick_number(value: float) -> str:
-    """:func:`compact_number` for an axis tick, where a trailing ``.0`` is noise."""
+def tick_number(value: float) -> str:
+    """:func:`compact_number` for an axis tick, where a trailing zero is noise.
+
+    Stripped by rstrip rather than by suffix: below ten the sibling returns two
+    decimals, so removing the one literal ``".0"`` never fired in exactly the
+    range this exists for and an axis came out reading ``0  6.00  12  18``.
+    """
     if value == 0:
         return "0"
     text = compact_number(value)
-    for suffix in ("k", "M"):
-        if text.endswith(suffix):
-            return text[: -len(suffix)].removesuffix(".0") + suffix
-    return text.removesuffix(".0")
+    unit = ""
+    if text[-1] in "kM":
+        text, unit = text[:-1], text[-1]
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text + unit
 
 
 def metric_panels(
@@ -907,10 +926,17 @@ def metric_panels(
     cols = 2 if len(experiments) <= 4 else (3 if len(experiments) <= 6 else 4)
     rows = -(-len(experiments) // cols)
     small = cols >= 4
+    # And a ceiling on the result. The height follows the data — the series
+    # count and the row count both feed it — and two of these are stacked as a
+    # compile/no-compile pair at text width, so an unbounded grid is a pair
+    # that outgrows the page. Seven series over nine experiments would reach
+    # 4.5 in, i.e. 9.1 in for the pair against a text block of 9.5. Past the
+    # ceiling the panels compress, which is the part that degrades gracefully.
+    height = min(rows * (0.40 + 0.145 * n) + 0.30, PANEL_GRID_MAX_IN)
     fig, axes = plt.subplots(
         rows,
         cols,
-        figsize=(FIG_WIDTH_IN, rows * (0.40 + 0.145 * n) + 0.30),
+        figsize=(FIG_WIDTH_IN, height),
         squeeze=False,
         layout="constrained",
     )
@@ -969,7 +995,7 @@ def metric_panels(
         ax.set_yticks([])
         ax.set_title(exp_id, fontsize=7.5 if small else 8, color="#4a4a4a", pad=3)
         ax.xaxis.set_major_locator(MaxNLocator(nbins=2 if small else 3, min_n_ticks=2))
-        ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _pos: _tick_number(v)))
+        ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _pos: tick_number(v)))
         style_axes(ax, grid="x")
         ax.tick_params(labelsize=6.0 if small else 6.5)
 
@@ -1584,7 +1610,10 @@ def mark_target_corner(ax: plt.Axes, text: str) -> None:
         xycoords="axes fraction",
         textcoords="axes fraction",
         arrowprops=dict(arrowstyle="-|>", color=TARGET_COLOR, lw=1.4, alpha=0.8),
-        zorder=6,
+        # Behind the data and behind the names. Drawn on top, the shaft ran
+        # through the label of the very point that reached the corner it
+        # points at — the arrow is furniture, and furniture loses.
+        zorder=2,
     )
     ax.text(
         0.19,
@@ -1596,7 +1625,8 @@ def mark_target_corner(ax: plt.Axes, text: str) -> None:
         fontsize=6.5,
         style="italic",
         color=TARGET_COLOR,
-        zorder=6,
+        zorder=2,
+        path_effects=[patheffects.withStroke(linewidth=2.2, foreground="white")],
     )
 
 
@@ -2162,7 +2192,10 @@ def plot_scatter_util_vs_time(
         scatter_df["gpu_util_mean"].values,
         scatter_df["T_group"].values,
     )
-    fit_labels(ax, _label_texts)
+    # Only y. The x axis is a percentage of one device and was set to start at
+    # zero on purpose; letting a name widen it drew a utilisation frame that
+    # ran past 100 %.
+    fit_labels(ax, _label_texts, axis="y")
 
     # ── Legends (executor color + size marker) ────────────────────────────
     present_execs = [e for e in executors if e in scatter_df["executor"].unique()]
