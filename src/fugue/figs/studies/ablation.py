@@ -26,6 +26,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib import patheffects
+from matplotlib.ticker import FuncFormatter
 
 from fugue.core.executors import get_executor
 from fugue.figs.gen_tables import (
@@ -48,8 +49,10 @@ from fugue.figs.i18n import pt, tt
 from fugue.figs.plotter import (
     FIG_WIDTH_IN,
     _save,
+    _tick_number,
     extract_gpu_name,
     filter_by_gpu,
+    fit_labels,
     style_axes,
 )
 
@@ -340,6 +343,8 @@ def _plot_throughput(
 
     for ax, exp_id in zip(axes_flat, exps):
         vals = [_get_throughput(agg, exp_id, i) for i in range(n_configs)]
+        drawn = [v for v in vals if not math.isnan(v) and v > 0]
+        top = max(drawn) if drawn else 0.0
 
         for i, (val, color) in enumerate(zip(vals, _BRANCH_COLORS)):
             bar_val = val if not math.isnan(val) else 0.0
@@ -354,7 +359,7 @@ def _plot_throughput(
             )
             if not math.isnan(val) and val > 0:
                 ax.text(
-                    bar_val * 1.01,
+                    bar_val + top * 0.02,
                     _BRANCH_Y_POS[i],
                     f"{val:,.0f}",
                     va="center",
@@ -371,6 +376,15 @@ def _plot_throughput(
         ax.set_yticks(_BRANCH_Y_POS)
         ax.set_yticklabels(ABLATION_CONFIG_LABELS, fontsize=9)
         ax.invert_yaxis()
+        # Room for the number at the tip, and thousands on the ticks. Left to
+        # autoscale, the longest bar's label hung outside its own panel — worst
+        # case 23 pt past the edge, clearing the next column's tick labels by
+        # six — and the ticks spelled out six digits each, which matplotlib
+        # answers past a million by moving the magnitude into a loose `1e6`
+        # printed under the panel.
+        if top > 0:
+            ax.set_xlim(0, top * 1.28)
+        ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _pos: _tick_number(v)))
         desc = exp_description(exp_id).replace(r"\,", " ")
         ax.set_title(f"{exp_id}: {desc}", fontsize=10)
         style_axes(ax, grid="x")
@@ -600,6 +614,14 @@ def _plot_speedup(
             # constant term, or the margin collapses with the range.
             margin = (y_max - y_min) * 0.34 + 0.045
             ax.set_ylim(y_min - margin, y_max + margin)
+
+        # The terminal rung's value is written 8 pt to the right of a marker
+        # sitting on the last tick, so it lands outside a frame that stops
+        # there — 13.6 pt outside, on every panel, hanging in the gutter
+        # between the columns. Widening x for the numbers is the same fix the
+        # power plane got, and only x: the y margins above were sized on
+        # purpose and a label hanging off an end must not stretch them.
+        fit_labels(ax, [t for t in ax.texts if "×" in t.get_text()], axis="x")
 
         desc = exp_description(exp_id).replace(r"\,", " ")
         ax.set_title(f"{exp_id}: {desc}", fontsize=10)
