@@ -133,7 +133,16 @@ jobs:
       - run: pip install -e .
 
       # Thresholds live in [tool.coverage.report] in pyproject.toml.
-      - run: pytest tests/ --cov --cov-report=term-missing:skip-covered
+      #
+      # `--durations` because the alternative is guessing at which half of this
+      # job is the slow one. The run that hit the 30-minute timeout on
+      # 2026-09-04 reported only that it was at 17% of the suite, which does
+      # not say whether the cost is spread over 696 tests or sitting in one.
+      # `nproc` for the same reason: how many workers a parallel runner could
+      # use is a property of the machine, not something to assume.
+      - run: |
+          nproc
+          pytest tests/ --cov --cov-report=term-missing:skip-covered --durations=25
       - name: Coverage summary
         if: always()
         run: |
