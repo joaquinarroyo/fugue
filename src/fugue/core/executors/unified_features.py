@@ -104,17 +104,27 @@ class UnifiedModelFeatures:
 ABLATION = Sweep(
     name="ablation",
     help="the six unified-model extension configs, one run each",
+    # `short` is what the figures and the ablation table print: the step this
+    # rung adds, read under the branch it extends, which is why two of them are
+    # "fl". They used to be a list in `figs/studies/ablation.py`, matched to
+    # these by position.
     rungs=(
-        Rung("A: baseline (paper-equivalent)", False, ()),
-        Rung("B: +vmap", False, ("vectorized_fwd",)),
-        Rung("C: +streams", False, ("vectorized_fwd", "streams")),
+        Rung("A: baseline (paper-equivalent)", False, (), short="Baseline"),
+        Rung("B: +vmap", False, ("vectorized_fwd",), short="Vmap"),
+        Rung("C: +streams", False, ("vectorized_fwd", "streams"), short="Streams"),
         Rung(
             "C+FL: +streams +fused_loss",
             False,
             ("vectorized_fwd", "streams", "fused_loss"),
+            short="fl",
         ),
-        Rung("D: +compile", True, ("vectorized_fwd",)),
-        Rung("D+FL: +compile +fused_loss", True, ("vectorized_fwd", "fused_loss")),
+        Rung("D: +compile", True, ("vectorized_fwd",), short="Compile"),
+        Rung(
+            "D+FL: +compile +fused_loss",
+            True,
+            ("vectorized_fwd", "fused_loss"),
+            short="fl",
+        ),
     ),
 )
 

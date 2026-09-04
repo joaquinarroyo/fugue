@@ -85,25 +85,28 @@ FIG_WIDTH_IN = 6.3
 #: subfigure labels take their share of that.
 PANEL_GRID_MAX_IN = 3.6
 
-# ── Bar orientation ──────────────────────────────────────────────────────────
+# ── Bar grammar ──────────────────────────────────────────────────────────────
 #
-# One rule, so the answer does not depend on which month a figure was written:
+# One rule, no clause that begins with "unless":
 #
-#   A bar lies down when it carries its own name beside it. Otherwise it
-#   stands up.
+#   Bars stand up. The category goes on the horizontal axis, the series in the
+#   key above, and the value is read off the vertical axis.
 #
-# The name decides, because a category name is horizontal text. Six
-# configurations called "D + FL + streams" fit at the left of a horizontal bar
-# and have to be rotated under a vertical one, so the ablation ladder
-# (`figs/studies/ablation.py`) is horizontal and stays that way. Everything in
-# this module names its bars once and away from them — `metric_panels` by
-# colour, through the key above the grid; `_bar_plot` by a tick under each
-# group — so nothing has to be rotated to stand them up, and the metric returns
-# to the vertical axis, which is where a reader of a bar chart looks for it.
+# That is `_bar_plot` (a group of bars per experiment), `metric_panels` (a
+# panel per experiment), `figs/gen_quality.py` and the ablation ladder in
+# `figs/studies/ablation.py`, which was the last one lying down: its six
+# configurations are named under their own bars, tilted, which costs less than
+# the second orientation cost the reader.
 #
-# The two orientations used to coexist with no criterion behind them, which is
-# how a compile/no-compile pair could disagree about which way its own bars
-# went.
+# The number over a bar is not part of the grammar, it is a concession: it is
+# printed only while the chart is sparse enough for it (`show_labels`, the same
+# threshold in both drawers). Past that the axis carries the magnitude and the
+# table beside the figure carries the digits — which is what the tables are
+# for, and why a figure that fights to keep four decimals on forty bars is
+# solving the wrong problem.
+#
+# It used to be "a bar lies down when it carries its own name beside it", and
+# the result was three bar languages in one document.
 
 #: Ink for the furniture: grid, spines, ticks, notes.
 GRID_COLOR = "#efefef"
@@ -974,8 +977,8 @@ def metric_panels(
     Series are drawn left to right in the order of the key above, and are not
     named per panel: eleven repetitions of the same four names is the width of
     a column spent on something the colours already say. Which is also why the
-    bars stand up rather than lie down — see *Bar orientation* at the top of
-    this module.
+    bars stand up rather than lie down — see *Bar grammar* at the top of this
+    module.
     """
     series_col = "series_key" if "series_key" in df.columns else "executor"
     seen = set(df[series_col].unique())
@@ -1000,7 +1003,13 @@ def metric_panels(
     # compile/no-compile pair at text width, so an unbounded grid is a pair
     # that outgrows the page. Past the ceiling the panels compress, which is
     # the part that degrades gracefully.
-    height = min(rows * 0.92 + 0.34, PANEL_GRID_MAX_IN)
+    # And a floor, which is the label's doing: it is set on its side, so its
+    # length competes with the figure's height. "Eficiencia energética
+    # (muestras/J)" is about 2.2 in of type at 8.5 pt, and in a two-row grid of
+    # 2.18 in matplotlib cropped it rather than shrinking it. Cheaper to give
+    # the grid the height its own label needs than to shrink the house type.
+    label_in = len(label) * 8.5 * 0.55 / 72 + 0.12
+    height = min(max(rows * 0.92 + 0.34, label_in), PANEL_GRID_MAX_IN)
     fig, axes = plt.subplots(
         rows,
         cols,
@@ -1012,6 +1021,10 @@ def metric_panels(
     for spare in flat[len(experiments) :]:
         spare.axis("off")
 
+    # The same rule as :func:`_bar_plot`: a number over every bar stops being
+    # readable once the grid fills the column, and past that the axis carries
+    # the value and the table beside the figure carries the digits.
+    show_labels = len(experiments) * max(n, 1) <= 24
     positions = np.arange(n)
     has_std = bool(metric_std) and metric_std in df.columns
     for ax, exp_id in zip(flat, experiments):
@@ -1042,32 +1055,31 @@ def metric_panels(
             error_kw={"elinewidth": 0.8, "alpha": 0.6, "capsize": 1.6},
         )
         top = max(v + e for v, e in zip(values, errors))
-        for x, value, spread in zip(xs, values, errors):
-            ax.text(
-                x,
-                value + spread + top * 0.04,
-                compact_number(value),
-                ha="center",
-                va="bottom",
-                # Upright, at the width a panel of this grid actually has:
-                # four numbers side by side over four bars is about eight
-                # points each, and "10.3k" is wider than that. Rotated, each
-                # one costs its line height instead of its length.
-                rotation=90,
-                fontsize=6.0 if small else 6.5,
-                color="#3a3a3a",
-            )
-        # Room for the number above the tip. Without it the tallest bar's
-        # label is the thing that raises the axes, and every panel ends up
-        # with a different amount of air over it.
-        ax.set_ylim(0, top * 1.42)
+        if show_labels:
+            for x, value, spread in zip(xs, values, errors):
+                ax.text(
+                    x,
+                    value + spread + top * 0.04,
+                    compact_number(value),
+                    ha="center",
+                    va="bottom",
+                    fontsize=6.0 if small else 6.5,
+                    color="#3a3a3a",
+                )
+        # Room for the number above the tip, when there is one. Without it the
+        # tallest bar's label is the thing that raises the axes, and every
+        # panel ends up with a different amount of air over it.
+        ax.set_ylim(0, top * (1.30 if show_labels else 1.06))
         # A missing series leaves its slot empty rather than closing the gap:
         # the columns have to mean the same thing in every panel for the key
         # above to identify them.
         ax.set_xlim(-0.5, n - 0.5)
         ax.set_xticks([])
         ax.set_title(exp_id, fontsize=7.5 if small else 8, color="#4a4a4a", pad=3)
-        ax.yaxis.set_major_locator(MaxNLocator(nbins=2 if small else 3, min_n_ticks=2))
+        # Three ticks rather than two when the numbers are gone: the axis is
+        # then the only thing that says how much a bar is worth.
+        ticks = (2 if small else 3) if show_labels else 3
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=ticks, min_n_ticks=2))
         ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _pos: tick_number(v)))
         style_axes(ax, grid="y")
         ax.tick_params(labelsize=6.0 if small else 6.5)
