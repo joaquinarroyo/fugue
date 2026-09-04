@@ -187,20 +187,42 @@ room.
 
 One rule, and no clause that starts with "unless":
 
-> Bars stand up. The category goes on the horizontal axis, the series in the
-> key above, and the value is read off the vertical axis.
+> Bars stand up, on one shared axis. The category goes on the horizontal axis,
+> the series in the key above, and the value is read off the vertical axis.
 
-That is `_bar_plot` (a group per experiment), `metric_panels` (a panel per
-experiment), `gen_quality` and the ablation ladder — which was the last one
-lying down, and whose six configurations are now named under their own bars,
-tilted. Two orientations cost the reader more than a tilted label costs.
+Every metric is drawn that way — wall-clock, throughput, energy, efficiency,
+VRAM, speedup, utilisation, the quality deltas and the ablation ladder — by
+`_bar_plot` and its wrapper `_metric_figure`. Five of them used to be small
+multiples, a panel per experiment with an axis of its own, which is a second
+chart language for the same data; the ablation used to lie down, which was a
+third.
 
-The number printed over a bar is not part of the grammar, it is a concession:
-both drawers print it only while the chart is sparse enough (24 bars), and past
-that the axis carries the magnitude and `table_base` / `table_hpo` /
-`table_ablation` carry the digits. That is what the tables are for.
+Two things follow from the shared axis:
+
+- **The axis goes logarithmic when the campaign does not fit on a linear one**
+  (`LOG_SPREAD`, 20x between the largest and smallest bar). Throughput across
+  E01–E11 spans 866x: linear, nine of the eleven experiments are a hairline
+  under E05 and E06. The threshold is asked of the data, so the HPO figures —
+  which span under 15x — stay linear. What log costs is that a bar's *length*
+  stops being its value, since the frame has no zero; what it buys is that the
+  comparison the figure exists for, which strategy wins *this* workload, is
+  visible in every group.
+- **The number over a bar is a concession, not part of the grammar.** It is
+  printed only while the chart is sparse enough (24 bars); past that the axis
+  carries the magnitude and `table_base` / `table_hpo` / `table_ablation` carry
+  the digits.
 
 The rule lives next to the drawing, at the top of `src/fugue/figs/plotter.py`.
+
+## Figure height
+
+`FIG_HEIGHT_IN` (3.3 in) is to the vertical what `FIG_WIDTH_IN` is to the
+horizontal: one number for the whole package. Every figure is drawn at 6.3 x
+3.3 in, so two of them read side by side in the document are two readings of
+the same picture. The scatters were 2.45 and the trade-off panels 2.5 and 3.0,
+and those were the figures that read worst — a group of seven bars in 2.2 in is
+a comb. The ablation grid is the one exception in kind, not in principle: it is
+a grid of six panels, and each of its rows is drawn to that height.
 
 ## Key order
 

@@ -49,6 +49,7 @@ from fugue.figs.i18n import pt
 from fugue.figs.plotter import (
     EXECUTOR_COLORS,
     EXECUTOR_LABELS,
+    FIG_HEIGHT_IN,
     FIG_WIDTH_IN,
     _save,
     filter_by_gpu,
@@ -184,7 +185,10 @@ def _draw(ax: plt.Axes, table: pd.DataFrame) -> None:
     # Pad both ends by half a step: with ``step="mid"`` the first and last
     # steps start *at* their point, so without this the leftmost and rightmost
     # experiments end up with the band covering only half their slot.
-    xs = [x[0] - 0.5, *x, x[-1] + 0.5]
+    # A whole slot past each end, not half: with `step="mid"` the last value
+    # only reaches the midpoint, so half a slot left the band short of the
+    # frame on the right while the left one filled it.
+    xs = [x[0] - 1.0, *x, x[-1] + 1.0]
     bs = [band[0], *band, band[-1]]
     ax.fill_between(
         xs,
@@ -250,7 +254,7 @@ def _figure(
         # first results set that was not this project's campaign.
         print(f"  [quality] no comparable runs for {fname} — skipping.")
         return
-    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, 3.0), layout="constrained")
+    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, FIG_HEIGHT_IN), layout="constrained")
     _draw(ax, table)
     ax.set_ylabel(ylabel)
     ax.set_xlabel(pt("quality_xlabel"))
