@@ -36,7 +36,6 @@ from fugue.figs.plotter import (  # noqa: E402
     fit_bar_labels,
     keys_above,
     metric_scale,
-    shared_scales,
     tick_number,
 )
 
@@ -312,46 +311,55 @@ def test_the_axis_goes_logarithmic_when_the_campaign_does_not_fit_on_a_linear_on
     plt.close(fig)
 
 
-def _groups(factor: float) -> pd.DataFrame:
-    """A minimal ``master_groups`` slice, in the columns the metrics read."""
+def _crossed() -> pd.DataFrame:
+    """A campaign run both ways: the shape the bar figures now draw from."""
     return pd.DataFrame(
         [
             {
                 "exp_id": f"E{i:02d}",
                 "executor": s,
-                "series_key": s,
-                "T_group": factor * (100.0 * i + 10 * j),
-                "throughput_group": factor * (50.0 * i + 5 * j),
-                "energy_group": factor * (200.0 * i + 20 * j),
-                "total_samples": 1000.0,
-                "gpu_util_mean": 40.0 + 10 * j,
-                "gpu_util_max": 60.0 + 10 * j,
-                "vram_peak_mb": factor * (300.0 * i + 30 * j),
+                "compile": compiled,
+                "T_group": (100.0 * i + 10 * j) * (1.4 if compiled else 1.0),
             }
             for i in range(1, 4)
             for j, s in enumerate(SERIES)
+            for compiled in (False, True)
         ]
     )
 
 
-def test_a_compile_pair_is_drawn_on_one_scale() -> None:
-    """The two slices of the compile factor share the axes they are read on.
+def test_the_key_reads_the_reference_before_the_treatment() -> None:
+    """Both halves of the compile factor sit in one panel, control first.
 
-    The document stacks them as (a) and (b) and the surrounding text asks the
-    reader to compare the panels. Measured slice by slice they came out on axes
-    that disagreed — the base speedup panels reached 3.0 and 2.0 — so two bars
-    of equal height were two different numbers.
+    Ordered the way `series_order` orders its extras — alphabetically — the two
+    levels come out treatment first on a figure whose every ratio is divided by
+    the control, and "compilando" happens to sort before "sin compilar". The
+    order is the factor's, so it is built rather than sorted.
     """
-    quiet, loud = _groups(1.0), _groups(3.0)
-    empty = pd.DataFrame()
+    from fugue.figs.gen_comparison import _configurations, _series
+    from fugue.figs.i18n import pt
+    from fugue.figs.plotter import add_series_key
 
-    scales = shared_scales([(quiet, empty), (loud, empty)], SERIES)
+    df = add_series_key(_configurations(_crossed()), ["executor", "configuration"])
+    keys, colours, reference = _series(df, SERIES)
 
-    assert scales, "no metric produced a scale from the fixture"
-    # The scale each metric is handed reaches the taller slice — which is the
-    # whole point: measured on `quiet` alone it would not, and `loud` would
-    # then be drawn out through the top of its frame.
-    for fname, scale in scales.items():
-        assert scale.top > scale.bottom, fname
-    assert scales["wallclock.png"].top >= float(loud["T_group"].max())
-    assert scales["vram_peak.png"].top >= float(loud["vram_peak_mb"].max())
+    assert len(keys) == 2 * len(SERIES)
+    # Read in pairs: each executor's control, then the same executor compiled.
+    for control, treated in zip(keys[::2], keys[1::2]):
+        assert control.endswith(f"({pt('compile_off')})")
+        assert treated.endswith(f"({pt('compile_on')})")
+        assert control.split(" (")[0] == treated.split(" (")[0]
+
+    assert reference == keys[0], "the baseline's uncompiled run is the reference"
+    # And it is the solid shade of the two, which is the same statement in ink:
+    # `shades_of` runs dark to light, so the reference gets the dark end.
+    for control, treated in zip(keys[::2], keys[1::2]):
+        assert _lightness(colours[control]) < _lightness(colours[treated])
+
+
+def _lightness(hex_colour: str) -> float:
+    import colorsys
+
+    import matplotlib.colors
+
+    return colorsys.rgb_to_hls(*matplotlib.colors.to_rgb(hex_colour))[1]

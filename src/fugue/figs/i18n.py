@@ -222,8 +222,16 @@ _PLOT: dict[str, dict[str, str]] = {
         "energy_eff_rel_ylabel": "Eficiencia energética, relativa al Baseline",
         # Speedup
         "speedup_ylabel": "Speedup (vs. Baseline)",
-        # The compile factor, as a ratio: under 1 compilar acortó la corrida.
+        # The compile factor, as a ratio against how long there is to amortise
+        # it. Which side of 1 means what is the caption's business.
         "compile_effect_ylabel": "Tiempo compilando / tiempo sin compilar",
+        "compile_effect_xlabel": "Duración del experimento (Baseline secuencial, sin compilar)",
+        "compile_effect_key": "{name}  ({breakeven} s)",
+        "compile_effect_law": "ley común de amortización",
+        "compile_effect_even": "compilar no cambia nada",
+        # The two levels of the factor, as the key of a bar figure names them.
+        "compile_off": "sin compilar",
+        "compile_on": "compilando",
         # GPU utilization
         "gpu_util_ylabel": "Utilización GPU (%)",
         # VRAM
@@ -283,8 +291,16 @@ _PLOT: dict[str, dict[str, str]] = {
         "energy_eff_rel_ylabel": "Energy efficiency, relative to the Baseline",
         # Speedup
         "speedup_ylabel": "Speedup (vs Baseline)",
-        # The compile factor, as a ratio: under 1, compiling shortened the run.
+        # The compile factor, as a ratio against how long there is to amortise
+        # it. Which side of 1 means what is the caption's business.
         "compile_effect_ylabel": "Time compiling / time without compiling",
+        "compile_effect_xlabel": "Experiment length (sequential Baseline, not compiled)",
+        "compile_effect_key": "{name}  ({breakeven} s)",
+        "compile_effect_law": "common amortisation law",
+        "compile_effect_even": "compiling changes nothing",
+        # The two levels of the factor, as the key of a bar figure names them.
+        "compile_off": "not compiled",
+        "compile_on": "compiled",
         # GPU utilization
         "gpu_util_ylabel": "GPU Utilization (%)",
         # VRAM
