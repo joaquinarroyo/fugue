@@ -184,7 +184,8 @@ the compiled PDF, a pair at 3.3 in each does share one: the pair takes the top
 of the page and five or six lines of text follow it, which is what pages 63,
 68 and 69 look like today. What that ceiling was really protecting against is
 white space, and white space is measured on the PDF rather than predicted from
-the inches — the method is in `../thesis/AGENTS.md`, "Figuras en la página".
+the inches. The method — rasterise the PDF, measure the longest run of white
+rows — is written down in the thesis repo, under "Figuras en la página".
 
 ## Bar grammar
 
