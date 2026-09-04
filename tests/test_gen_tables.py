@@ -306,9 +306,7 @@ def _hpo_agg() -> tuple[pd.DataFrame, dict]:
 
 def test_hpo_table_emits_a_tabular() -> None:
     agg, reg = _hpo_agg()
-    tex = gt.gen_hpo_merged_tex(
-        agg, reg, hpo_series=[("mp", "MPS")], out_format="tex"
-    )
+    tex = gt.gen_hpo_merged_tex(agg, reg, hpo_series=[("mp", "MPS")], out_format="tex")
     assert r"\begin{tabular}" in tex
     assert "E12" in tex
 
@@ -329,11 +327,11 @@ def test_the_compile_rules_cover_every_column_of_their_block(tex: str) -> None:
     three columns wide, so each block's ``Spd`` printed past the rule that was
     supposed to name it.
     """
-    spec = re.search(r"\\begin\{tabular\}\{@\{\}([^}]*)@\{\}\}", tex).group(1)
-    ncols = len(spec.split())
+    preamble = re.search(r"\\begin\{tabular\}\{@\{\}([^}]*)@\{\}\}", tex)
+    assert preamble, "no tabular preamble to read the column count from"
+    ncols = len(preamble.group(1).split())
     rules = [
-        (int(a), int(b))
-        for a, b in re.findall(r"\\cmidrule\(lr\)\{(\d+)-(\d+)\}", tex)
+        (int(a), int(b)) for a, b in re.findall(r"\\cmidrule\(lr\)\{(\d+)-(\d+)\}", tex)
     ]
     spans = [int(n) for n in re.findall(r"\\multicolumn\{(\d+)\}\{c\}", tex)]
 
