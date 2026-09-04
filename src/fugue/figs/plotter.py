@@ -826,20 +826,25 @@ def compact_number(value: float) -> str:
     one third of the page: it either overprints its neighbour or pushes the
     axis out. ``306k`` says the same thing to the precision this figure is
     read at, and the tables carry the digit that got rounded away.
+
+    Each threshold is the value that *prints* at the boundary, not the round
+    number beside it: rounding carries, and 999 999 formatted as thousands is
+    ``1000k`` — a unit nobody writes, and three characters wider than the
+    ``1.0M`` the branch above would have given it.
     """
     magnitude = abs(value)
-    if magnitude >= 1e6:
+    if magnitude >= 999_500:
         return f"{value / 1e6:.1f}M"
     # Three significant figures all the way down. Rounding thousands to the
     # unit put 10 545 and 10 029 samples/s on the page as the same "10k" in
     # panels where the bars are visibly different lengths.
     if magnitude >= 1e5:
         return f"{value / 1e3:.0f}k"
-    if magnitude >= 1e3:
+    if magnitude >= 999.5:
         return f"{value / 1e3:.1f}k"
-    if magnitude >= 100:
+    if magnitude >= 99.95:
         return f"{value:.0f}"
-    if magnitude >= 10:
+    if magnitude >= 9.995:
         return f"{value:.1f}"
     return f"{value:.2f}"
 
@@ -1595,7 +1600,13 @@ def mark_target_corner(ax: plt.Axes, text: str) -> None:
     )
 
 
-def fit_labels(ax: plt.Axes, texts: list, *, pad: float = 3.0) -> None:
+def fit_labels(
+    ax: plt.Axes,
+    texts: list,
+    *,
+    pad: float = 3.0,
+    axis: Literal["both", "x", "y"] = "both",
+) -> None:
     """Widen the frame until every name is inside it.
 
     The label solver is told to keep its results inside the axes and mostly
@@ -1604,6 +1615,9 @@ def fit_labels(ax: plt.Axes, texts: list, *, pad: float = 3.0) -> None:
     a leader line crossing the whole figure. Pushing the label back would
     leave that line pointing at where the label used to be; moving the *frame*
     moves the marker, the label and the line together.
+
+    *axis* narrows which limits may move, for a panel whose other axis was
+    deliberately sized and must not be widened by a name hanging off an end.
     """
     if not texts:
         return
@@ -1620,8 +1634,10 @@ def fit_labels(ax: plt.Axes, texts: list, *, pad: float = 3.0) -> None:
     inverse = ax.transData.inverted()
     x0, y0 = inverse.transform((box.x0 + left, box.y0 + bottom))
     x1, y1 = inverse.transform((box.x1 + right, box.y1 + top))
-    ax.set_xlim(x0, x1)
-    ax.set_ylim(y0, y1)
+    if axis in ("both", "x"):
+        ax.set_xlim(x0, x1)
+    if axis in ("both", "y"):
+        ax.set_ylim(y0, y1)
 
 
 def log_ratio_axis(

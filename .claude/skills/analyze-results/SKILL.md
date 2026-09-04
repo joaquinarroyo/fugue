@@ -162,7 +162,7 @@ Each comparison generates 8 plots. All plots show the GPU name as a small footer
 | `energy_efficiency.png` | Samples/J |
 | `gpu_util.png` | Mean GPU utilization % |
 | `vram_peak.png` | Peak VRAM (MB) |
-| `scatter_util_vs_time.png` | GPU util (x) vs T_group (y); ideal = bottom-right |
+| `scatter_util_vs_time.png` | GPU util (x) vs time relative to each experiment's own baseline (y); the good corner is bottom-left — occupancy is not a goal, it is what the time cost in device time |
 
 Ablation-specific plots:
 

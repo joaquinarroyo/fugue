@@ -67,14 +67,15 @@ Each subfolder gets these PNGs:
 
 | File | What it shows | Scale |
 |---|---|---|
-| `wallclock.png` | Total wall-clock time per group | Log |
-| `throughput.png` | Samples/s per group | Log |
-| `energy.png` | Energy consumption (J) | Log |
-| `energy_efficiency.png` | Samples per joule | Log |
+| `wallclock.png` | Total wall-clock time per group | Linear, one panel per experiment |
+| `throughput.png` | Samples/s per group | Linear, one panel per experiment |
+| `energy.png` | Energy consumption (J) | Linear, one panel per experiment |
+| `energy_efficiency.png` | Samples per joule | Linear, one panel per experiment |
 | `speedup.png` | Speedup vs sequential baseline | Linear |
 | `gpu_util.png` | Mean GPU utilization (%) | Linear |
-| `vram_peak.png` | Peak VRAM (MB) | Log |
-| `scatter_util_vs_time.png` | GPU util vs wall-clock — best/worst executor per experiment | Linear |
+| `vram_peak.png` | Peak VRAM (MB) | Linear, one panel per experiment |
+| `scatter_util_vs_time.png` | GPU util vs time relative to the baseline — the good corner is bottom-left | Log on time |
+| `energy_vs_vram.png` | Peak VRAM vs energy, both relative to the baseline — the good corner is bottom-left | Log on both |
 
 Plus, at the root of the render directory (not inside the subfolders), one
 merged table per comparison — `table_base.{tex,pdf}` and `table_hpo.{tex,pdf}`,
