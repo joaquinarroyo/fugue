@@ -386,7 +386,7 @@ def _plot_throughput(
             ax.set_xlim(0, top * 1.28)
         ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _pos: tick_number(v)))
         desc = exp_description(exp_id).replace(r"\,", " ")
-        ax.set_title(f"{exp_id}: {desc}", fontsize=10)
+        ax.set_title(f"{exp_id}: {desc}", fontsize=8)
         style_axes(ax, grid="x")
 
     fig.supxlabel(pt("ablation_throughput_ylabel"), fontsize=8.5)
@@ -405,6 +405,12 @@ def _plot_throughput(
 #: experiments, so there is no offset that clears both lines. A white halo
 #: lets the number cross one and stay legible.
 _LABEL_HALO = [patheffects.withStroke(linewidth=2.6, foreground="white")]
+
+#: The two rows the fork's labels sit on, and where a lone trunk label goes:
+#: between them, so no row reads as more important than the other.
+_ROW_UPPER = -6
+_ROW_LOWER = -16
+_ROW_SINGLE = -11
 
 _COLOR_TRUNK = "#555555"
 _COLOR_STREAMS = "#2CA02C"
@@ -447,7 +453,7 @@ def _plot_speedup(
         spd_compile = _spd(vals[4])
         spd_fl = _spd(vals[5])
 
-        ax.axhline(y=1.0, color="gray", linestyle="--", alpha=0.5, linewidth=1)
+        ax.axhline(y=1.0, color="#dcdcdc", linestyle="--", linewidth=0.9)
 
         # Trunk: Baseline → Vmap
         ax.plot(
@@ -455,8 +461,8 @@ def _plot_speedup(
             [spd_baseline, spd_vmap],
             color=_COLOR_TRUNK,
             marker="o",
-            markersize=7,
-            linewidth=2.2,
+            markersize=4.5,
+            linewidth=1.4,
         )
         # Streams branch: Vmap → Streams → C+FL
         ax.plot(
@@ -464,8 +470,8 @@ def _plot_speedup(
             [spd_vmap, spd_streams, spd_cfl],
             color=_COLOR_STREAMS,
             marker="o",
-            markersize=7,
-            linewidth=2.2,
+            markersize=4.5,
+            linewidth=1.4,
         )
         # Compile branch: Vmap → Compile → D+FL
         ax.plot(
@@ -473,10 +479,16 @@ def _plot_speedup(
             [spd_vmap, spd_compile, spd_fl],
             color=_COLOR_COMPILE,
             marker="o",
-            markersize=7,
-            linewidth=2.2,
+            markersize=4.5,
+            linewidth=1.4,
         )
 
+        # Where a value sits relative to its own line. Beside it — which is
+        # what a horizontal offset gives — is on top of it, and the two
+        # branches run within a few percent of each other on most experiments,
+        # so there is no horizontal offset that clears both. Off the line
+        # instead: the streams branch writes above, the compile branch below,
+        # and the halo carries whichever still has to cross something.
         # Annotations for trunk
         for xv, yv in ((x_baseline, spd_baseline), (x_vmap, spd_vmap)):
             if not math.isnan(yv):
@@ -486,7 +498,7 @@ def _plot_speedup(
                     xytext=(0, 8),
                     textcoords="offset points",
                     ha="center",
-                    fontsize=8,
+                    fontsize=6.5,
                     color=_COLOR_TRUNK,
                     path_effects=_LABEL_HALO,
                 )
@@ -495,11 +507,10 @@ def _plot_speedup(
             ax.annotate(
                 f"{spd_streams:.2f}×",
                 (x_step, spd_streams),
-                xytext=(-8, 0),
+                xytext=(0, 7),
                 textcoords="offset points",
-                ha="right",
-                va="center",
-                fontsize=8,
+                ha="center",
+                fontsize=6.5,
                 color=_COLOR_STREAMS,
                 path_effects=_LABEL_HALO,
             )
@@ -507,11 +518,11 @@ def _plot_speedup(
             ax.annotate(
                 f"{spd_compile:.2f}×",
                 (x_step, spd_compile),
-                xytext=(8, 0),
+                xytext=(0, -8),
                 textcoords="offset points",
-                ha="left",
-                va="center",
-                fontsize=8,
+                ha="center",
+                va="top",
+                fontsize=6.5,
                 color=_COLOR_COMPILE,
                 path_effects=_LABEL_HALO,
             )
@@ -520,11 +531,10 @@ def _plot_speedup(
             ax.annotate(
                 f"{spd_cfl:.2f}×",
                 (x_terminal, spd_cfl),
-                xytext=(-8, 0),
+                xytext=(0, 7),
                 textcoords="offset points",
-                ha="right",
-                va="center",
-                fontsize=8,
+                ha="center",
+                fontsize=6.5,
                 color=_COLOR_CFL,
                 path_effects=_LABEL_HALO,
             )
@@ -532,70 +542,61 @@ def _plot_speedup(
             ax.annotate(
                 f"{spd_fl:.2f}×",
                 (x_terminal, spd_fl),
-                xytext=(8, 0),
+                xytext=(0, -8),
                 textcoords="offset points",
-                ha="left",
-                va="center",
-                fontsize=8,
+                ha="center",
+                va="top",
+                fontsize=6.5,
                 color=_COLOR_DFL,
                 path_effects=_LABEL_HALO,
             )
 
+        # Every tick label out of the same mechanism, at the same size, on
+        # the same two rows. Two of them used to be real xticklabels and the
+        # other four hand-placed annotations, which is why the trunk read
+        # smaller and sat higher than the branches: nothing was choosing that,
+        # matplotlib was.
+        #
+        # Two rows is the shape of the thing being labelled, not decoration.
+        # Past the trunk the ladder forks, so one x position carries two
+        # configurations — streams above, compile below — and the colour says
+        # which. The trunk labels sit between the rows, on the axis they
+        # belong to, because there is only one of them.
         ax.set_xticks([x_baseline, x_vmap, x_step, x_terminal])
-        ax.set_xticklabels(
-            [ABLATION_CONFIG_LABELS[0], ABLATION_CONFIG_LABELS[1], "", ""],
-            fontsize=9,
-        )
-        ticklabels = ax.get_xticklabels()
-        ticklabels[0].set_color(_COLOR_TRUNK)
-        ticklabels[1].set_color(_COLOR_TRUNK)
-
-        # Dual-color labels at x_step: Streams (green) above, Compile (orange) below
-        ax.annotate(
-            ABLATION_CONFIG_LABELS[2],  # C / Streams
-            xy=(x_step, 0),
-            xycoords=("data", "axes fraction"),
-            xytext=(0, -8),
-            textcoords="offset points",
-            ha="center",
-            va="top",
-            fontsize=9,
-            color=_COLOR_STREAMS,
-        )
-        ax.annotate(
-            ABLATION_CONFIG_LABELS[4],  # D / Compile
-            xy=(x_step, 0),
-            xycoords=("data", "axes fraction"),
-            xytext=(0, -20),
-            textcoords="offset points",
-            ha="center",
-            va="top",
-            fontsize=9,
-            color=_COLOR_COMPILE,
-        )
-        # Dual-color labels at x_terminal: fl above, fl below
-        ax.annotate(
-            ABLATION_CONFIG_LABELS[3],  # C+FL
-            xy=(x_terminal, 0),
-            xycoords=("data", "axes fraction"),
-            xytext=(0, -8),
-            textcoords="offset points",
-            ha="center",
-            va="top",
-            fontsize=9,
-            color=_COLOR_CFL,
-        )
-        ax.annotate(
-            ABLATION_CONFIG_LABELS[5],  # D+FL
-            xy=(x_terminal, 0),
-            xycoords=("data", "axes fraction"),
-            xytext=(0, -20),
-            textcoords="offset points",
-            ha="center",
-            va="top",
-            fontsize=9,
-            color=_COLOR_DFL,
-        )
+        ax.set_xticklabels([])
+        for position, upper, lower, colours in (
+            (x_baseline, ABLATION_CONFIG_LABELS[0], None, (_COLOR_TRUNK, None)),
+            (x_vmap, ABLATION_CONFIG_LABELS[1], None, (_COLOR_TRUNK, None)),
+            (
+                x_step,
+                ABLATION_CONFIG_LABELS[2],
+                ABLATION_CONFIG_LABELS[4],
+                (_COLOR_STREAMS, _COLOR_COMPILE),
+            ),
+            (
+                x_terminal,
+                ABLATION_CONFIG_LABELS[3],
+                ABLATION_CONFIG_LABELS[5],
+                (_COLOR_CFL, _COLOR_DFL),
+            ),
+        ):
+            rows = (
+                ((upper, colours[0], _ROW_UPPER), (lower, colours[1], _ROW_LOWER))
+                if lower is not None
+                else ((upper, colours[0], _ROW_SINGLE),)
+            )
+            for text, colour, offset in rows:
+                ax.annotate(
+                    text,
+                    xy=(position, 0),
+                    xycoords=("data", "axes fraction"),
+                    xytext=(0, offset),
+                    textcoords="offset points",
+                    ha="center",
+                    va="top",
+                    fontsize=7,
+                    color=colour,
+                )
 
         ax.set_xlim(-0.3, 3.3)
         y_vals = [
@@ -624,7 +625,7 @@ def _plot_speedup(
         fit_labels(ax, [t for t in ax.texts if "×" in t.get_text()], axis="x")
 
         desc = exp_description(exp_id).replace(r"\,", " ")
-        ax.set_title(f"{exp_id}: {desc}", fontsize=10)
+        ax.set_title(f"{exp_id}: {desc}", fontsize=8)
         style_axes(ax, grid="y")
 
     # One label for the whole grid: repeated per panel, at page width each

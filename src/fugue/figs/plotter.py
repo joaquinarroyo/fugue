@@ -27,8 +27,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import textwrap
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Sequence
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -40,7 +39,6 @@ import pandas as pd
 from adjustText import adjust_text
 from matplotlib import patheffects
 from matplotlib.layout_engine import ConstrainedLayoutEngine
-from matplotlib.patches import Rectangle
 from matplotlib.ticker import FuncFormatter, MaxNLocator, NullFormatter
 
 from fugue.core.executors import (
@@ -1390,69 +1388,7 @@ def _best_scheduler(df: pd.DataFrame) -> pd.DataFrame:
     return pd.concat([non_hpo, ray_hpo[keep]], ignore_index=True)
 
 
-# ── Scatter: GPU util vs wall-clock time ─────────────────────────────────────
-
-SIZE_MARKERS = {"small": "o", "medium": "s", "large": "^"}
-
-# Experiments drawn in the utilisation-vs-time scatter, chosen by hand.
-#
-# Every experiment at once produced 40-odd arrows that could not be read. These
-# four carry the whole argument between them: one per size category showing the
-# clean move down and to the right (less time, more utilisation), plus E09,
-# where the unified model moves down and to the *left* -- faster while the GPU reports
-# less activity. That counterexample is the reason the figure exists, so it is
-# selected on purpose and not by any "clearest descent" rule.
-SCATTER_FOCUS = [
-    "E06",  # small,  ensemble K=15 -- the largest drop in the campaign
-    "E09",  # small,  CV K=5        -- counterexample: down and to the left
-    "E01",  # medium, ensemble K=3
-    "E11",  # large,  CV K=5
-]
-# E10 would serve as well as E01 for the medium slot, but its baseline sits at
-# 59.7 % utilisation against E11's 58.5 %: the two start on top of each other
-# and their six arrows become impossible to tell apart. E01 starts at 50 %.
-
-#: How many experiments the scatter can hold before the arrows overlap.
-SCATTER_MAX = 4
-
-
-def scatter_experiments(df: pd.DataFrame) -> list[str]:
-    """Which experiments the scatter draws: what fits, the curated four, or a spread.
-
-    A set already small enough to draw is drawn whole. That is the case when
-    somebody asked for particular experiments — ``--experiments E02 E03`` used
-    to be intersected with the curated list and come back as one of them, or
-    as none, without saying so.
-
-    Past that, the four above are a deliberate selection for this thesis and
-    they stay preferred. They are not a requirement: results that contain none
-    of them used to print "skipping" and produce no figure at all, which is a
-    strange way to tell somebody their data is fine. Failing that, take one
-    experiment per size class — the spread is what the figure is about — and
-    fill the remaining slots in id order.
-    """
-    present = set(df["exp_id"].dropna().unique())
-    if len(present) <= SCATTER_MAX:
-        return sorted(present)
-
-    chosen = [e for e in SCATTER_FOCUS if e in present]
-    if chosen:
-        return chosen
-
-    sizes = exp_sizes(df)
-    by_size: dict[str, list[str]] = {}
-    for exp_id, size in zip(df["exp_id"], sizes):
-        by_size.setdefault(str(size), []).append(exp_id)
-    for members in by_size.values():
-        candidate = sorted(set(members))[0]
-        if candidate not in chosen:
-            chosen.append(candidate)
-    for exp_id in sorted(present):
-        if len(chosen) >= SCATTER_MAX:
-            break
-        if exp_id not in chosen:
-            chosen.append(exp_id)
-    return sorted(chosen)[:SCATTER_MAX]
+# ── Size classes ─────────────────────────────────────────────────────────────
 
 
 def _size_labels(df: pd.DataFrame, gpu_name: str | None) -> dict[str, str]:
@@ -1512,164 +1448,8 @@ def exp_sizes(df: pd.DataFrame) -> pd.Series:
     return df["exp_id"].apply(_get_exp_size)
 
 
-# ── Frontier scatters ────────────────────────────────────────────────────────
-#
-# Both two-metric figures read the same way: one axis is what a strategy costs,
-# the other what it costs somewhere else, the good corner is the bottom left
-# one, and the question is which points nobody beats on both. So both carry the
-# same furniture — a pale thread joining the points of one experiment, full
-# colour on the ones nothing beats on both counts, an arrow at the corner every
-# strategy is heading for, and a name on every point.
-
-#: Fill of the region that beats the reference on both axes.
-QUADRANT_FACE = "#ecf5ea"
-#: Points off the frontier fade back so the frontier reads first.
-OFF_FRONT_ALPHA = 0.3
 #: Ticks a log ratio axis can use: a halving and a doubling read alike.
 RATIO_TICKS = (0.1, 0.2, 0.3, 0.5, 0.75, 1, 1.5, 2, 3, 4, 5, 7, 10)
-
-
-def pareto_front(
-    df: pd.DataFrame,
-    x_col: str,
-    y_col: str,
-    *,
-    x_lower_better: bool = True,
-    y_lower_better: bool = True,
-) -> list:
-    """Index labels of the non-dominated rows, ordered along the frontier.
-
-    A row is dominated when some other row is at least as good on both axes.
-    Sweeping in the preferred x order and keeping only the rows that improve on
-    the best y seen so far leaves exactly the non-dominated set, already sorted
-    for a line plot. Ties on x keep the better y, which is why y is the second
-    sort key.
-    """
-    xs = df[x_col].astype(float)
-    ys = df[y_col].astype(float)
-    sx = 1.0 if x_lower_better else -1.0
-    sy = 1.0 if y_lower_better else -1.0
-    order = sorted(df.index, key=lambda i: (sx * xs.loc[i], sy * ys.loc[i]))
-    front: list = []
-    best = float("inf")
-    for i in order:
-        y = sy * ys.loc[i]
-        if y < best:
-            best = y
-            front.append(i)
-    return front
-
-
-def shade_quadrant(
-    ax: plt.Axes,
-    x_range: tuple[float | None, float | None],
-    y_range: tuple[float | None, float | None],
-) -> None:
-    """Shade the attractive region, freezing the limits so it fills the corner.
-
-    ``None`` means "out to the edge of the axes". The limits are read and then
-    set back, because a patch drawn to the current edge would otherwise make
-    the autoscaler widen the axes and leave a white strip.
-    """
-    x0, x1 = ax.get_xlim()
-    y0, y1 = ax.get_ylim()
-    ax.set_xlim(x0, x1)
-    ax.set_ylim(y0, y1)
-    left = max(x0, x_range[0] if x_range[0] is not None else x0)
-    right = min(x1, x_range[1] if x_range[1] is not None else x1)
-    bottom = max(y0, y_range[0] if y_range[0] is not None else y0)
-    top = min(y1, y_range[1] if y_range[1] is not None else y1)
-    # Nothing on screen is inside the region — every point is worse than the
-    # reference on that axis. Drawing it anyway would paint a strip along the
-    # frame where the region is not, so it is left undrawn.
-    if right <= left or top <= bottom:
-        return
-    ax.add_patch(
-        Rectangle(
-            (left, bottom),
-            right - left,
-            top - bottom,
-            facecolor=QUADRANT_FACE,
-            edgecolor="none",
-            zorder=0,
-        )
-    )
-
-
-#: The thread that joins the points of one experiment. Pale and thin on
-#: purpose: it is a handle for the eye, not a claim about the space between
-#: two strategies.
-LINK_COLOR = "#cfcfcf"
-
-#: Ink for the corner every strategy is trying to reach.
-TARGET_COLOR = "#5b8f57"
-
-
-def link_by_experiment(
-    ax: plt.Axes,
-    df: pd.DataFrame,
-    x_col: str,
-    y_col: str,
-    *,
-    group_col: str = "exp_id",
-) -> None:
-    """Join the points of one experiment, for identification and nothing else.
-
-    A scatter of thirty-odd points carries three strategies for each of eleven
-    workloads and, without this, no way to tell which three go together short
-    of reading every label. The line is sorted along x so it never crosses
-    itself, which also stops it from suggesting an order it does not have:
-    the segments mean *same experiment*, not *this became that*.
-    """
-    for _key, grp in df.groupby(group_col):
-        if len(grp) < 2:
-            continue
-        ordered = grp.sort_values(x_col)
-        ax.plot(
-            ordered[x_col],
-            ordered[y_col],
-            color=LINK_COLOR,
-            lw=0.7,
-            alpha=0.85,
-            zorder=1,
-            solid_capstyle="round",
-        )
-
-
-def mark_target_corner(ax: plt.Axes, text: str) -> None:
-    """Say which way is better, as a direction rather than as a threshold.
-
-    Both scatters put cost on one axis and cost on the other, so the corner
-    every strategy should be heading for is the bottom left one, and it is the
-    same corner on every figure that reads this way. An arrow states that
-    without having to claim where "good" starts — which is what a shaded
-    region claims, and what only a figure with two comparable axes can.
-    """
-    ax.annotate(
-        "",
-        xy=(0.035, 0.035),
-        xytext=(0.175, 0.135),
-        xycoords="axes fraction",
-        textcoords="axes fraction",
-        arrowprops=dict(arrowstyle="-|>", color=TARGET_COLOR, lw=1.4, alpha=0.8),
-        # Behind the data and behind the names. Drawn on top, the shaft ran
-        # through the label of the very point that reached the corner it
-        # points at — the arrow is furniture, and furniture loses.
-        zorder=2,
-    )
-    ax.text(
-        0.19,
-        0.135,
-        text,
-        transform=ax.transAxes,
-        ha="left",
-        va="center",
-        fontsize=6.5,
-        style="italic",
-        color=TARGET_COLOR,
-        zorder=2,
-        path_effects=[patheffects.withStroke(linewidth=2.2, foreground="white")],
-    )
 
 
 def fit_labels(
@@ -1759,13 +1539,19 @@ def point_label(
         text,
         fontsize=5.5,
         color="#9a9a9a" if muted else "#2b2b2b",
-        zorder=5,
+        zorder=8,
         path_effects=[patheffects.withStroke(linewidth=2.2, foreground="white")],
     )
 
 
 def place_labels(
-    ax: plt.Axes, texts: list, xs: object, ys: object, *, max_move: int = 30
+    ax: plt.Axes,
+    texts: list,
+    xs: object,
+    ys: object,
+    *,
+    max_move: int = 30,
+    leader: bool = True,
 ) -> None:
     """Push the labels off their own markers and off each other.
 
@@ -1791,7 +1577,11 @@ def place_labels(
         # read a name against the marker next to the one it belongs to.
         min_arrow_len=1,
         time_lim=5,
-        arrowprops=dict(arrowstyle="-", color="#bbbbbb", lw=0.5),
+        # A leader is for a label the solver had to drag away from its point.
+        # Where only a handful are placed there is room to sit beside the
+        # marker, and the line is then ink drawn between two things already
+        # touching.
+        arrowprops=(dict(arrowstyle="-", color="#bbbbbb", lw=0.5) if leader else None),
     )
 
 
@@ -1867,28 +1657,298 @@ def _reading_order(handles: list, ncol: int) -> list:
     return padded
 
 
-def figure_note(fig: plt.Figure, text: str) -> None:
-    """A line under the axes for what the marks mean.
+# ── The faceted scatters ─────────────────────────────────────────────────────
+#
+# Two figures, one drawing function. They ask the same shape of question — what
+# does a strategy cost on one axis to save on another — over the same three
+# categorical dimensions: the experiment, the size class it belongs to, and the
+# executor that ran it. Two metrics and three categories do not fit in one
+# panel: colour and shape stop separating past a couple of levels, and the
+# guidance for adding a categorical dimension to a scatter past that point is
+# to facet. So the size class becomes the panel, the executor stays the colour,
+# and the experiment is a point.
+#
+# What the panels are drawn with is shared too, because the two figures were
+# drifting apart on decisions neither of them owns: which points get a name,
+# what the summary marker averages, whether the frame is logarithmic. One
+# function, one set of answers.
 
-    Encodings that are not obvious — what a faded point is, what the line
-    joins — belong on the figure rather than only in the caption: a reader
-    who has to leave the figure to know whether pale means "worse" or
-    "discarded" has already guessed.
+#: The order the panels appear in, small to large. A class the results do not
+#: contain is skipped rather than drawn empty.
+SIZE_ORDER = ("small", "medium", "large")
+
+#: Individual experiments recede; the per-class summary reads first.
+POINT_ALPHA = 0.45
+
+#: Marker area of one experiment, and of the ring that names it — one constant
+#: so the two cannot drift apart. They did: the ring was carried over from an
+#: earlier marker size and sat well outside the point it was meant to circle.
+POINT_SIZE = 15
+
+#: The per-class summary, big enough to read through the cloud it sits in.
+SUMMARY_SIZE = 52
+
+
+def geometric_mean(values: Iterable[float]) -> float:
+    """The mean of a set of ratios.
+
+    The arithmetic one is wrong here and not by a little: it is not
+    self-normalising, so the answer depends on which run was called the
+    baseline. Halving and doubling have to cancel, and only the geometric mean
+    does that.
     """
-    note = fig.supxlabel(text, fontsize=6, color=NOTE_COLOR, x=0.01, ha="left")
-    # And it wraps rather than run off the canvas: a note wider than the
-    # figure is what a tight bounding box turns into a wider file, which LaTeX
-    # answers by scaling the figure down.
-    renderer = fig.canvas.get_renderer()  # type: ignore[attr-defined]
-    # The note is inset from the left edge, so the room it has is the figure
-    # less that inset — measuring against the full width let a line end a
-    # couple of points past the frame, and a tight bounding box answers that
-    # by widening the file.
-    limit = fig.get_window_extent().width * 0.97
-    width = len(text)
-    while note.get_window_extent(renderer).width > limit and width > 20:
-        width = int(width * 0.9)
-        note.set_text("\n".join(textwrap.wrap(text, width)))
+    kept = np.asarray([v for v in values if v > 0], dtype=float)
+    return float(np.exp(np.log(kept).mean())) if kept.size else float("nan")
+
+
+def _panel_fraction(value, limits: tuple[float, float], is_log: bool):
+    """Where a value sits across a panel, 0 to 1."""
+    lo, hi = limits
+    if is_log:
+        return (np.log(value) - np.log(lo)) / (np.log(hi) - np.log(lo))
+    return (value - lo) / (hi - lo)
+
+
+def _worth_naming(sub: pd.DataFrame) -> pd.DataFrame:
+    """The best and the worst strategy of one panel, and nothing else.
+
+    Read off the vertical axis alone. That is the outcome — time, energy,
+    power, memory, each against the baseline — while the horizontal one is
+    what the outcome cost, or the context it happened in. "Best" is the lowest
+    y and "worst" the highest, and mixing the two axes into a distance made
+    the answer depend on how the panel happened to be scaled.
+
+    The baseline is not a competitor: it is the reference every ratio is taken
+    against, so it cannot be the best or the worst of anything — and in the
+    utilisation scatter, left in, it wins "worst" outright, since every other
+    time is divided by its own.
+
+    Nothing else disqualifies a point. Whether its neighbours are close, or a
+    class summary would sit on top of it, does not change which run was the
+    best: the two ends are what the panel is for, so they are named and drawn
+    over everything instead of being skipped.
+
+    Two names a panel, six a figure. Every rule that tried to add more —
+    statistical outliers, the Pareto frontier, whatever happened to be
+    isolated enough to fit a label — ended up naming half the cloud, and a
+    figure that points at everything points at nothing.
+    """
+    candidates = sub[sub["executor"] != BASELINE]
+    if candidates.empty:
+        return candidates
+    outcome = candidates["y"].astype(float)
+    return candidates.loc[sorted({outcome.idxmin(), outcome.idxmax()})]
+
+
+def faceted_scatter(
+    df: pd.DataFrame,
+    *,
+    xlabel: str,
+    ylabel: str,
+    x_is_ratio: bool,
+    gpu_name: str | None = None,
+    baseline_star: bool = False,
+    x_ticks: Sequence[float] | None = None,
+    y_ticks: Sequence[float] | None = None,
+    underlay: Callable[[plt.Axes, int], None] | None = None,
+    extra_keys: list | None = None,
+) -> plt.Figure | None:
+    """One panel per size class, sharing both axes.
+
+    *df* carries one row per (experiment, executor) with ``x``, ``y``,
+    ``exp_id``, ``executor`` and ``size``. ``x_is_ratio`` says whether the
+    horizontal axis is a multiple of the baseline — which decides both the
+    scale it gets and whether it is a coordinate a point can be extreme on.
+
+    Sharing the axes is what makes the panels comparable; without that they are
+    three unrelated figures printed in a row.
+
+    ``x_ticks`` and ``y_ticks`` override the default round multiples. The
+    defaults mix halves and wholes — 0.75, 1, 1.5, 2, 3 — which reads as an
+    irregular ruler on an axis whose values are mostly whole multiples; and
+    power spans so little that the defaults would leave it two labels. ``underlay`` draws whatever reference belongs behind the points, and is
+    handed the panel index so a reference can be named once instead of three
+    times. ``extra_keys`` is where those references are identified. Which points are named is :func:`_worth_naming`'s business.
+    """
+    from fugue.figs.i18n import pt as pt_
+
+    sizes = [s for s in SIZE_ORDER if s in set(df["size"])]
+    if not sizes or df.empty:
+        return None
+
+    fig, axes = plt.subplots(
+        1,
+        len(sizes),
+        figsize=(FIG_WIDTH_IN, 2.45),
+        sharex=True,
+        sharey=True,
+        squeeze=False,
+        layout="constrained",
+    )
+    panels = list(axes[0])
+    class_labels = _size_labels(df, gpu_name)
+
+    # The frame comes from the data, with air at the right edge — a name on
+    # the rightmost point needs somewhere to go, and a figure that ends flush
+    # against its own border reads as cropped. Settled before anything is
+    # drawn on it. Two reasons, both learned here: an `underlay` draws references that
+    # run well past the points — the energy isocurves span the whole plane —
+    # and left to autoscale they decide the limits, which squashed the power
+    # panels into a band with six tick labels on top of each other. And the
+    # label solver works against the limits in force while it runs, so a frame
+    # that moves afterwards carries the names it placed out of the panel.
+    # The axes are shared, so setting the first sets all of them.
+    lo_y, hi_y = float(df["y"].min()), float(df["y"].max())
+    panels[0].set_ylim(min(lo_y, 1.0) * 0.90, max(hi_y, 1.0) * 1.16)
+    log_ratio_axis(panels[0], "y", df["y"], ticks=y_ticks, mark_one=False)
+    if x_is_ratio:
+        lo_x, hi_x = float(df["x"].min()), float(df["x"].max())
+        panels[0].set_xlim(min(lo_x, 1.0) * 0.82, max(hi_x, 1.0) * 1.34)
+        log_ratio_axis(panels[0], "x", df["x"], ticks=x_ticks, mark_one=False)
+    else:
+        panels[0].set_xlim(0, float(df["x"].max()) * 1.12)
+
+    for index, (ax, size) in enumerate(zip(panels, sizes)):
+        sub = df[df["size"] == size].copy()
+        # Where each point sits on the drawn panel, 0 to 1 on each side. The
+        # naming rule asks whether two markers look adjacent, which is a
+        # question about the picture and not about the numbers.
+        sub["_nx"] = _panel_fraction(
+            sub["x"].astype(float), panels[0].get_xlim(), x_is_ratio
+        )
+        sub["_ny"] = _panel_fraction(sub["y"].astype(float), panels[0].get_ylim(), True)
+        if underlay is not None:
+            underlay(ax, index)
+        ax.axhline(1.0, color="#dcdcdc", lw=0.9, zorder=1)
+        if x_is_ratio:
+            ax.axvline(1.0, color="#dcdcdc", lw=0.9, zorder=1)
+        if baseline_star:
+            ax.scatter([1.0], [1.0], marker="*", s=34, color="#3a3a3a", zorder=5)
+
+        for exc, grp in sub.groupby("executor"):
+            colour = EXECUTOR_COLORS.get(exc, "#999999")
+            # The distribution, and then the summary on top of it — the
+            # checklist asks for both, and a mean marker alone hides exactly
+            # the spread the reader needs to judge it by.
+            ax.scatter(
+                grp["x"],
+                grp["y"],
+                color=colour,
+                s=POINT_SIZE,
+                alpha=POINT_ALPHA,
+                linewidths=0,
+                zorder=2,
+            )
+            ax.scatter(
+                geometric_mean(grp["x"]) if x_is_ratio else float(grp["x"].mean()),
+                geometric_mean(grp["y"]),
+                color=colour,
+                marker="o",
+                s=SUMMARY_SIZE,
+                edgecolors="white",
+                linewidths=1.1,
+                zorder=4,
+            )
+
+        named = _worth_naming(sub)
+        if not named.empty:
+            # Redrawn on top, at full strength and ringed. Three things this
+            # settles at once:
+            #
+            # The class summary is a derived marker and it was covering the
+            # observations underneath it — including ones the figure had just
+            # put a name on, so the name pointed at something invisible. A
+            # summary must not hide the data it summarises.
+            #
+            # The ring goes over the label haloes too. Under them it read as a
+            # white smudge.
+            #
+            # And it is drawn on every named point rather than only the
+            # crowded ones, which had made the mark say two things at once —
+            # "this is named" and "this one was ambiguous" — and left the
+            # isolated names looking like a different convention.
+            ax.scatter(
+                named["x"],
+                named["y"],
+                c=[EXECUTOR_COLORS.get(e, "#999999") for e in named["executor"]],
+                edgecolors="#2b2b2b",
+                s=POINT_SIZE,
+                linewidths=0.6,
+                # Over everything, summary included. The two ends are the
+                # point of the panel; a summary is derived from them and can
+                # afford to be the thing that gets covered.
+                zorder=6,
+            )
+            texts = [
+                point_label(ax, r.x, r.y, r.exp_id, muted=False)
+                for r in named.itertuples()
+            ]
+            # Only the named points are obstacles, and the solver is barely
+            # allowed to move. Handed the whole panel it had to walk a label
+            # right across the cloud to find empty space, and a name floating
+            # two centimetres from anything belongs to nothing — there is no
+            # leader line and no ring to say otherwise. Sitting on a faded
+            # neighbour is the cheaper problem: the halo carries the text over
+            # it, and the label stays visibly attached to the marker it names.
+            place_labels(
+                ax,
+                texts,
+                named["x"].values,
+                named["y"].values,
+                max_move=3,
+                leader=False,
+            )
+
+        # How many experiments back the panel: four points and six do not carry
+        # the same weight, and the reader cannot count them through the overlap.
+        ax.set_title(
+            f"{class_labels[size].split('  (')[0]}  (n={sub['exp_id'].nunique()})",
+            fontsize=7.5,
+            color="#4a4a4a",
+            pad=4,
+        )
+        style_axes(ax)
+        ax.tick_params(labelsize=6.5)
+
+    keys_above(
+        panels[0],
+        [
+            plt.Line2D(
+                [0],
+                [0],
+                marker="o",
+                linestyle="none",
+                markerfacecolor=EXECUTOR_COLORS.get(e, "#999"),
+                markeredgecolor="white",
+                markersize=6,
+                label=EXECUTOR_LABELS.get(e, e),
+            )
+            for e in sorted(df["executor"].unique())
+        ]
+        # The star has been sitting at (1, 1) unnamed. It is the sequential
+        # baseline every ratio on both axes is taken against, which is the one
+        # thing a reader has to know to read the figure at all.
+        + (
+            [
+                plt.Line2D(
+                    [0],
+                    [0],
+                    marker="*",
+                    linestyle="none",
+                    markerfacecolor="#3a3a3a",
+                    markeredgecolor="#3a3a3a",
+                    markersize=7,
+                    label=pt_("evram_baseline"),
+                )
+            ]
+            if baseline_star
+            else []
+        )
+        + (extra_keys or []),
+    )
+    fig.supxlabel(xlabel, fontsize=8.5)
+    panels[0].set_ylabel(ylabel, fontsize=8.5, labelpad=6)
+    return fig
 
 
 def plot_energy_vs_vram(
@@ -1899,14 +1959,13 @@ def plot_energy_vs_vram(
     output_dir: Path,
     gpu_name: str | None = None,
 ) -> None:
-    """Scatter: peak VRAM against energy, both relative to the baseline.
+    """The two costs of concurrency that are not time, by size class.
 
-    The two costs of concurrency that are not time. Absolute values cannot
-    share a pair of axes -- across the suite memory spans 600 MB to 8 GB and
-    energy 400 J to 114 kJ -- so each point is divided by its own experiment's
-    sequential baseline. That puts the baseline at (1, 1) and makes the
-    quadrants meaningful: bottom-left is cheaper than running the jobs one at
-    a time on both counts, top-right is more expensive on both.
+    Absolute values cannot share a pair of axes — across the suite memory spans
+    600 MB to 8 GB and energy 400 J to 114 kJ — so each point is divided by its
+    own experiment's sequential baseline. That puts the baseline at (1, 1) and
+    makes the quadrants meaningful: bottom-left is cheaper than running the
+    jobs one at a time on both counts.
     """
     from fugue.figs.i18n import pt
 
@@ -1945,123 +2004,29 @@ def plot_energy_vs_vram(
     if df.empty:
         print("  Skipping energy-vs-VRAM plot: nothing left after normalising")
         return
-
+    # Reset first, then assign: `exp_sizes` returns a Series indexed from
+    # zero, and this frame came out of a boolean filter with gaps in its
+    # index. Assigning across the two lets pandas align them, which put a
+    # NaN on most rows and the wrong class on the rest — panels that did
+    # not add up to the campaign.
     df = df.reset_index(drop=True)
     df["size"] = exp_sizes(df)
 
-    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, 4.4), layout="constrained")
-    ax.axhline(1.0, color="0.72", lw=0.9, ls="--", zorder=1)
-    ax.axvline(1.0, color="0.72", lw=0.9, ls="--", zorder=1)
-    ax.scatter([1.0], [1.0], marker="*", s=110, color="#444444", zorder=4)
-    ax.annotate(
-        pt("evram_baseline"),
-        (1.0, 1.0),
-        textcoords="offset points",
-        xytext=(10, 8),
-        fontsize=6,
-        color="#444444",
-        zorder=6,
+    fig = faceted_scatter(
+        df,
+        xlabel=pt("evram_xlabel"),
+        ylabel=pt("evram_ylabel"),
+        x_is_ratio=True,
+        # Whole multiples. The default ruler mixes halves and wholes and, on
+        # an axis where a strategy costs two, three or five times the
+        # baseline's memory, reads as irregular rather than as fine-grained.
+        x_ticks=tuple(range(1, int(np.ceil(df["x"].max())) + 1)),
+        gpu_name=gpu_name,
+        baseline_star=True,
     )
-
-    # Which points nobody beats on both axes — computed inside each
-    # experiment, never across the suite.
-    #
-    # A Pareto front only means something over alternatives for one decision,
-    # and the decision here is which executor runs a given experiment; the
-    # experiment itself is not something anybody chooses. A single front over
-    # all 33 points crossed workloads: it put E03's unified model on the
-    # frontier at 1.4x its own energy, purely because nothing else used less
-    # relative memory, and the segments between its vertices joined runs of
-    # different experiments — a curve nobody can move along.
-    #
-    # The frontier is not drawn as a line here — eleven dotted paths of three
-    # points each over a cloud of 33 is a hatch pattern. What survives of it
-    # is the emphasis: full colour for a point no sibling beats on memory
-    # *and* energy, faded for one that is beaten on both.
-    front = set()
-    for _exp_id, grp in df.groupby("exp_id"):
-        front.update(pareto_front(grp, "x", "y"))
-
-    # The pale thread is a different thing from the frontier: it says which
-    # points belong to the same workload, and only that.
-    link_by_experiment(ax, df, "x", "y")
-
-    labels: list = []
-    for idx, r in df.iterrows():
-        on_front = idx in front
-        ax.scatter(
-            r["x"],
-            r["y"],
-            color=EXECUTOR_COLORS.get(r["executor"], "#999999"),
-            marker=SIZE_MARKERS.get(r["size"], "D"),
-            s=34,
-            alpha=1.0 if on_front else OFF_FRONT_ALPHA,
-            edgecolors="white",
-            linewidths=0.9,
-            zorder=3,
-        )
-        # Every point is named, as in the reference chart. The label carries
-        # the experiment only: colour already says which executor drew it, and
-        # repeating that in text is what made the earlier version unreadable.
-        labels.append(point_label(ax, r["x"], r["y"], r["exp_id"], muted=not on_front))
-
-    # Both axes are ratios to the run's own baseline, so both are logarithmic:
-    # the natural origin of a ratio is 1 rather than 0, and 2x and 0.5x are
-    # the same distance from it — on a linear axis an overshoot to 1.4x looks
-    # larger than a saving to 0.7x, which is the same factor. (SIGPLAN's
-    # empirical evaluation checklist asks for log scales on normalised data
-    # for exactly this reason.)
-    log_ratio_axis(ax, "x", df["x"])
-    log_ratio_axis(ax, "y", df["y"])
-
-    place_labels(ax, labels, df["x"].values, df["y"].values)
-    fit_labels(ax, labels)
-    # After the frame has stopped moving: the shading is painted out to the
-    # edges and freezes the limits, so anything that widens them has to have
-    # happened already.
-    #
-    # Below the baseline on both axes is less memory *and* less energy than
-    # running the same jobs one at a time. It is drawn whether or not anything
-    # reached it — the corner is where every strategy is trying to get to, and
-    # a reader who cannot see the target cannot see that nothing hit it.
-    shade_quadrant(ax, (None, 1.0), (None, 1.0))
-    mark_target_corner(ax, pt("corner_better"))
-
-    present = [e for e in executors if e in df["executor"].unique()]
-    handles = [
-        plt.Line2D(
-            [0],
-            [0],
-            marker="o",
-            linestyle="none",
-            markerfacecolor=EXECUTOR_COLORS.get(e, "#999"),
-            markeredgecolor="white",
-            markersize=6,
-            label=EXECUTOR_LABELS.get(e, e),
-        )
-        for e in present
-    ]
-    size_labels = _size_labels(df, gpu_name)
-    handles += [
-        plt.Line2D(
-            [0],
-            [0],
-            marker=SIZE_MARKERS[s],
-            linestyle="none",
-            markerfacecolor="#8a8a8a",
-            markeredgecolor="white",
-            markersize=6,
-            label=size_labels[s],
-        )
-        for s in ("small", "medium", "large")
-        if s in exp_sizes(df).unique()
-    ]
-    keys_above(ax, handles)
-
-    ax.set_xlabel(pt("evram_xlabel"), fontsize=8.5, labelpad=6)
-    ax.set_ylabel(pt("evram_ylabel"), fontsize=8.5, labelpad=6)
-    style_axes(ax)
-    figure_note(fig, pt("evram_note"))
+    if fig is None:
+        print("  Skipping energy-vs-VRAM plot: no size class to draw")
+        return
     _save(fig, output_dir, "energy_vs_vram.png", gpu_name=gpu_name)
 
 
@@ -2073,226 +2038,75 @@ def plot_scatter_util_vs_time(
     output_dir: Path,
     gpu_name: str | None = None,
 ) -> None:
-    """
-    Scatter plot: GPU utilization (x-axis) vs wall-clock time (y-axis).
+    """What the time cost in occupancy, by size class.
 
-    Each point is one (exp_id, executor) pair.
-    - Color  → executor
-    - Marker → size category (small / medium / large)
-    - Labels → exp_id
+    The good corner is the bottom left: utilisation is not a goal, it is what
+    the time achieved cost in device occupancy, so at equal time the strategy
+    that occupies the device less is the better one.
 
-    The good corner is the **bottom left**: utilisation is not a goal, it is
-    what the time achieved cost in occupancy, so at equal time the strategy
-    that occupies the device less is the better one. This said "bottom-right,
-    high GPU utilization" while the code computed the frontier with
-    ``x_lower_better=True`` — the reading the figure is written to refute.
+    Faceting is what let this figure stop being a selection. It used to draw
+    four hand-picked experiments of fifteen, because a name on every point of
+    all fifteen could not be read — and the four had to be defended in the text
+    as representative. With the class as the panel and only the extremes named,
+    the whole campaign fits and nobody has to choose.
     """
-    # Strip series_key so build_gpu_util_df groups by bare executor.
-    # For Ray HPO: keep only the best-performing scheduler per exp_id so the
-    # scatter shows one representative Ray point (not an average of all schedulers).
-    _grp_bare = groups_df.drop(columns=["series_key"], errors="ignore")
-    _ind_bare = (
+    from fugue.figs.i18n import pt
+
+    grp = _best_scheduler(groups_df.drop(columns=["series_key"], errors="ignore"))
+    ind = (
         individual_df.drop(columns=["series_key"], errors="ignore")
         if not individual_df.empty
         else individual_df
     )
-    _grp_scatter = _best_scheduler(_grp_bare)
 
-    gpu_df = build_gpu_util_df(_grp_scatter, _ind_bare, executors)
+    gpu_df = build_gpu_util_df(grp, ind, executors)
     if gpu_df.empty or gpu_df["gpu_util_mean"].isna().all():
         print("  Skipping scatter plot: no GPU util data")
         return
-
     gpu_df = gpu_df.rename(columns={"series_key": "executor"})
-    time_agg = (
-        _grp_scatter.groupby(["exp_id", "executor"])["T_group"].mean().reset_index()
-    )
+    times = grp.groupby(["exp_id", "executor"])["T_group"].mean().reset_index()
 
-    scatter_df = (
-        gpu_df.merge(time_agg, on=["exp_id", "executor"], how="inner")
+    df = (
+        gpu_df.merge(times, on=["exp_id", "executor"], how="inner")
         .query("exp_id in @experiments and executor in @executors")
         .dropna(subset=["gpu_util_mean", "T_group"])
     )
-
-    if scatter_df.empty:
+    if df.empty:
         print("  Skipping scatter plot: no complete data after merge")
         return
 
-    scatter_df = scatter_df.copy()
-    scatter_df["size"] = exp_sizes(scatter_df)
-
-    # Attach the winning scheduler name to Ray HPO rows for point annotation
-    if "scheduler" in _grp_scatter.columns:
-        sched_info = (
-            _grp_scatter[_scheduled_rows(_grp_scatter)]
-            .groupby(["exp_id", "executor"])["scheduler"]
-            .first()
-            .reset_index()
-        )
-        scatter_df = scatter_df.merge(sched_info, on=["exp_id", "executor"], how="left")
-    if "scheduler" not in scatter_df.columns:
-        scatter_df["scheduler"] = pd.NA
-
-    focus = scatter_experiments(scatter_df)
-    # Say what the cap dropped. A figure that quietly draws four of fifteen
-    # experiments reads as a figure of everything there is.
-    dropped = sorted(set(scatter_df["exp_id"].dropna().unique()) - set(focus))
-    if dropped:
-        print(
-            f"  Scatter: drawing {', '.join(focus)} "
-            f"({len(dropped)} more not shown: {', '.join(dropped)})"
-        )
-    scatter_df = scatter_df[scatter_df["exp_id"].isin(focus)]
-    if scatter_df.empty:
-        print("  Skipping scatter plot: no experiment has rows to draw")
-        return
-
     # Time relative to each experiment's own sequential baseline. Absolute
-    # seconds cannot share an axis here: the selected experiments span 14 s to
-    # 1900 s, so on a linear scale the short ones collapse onto zero and the
-    # descent this figure is about stops being visible. Normalised, every
-    # baseline sits at 1.0 and each arrow's drop is directly comparable.
-    base_t = (
-        scatter_df[scatter_df["executor"] == BASELINE]
-        .set_index("exp_id")["T_group"]
-        .to_dict()
+    # seconds cannot share an axis: the suite spans 14 s to 1900 s, so on a
+    # linear scale the short ones collapse onto zero and the descent this
+    # figure is about stops being visible.
+    base = df[df["executor"] == BASELINE].set_index("exp_id")["T_group"].to_dict()
+    df = df[df["exp_id"].isin(base)].copy()
+    if df.empty:
+        print("  Skipping scatter plot: no sequential baseline")
+        return
+    df["y"] = [t / base[e] for e, t in zip(df["exp_id"], df["T_group"])]
+    df["x"] = df["gpu_util_mean"]
+    # Reset first, then assign: `exp_sizes` returns a Series indexed from
+    # zero, and this frame came out of a boolean filter with gaps in its
+    # index. Assigning across the two lets pandas align them, which put a
+    # NaN on most rows and the wrong class on the rest — panels that did
+    # not add up to the campaign.
+    df = df.reset_index(drop=True)
+    df["size"] = exp_sizes(df)
+
+    fig = faceted_scatter(
+        df,
+        xlabel=pt("scatter_xlabel"),
+        ylabel=pt("scatter_ylabel"),
+        # A percentage of one device, not a multiple of anything: it gets a
+        # linear axis from zero, and a point cannot be "extreme" on it in the
+        # sense the ratio axes mean.
+        x_is_ratio=False,
+        gpu_name=gpu_name,
     )
-    scatter_df = scatter_df[scatter_df["exp_id"].isin(base_t)].copy()
-    scatter_df["T_group"] = [
-        t / base_t[e] for e, t in zip(scatter_df["exp_id"], scatter_df["T_group"])
-    ]
-
-    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, 4.6), layout="constrained")
-
-    # ── One thread per experiment ─────────────────────────────────────────
-    #
-    # The line joins the points of one experiment and says nothing else. It
-    # was a dotted Pareto frontier for a while, which is a stronger claim than
-    # a reader takes it for: a segment between two vertices is not a path
-    # anybody can move along, and the same ink then had to carry both "these
-    # belong together" and "these are the ones worth considering". The second
-    # of those survives as the emphasis — full colour for a point no sibling
-    # beats on time *and* occupancy — computed per experiment, never across
-    # them: the vertical axis is relative to each experiment's own baseline,
-    # so a point of E06 and one of E11 are not comparable.
-    front_idx: set = set()
-    for _exp_id, sub in scatter_df.groupby("exp_id"):
-        front_idx.update(pareto_front(sub, "gpu_util_mean", "T_group"))
-    link_by_experiment(ax, scatter_df, "gpu_util_mean", "T_group")
-
-    # ── Scatter points ────────────────────────────────────────────────────────
-    _label_texts: list = []
-    for idx, row in scatter_df.iterrows():
-        exc = row["executor"]
-        size = row["size"]
-        on_front = idx in front_idx
-        ax.scatter(
-            row["gpu_util_mean"],
-            row["T_group"],
-            color=EXECUTOR_COLORS.get(exc, "#999999"),
-            marker=SIZE_MARKERS.get(size, "D"),
-            s=34,
-            alpha=1.0 if on_front else OFF_FRONT_ALPHA,
-            zorder=3,
-            edgecolors="white",
-            linewidths=0.9,
-        )
-        # Every point is named — without the arrows, the label is what says
-        # which experiment a point belongs to. The scheduler goes in the label
-        # of the Ray HPO points, otherwise four indistinguishable dots.
-        sched = row.get("scheduler", "")
-        is_ray_hpo = (
-            exc in scheduled_slugs() and isinstance(sched, str) and bool(sched.strip())
-        )
-        ann_label = f"{row['exp_id']} ({sched})" if is_ray_hpo else row["exp_id"]
-        _label_texts.append(
-            point_label(
-                ax,
-                row["gpu_util_mean"],
-                row["T_group"],
-                ann_label,
-                muted=not on_front,
-            )
-        )
-
-    # Relative time spans a factor of six here and the interesting half of it
-    # sits below 0.5, where a linear axis leaves no room.
-    log_ratio_axis(ax, "y", scatter_df["T_group"])
-    lo, hi = float(scatter_df["T_group"].min()), float(scatter_df["T_group"].max())
-    # A log axis autoscales to the data, which puts the fastest point on the
-    # frame; the padding keeps its marker and its label inside the figure.
-    # Both limits are set before the labels are placed, never after: the
-    # solver works against the frame in force when it runs, and moving it
-    # afterwards carries every name it parked near an edge straight out of the
-    # panel.
-    ax.set_ylim(lo * 0.88, hi * 1.08)
-    ax.set_xlim(left=0)
-
-    place_labels(
-        ax,
-        _label_texts,
-        scatter_df["gpu_util_mean"].values,
-        scatter_df["T_group"].values,
-    )
-    # Only y. The x axis is a percentage of one device and was set to start at
-    # zero on purpose; letting a name widen it drew a utilisation frame that
-    # ran past 100 %.
-    fit_labels(ax, _label_texts, axis="y")
-
-    # ── Legends (executor color + size marker) ────────────────────────────
-    present_execs = [e for e in executors if e in scatter_df["executor"].unique()]
-    exec_handles = [
-        plt.Line2D(
-            [0],
-            [0],
-            marker="o",
-            linestyle="none",
-            markerfacecolor=EXECUTOR_COLORS.get(e, "#999"),
-            markeredgecolor="white",
-            markersize=6,
-            label=EXECUTOR_LABELS.get(e, e),
-        )
-        for e in present_execs
-    ]
-    present_sizes = [
-        s for s in ("small", "medium", "large") if s in scatter_df["size"].unique()
-    ]
-    size_labels = _size_labels(scatter_df, gpu_name)
-    size_handles = [
-        plt.Line2D(
-            [0],
-            [0],
-            marker=SIZE_MARKERS[s],
-            linestyle="none",
-            markerfacecolor="#8a8a8a",
-            markeredgecolor="white",
-            markersize=6,
-            label=size_labels[s],
-        )
-        for s in present_sizes
-    ]
-
-    from fugue.figs.i18n import pt
-
-    keys_above(ax, exec_handles + size_handles)
-
-    ax.set_xlabel(pt("scatter_xlabel"), fontsize=8.5, labelpad=6)
-    ax.set_ylabel(pt("scatter_ylabel"), fontsize=8.5, labelpad=6)
-    style_axes(ax)
-    figure_note(fig, pt("scatter_note"))
-    # The bottom-left corner is marked with an arrow and not with a shaded
-    # rectangle, unlike the energy-vs-VRAM figure. A shaded region claims
-    # where "good" starts, and that needs both axes measured against the same
-    # reference; here only the vertical one is — time is relative to each
-    # experiment's own baseline, occupancy is an absolute percentage of one
-    # device. A rectangle would have to pick one occupancy threshold for every
-    # experiment, and whichever it picks is wrong for most of them: drawn at
-    # the highest baseline occupancy of the set (58.5 %) it called E06's Ray
-    # run "attractive" at 50.8 % while E06's own baseline sits at 9.3 %. The
-    # direction survives that objection — less time at less occupancy is
-    # better for every experiment on the figure — so the direction is what
-    # gets drawn.
-    mark_target_corner(ax, pt("corner_better"))
+    if fig is None:
+        print("  Skipping scatter plot: no size class to draw")
+        return
     _save(fig, output_dir, "scatter_util_vs_time.png", gpu_name=gpu_name)
 
 

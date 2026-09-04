@@ -190,44 +190,21 @@ _PLOT: dict[str, dict[str, str]] = {
         "size_medium": "Modelos medianos",
         "size_large": "Modelos grandes",
         # What the marks mean — on the figure, not only in the caption
-        "corner_better": "mejor en ambos ejes",
         # Executor labels. The registry holds the English name, since it is
         # core code and core code is English; the figures of a thesis in
         # Spanish need the Spanish one, and this is where that lives.
         "exec_unified_model": "Modelo Unificado",
-        "evram_note": (
-            "Cada punto es un experimento ejecutado con una estrategia ·  La línea gris une los "
-            "puntos de un mismo experimento, sólo para poder seguirlos ·  En color pleno, los "
-            "que ninguna otra estrategia del mismo experimento supera en ambas métricas"
-        ),
-        "scatter_note": (
-            "Cada punto es un experimento ejecutado con una estrategia ·  La línea gris une los "
-            "puntos de un mismo experimento, sólo para poder seguirlos ·  En color pleno, los "
-            "que ninguna otra estrategia del mismo experimento supera en tiempo y ocupación"
-        ),
         # Trade-off figures
         "tradeoff_xlabel": "Tiempo, relativo al Baseline",
         "tradeoff_ylabel": "Potencia media, relativa al Baseline",
-        "tradeoff_note": (
-            "Cada punto es un experimento ejecutado con una estrategia ·  Las diagonales son "
-            "isocurvas de energía relativa, porque la energía es el producto de los dos ejes"
-        ),
         "tradeoff_iso": "energía {level}",
         "vram_law_xlabel": "Jobs del grupo (K)",
         "vram_law_ylabel": "Pico de VRAM, relativo al Baseline",
         "vram_law_upper": "cada job paga su memoria entera",
         "vram_law_lower": "memoria de un solo job",
-        "vram_law_note": (
-            "El exponente ajustado dice dónde cae cada estrategia entre las dos referencias: "
-            "K¹ es no compartir nada, K⁰ es que el grupo cueste lo que un job"
-        ),
         "profile_time": "Tiempo, relativo al Baseline",
         "profile_vram": "Pico de VRAM, relativo al Baseline",
         "profile_ylabel": "Experimentos que alcanzan ese factor",
-        "profile_note": (
-            "Cada curva acumula los experimentos de la campaña: a la altura de 0.5× se lee en "
-            "qué fracción de ellos la estrategia al menos redujo la métrica a la mitad"
-        ),
         # Shared axis
         "xlabel_experiment": "Experimento",
         # Wall-clock
@@ -250,7 +227,7 @@ _PLOT: dict[str, dict[str, str]] = {
         # Energy vs VRAM
         "evram_xlabel": "Pico de VRAM, relativo al Baseline",
         "evram_ylabel": "Energía consumida, relativa al Baseline",
-        "evram_baseline": "Baseline secuencial",
+        "evram_baseline": "Baseline",
         # Ablation plots
         "ablation_throughput_ylabel": "Rendimiento (muestras/s)",
         "ablation_speedup_ylabel": "Speedup (vs. Baseline del Modelo Unificado)",
@@ -274,41 +251,18 @@ _PLOT: dict[str, dict[str, str]] = {
         "size_medium": "Medium models",
         "size_large": "Large models",
         # What the marks mean — on the figure, not only in the caption
-        "corner_better": "better on both axes",
         "exec_unified_model": "Unified Model",
-        "evram_note": (
-            "Each point is one experiment run with one strategy ·  The grey line joins the "
-            "points of one experiment, only so they can be followed ·  In full colour, those no "
-            "other strategy of the same experiment beats on both metrics"
-        ),
-        "scatter_note": (
-            "Each point is one experiment run with one strategy ·  The grey line joins the "
-            "points of one experiment, only so they can be followed ·  In full colour, those no "
-            "other strategy of the same experiment beats on time and occupancy"
-        ),
         # Trade-off figures
         "tradeoff_xlabel": "Time, relative to the Baseline",
         "tradeoff_ylabel": "Average power, relative to the Baseline",
-        "tradeoff_note": (
-            "Each point is one experiment run with one strategy ·  The diagonals are isocurves "
-            "of relative energy, since energy is the product of the two axes"
-        ),
         "tradeoff_iso": "energy {level}",
         "vram_law_xlabel": "Jobs in the group (K)",
         "vram_law_ylabel": "Peak VRAM, relative to the Baseline",
         "vram_law_upper": "every job pays its own memory",
         "vram_law_lower": "the memory of a single job",
-        "vram_law_note": (
-            "The fitted exponent says where each strategy falls between the two references: "
-            "K¹ is sharing nothing, K⁰ is a group that costs what one job costs"
-        ),
         "profile_time": "Time, relative to the Baseline",
         "profile_vram": "Peak VRAM, relative to the Baseline",
         "profile_ylabel": "Experiments reaching that factor",
-        "profile_note": (
-            "Each curve accumulates the experiments of the campaign: at 0.5× it reads as the "
-            "share of them where the strategy at least halved the metric"
-        ),
         # Shared axis
         "xlabel_experiment": "Experiment",
         # Wall-clock
@@ -331,7 +285,7 @@ _PLOT: dict[str, dict[str, str]] = {
         # Energy vs VRAM
         "evram_xlabel": "Peak VRAM, relative to the Baseline",
         "evram_ylabel": "Energy consumed, relative to the Baseline",
-        "evram_baseline": "Sequential baseline",
+        "evram_baseline": "Baseline",
         # Ablation plots
         "ablation_throughput_ylabel": "Throughput (samples/s)",
         "ablation_speedup_ylabel": "Speedup (vs. Unified Model Baseline)",

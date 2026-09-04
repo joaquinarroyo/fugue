@@ -278,47 +278,86 @@ def test_extract_gpu_name_is_none_without_usable_values() -> None:
     assert extract_gpu_name(df) is None
 
 
-# ── Which experiments the scatter draws ──────────────────────────────────────
+# ── What the faceted scatters name ───────────────────────────────────────────
+#
+# There is no "which experiments does the scatter draw" any more: it draws all
+# of them. The four hand-picked ones existed because a name on every point of
+# fifteen could not be read, and faceting by size class with only the ends
+# named removed the reason for the cap.
 
 
-def test_the_curated_scatter_selection_wins_when_it_is_there() -> None:
-    from fugue.figs.plotter import SCATTER_FOCUS, scatter_experiments
-
-    df = pd.DataFrame(
-        {"exp_id": [*SCATTER_FOCUS, "E02"], "size": ["small"] * 4 + ["medium"]}
+def _panel(rows):
+    """(executor, x, y) triples as the frame `_worth_naming` expects."""
+    return pd.DataFrame(
+        [
+            {"exp_id": f"E{i:02d}", "executor": e, "x": x, "y": y, "_nx": x, "_ny": y}
+            for i, (e, x, y) in enumerate(rows, 1)
+        ]
     )
-    assert scatter_experiments(df) == SCATTER_FOCUS
 
 
-def test_other_results_get_a_spread_instead_of_no_figure() -> None:
-    """Results containing none of the four used to print 'skipping' and draw
-    nothing, which is a strange way to say the data is fine."""
-    from fugue.figs.plotter import SCATTER_MAX, scatter_experiments
+def test_names_the_best_and_the_worst_on_the_outcome_axis() -> None:
+    """The vertical axis is the outcome; the horizontal one is what it cost.
 
-    df = pd.DataFrame(
-        {
-            "exp_id": ["X1", "X2", "X3", "X4", "X5"],
-            "size": ["small", "small", "medium", "large", "large"],
-        }
+    E02 is furthest right and E03 furthest left, and neither is named: only y
+    decides.
+    """
+    from fugue.figs.plotter import _worth_naming
+
+    panel = _panel(
+        [("mp", 0.5, 0.1), ("ray", 0.9, 0.5), ("mp", 0.1, 0.6), ("ray", 0.5, 0.9)]
     )
-    chosen = scatter_experiments(df)
-    assert 0 < len(chosen) <= SCATTER_MAX
-    assert set(chosen) <= {"X1", "X2", "X3", "X4", "X5"}
+    named = _worth_naming(panel)
+    assert set(named["exp_id"]) == {"E01", "E04"}
 
 
-def test_one_experiment_still_yields_one() -> None:
-    from fugue.figs.plotter import scatter_experiments
+def test_the_baseline_is_never_named() -> None:
+    """It is the reference both axes are taken against, not a competitor.
 
-    df = pd.DataFrame({"exp_id": ["X9"], "size": ["small"]})
-    assert scatter_experiments(df) == ["X9"]
+    Left in, it wins "worst" outright in the utilisation scatter — it is the
+    slowest by construction, since every other time is divided by its own.
+    """
+    from fugue.figs.plotter import BASELINE, _worth_naming
 
-
-def test_a_selection_that_already_fits_is_drawn_whole() -> None:
-    """``--experiments E02 E03`` used to be intersected with the curated four
-    and come back as one of them, or as none, without saying so."""
-    from fugue.figs.plotter import SCATTER_FOCUS, scatter_experiments
-
-    df = pd.DataFrame(
-        {"exp_id": [SCATTER_FOCUS[0], "E02"], "size": ["small", "medium"]}
+    panel = _panel(
+        [(BASELINE, 0.9, 0.9), ("mp", 0.1, 0.1), ("ray", 0.5, 0.5), ("mp", 0.7, 0.7)]
     )
-    assert scatter_experiments(df) == sorted([SCATTER_FOCUS[0], "E02"])
+    named = _worth_naming(panel)
+    assert BASELINE not in set(named["executor"])
+    assert set(named["exp_id"]) == {"E02", "E04"}
+
+
+def test_nothing_but_the_baseline_disqualifies_a_point() -> None:
+    """Crowding does not change which run was the best.
+
+    A point a class summary would sit on is still named, and drawn over the
+    summary: the two ends are what the panel is for, and a summary is derived
+    from them.
+    """
+    from fugue.figs.plotter import _worth_naming
+
+    panel = _panel([("mp", 0.1, 0.1), ("ray", 0.5, 0.5), ("mp", 0.9, 0.9)])
+    assert set(_worth_naming(panel)["exp_id"]) == {"E01", "E03"}
+
+
+def test_a_panel_with_one_strategy_names_it_once() -> None:
+    """Best and worst are the same point; it gets one name, not two."""
+    from fugue.figs.plotter import _worth_naming
+
+    named = _worth_naming(_panel([("mp", 0.3, 0.4)]))
+    assert list(named["exp_id"]) == ["E01"]
+
+
+def test_a_panel_of_baselines_names_nothing() -> None:
+    from fugue.figs.plotter import BASELINE, _worth_naming
+
+    named = _worth_naming(_panel([(BASELINE, 0.2, 0.2)]))
+    assert named.empty
+
+
+def test_ratios_are_averaged_geometrically() -> None:
+    """Halving and doubling have to cancel; the arithmetic mean says 1.25."""
+    from fugue.figs.plotter import geometric_mean
+
+    assert geometric_mean([0.5, 2.0]) == pytest.approx(1.0)
+    assert geometric_mean([]) != geometric_mean([])  # nan, not a crash
