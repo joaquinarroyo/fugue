@@ -8,6 +8,7 @@ anything, it just prints different numbers into the document.
 from __future__ import annotations
 
 import math
+import re
 
 import pandas as pd
 import pytest
@@ -275,7 +276,7 @@ def test_base_table_renders_missing_cells_as_dashes() -> None:
     assert "---" in tex
 
 
-def test_hpo_table_emits_a_tabular() -> None:
+def _hpo_agg() -> tuple[pd.DataFrame, dict]:
     rows = []
     for series, t in (("seq", 30.0), ("mp", 15.0)):
         for compile_ in (False, True):
@@ -300,11 +301,47 @@ def test_hpo_table_emits_a_tabular() -> None:
             "size": "medium",
         }
     }
+    return pd.DataFrame(rows), reg
+
+
+def test_hpo_table_emits_a_tabular() -> None:
+    agg, reg = _hpo_agg()
     tex = gt.gen_hpo_merged_tex(
-        pd.DataFrame(rows), reg, hpo_series=[("mp", "MPS")], out_format="tex"
+        agg, reg, hpo_series=[("mp", "MPS")], out_format="tex"
     )
     assert r"\begin{tabular}" in tex
     assert "E12" in tex
+
+
+def _both_tables() -> list[str]:
+    agg, reg = _hpo_agg()
+    return [
+        gt.gen_base_merged_tex(_agg_for_table(), REG, parallel=[("mp", "MPS")]),
+        gt.gen_hpo_merged_tex(agg, reg, hpo_series=[("mp", "MPS")]),
+    ]
+
+
+@pytest.mark.parametrize("tex", _both_tables())
+def test_the_compile_rules_cover_every_column_of_their_block(tex: str) -> None:
+    """Each ``sin/con torch.compile`` rule ends where its block of metrics ends.
+
+    The efficiency column went into both blocks while the spanner still said
+    three columns wide, so each block's ``Spd`` printed past the rule that was
+    supposed to name it.
+    """
+    spec = re.search(r"\\begin\{tabular\}\{@\{\}([^}]*)@\{\}\}", tex).group(1)
+    ncols = len(spec.split())
+    rules = [
+        (int(a), int(b))
+        for a, b in re.findall(r"\\cmidrule\(lr\)\{(\d+)-(\d+)\}", tex)
+    ]
+    spans = [int(n) for n in re.findall(r"\\multicolumn\{(\d+)\}\{c\}", tex)]
+
+    assert len(rules) == 2
+    (first_a, first_b), (second_a, second_b) = rules
+    assert second_a == first_b + 1  # the blocks are adjacent
+    assert second_b == ncols  # and the second one reaches the last column
+    assert spans == [first_b - first_a + 1, second_b - second_a + 1]
 
 
 def test_table_output_has_no_unbalanced_braces() -> None:

@@ -618,6 +618,25 @@ def _legend_block(extra_lines: list[str] | None = None) -> str:
     return "\n".join(lines)
 
 
+def _compile_spanner(lead: int, per_block: int, ncols: int) -> list[str]:
+    """The sin/con ``torch.compile`` spanner, plus the rules underneath it.
+
+    Computed from the block widths rather than written out. Both headers used
+    to carry a literal ``\\multicolumn{3}`` over a ``\\cmidrule{7-9}``, so adding
+    the efficiency column left each rule a column short and the ``Spd`` of a
+    block printed outside the span that names it.
+    """
+    first, mid = lead + 1, lead + per_block
+    return [
+        "& " * lead
+        + r"\multicolumn{" + str(per_block) + r"}{c}{\textbf{"
+        + tt("header_no_compile") + r"}} & "
+        + r"\multicolumn{" + str(per_block) + r"}{c}{\textbf{"
+        + tt("header_with_compile") + r"}} \\",
+        rf"\cmidrule(lr){{{first}-{mid}}}\cmidrule(lr){{{mid + 1}-{ncols}}}",
+    ]
+
+
 # ── Merged base table (ensemble+CV) ───────────────────────────────────────────
 
 
@@ -667,12 +686,7 @@ def gen_base_merged_tex(
         r"\setlength{\tabcolsep}{2.5pt}",
         r"\begin{tabular}{@{} l l l c c l r r r r r r r r @{}}",
         r"\toprule",
-        (
-            r" & & & & & & "
-            r"\multicolumn{3}{c}{\textbf{" + tt("header_no_compile") + r"}} & "
-            r"\multicolumn{3}{c}{\textbf{" + tt("header_with_compile") + r"}} \\"
-        ),
-        r"\cmidrule(lr){7-9}\cmidrule(lr){10-12}",
+        *_compile_spanner(n_info + n_label, n_data // 2, ncols),
         (
             f"\\textbf{{{tt('col_exp')}}} & \\textbf{{{tt('col_model')}}} & "
             f"\\textbf{{{tt('col_dataset')}}} & \\textbf{{{tt('col_type')}}} & "
@@ -814,18 +828,13 @@ def gen_hpo_merged_tex(
         r"\begingroup",
         r"\scriptsize",
         r"\renewcommand{\arraystretch}{1.15}",
-        # Fourteen columns at 4 pt of gutter each side overflow the text
+        # Thirteen columns at 4 pt of gutter each side overflow the text
         # block by 40 pt, which LaTeX reports and prints anyway. The gutter is
         # what gives: the type stays at the size the rest of the document reads.
         r"\setlength{\tabcolsep}{2.5pt}",
         r"\begin{tabular}{@{} l l l c l r r r r r r r r @{}}",
         r"\toprule",
-        (
-            r" & & & & & "
-            r"\multicolumn{3}{c}{\textbf{" + tt("header_no_compile") + r"}} & "
-            r"\multicolumn{3}{c}{\textbf{" + tt("header_with_compile") + r"}} \\"
-        ),
-        r"\cmidrule(lr){6-8}\cmidrule(lr){9-11}",
+        *_compile_spanner(n_info + n_label, n_data // 2, ncols),
         (
             f"\\textbf{{{tt('col_exp')}}} & \\textbf{{{tt('col_model')}}} & "
             f"\\textbf{{{tt('col_dataset')}}} & \\textbf{{{tt('col_n')}}} & "
