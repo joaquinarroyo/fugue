@@ -1,7 +1,7 @@
 """Executors compared on a set of runs, once without ``torch.compile`` and once with.
 
 This was two modules, ``gen_base`` and ``gen_hpo``, 204 and 203 lines and 83%
-identical: the same slicing, the same series construction, the same eight
+identical: the same slicing, the same series construction, the same nine
 plots, the same summary. They differed in five things — which workloads the
 runs come from, what the output subfolder is called, whether the scheduler is
 part of a series key, and which table to emit — so those are arguments now and
@@ -9,8 +9,8 @@ the body exists once.
 
 Outputs, per comparison ``<slug>``:
 
-    <slug>_nocompile/   -> the eight plots, without torch.compile
-    <slug>_compile/     -> the same eight, with it
+    <slug>_nocompile/   -> the nine plots, without torch.compile
+    <slug>_compile/     -> the same nine, with it
     table_<slug>.{tex,pdf}
 """
 
@@ -78,7 +78,7 @@ def _plots_for_slice(
     exps: list[str],
     no_summary: bool,
 ) -> None:
-    """The eight-plot set for one compile slice."""
+    """The nine-plot set for one compile slice."""
     gdf, idf = slice_by_compile(groups, individual, exps, compile_)
     gdf = gdf[gdf["executor"].isin(executors)]
     if not idf.empty:

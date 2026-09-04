@@ -253,18 +253,21 @@ from the ranges in `[project].dependencies`.
 `.github/workflows/ci.yml` runs four parallel jobs on push to `main` and on every PR:
 - **ruff** — `ruff check` + `ruff format --check`
 - **typecheck** — `mypy` against CPU torch and the installed package (cached)
-- **tests** — `pytest tests/` (CPU torch wheels, package installed `--no-deps`)
+- **tests** — `pytest tests/` (CPU torch wheels, the full dependency set)
 - **package** — build the wheel, `twine check`, install it clean, run `fugue --help`
 
-Two deliberate asymmetries between jobs, both load-bearing:
+One deliberate asymmetry between jobs, and one property that used to be one:
 
-- **tests installs `--no-deps`.** `ray`, `sklearn`, `transformers` and
-  `datasets` are left out so the suite proves nothing imports them at module
-  level. Resolving the full pyproject here would pull them in and silently
-  retire that check.
 - **typecheck installs torch; it used to not.** Without torch, every
   `Tensor | Module` union collapses to `Any` and the gate passes while
   checking nothing — it was hiding 38 real errors.
+- **the cheap paths must not import `ray`, `sklearn`, `transformers` or
+  `datasets`.** This was enforced by installing tests `--no-deps`, so that
+  their absence asserted it. That is an install strategy standing in for a
+  test, and it retires itself the moment somebody resolves the full pyproject
+  — which happened. `tests/test_heavy_deps_stay_lazy.py` asserts it directly
+  now, the same way `test_torch_free_paths.py` does for torch, so the tests job
+  installs everything and the check survives it.
 
 Path filters skip CI on docs-only changes (`*.md`, `*.pdf`, `*.png`, `*.tex`, `figs/2026-*`, `runs/`).
 Concurrency cancels in-flight runs when a new commit lands on the same ref.
