@@ -25,6 +25,7 @@ from typing import NamedTuple
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from matplotlib import patheffects
 
 from fugue.core.executors import get_executor
 from fugue.figs.gen_tables import (
@@ -59,6 +60,14 @@ from fugue.figs.plotter import (
 # Which experiments actually get drawn comes from the data — anything else with
 # ablation rows is appended, and the grid grows to fit.
 ABLATION_ORDER = ["E16", "E17", "E15", "E12", "E06", "E01"]
+
+#: Outer white left around both grids when they are saved. The tight
+#: bounding box crops to the ink, which put the top row's titles and the
+#: bottom row's labels flush against the edge of the file. It is the only
+#: way to add that margin — a margin left inside the figure is exactly what
+#: a tight box removes — and it is small because it widens the file too: a
+#: file wider than the text block is one LaTeX scales down, type included.
+_OUTER_PAD_IN = 0.045
 
 
 def ablation_experiments(groups_df: pd.DataFrame) -> list[str]:
@@ -260,12 +269,25 @@ def gen_ablation_plots(
     _plot_speedup(agg, out_dir, exps, gpu_name=gpu_name)
 
 
+#: Left margin the family labels are written into, as a fraction of the
+#: figure. Constrained layout only reserves room for what it owns, and a
+#: ``fig.text`` is not that: the labels were written at x = 0.01 over a grid
+#: that had already been laid out flush to the left edge, so each family name
+#: landed on top of the ``Baseline`` / ``Vmap`` tick labels of its first row.
+_FAMILY_MARGIN = 0.052
+
+
 def _draw_family_labels(fig, y_positions: tuple[float, float, float]) -> None:
     """Name the three row families down the left edge of the canonical grid."""
     keys = ("ablation_heterogeneous", "ablation_struct_homog", "ablation_pure_homog")
+    # The grid is pushed right first, so the strip the labels are about to be
+    # written into is empty.
+    engine = fig.get_layout_engine()
+    if engine is not None:
+        engine.set(rect=(_FAMILY_MARGIN, 0, 1 - _FAMILY_MARGIN, 1))
     for y, key in zip(y_positions, keys):
         fig.text(
-            0.01,
+            0.008,
             y,
             pt(key),
             va="center",
@@ -360,8 +382,15 @@ def _plot_throughput(
         out_dir,
         "ablation_throughput.png",
         gpu_name=gpu_name,
+        pad_inches=_OUTER_PAD_IN,
     )
 
+
+#: A value printed beside its marker lands on the ladder it annotates --
+#: the two branches run within a few percent of each other on most
+#: experiments, so there is no offset that clears both lines. A white halo
+#: lets the number cross one and stay legible.
+_LABEL_HALO = [patheffects.withStroke(linewidth=2.6, foreground="white")]
 
 _COLOR_TRUNK = "#555555"
 _COLOR_STREAMS = "#2CA02C"
@@ -445,6 +474,7 @@ def _plot_speedup(
                     ha="center",
                     fontsize=8,
                     color=_COLOR_TRUNK,
+                    path_effects=_LABEL_HALO,
                 )
         # Annotations at x_step (C and D)
         if not math.isnan(spd_streams):
@@ -457,6 +487,7 @@ def _plot_speedup(
                 va="center",
                 fontsize=8,
                 color=_COLOR_STREAMS,
+                path_effects=_LABEL_HALO,
             )
         if not math.isnan(spd_compile):
             ax.annotate(
@@ -468,6 +499,7 @@ def _plot_speedup(
                 va="center",
                 fontsize=8,
                 color=_COLOR_COMPILE,
+                path_effects=_LABEL_HALO,
             )
         # Annotations at x_terminal (C+FL and D+FL)
         if not math.isnan(spd_cfl):
@@ -480,6 +512,7 @@ def _plot_speedup(
                 va="center",
                 fontsize=8,
                 color=_COLOR_CFL,
+                path_effects=_LABEL_HALO,
             )
         if not math.isnan(spd_fl):
             ax.annotate(
@@ -491,6 +524,7 @@ def _plot_speedup(
                 va="center",
                 fontsize=8,
                 color=_COLOR_DFL,
+                path_effects=_LABEL_HALO,
             )
 
         ax.set_xticks([x_baseline, x_vmap, x_step, x_terminal])
@@ -557,8 +591,15 @@ def _plot_speedup(
         ]
         if y_vals:
             y_min, y_max = min(y_vals), max(y_vals)
-            margin = (y_max - y_min) * 0.18 + 0.05
-            ax.set_ylim(y_min - margin * 0.5, y_max + margin)
+            # Room for the numbers, above and below. Every point on this
+            # figure carries its value, printed above it on the trunk and
+            # beside it on the branches, and the old margins were sized for
+            # the markers alone: the topmost label ran into the panel title
+            # and the bottom one sat on the axis. A ladder whose two ends are
+            # equal — every rung within noise of the baseline — still gets the
+            # constant term, or the margin collapses with the range.
+            margin = (y_max - y_min) * 0.34 + 0.045
+            ax.set_ylim(y_min - margin, y_max + margin)
 
         desc = exp_description(exp_id).replace(r"\,", " ")
         ax.set_title(f"{exp_id}: {desc}", fontsize=10)
@@ -573,6 +614,7 @@ def _plot_speedup(
         out_dir,
         "ablation_speedup.png",
         gpu_name=gpu_name,
+        pad_inches=_OUTER_PAD_IN,
     )
 
 
