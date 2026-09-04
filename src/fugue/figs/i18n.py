@@ -190,13 +190,16 @@ _PLOT: dict[str, dict[str, str]] = {
         "size_medium": "Modelos medianos",
         "size_large": "Modelos grandes",
         # What the marks mean — on the figure, not only in the caption
+        "corner_better": "mejor en ambos ejes",
         "evram_note": (
-            "Cada punto es un experimento ejecutado con una estrategia ·  En color pleno, "
-            "los que ninguna otra estrategia del mismo experimento supera en ambas métricas"
+            "Cada punto es un experimento ejecutado con una estrategia ·  La línea gris une los "
+            "puntos de un mismo experimento, sólo para poder seguirlos ·  En color pleno, los "
+            "que ninguna otra estrategia del mismo experimento supera en ambas métricas"
         ),
         "scatter_note": (
-            "Cada punto es un experimento ejecutado con una estrategia ·  La línea une, dentro "
-            "de cada experimento, los puntos que ninguna otra supera en tiempo y ocupación a la vez"
+            "Cada punto es un experimento ejecutado con una estrategia ·  La línea gris une los "
+            "puntos de un mismo experimento, sólo para poder seguirlos ·  En color pleno, los "
+            "que ninguna otra estrategia del mismo experimento supera en tiempo y ocupación"
         ),
         # Trade-off figures
         "tradeoff_xlabel": "Tiempo, relativo al Baseline",
@@ -268,13 +271,16 @@ _PLOT: dict[str, dict[str, str]] = {
         "size_medium": "Medium models",
         "size_large": "Large models",
         # What the marks mean — on the figure, not only in the caption
+        "corner_better": "better on both axes",
         "evram_note": (
-            "Each point is one experiment run with one strategy ·  In full colour, those no "
+            "Each point is one experiment run with one strategy ·  The grey line joins the "
+            "points of one experiment, only so they can be followed ·  In full colour, those no "
             "other strategy of the same experiment beats on both metrics"
         ),
         "scatter_note": (
-            "Each point is one experiment run with one strategy ·  The line joins, within each "
-            "experiment, the points no other beats on time and occupancy at once"
+            "Each point is one experiment run with one strategy ·  The grey line joins the "
+            "points of one experiment, only so they can be followed ·  In full colour, those no "
+            "other strategy of the same experiment beats on time and occupancy"
         ),
         # Trade-off figures
         "tradeoff_xlabel": "Time, relative to the Baseline",
