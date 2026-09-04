@@ -30,12 +30,13 @@ from fugue.figs.plotter import (  # noqa: E402
     FIG_WIDTH_IN,
     LABEL_PT_MAX,
     _bar_plot,
-    _fit_axis,
     _metric_figure,
     compact_number,
     executor_label,
     fit_bar_labels,
     keys_above,
+    metric_scale,
+    shared_scales,
     tick_number,
 )
 
@@ -295,7 +296,7 @@ def test_the_axis_goes_logarithmic_when_the_campaign_does_not_fit_on_a_linear_on
     tight = _grid(4)  # 100 to 700: one axis holds it
     fig, ax = plt.subplots()
     _bar_plot(ax, tight, _exps(4), SERIES, COLORS, "mean", "std")
-    _fit_axis(ax, tight)
+    metric_scale(tight).apply(ax)
     assert ax.get_yscale() == "linear"
     plt.close(fig)
 
@@ -303,9 +304,54 @@ def test_the_axis_goes_logarithmic_when_the_campaign_does_not_fit_on_a_linear_on
     wide.loc[wide["exp_id"] == "E04", "mean"] *= 1000
     fig, ax = plt.subplots()
     _bar_plot(ax, wide, _exps(4), SERIES, COLORS, "mean", "std")
-    _fit_axis(ax, wide)
+    metric_scale(wide).apply(ax)
     assert ax.get_yscale() == "log"
     # Every bar still inside the frame, which is the point of moving the floor.
     bottom, top = ax.get_ylim()
     assert bottom < wide["mean"].min() and top > wide["mean"].max()
     plt.close(fig)
+
+
+def _groups(factor: float) -> pd.DataFrame:
+    """A minimal ``master_groups`` slice, in the columns the metrics read."""
+    return pd.DataFrame(
+        [
+            {
+                "exp_id": f"E{i:02d}",
+                "executor": s,
+                "series_key": s,
+                "T_group": factor * (100.0 * i + 10 * j),
+                "throughput_group": factor * (50.0 * i + 5 * j),
+                "energy_group": factor * (200.0 * i + 20 * j),
+                "total_samples": 1000.0,
+                "gpu_util_mean": 40.0 + 10 * j,
+                "gpu_util_max": 60.0 + 10 * j,
+                "vram_peak_mb": factor * (300.0 * i + 30 * j),
+            }
+            for i in range(1, 4)
+            for j, s in enumerate(SERIES)
+        ]
+    )
+
+
+def test_a_compile_pair_is_drawn_on_one_scale() -> None:
+    """The two slices of the compile factor share the axes they are read on.
+
+    The document stacks them as (a) and (b) and the surrounding text asks the
+    reader to compare the panels. Measured slice by slice they came out on axes
+    that disagreed — the base speedup panels reached 3.0 and 2.0 — so two bars
+    of equal height were two different numbers.
+    """
+    quiet, loud = _groups(1.0), _groups(3.0)
+    empty = pd.DataFrame()
+
+    scales = shared_scales([(quiet, empty), (loud, empty)], SERIES)
+
+    assert scales, "no metric produced a scale from the fixture"
+    # The scale each metric is handed reaches the taller slice — which is the
+    # whole point: measured on `quiet` alone it would not, and `loud` would
+    # then be drawn out through the top of its frame.
+    for fname, scale in scales.items():
+        assert scale.top > scale.bottom, fname
+    assert scales["wallclock.png"].top >= float(loud["T_group"].max())
+    assert scales["vram_peak.png"].top >= float(loud["vram_peak_mb"].max())

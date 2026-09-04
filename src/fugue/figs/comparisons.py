@@ -131,6 +131,15 @@ register_comparison(
 
 register_comparison(
     Comparison(
+        slug="interaction",
+        help="what compiling did to each strategy, as one ratio per experiment",
+        target="fugue.figs.interaction:generate",
+        rows_target="fugue.figs.interaction:rows",
+    )
+)
+
+register_comparison(
+    Comparison(
         slug="tradeoffs",
         help="what concurrency costs, on the axes where the cost varies",
         target="fugue.figs.tradeoffs:generate",

@@ -37,6 +37,7 @@ from fugue.figs.gen_tables import (
     load_registry,
 )
 from fugue.figs.plotter import (
+    Scale,
     add_series_key,
     compile_slices,
     experiments_for_modes,
@@ -47,6 +48,7 @@ from fugue.figs.plotter import (
     print_summary,
     run_all_plots,
     series_order,
+    shared_scales,
     slice_by_compile,
 )
 
@@ -67,7 +69,27 @@ class Spec:
     empty_note: str
 
 
-def _plots_for_slice(
+@dataclass(frozen=True)
+class _Slice:
+    """One compile slice, sliced and keyed but not yet drawn.
+
+    Preparing every slice before drawing any of them is what lets the scales be
+    measured across all of them (:func:`shared_scales`). Drawn slice by slice,
+    each figure asked its own numbers for an axis and the pair the document
+    stacks came out on two — which is the comparison the text asks for, made
+    unreadable.
+    """
+
+    compile_: bool
+    gdf: pd.DataFrame
+    idf: pd.DataFrame
+    experiments: list[str]
+    series_keys: list[str]
+    series_colors: dict[str, str]
+    out_dir: Path
+
+
+def _prepare_slice(
     groups: pd.DataFrame,
     individual: pd.DataFrame,
     *,
@@ -76,9 +98,8 @@ def _plots_for_slice(
     out_dir: Path,
     executors: list[str],
     exps: list[str],
-    no_summary: bool,
-) -> None:
-    """The nine-plot set for one compile slice."""
+) -> _Slice:
+    """Slice the results by compile value and give every row its series key."""
     gdf, idf = slice_by_compile(groups, individual, exps, compile_)
     gdf = gdf[gdf["executor"].isin(executors)]
     if not idf.empty:
@@ -93,38 +114,55 @@ def _plots_for_slice(
             how="left",
         )
 
-    present_exps = [e for e in exps if e in gdf["exp_id"].unique()]
     series_keys = series_order(gdf, executors, group_by)
-    series_colors = make_series_palette(series_keys, group_by)
+    return _Slice(
+        compile_=compile_,
+        gdf=gdf,
+        idf=idf,
+        experiments=[e for e in exps if e in gdf["exp_id"].unique()],
+        series_keys=series_keys,
+        series_colors=make_series_palette(series_keys, group_by),
+        out_dir=out_dir,
+    )
 
-    print(f"  Experiments : {present_exps}")
+
+def _draw_slice(
+    sl: _Slice,
+    *,
+    executors: list[str],
+    no_summary: bool,
+    scales: dict[str, Scale],
+) -> None:
+    """The nine-plot set for one compile slice, on the shared scales."""
+    print(f"  Experiments : {sl.experiments}")
     print(
         f"  Executors   : {executors}  "
-        f"compile: {'compile' if compile_ else 'no-compile'}"
+        f"compile: {'compile' if sl.compile_ else 'no-compile'}"
     )
-    print(f"  Series      : {series_keys}")
+    print(f"  Series      : {sl.series_keys}")
 
-    if gdf.empty:
+    if sl.gdf.empty:
         print("  No data — skipping.")
         return
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    gpu_name = extract_gpu_name(gdf)
+    sl.out_dir.mkdir(parents=True, exist_ok=True)
+    gpu_name = extract_gpu_name(sl.gdf)
     if gpu_name:
         print(f"  GPU         : {gpu_name}")
 
     if not no_summary:
-        print_summary(gdf, series_keys, present_exps)
+        print_summary(sl.gdf, sl.series_keys, sl.experiments)
 
     run_all_plots(
-        gdf,
-        idf,
-        present_exps,
-        series_keys,
-        series_colors,
+        sl.gdf,
+        sl.idf,
+        sl.experiments,
+        sl.series_keys,
+        sl.series_colors,
         executors,
-        out_dir,
+        sl.out_dir,
         gpu_name=gpu_name,
+        scales=scales,
     )
 
 
@@ -144,20 +182,35 @@ def generate(ctx: Context, spec: Spec) -> None:
     )
     individual = ctx.individual if kept is None else kept
 
-    for compile_ in compile_slices(filtered):
-        subfolder = f"{spec.slug}_{'compile' if compile_ else 'nocompile'}"
-        print("=" * 60)
-        print(f"  [{spec.slug}/{'compile' if compile_ else 'nocompile'}] {subfolder}")
-        _plots_for_slice(
+    slices = [
+        _prepare_slice(
             filtered,
             individual,
             compile_=compile_,
             spec=spec,
-            out_dir=ctx.out_dir / subfolder,
+            out_dir=ctx.out_dir
+            / f"{spec.slug}_{'compile' if compile_ else 'nocompile'}",
             executors=executors,
             exps=exps,
-            no_summary=ctx.no_summary,
         )
+        for compile_ in compile_slices(filtered)
+    ]
+
+    # Measured over every slice, before any of them is drawn. Compilation is a
+    # factor of this design and not a second study, so the figure that reports
+    # it twice has to report it on one scale — otherwise two bars of the same
+    # height are two different numbers and the reader cannot tell.
+    scales = shared_scales(
+        [(sl.gdf, sl.idf) for sl in slices if not sl.gdf.empty], executors
+    )
+
+    for sl in slices:
+        print("=" * 60)
+        print(
+            f"  [{spec.slug}/{'compile' if sl.compile_ else 'nocompile'}] "
+            f"{sl.out_dir.name}"
+        )
+        _draw_slice(sl, executors=executors, no_summary=ctx.no_summary, scales=scales)
         print()
 
     print("=" * 60)

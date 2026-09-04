@@ -222,6 +222,8 @@ _PLOT: dict[str, dict[str, str]] = {
         "energy_eff_rel_ylabel": "Eficiencia energética, relativa al Baseline",
         # Speedup
         "speedup_ylabel": "Speedup (vs. Baseline)",
+        # The compile factor, as a ratio: under 1 compilar acortó la corrida.
+        "compile_effect_ylabel": "Tiempo compilando / tiempo sin compilar",
         # GPU utilization
         "gpu_util_ylabel": "Utilización GPU (%)",
         # VRAM
@@ -281,6 +283,8 @@ _PLOT: dict[str, dict[str, str]] = {
         "energy_eff_rel_ylabel": "Energy efficiency, relative to the Baseline",
         # Speedup
         "speedup_ylabel": "Speedup (vs Baseline)",
+        # The compile factor, as a ratio: under 1, compiling shortened the run.
+        "compile_effect_ylabel": "Time compiling / time without compiling",
         # GPU utilization
         "gpu_util_ylabel": "GPU Utilization (%)",
         # VRAM
