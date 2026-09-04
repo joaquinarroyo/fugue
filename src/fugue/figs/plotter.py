@@ -27,6 +27,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import colorsys
 from collections.abc import Callable, Iterable, Sequence
 from functools import lru_cache
 from pathlib import Path
@@ -551,24 +552,77 @@ def add_series_key(df: pd.DataFrame, group_by: list[str]) -> pd.DataFrame:
     return df
 
 
+def shades_of(color: str, n: int) -> list[str]:
+    """*n* readable variants of *color*, same hue and saturation.
+
+    Only the lightness moves, and inside a band that keeps every shade a bar
+    on white paper: too light and it disappears against the grid, too dark and
+    two of them stop being distinguishable. The point is that the family still
+    reads as one executor.
+    """
+    if n == 1:
+        return [color]
+    h, lightness, sat = colorsys.rgb_to_hls(*matplotlib.colors.to_rgb(color))
+    lo = max(0.30, lightness - 0.15)
+    hi = min(0.76, lightness + 0.15)
+    return [
+        matplotlib.colors.to_hex(
+            colorsys.hls_to_rgb(h, lo + (hi - lo) * i / (n - 1), sat)
+        )
+        for i in range(n)
+    ]
+
+
 def make_series_palette(series_keys: list[str], group_by: list[str]) -> dict[str, str]:
     """
     Return a colour mapping for each series key.
 
-    - Default mode (``group_by == ["executor"]``): use ``EXECUTOR_COLORS`` via
-      reverse-lookup of the label back to the executor token.
-    - Compound mode: cycle through ``tab10``.
+    Every series keeps the colour of the executor it belongs to. A series is
+    an executor plus whatever tells its runs apart -- in HPO, the scheduler --
+    so the four Ray series come out as shades of Ray rather than as four
+    unrelated hues.
+
+    Compound grouping used to cycle ``tab10`` over every key, which repainted
+    the baseline, MPS and the unified model in the HPO figures: the same three
+    executors carried one colour in the base figures and another two pages
+    later, and the four Ray schedulers looked like four more executors.
+
+    A key that names no declared executor -- grouping by compile alone, say --
+    still falls back to the categorical map, and one that names an executor
+    without a colour falls back to grey.
     """
+    label_to_color = {EXECUTOR_LABELS.get(e, e): c for e, c in EXECUTOR_COLORS.items()}
+
     if group_by == ["executor"]:
-        label_to_color = {
-            EXECUTOR_LABELS.get(e, e): c for e, c in EXECUTOR_COLORS.items()
-        }
         return {sk: label_to_color.get(sk, "#999999") for sk in series_keys}
 
+    def executor_of(series_key: str) -> str:
+        """The declared label this key starts with, longest first.
+
+        Longest, so "Modelo Unificado" is not read as a variant of a "Modelo"
+        executor if one is ever registered.
+        """
+        named = [
+            label
+            for label in label_to_color
+            if series_key == label or series_key.startswith(f"{label} (")
+        ]
+        return max(named, key=len) if named else ""
+
+    families: dict[str, list[str]] = {}
+    for sk in series_keys:
+        families.setdefault(executor_of(sk), []).append(sk)
+
     cmap = matplotlib.colormaps["tab10"]
-    return {
-        sk: matplotlib.colors.to_hex(cmap(i % 10)) for i, sk in enumerate(series_keys)
-    }
+    palette: dict[str, str] = {}
+    for label, keys in families.items():
+        if not label:
+            for sk in keys:
+                palette[sk] = matplotlib.colors.to_hex(cmap(series_keys.index(sk) % 10))
+            continue
+        for sk, shade in zip(keys, shades_of(label_to_color[label], len(keys))):
+            palette[sk] = shade
+    return {sk: palette[sk] for sk in series_keys}
 
 
 def series_order(
