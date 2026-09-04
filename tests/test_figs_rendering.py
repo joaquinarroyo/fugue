@@ -20,9 +20,15 @@ import pytest
 
 matplotlib.use("Agg")
 
+import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.patches import Rectangle  # noqa: E402
+
+from fugue.core.executors import executor_slugs  # noqa: E402
 from fugue.figs.plotter import (  # noqa: E402
     FIG_WIDTH_IN,
     compact_number,
+    executor_label,
+    keys_above,
     metric_panels,
     tick_number,
 )
@@ -126,7 +132,7 @@ def _exps(n: int) -> list[str]:
 
 
 def test_a_series_missing_from_one_experiment_keeps_its_slot() -> None:
-    """Rows have to mean the same thing in every panel: the key names them once."""
+    """Columns have to mean the same thing in every panel: the key names them once."""
     df = _grid(2)
     df = df[~((df["exp_id"] == "E01") & (df["series_key"] == "mp"))]
     fig = metric_panels(df, _exps(2), SERIES, COLORS, "metric")
@@ -134,7 +140,7 @@ def test_a_series_missing_from_one_experiment_keeps_its_slot() -> None:
     drawn = [ax for ax in fig.axes if ax.get_title()]
     assert {ax.get_title() for ax in drawn} == {"E01", "E02"}
     for ax in drawn:
-        assert ax.get_ylim() == (len(SERIES) - 0.5, -0.5)
+        assert ax.get_xlim() == (-0.5, len(SERIES) - 0.5)
 
 
 def test_a_panel_with_nothing_to_draw_is_switched_off() -> None:
@@ -155,5 +161,76 @@ def test_every_bar_starts_at_zero() -> None:
     fig = metric_panels(_grid(4), _exps(4), SERIES, COLORS, "metric")
     assert fig is not None
     for ax in (a for a in fig.axes if a.get_title()):
-        assert ax.get_xlim()[0] == 0
-        assert ax.get_xscale() == "linear"
+        assert ax.get_ylim()[0] == 0
+        assert ax.get_yscale() == "linear"
+
+
+def test_the_bars_stand_up_and_the_metric_is_the_vertical_axis() -> None:
+    """The orientation rule, which used to be whatever the figure was born as.
+
+    A bar lies down when it carries its own name beside it — the ablation
+    ladder, whose six configurations are named at the left of each bar. These
+    panels name their series once, in the key above the grid, so there is no
+    long label to rotate and the metric goes where a reader of a bar chart
+    looks for it. See *Bar orientation* in ``figs/plotter.py``.
+    """
+    fig = metric_panels(_grid(4), _exps(4), SERIES, COLORS, "metric")
+    assert fig is not None
+    assert fig.get_supylabel() == "metric"
+    assert not fig.get_supxlabel()
+    for ax in (a for a in fig.axes if a.get_title()):
+        # Every bar sits on y = 0 and rises; a horizontal one would have its
+        # base on the vertical axis instead.
+        bars = [p for p in ax.patches if isinstance(p, Rectangle)]
+        assert bars and {round(bar.get_y(), 6) for bar in bars} == {0.0}
+        # And the categories are the x positions, unlabelled: the key names
+        # them, so a tick under each bar would be the same four words eleven
+        # times over.
+        assert list(ax.get_xticks()) == []
+
+
+# ── The key ──────────────────────────────────────────────────────────────────
+
+
+def _key_labels(handles: list) -> list[str]:
+    """The key `keys_above` draws for *handles*, in the order it draws it."""
+    fig, ax = plt.subplots()
+    keys_above(ax, handles)
+    drawn = [text.get_text() for text in fig.legends[0].get_texts()]
+    plt.close(fig)
+    # A key wide enough to wrap is padded to a rectangle with blank entries.
+    return [label for label in drawn if label.strip()]
+
+
+def _marks(labels: list[str]) -> list:
+    return [plt.Line2D([0], [0], marker="o", linestyle="none", label=l) for l in labels]
+
+
+def test_the_key_reads_in_the_order_the_document_introduces_them() -> None:
+    """One order for the whole document, whatever order a figure drew in.
+
+    The scatters built their key from `sorted()` over the slugs and the
+    trade-offs from the rows, so the same four names came out as *MPS, Ray,
+    Baseline, Modelo Unificado* in one figure and differently in the next.
+    """
+    expected = [executor_label(slug) for slug in executor_slugs()]
+    assert _key_labels(_marks(sorted(expected))) == expected
+    assert _key_labels(_marks(list(reversed(expected)))) == expected
+
+
+def test_a_series_with_a_qualifier_sorts_with_its_executor() -> None:
+    """The HPO figures draw one series per scheduler, all of them Ray's."""
+    baseline, mps, ray = (executor_label(s) for s in ("seq", "mp", "ray"))
+    handles = _marks([f"{ray} (fifo)", mps, f"{ray} (asha)", baseline])
+    assert _key_labels(handles) == [baseline, mps, f"{ray} (fifo)", f"{ray} (asha)"]
+
+
+def test_what_is_not_a_strategy_closes_the_key() -> None:
+    """Size classes, reference laws, isocurves: after the strategies, in order."""
+    mps = executor_label("mp")
+    handles = _marks(["Modelos pequeños", mps, "cada job paga su memoria entera"])
+    assert _key_labels(handles) == [
+        mps,
+        "Modelos pequeños",
+        "cada job paga su memoria entera",
+    ]
