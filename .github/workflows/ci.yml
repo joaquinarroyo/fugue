@@ -126,9 +126,10 @@ jobs:
 
       # Everything the package declares, ray and transformers included. This
       # used to install a deliberately minimal subset, so that their absence
-      # asserted nothing imports them at module level; that belongs in a test
-      # rather than in an install strategy, and until one exists the gate runs
-      # against the real dependency set.
+      # asserted nothing imports them at module level. That check now lives in
+      # tests/test_heavy_deps_stay_lazy.py, where it belongs: an install
+      # strategy standing in for a test retires itself the moment somebody
+      # changes the install.
       - run: pip install -e .
 
       # Thresholds live in [tool.coverage.report] in pyproject.toml.
