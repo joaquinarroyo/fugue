@@ -101,12 +101,13 @@ FIG_HEIGHT_IN = 3.3
 # configurations are named under their own bars, tilted, which costs less than
 # the second orientation cost the reader.
 #
-# The number over a bar is not part of the grammar, it is a concession: it is
-# printed only while the chart is sparse enough for it (`show_labels`, the same
-# threshold in both drawers). Past that the axis carries the magnitude and the
-# table beside the figure carries the digits — which is what the tables are
-# for, and why a figure that fights to keep four decimals on forty bars is
-# solving the wrong problem.
+# Every bar carries its own value, abbreviated: `1.67k`, `455k`, `1.2M`
+# (`compact_number`, three significant figures). What the crowd changes is how
+# the number is set and not whether it is there — at print width forty bars
+# leave about eight points each, less than "10.5k" is wide, so past two dozen
+# bars the labels stand on their side and cost their line height instead of
+# their length. They matter most exactly where they are hardest to fit: on a
+# logarithmic axis, where the eye cannot read a length off the frame.
 #
 # It used to be "a bar lies down when it carries its own name beside it", and
 # the result was three bar languages in one document.
@@ -787,6 +788,53 @@ def compute_speedup(groups_df: pd.DataFrame) -> pd.DataFrame:
 # ── Plotting helpers ─────────────────────────────────────────────────────────
 
 
+#: The number over a bar, in points: as large as the house sets a tick, and
+#: never smaller than this. Below five points a figure printed at natural size
+#: stops being readable, and the answer is fewer bars per row rather than
+#: smaller type — see :func:`fit_bar_labels`.
+LABEL_PT_MAX = 7.0
+LABEL_PT_MIN = 5.0
+
+#: White between two neighbouring labels, in inches. Touching is not fitting.
+LABEL_GAP_IN = 0.02
+
+
+def fit_bar_labels(ax: plt.Axes) -> float:
+    """Set the value labels as large as they can be without touching.
+
+    Returns the size used, or 0 when even :data:`LABEL_PT_MIN` leaves two of
+    them overlapping — which is the caller's cue to wrap the groups over
+    another row.
+
+    Overlap is asked of the drawn boxes rather than computed from the bar
+    pitch: two labels side by side at very different heights do not collide,
+    and on a logarithmic axis that is most of them. The alternative is what
+    this replaced — a font size and a row count chosen by looking at one
+    figure, which is how "5.5 pt over two rows" ends up in the code.
+    """
+    if not ax.texts:
+        return 0.0
+    fig = ax.figure
+    for size in (7.0, 6.5, 6.0, 5.5, LABEL_PT_MIN):
+        for text in ax.texts:
+            text.set_fontsize(size)
+        fig.canvas.draw()
+        # The Agg canvas this module draws on always has a renderer; the base
+        # class it is typed as does not promise one.
+        renderer = fig.canvas.get_renderer()  # type: ignore[attr-defined]
+        boxes = [t.get_window_extent(renderer) for t in ax.texts]
+        pad = LABEL_GAP_IN * fig.dpi
+        if not any(
+            a.expanded(1.0, 1.0).overlaps(b.padded(pad))
+            for i, a in enumerate(boxes)
+            for b in boxes[i + 1 :]
+        ):
+            return size
+    for text in ax.texts:
+        text.remove()
+    return 0.0
+
+
 def _bar_plot(
     ax: plt.Axes,
     df: pd.DataFrame,
@@ -823,12 +871,11 @@ def _bar_plot(
         (sk for sk in series_keys if sk in df[series_col].unique()), key=key_rank
     )
     n = len(present)
-    # A value printed on every bar stops being readable once the groups fill
-    # the column: at print width, forty bars leave about eight points each.
-    # Where that happens the table beside the figure carries the numbers.
-    show_labels = show_labels and len(experiments) * max(n, 1) <= 24
+    # Every bar carries its value, abbreviated: `1.67k`, `455k`, `1.2M`. How
+    # large the number is set is not decided here — :func:`fit_bar_labels`
+    # measures what was drawn and shrinks it to the room between two bars.
     x = np.arange(len(experiments))
-    width = 0.75 / max(n, 1)
+    width = 0.92 / max(n, 1)
 
     all_tops: list[float] = []
 
@@ -872,23 +919,27 @@ def _bar_plot(
         ]
 
         if show_labels:
-            for pos, v, keep in zip(positions, vals, drawn):
+            for pos, v, e, keep in zip(positions, vals, errors, drawn):
                 if keep:
-                    ax.text(
-                        pos,
-                        v * 1.01,
-                        f"{v:{fmt}}",
+                    # Offset in points rather than a factor on the value: the
+                    # gap above the bar has to be the same on a linear axis and
+                    # on a logarithmic one, and `v * 1.01` is a hair on one and
+                    # a centimetre on the other. It also has to clear the error
+                    # bar, which is drawn from the same tip.
+                    ax.annotate(
+                        compact_number(v),
+                        (pos, v + (e or 0.0)),
+                        textcoords="offset points",
+                        xytext=(0, 3),
                         ha="center",
                         va="bottom",
-                        fontsize=7,
-                        rotation=45,
-                        clip_on=False,
+                        fontsize=LABEL_PT_MAX,
+                        rotation=0,
+                        color="#3a3a3a",
+                        annotation_clip=False,
                     )
 
-    # Expand ylim so error bars and labels don't clip
-    # Headroom only for labels that are actually drawn. Reserving it anyway
-    # left the tallest bar at a third of the panel on every chart dense enough
-    # to have its labels suppressed.
+    # Room above the tallest bar for its own label.
     if all_tops and show_labels:
         ax.set_ylim(top=max(all_tops) * 1.25)
 
@@ -1003,7 +1054,63 @@ def _fit_axis(ax: plt.Axes, agg: pd.DataFrame) -> None:
     if values.empty or values.max() / values.min() <= LOG_SPREAD:
         return
     ax.set_yscale("log")
-    ax.set_ylim(bottom=float(values.min()) * 0.6, top=float(values.max()) * 1.6)
+    # The top is where the tallest label ends, not where the tallest bar does:
+    # a number set on its side is as tall as it is long, and on a log axis that
+    # is a factor rather than a distance. Two and a half is about a third of a
+    # decade, which is what "455k" at 6 pt takes on a figure this tall.
+    ax.set_ylim(bottom=float(values.min()) * 0.55, top=float(values.max()) * 2.5)
+
+
+def _metric_rows(experiments: list[str], rows: int) -> list[list[str]]:
+    """The experiments split into *rows* runs of consecutive groups."""
+    per_row = -(-len(experiments) // rows)
+    return [experiments[i : i + per_row] for i in range(0, len(experiments), per_row)]
+
+
+def _draw_metric(
+    agg: pd.DataFrame,
+    experiments: list[str],
+    series_keys: list[str],
+    series_colors: dict[str, str],
+    label: str,
+    rows: int,
+    fmt: str,
+) -> tuple[plt.Figure, bool]:
+    """One figure with *rows* rows of groups, or None if the numbers do not fit.
+
+    Every row shares one axis — the scale is what makes the rows comparable —
+    and the value labels are set at one size across the figure, the smallest
+    any row could take.
+    """
+    chunks = _metric_rows(experiments, rows)
+    fig, axes = plt.subplots(
+        len(chunks),
+        1,
+        figsize=(FIG_WIDTH_IN, FIG_HEIGHT_IN + (len(chunks) - 1) * 0.9),
+        sharey=True,
+        squeeze=False,
+        layout="constrained",
+    )
+    flat = [row[0] for row in axes]
+    for ax, chunk in zip(flat, chunks):
+        _bar_plot(ax, agg, chunk, series_keys, series_colors, "mean", "std", fmt=fmt)
+        ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _pos: tick_number(v)))
+    # One key for the figure, not one per row: the rows are one chart.
+    for legend in list(fig.legends)[1:]:
+        legend.remove()
+    _fit_axis(flat[0], agg)  # shared, so the first sets all of them
+
+    sizes = [fit_bar_labels(ax) for ax in flat]
+    if all(sizes):
+        for ax in flat:
+            for text in ax.texts:
+                text.set_fontsize(min(sizes))
+
+    from fugue.figs.i18n import pt
+
+    flat[-1].set_xlabel(pt("xlabel_experiment"))
+    fig.supylabel(label, fontsize=8.5)
+    return fig, all(sizes)
 
 
 def _metric_figure(
@@ -1025,24 +1132,33 @@ def _metric_figure(
     panel per experiment with its own axis, which is a second chart language
     for the same data.
 
+    How many rows of groups it takes is not a decision, it is what the numbers
+    over the bars need: eleven experiments by four strategies is forty-four
+    labels along 5.8 inches, and "10.7k" set at a readable size does not fit in
+    the eighth of an inch that leaves per bar. So the figure is drawn again
+    with the groups wrapped over two rows, and again over three, until the
+    labels fit — the rows sharing one axis, because the scale is what makes
+    them comparable.
+
     What one shared axis costs is what it always cost: a metric that spans two
     orders of magnitude across the suite puts the small experiments near the
-    floor. The axis says so, which is a fact about the campaign rather than
-    something for the drawing to hide.
+    floor. :func:`_fit_axis` answers that with a logarithmic scale, and the
+    labels are then the only exact numbers on the figure.
     """
     if agg.empty or not experiments:
         print(f"  Skipping {fname}: no series to draw")
         return
-    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, FIG_HEIGHT_IN), layout="constrained")
-    _bar_plot(ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=fmt)
-    _fit_axis(ax, agg)
-    # Thousands rather than a `1e5` offset parked above the axis.
-    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _pos: tick_number(v)))
-    from fugue.figs.i18n import pt
-
-    ax.set_xlabel(pt("xlabel_experiment"))
-    ax.set_ylabel(label)
-    _save(fig, output_dir, fname, gpu_name=gpu_name)
+    for rows in (1, 2, 3):
+        fig, fitted = _draw_metric(
+            agg, experiments, series_keys, series_colors, label, rows, fmt
+        )
+        # Three rows and still no room is a figure that goes without its
+        # numbers rather than one that does not get drawn: the axis and the
+        # tables carry the values either way.
+        if fitted or rows == 3:
+            _save(fig, output_dir, fname, gpu_name=gpu_name)
+            return
+        plt.close(fig)
 
 
 def plot_wallclock(

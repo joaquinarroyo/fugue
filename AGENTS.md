@@ -210,10 +210,20 @@ Two things follow from the shared axis:
   stops being its value, since the frame has no zero; what it buys is that the
   comparison the figure exists for, which strategy wins *this* workload, is
   visible in every group.
-- **The number over a bar is a concession, not part of the grammar.** It is
-  printed only while the chart is sparse enough (24 bars); past that the axis
-  carries the magnitude and `table_base` / `table_hpo` / `table_ablation` carry
-  the digits.
+- **Every bar carries its own value**, abbreviated to three significant
+  figures — `1.67k`, `455k`, `1.2M`. How large it is set is measured, not
+  chosen: `fit_bar_labels` draws the numbers at 7 pt, asks the rendered boxes
+  whether any two overlap, and steps down to 5 pt while they do. Two labels
+  side by side at very different heights do not collide, which on a
+  logarithmic axis is most of them, so the question is the boxes and not the
+  bar pitch.
+- **The groups wrap when the numbers do not fit.** Eleven experiments by four
+  strategies is forty-four labels along 5.8 in, and at any readable size they
+  overlap; the figure is drawn again with the groups over two rows, and again
+  over three, until they fit. The rows share one axis — the scale is what
+  makes them comparable — and the figure is taller by 0.9 in per extra row.
+  That is why `speedup` is one row and `vram_peak` is two: `1.51` is narrower
+  than `3.87k`.
 
 The rule lives next to the drawing, at the top of `src/fugue/figs/plotter.py`.
 
@@ -224,8 +234,13 @@ horizontal: one number for the whole package. Every figure is drawn at 6.3 x
 3.3 in, so two of them read side by side in the document are two readings of
 the same picture. The scatters were 2.45 and the trade-off panels 2.5 and 3.0,
 and those were the figures that read worst — a group of seven bars in 2.2 in is
-a comb. The ablation grid is the one exception in kind, not in principle: it is
-a grid of six panels, and each of its rows is drawn to that height.
+a comb.
+
+A bar chart grows by 0.9 in for every row its numbers need (see *Bar grammar*),
+so the ones with wide labels come out at 4.2 in. That is the only thing that
+changes the height, and it is the labels that decide it, not the author. The
+ablation grid is the exception in kind rather than in principle: it is a grid
+of six panels, each row drawn to the house height.
 
 ## Key order
 
