@@ -788,6 +788,14 @@ def compute_speedup(groups_df: pd.DataFrame) -> pd.DataFrame:
 # ── Plotting helpers ─────────────────────────────────────────────────────────
 
 
+#: What a second row of groups adds to the height, in inches. Not the height of
+#: a row: the rows share the figure, so this is what the figure grows by. It is
+#: the page that fixes it — the document stacks two of these as a
+#: compile/no-compile pair, and at 0.9 the pair stopped sharing a page with
+#: text, which cost two pages and left half of another empty. Measured on the
+#: compiled PDF, not predicted.
+ROW_HEIGHT_IN = 0.45
+
 #: The number over a bar, in points: as large as the house sets a tick, and
 #: never smaller than this. Below five points a figure printed at natural size
 #: stops being readable, and the answer is fewer bars per row rather than
@@ -1086,7 +1094,7 @@ def _draw_metric(
     fig, axes = plt.subplots(
         len(chunks),
         1,
-        figsize=(FIG_WIDTH_IN, FIG_HEIGHT_IN + (len(chunks) - 1) * 0.9),
+        figsize=(FIG_WIDTH_IN, FIG_HEIGHT_IN + (len(chunks) - 1) * ROW_HEIGHT_IN),
         sharey=True,
         squeeze=False,
         layout="constrained",
