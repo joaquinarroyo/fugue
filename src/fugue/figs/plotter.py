@@ -1623,7 +1623,13 @@ def place_labels(
         # threshold a short move drew none, and in a cluster that is enough to
         # read a name against the marker next to the one it belongs to.
         min_arrow_len=1,
-        time_lim=5,
+        # A count, not a clock. With `time_lim` the solver stops when five
+        # seconds are up, so how far it got depends on what else the machine
+        # was doing: two renders of the same CSVs produced two different files,
+        # and "copy the whole render at once" stopped being checkable by
+        # comparing them. An iteration cap makes the same input give the same
+        # figure.
+        iter_lim=100,
         # A leader is for a label the solver had to drag away from its point.
         # Where only a handful are placed there is room to sit beside the
         # marker, and the line is then ink drawn between two things already
