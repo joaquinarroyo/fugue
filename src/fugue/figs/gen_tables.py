@@ -687,7 +687,10 @@ def gen_base_merged_tex(
         # Fourteen columns at 4 pt of gutter each side overflow the text
         # block by 40 pt, which LaTeX reports and prints anyway. The gutter is
         # what gives: the type stays at the size the rest of the document reads.
-        r"\setlength{\tabcolsep}{2.5pt}",
+        # 2.5 pt left it 1.8 pt over — measured on the thesis, where the text
+        # block is narrower than this preview's; 2.3 pt clears it with about
+        # three points to spare, which is a digit of room in a numeric column.
+        r"\setlength{\tabcolsep}{2.3pt}",
         r"\begin{tabular}{@{} l l l c c l r r r r r r r r @{}}",
         r"\toprule",
         *_compile_spanner(n_info + n_label, n_data // 2, ncols),
