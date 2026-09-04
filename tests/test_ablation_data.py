@@ -12,9 +12,16 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from fugue.core.executors.features import Rung
 from fugue.figs.studies.ablation import (
+    _BRANCH_COLORS,
+    _BRANCH_POS,
+    _BRANCH_SEPARATORS,
+    ABLATION_CONFIG_LABELS,
     ABLATION_CONFIGS,
     ABLATION_ORDER,
+    _ablation_rungs,
+    _branch_of,
     _build_agg,
     _fmt_spd,
     _fmt_t,
@@ -181,3 +188,50 @@ def test_formatters_render_values() -> None:
     assert "1.50" in _fmt_spd(1.5)
     assert _fmt_t(12.34) != "---"
     assert _fmt_u(55.5) != "---"
+
+
+# ── What the figures call the rungs ──────────────────────────────────────────
+
+
+def test_the_labels_are_the_rungs_own_names() -> None:
+    """They were six strings in ``figs``, positional against the sweep.
+
+    Rename a rung there and the figures kept printing the old word; add one and
+    it was drawn under its predecessor's name, because ``zip`` stops at the
+    shorter list. The executor that declares the ladder declares what to call
+    each step of it.
+    """
+    rungs = _ablation_rungs()
+    assert [rung.name for rung in rungs] == ABLATION_CONFIG_LABELS
+    assert len(ABLATION_CONFIG_LABELS) == len(ABLATION_CONFIGS)
+
+
+def test_a_rung_that_declares_no_short_name_falls_back_to_its_id() -> None:
+    """A plugin's sweep is not required to think about figures."""
+    assert Rung("C+FL: +streams +fused_loss", False, ()).name == "C+FL"
+    assert Rung("C+FL: +streams +fused_loss", False, (), short="fl").name == "fl"
+
+
+def test_the_ladder_lays_itself_out_from_the_branches() -> None:
+    """Positions, colours and separators all follow from what a rung declares.
+
+    Bars a step apart inside a branch, a wider gap between branches, and a
+    separator at the midpoint of each gap: the three of them used to be
+    literals — ``[0, 0.7, 1.8, 2.5, 3.6, 4.3]``, six hex colours and
+    ``1.25``/``3.05`` — aligned to the sweep by hand.
+    """
+    rungs = _ablation_rungs()
+    assert len(_BRANCH_POS) == len(rungs) == len(_BRANCH_COLORS)
+    assert list(np.diff(_BRANCH_POS)) == pytest.approx([0.7, 1.1, 0.7, 1.1, 0.7])
+    # One separator per gap, each between the branches it divides.
+    assert len(_BRANCH_SEPARATORS) == 2
+    for sep, (before, after) in zip(_BRANCH_SEPARATORS, [(1, 2), (3, 4)]):
+        assert _BRANCH_POS[before] < sep < _BRANCH_POS[after]
+    # A branch darkens as it goes: no two rungs of one branch share a colour.
+    for branch in ("trunk", "streams", "compile"):
+        shades = [
+            colour
+            for rung, colour in zip(rungs, _BRANCH_COLORS)
+            if _branch_of(rung) == branch
+        ]
+        assert len(set(shades)) == len(shades)

@@ -26,7 +26,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib import patheffects
-from matplotlib.ticker import FuncFormatter
+from matplotlib.ticker import FuncFormatter, MaxNLocator
 
 from fugue.core.executors import get_executor
 from fugue.figs.gen_tables import (
@@ -133,22 +133,92 @@ def _ablation_configs() -> list[tuple[bool, str]]:
 
 ABLATION_CONFIGS: list[tuple[bool, str]] = _ablation_configs()
 
-# Short forms for the figures; the executor's own rung labels ("C+FL: +streams
-# +fused_loss") are too long for an axis tick.
-ABLATION_CONFIG_LABELS = ["Baseline", "Vmap", "Streams", "fl", "Compile", "fl"]
 
-# Semantic colors per config: trunk=grays, streams=green, compile=oranges
-_BRANCH_COLORS = [
-    "#AAAAAA",  # A — Baseline (light gray)
-    "#555555",  # B — +Vmap   (medium gray)
-    "#2CA02C",  # C — +Streams (green)
-    "#1A7A1A",  # C+FL — +Streams+fl (darker green)
-    "#FF7F0E",  # D — +Compile (orange)
-    "#D62728",  # D+FL — +Compile+fl (red-orange)
-]
+def _ablation_rungs() -> list:
+    """The ladder itself, from the executor that declares it."""
+    fs = get_executor("unified_model").features()
+    sweep = fs.sweep("ablation") if fs is not None else None
+    return list(sweep.rungs) if sweep is not None else []
 
-# Non-uniform bar positions: visible gap between trunk/streams/compile groups
-_BRANCH_Y_POS = np.array([0.0, 0.7, 1.8, 2.5, 3.6, 4.3])
+
+#: What to call each rung, asked of the executor rather than written out again.
+#: These were six strings kept here, positional against the sweep: rename a rung
+#: and the figures kept the old word, add one and it was drawn under its
+#: predecessor's name. The rung says what it is called (``Rung.name``), the same
+#: way the executor says what colour it is.
+ABLATION_CONFIG_LABELS = [rung.name for rung in _ablation_rungs()]
+
+# Semantic colours per branch, light to dark: the trunk in greys, what streams
+# adds in greens, what compiling adds in oranges. A tuple per branch rather than
+# one colour per rung, so which shade a rung gets follows from where it sits in
+# its branch instead of from a list somebody has to keep aligned.
+_BRANCH_PALETTE: dict[str, tuple[str, ...]] = {
+    "trunk": ("#AAAAAA", "#555555"),
+    "streams": ("#2CA02C", "#1A7A1A"),
+    "compile": ("#FF7F0E", "#D62728"),
+}
+
+#: Distance between two branches, in bar widths. Wide enough to read as a gap.
+_BRANCH_GAP = 1.1
+
+
+def _branch_of(rung) -> str:
+    """Which of the three branches a rung belongs to, read off the rung.
+
+    Compiling is its own branch; among the rest, streams forks from the trunk.
+    Declared knowledge — ``Rung.compile`` and ``Rung.enabled`` — rather than the
+    position it happened to have in a list.
+    """
+    if rung.compile:
+        return "compile"
+    return "streams" if "streams" in rung.enabled else "trunk"
+
+
+#: Distance between two bars of the same branch.
+_BAR_STEP = 0.7
+
+
+def _ablation_layout() -> tuple[np.ndarray, list[str], list[float]]:
+    """Where each rung's bar goes, its colour, and where the branches divide.
+
+    All three used to be written out by hand — six positions, six colours and
+    two separator coordinates, all positional against the sweep. They are now
+    what the ladder says: bars a step apart inside a branch, a gap between
+    branches, the branch's palette darkening by step, and a separator at the
+    midpoint of each gap.
+    """
+    rungs = _ablation_rungs()
+    order: list[str] = []
+    for rung in rungs:
+        if _branch_of(rung) not in order:
+            order.append(_branch_of(rung))
+    counts = {b: sum(1 for r in rungs if _branch_of(r) == b) for b in order}
+
+    starts: dict[str, float] = {}
+    cursor = 0.0
+    for branch in order:
+        starts[branch] = cursor
+        cursor += _BAR_STEP * counts[branch] + (_BRANCH_GAP - _BAR_STEP)
+
+    positions: list[float] = []
+    colours: list[str] = []
+    seen: dict[str, int] = {}
+    for rung in rungs:
+        branch = _branch_of(rung)
+        index = seen.get(branch, 0)
+        seen[branch] = index + 1
+        positions.append(starts[branch] + _BAR_STEP * index)
+        shades = _BRANCH_PALETTE.get(branch, ("#7F7F7F",))
+        colours.append(shades[min(index, len(shades) - 1)])
+
+    separators = [
+        (starts[later] + starts[earlier] + _BAR_STEP * (counts[earlier] - 1)) / 2
+        for earlier, later in zip(order, order[1:])
+    ]
+    return np.array(positions), colours, separators
+
+
+_BRANCH_POS, _BRANCH_COLORS, _BRANCH_SEPARATORS = _ablation_layout()
 
 # Hand-written subtitles for the six this study was built around: they say what
 # makes each interesting ("HPO bs variable"), which no field in the registry
@@ -277,10 +347,23 @@ def gen_ablation_plots(
 #: ``fig.text`` is not that: the labels were written at x = 0.01 over a grid
 #: that had already been laid out flush to the left edge, so each family name
 #: landed on top of the ``Baseline`` / ``Vmap`` tick labels of its first row.
-_FAMILY_MARGIN = 0.052
+_FAMILY_MARGIN = 0.095
 
 
-def _draw_family_labels(fig, y_positions: tuple[float, float, float]) -> None:
+def _row_centres(fig, axes_flat: list) -> tuple[float, ...]:
+    """The vertical centre of each row of panels, in figure coordinates.
+
+    Measured rather than written down: the three positions used to be a literal
+    ``(0.83, 0.51, 0.18)``, which is only true of one layout — add a strip at
+    the top of the figure and every label slides off the row it names.
+    """
+    fig.canvas.draw()  # constrained layout settles before anything is measured
+    rows = [axes_flat[i] for i in range(0, len(axes_flat), 2)]
+    boxes = [ax.get_position() for ax in rows]
+    return tuple((box.y0 + box.y1) / 2 for box in boxes)
+
+
+def _draw_family_labels(fig, y_positions: tuple[float, ...]) -> None:
     """Name the three row families down the left edge of the canonical grid."""
     keys = ("ablation_heterogeneous", "ablation_struct_homog", "ablation_pure_homog")
     # The grid is pushed right first, so the strip the labels are about to be
@@ -332,14 +415,8 @@ def _plot_throughput(
     gpu_name: str | None = None,
 ) -> None:
     n_configs = len(ABLATION_CONFIG_LABELS)
-    # Separator y-positions (midpoint of each inter-group gap).
-    # _BRANCH_Y_POS gaps: trunk(0,0.7) → gap → streams(1.8,2.5) → gap → compile(3.6,4.3)
-    sep_trunk_streams = 1.25  # midpoint between B(0.7) and C(1.8)
-    sep_streams_compile = 3.05  # midpoint between C+FL(2.5) and D(3.6)
 
-    fig, axes_flat, labelled = _ablation_grid(exps, height_per_row=4.0)
-    if labelled:
-        _draw_family_labels(fig, (0.83, 0.51, 0.18))
+    fig, axes_flat, labelled = _ablation_grid(exps, height_per_row=3.4)
 
     for ax, exp_id in zip(axes_flat, exps):
         vals = [_get_throughput(agg, exp_id, i) for i in range(n_configs)]
@@ -349,47 +426,51 @@ def _plot_throughput(
         for i, (val, color) in enumerate(zip(vals, _BRANCH_COLORS)):
             bar_val = val if not math.isnan(val) else 0.0
             hatch = "//" if i == n_configs - 1 else None
-            ax.barh(
-                _BRANCH_Y_POS[i],
+            ax.bar(
+                _BRANCH_POS[i],
                 bar_val,
                 color=color,
                 hatch=hatch,
                 edgecolor="white" if hatch is None else "#555555",
-                height=0.6,
+                width=0.6,
             )
-            if not math.isnan(val) and val > 0:
-                ax.text(
-                    bar_val + top * 0.02,
-                    _BRANCH_Y_POS[i],
-                    f"{val:,.0f}",
-                    va="center",
-                    ha="left",
-                    fontsize=8,
-                )
 
-        # Separator lines between trunk / streams / compile groups
-        ax.axhline(y=sep_trunk_streams, color="#cccccc", linestyle="--", linewidth=0.8)
-        ax.axhline(
-            y=sep_streams_compile, color="#cccccc", linestyle="--", linewidth=0.8
+        # Where one branch of the ladder ends and the next begins.
+        for x in _BRANCH_SEPARATORS:
+            ax.axvline(x=x, color="#cccccc", linestyle="--", linewidth=0.8)
+
+        # The rung's name under its own bar. Standing bars put the category on
+        # the horizontal axis, which is where every other bar chart in the
+        # package has it; the value is read off the vertical axis, and the
+        # digits live in the ablation table.
+        ax.set_xticks(_BRANCH_POS)
+        # Tilted: "Baseline" and "Vmap" are wider than the 0.7 units between
+        # their bars, and upright they printed as one word.
+        ax.set_xticklabels(
+            ABLATION_CONFIG_LABELS, fontsize=6.5, rotation=30, ha="right"
         )
-
-        ax.set_yticks(_BRANCH_Y_POS)
-        ax.set_yticklabels(ABLATION_CONFIG_LABELS, fontsize=9)
-        ax.invert_yaxis()
-        # Room for the number at the tip, and thousands on the ticks. Left to
-        # autoscale, the longest bar's label hung outside its own panel — worst
-        # case 23 pt past the edge, clearing the next column's tick labels by
-        # six — and the ticks spelled out six digits each, which matplotlib
-        # answers past a million by moving the magnitude into a loose `1e6`
-        # printed under the panel.
+        ax.set_xlim(_BRANCH_POS[0] - 0.55, _BRANCH_POS[-1] + 0.55)
         if top > 0:
-            ax.set_xlim(0, top * 1.28)
-        ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _pos: tick_number(v)))
+            ax.set_ylim(0, top * 1.06)
+        # Thousands on the ticks: spelled out they are six digits each, which
+        # matplotlib answers past a million by moving the magnitude into a
+        # loose `1e6` printed beside the panel.
+        ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _pos: tick_number(v)))
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=3, min_n_ticks=2))
+        ax.tick_params(labelsize=7)
         desc = exp_description(exp_id).replace(r"\,", " ")
         ax.set_title(f"{exp_id}: {desc}", fontsize=8)
-        style_axes(ax, grid="x")
+        style_axes(ax, grid="y")
 
-    fig.supxlabel(pt("ablation_throughput_ylabel"), fontsize=8.5)
+    if labelled:
+        _draw_family_labels(fig, _row_centres(fig, axes_flat))
+    # Placed by hand between the family names and the panels: left to itself it
+    # lands on the far edge, on top of the family label of the middle row.
+    fig.supylabel(
+        pt("ablation_throughput_ylabel"),
+        x=0.055 if labelled else 0.01,
+        fontsize=8.5,
+    )
 
     _save(
         fig,

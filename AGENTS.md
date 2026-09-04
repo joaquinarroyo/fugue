@@ -183,23 +183,24 @@ cannot share a page with text and LaTeX answers by giving it a page of its own
 and leaving the previous one half empty. The single-panel figures have more
 room.
 
-## Bar orientation
+## Bar grammar
 
-One rule, so the answer does not depend on the month a figure was written in:
+One rule, and no clause that starts with "unless":
 
-> A bar lies down when it carries its own name beside it. Otherwise it stands
-> up.
+> Bars stand up. The category goes on the horizontal axis, the series in the
+> key above, and the value is read off the vertical axis.
 
-The name is what decides, because a category name is horizontal text. The
-ablation ladder (`src/fugue/figs/studies/ablation.py`) writes six configuration
-names at the left of its bars, so it stays horizontal. Everything in
-`src/fugue/figs/plotter.py` names its series once and away from them — in the
-key above the grid, or on a tick under each group — so nothing has to be
-rotated to stand the bars up, and the metric returns to the vertical axis,
-which is where a reader of a bar chart looks for it.
+That is `_bar_plot` (a group per experiment), `metric_panels` (a panel per
+experiment), `gen_quality` and the ablation ladder — which was the last one
+lying down, and whose six configurations are now named under their own bars,
+tilted. Two orientations cost the reader more than a tilted label costs.
 
-The two orientations used to coexist with no criterion behind them. The rule
-lives next to the drawing, at the top of `src/fugue/figs/plotter.py`.
+The number printed over a bar is not part of the grammar, it is a concession:
+both drawers print it only while the chart is sparse enough (24 bars), and past
+that the axis carries the magnitude and `table_base` / `table_hpo` /
+`table_ablation` carry the digits. That is what the tables are for.
+
+The rule lives next to the drawing, at the top of `src/fugue/figs/plotter.py`.
 
 ## Key order
 

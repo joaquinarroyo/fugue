@@ -58,6 +58,21 @@ class Rung:
     label: str
     compile: bool
     enabled: tuple[str, ...]
+    #: What a figure or a table calls this rung — a word, where ``label`` is a
+    #: sentence. The executor declares it for the same reason it declares its
+    #: colour: ``figs`` had the six of them written out again as a list of
+    #: strings, positional against these rungs, so a seventh rung would have
+    #: been drawn under the sixth one's name.
+    short: str = ""
+
+    @property
+    def name(self) -> str:
+        """The short name, or the id its label starts with when none is given.
+
+        ``"C+FL: +streams +fused_loss"`` names itself ``C+FL`` — enough for a
+        rung somebody registered without thinking about figures.
+        """
+        return self.short or self.label.split(":")[0].strip()
 
 
 @dataclass(frozen=True)
