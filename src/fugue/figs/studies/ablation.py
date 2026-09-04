@@ -49,11 +49,11 @@ from fugue.figs.i18n import pt, tt
 from fugue.figs.plotter import (
     FIG_WIDTH_IN,
     _save,
-    _tick_number,
     extract_gpu_name,
     filter_by_gpu,
     fit_labels,
     style_axes,
+    tick_number,
 )
 
 # ── Constants ─────────────────────────────────────────────────────────────────
@@ -384,7 +384,7 @@ def _plot_throughput(
         # printed under the panel.
         if top > 0:
             ax.set_xlim(0, top * 1.28)
-        ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _pos: _tick_number(v)))
+        ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _pos: tick_number(v)))
         desc = exp_description(exp_id).replace(r"\,", " ")
         ax.set_title(f"{exp_id}: {desc}", fontsize=10)
         style_axes(ax, grid="x")
