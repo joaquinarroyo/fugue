@@ -1095,6 +1095,8 @@ def _draw_metric(
     label: str,
     rows: int,
     fmt: str,
+    reference: float | None,
+    top: float | None,
 ) -> tuple[plt.Figure, bool]:
     """One figure with *rows* rows of groups, or None if the numbers do not fit.
 
@@ -1121,21 +1123,38 @@ def _draw_metric(
     for ax, chunk in zip(flat, chunks):
         _bar_plot(ax, agg, chunk, series_keys, series_colors, "mean", "std", fmt=fmt)
         ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _pos: tick_number(v)))
+        if reference is not None:
+            # The line every bar is read against — the baseline at 1, the
+            # device at 100 % — behind the bars and on every row.
+            ax.axhline(y=reference, color="gray", linestyle="--", alpha=0.6, zorder=0)
     # One key for the figure, not one per row: the rows are one chart.
     for legend in list(fig.legends)[1:]:
         legend.remove()
+
+    # One scale for the figure, from every row rather than from the last one to
+    # draw. `_bar_plot` reserves headroom over the tallest bar it was handed,
+    # and with the rows sharing an axis that left the whole figure scaled to
+    # its final row: on the HPO VRAM pair the bars of the first row ran out
+    # through the top of the frame.
+    spread = agg["mean"] + agg.get("std", 0).fillna(0)
+    flat[0].set_ylim(0, top if top is not None else float(spread.max()) * 1.25)
     _fit_axis(flat[0], agg)  # shared, so the first sets all of them
+
+    # The axis labels first, the fitting after. Constrained layout gives the
+    # left strip to the y label and the bottom one to the x label, which
+    # narrows the axes — measuring the labels before that is measuring a
+    # figure that is about to change, and the numbers then overlap in the file
+    # while fitting in the measurement.
+    from fugue.figs.i18n import pt
+
+    flat[-1].set_xlabel(pt("xlabel_experiment"))
+    fig.supylabel(label, fontsize=8.5)
 
     sizes = [fit_bar_labels(ax) for ax in flat]
     if all(sizes):
         for ax in flat:
             for text in ax.texts:
                 text.set_fontsize(min(sizes))
-
-    from fugue.figs.i18n import pt
-
-    flat[-1].set_xlabel(pt("xlabel_experiment"))
-    fig.supylabel(label, fontsize=8.5)
     return fig, all(sizes)
 
 
@@ -1149,6 +1168,8 @@ def _metric_figure(
     fname: str,
     gpu_name: str | None = None,
     fmt: str = ".1f",
+    reference: float | None = None,
+    top: float | None = None,
 ) -> None:
     """The house bar chart: one axis, a group of bars per experiment.
 
@@ -1176,7 +1197,15 @@ def _metric_figure(
         return
     for rows in (1, 2, 3):
         fig, fitted = _draw_metric(
-            agg, experiments, series_keys, series_colors, label, rows, fmt
+            agg,
+            experiments,
+            series_keys,
+            series_colors,
+            label,
+            rows,
+            fmt,
+            reference,
+            top,
         )
         # Three rows and still no room is a figure that goes without its
         # numbers rather than one that does not get drawn: the axis and the
@@ -1316,16 +1345,19 @@ def plot_speedup(
         .rename(columns={series_col: "series_key"})
     )
     agg["mean"] = agg["T_seq_mean"] / agg["T_group_mean"]
-    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, FIG_HEIGHT_IN), layout="constrained")
-    _bar_plot(
-        ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".2f"
-    )
     from fugue.figs.i18n import pt
 
-    ax.axhline(y=1.0, color="gray", linestyle="--", alpha=0.6)
-    ax.set_xlabel(pt("xlabel_experiment"))
-    ax.set_ylabel(pt("speedup_ylabel"))
-    _save(fig, output_dir, "speedup.png", gpu_name=gpu_name)
+    _metric_figure(
+        agg,
+        experiments,
+        series_keys,
+        series_colors,
+        pt("speedup_ylabel"),
+        output_dir,
+        "speedup.png",
+        gpu_name=gpu_name,
+        reference=1.0,
+    )
 
 
 def plot_ratio(
@@ -1378,14 +1410,16 @@ def plot_ratio(
         print("  Skipping ratio plot: no other series found")
         return
 
-    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, FIG_HEIGHT_IN), layout="constrained")
-    _bar_plot(
-        ax, agg, experiments, other_series, series_colors, "mean", "std", fmt=".2f"
+    _metric_figure(
+        agg,
+        experiments,
+        other_series,
+        series_colors,
+        f"T_{ratio_base_executor} / T_other   (>1 → other is faster)",
+        output_dir,
+        f"ratio_vs_{ratio_base_executor}.png",
+        reference=1.0,
     )
-    ax.axhline(y=1.0, color="gray", linestyle="--", alpha=0.6, linewidth=1.0)
-    ax.set_xlabel("Experiment")
-    ax.set_ylabel(f"T_{ratio_base_executor} / T_other   (>1 → other is faster)")
-    _save(fig, output_dir, f"ratio_vs_{ratio_base_executor}.png")
 
 
 def plot_gpu_util(
@@ -1411,17 +1445,21 @@ def plot_gpu_util(
         .rename(columns={series_col: "series_key"})
     )
 
-    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, FIG_HEIGHT_IN), layout="constrained")
-    _bar_plot(
-        ax, agg, experiments, series_keys, series_colors, "mean", "std", fmt=".1f"
-    )
-    ax.set_ylim(0, 105)
-    ax.axhline(y=100, color="red", linestyle=":", alpha=0.4, linewidth=1)
     from fugue.figs.i18n import pt
 
-    ax.set_xlabel(pt("xlabel_experiment"))
-    ax.set_ylabel(pt("gpu_util_ylabel"))
-    _save(fig, output_dir, "gpu_util.png", gpu_name=gpu_name)
+    _metric_figure(
+        agg,
+        experiments,
+        series_keys,
+        series_colors,
+        pt("gpu_util_ylabel"),
+        output_dir,
+        "gpu_util.png",
+        gpu_name=gpu_name,
+        # The device itself, which several runs come within a point of.
+        reference=100.0,
+        top=105.0,
+    )
 
 
 def plot_vram(

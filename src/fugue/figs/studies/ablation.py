@@ -52,6 +52,7 @@ from fugue.figs.plotter import (
     compact_number,
     extract_gpu_name,
     filter_by_gpu,
+    fit_bar_labels,
     fit_labels,
     style_axes,
     tick_number,
@@ -478,6 +479,14 @@ def _plot_throughput(
         desc = exp_description(exp_id).replace(r"\,", " ")
         ax.set_title(f"{exp_id}: {desc}", fontsize=8)
         style_axes(ax, grid="y")
+
+    # The same measurement as every other bar chart: the numbers are set as
+    # large as they fit, and at one size across the six panels.
+    sizes = [fit_bar_labels(ax) for ax in axes_flat[: len(exps)]]
+    if all(sizes):
+        for ax in axes_flat[: len(exps)]:
+            for text in ax.texts:
+                text.set_fontsize(min(sizes))
 
     if labelled:
         _draw_family_labels(fig, _row_centres(fig, axes_flat))
