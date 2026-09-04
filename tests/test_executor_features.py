@@ -20,9 +20,9 @@ from dataclasses import dataclass
 import pytest
 
 from fugue.core import campaign
-from fugue.core.cli import build_parser
 from fugue.core.executors import feature_specs, get_executor, sweep_names
 from fugue.core.executors.features import Feature, FeatureSet, Rung, Sweep
+from fugue.core.parser import build_parser
 
 # The ladder as it ran before this refactor, transcribed from the campaign
 # module it used to live in.

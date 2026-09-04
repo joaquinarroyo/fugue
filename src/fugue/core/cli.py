@@ -7,7 +7,6 @@ import logging
 import os
 import shutil
 import warnings
-from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -19,17 +18,12 @@ from typing import TYPE_CHECKING, Any
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", "/tmp/fugue_inductor")
 
 from fugue.core.executors import (
-    baseline_slug,
-    executor_slugs,
     feature_specs,
     get_executor,
-    scheduler_choices,
-    sweep_names,
 )
-from fugue.core.workloads import build_workload, workload_class, workload_slugs
+from fugue.core.workloads import build_workload, workload_class
 from fugue.helpers import paths
 from fugue.helpers.registries import Registries
-from fugue.helpers.tasks import task_slugs
 
 if TYPE_CHECKING:
     from fugue.core.executors import ExecutionStrategy
@@ -444,191 +438,6 @@ class ExperimentRunner:
         return 0
 
 
-def _positive_int(raw: str) -> int:
-    """A count that has to be at least one — 0 and -1 are silent disasters."""
-    value = int(raw)
-    if value < 1:
-        raise argparse.ArgumentTypeError(f"expected a positive integer, got {raw!r}")
-    return value
-
-
-def _non_negative_int(raw: str) -> int:
-    value = int(raw)
-    if value < 0:
-        raise argparse.ArgumentTypeError(f"expected 0 or more, got {raw!r}")
-    return value
-
-
-def build_parser() -> argparse.ArgumentParser:
-    """Construct the CLI argument parser.
-
-    Extracted so tests can introspect the parser contract without spawning a
-    subprocess or running an actual experiment.
-    """
-    p = argparse.ArgumentParser(prog="fugue run", description="Run one experiment")
-    p.add_argument(
-        "--exp",
-        nargs="+",
-        metavar="SELECTION",
-        help="Experiments: ids (E01 E03), a comma list (1,4,5), an inclusive range (E08:E10, E08:), or all",
-    )
-    p.add_argument(
-        "--exec",
-        dest="executor",
-        nargs="+",
-        default=[baseline_slug()],
-        choices=executor_slugs(),
-        help=f"Execution strategies to run (default: {baseline_slug()})",
-    )
-    # Describing a run instead of naming one. Everything downstream reads the
-    # experiment out of the registry, so these flags build a definition and put
-    # it there for this process — no edit to experiments.json, no file to keep.
-    adhoc = p.add_argument_group(
-        "ad-hoc experiment",
-        "Describe a run instead of picking one with --exp",
-    )
-    adhoc.add_argument("--model", nargs="+", metavar="NAME", help="Model(s) to train")
-    adhoc.add_argument("--dataset", nargs="+", metavar="NAME", help="Dataset(s)")
-    adhoc.add_argument(
-        "--type",
-        dest="workload",
-        choices=workload_slugs(),
-        default="ensemble",
-        help="Workload type for the ad-hoc experiment (default: ensemble)",
-    )
-    adhoc.add_argument(
-        "--k",
-        type=int,
-        default=3,
-        metavar="N",
-        help="Committee members / CV folds (HPO takes its count from the search space)",
-    )
-    adhoc.add_argument(
-        "--task",
-        choices=task_slugs(),
-        default="classification",
-        help="What the model learns: decides the loss and what 'accuracy' means",
-    )
-    adhoc.add_argument("--epochs", type=int, default=5, metavar="N")
-    adhoc.add_argument("--batch-size", type=int, default=128, metavar="N")
-    adhoc.add_argument("--lr", type=float, default=0.01, metavar="F")
-    adhoc.add_argument("--optimizer", default="adamw", metavar="NAME")
-    adhoc.add_argument(
-        "--search-space",
-        nargs="+",
-        default=None,
-        metavar="KEY=V1,V2",
-        help="HPO grid, e.g. --search-space lr=0.1,0.01 batch_size=64,128",
-    )
-    adhoc.add_argument(
-        "--name",
-        default="adhoc",
-        metavar="ID",
-        help="Experiment id recorded for the ad-hoc run (default: adhoc)",
-    )
-    p.add_argument(
-        "--seed", type=int, default=42, help="Random seed for reproducibility"
-    )
-    p.add_argument("--gpu", type=int, default=0, help="GPU ID to use (default: 0)")
-    p.add_argument(
-        "--deterministic",
-        action="store_true",
-        help=(
-            "Reproducible kernels instead of cudnn benchmark mode. Costs "
-            "throughput, so it is off for wall-clock measurements; turn it on "
-            "when what is being compared across strategies is the model's "
-            "output rather than its speed. Either way the mode is recorded in "
-            "the results"
-        ),
-    )
-    p.add_argument("--split-seed", type=int, default=0, help="Seed for data splitting")
-    # Manual layout. Without a RAM/VRAM profile the estimator has nothing to
-    # divide by and runs everything at once; these two are how you walk the
-    # group size down until it fits, instead of profiling first.
-    p.add_argument(
-        "--max-parallel",
-        type=_positive_int,
-        default=None,
-        metavar="N",
-        help="Cap concurrent jobs (sub-models for unified_model). Default: estimated from the profile, or all at once when there is none",
-    )
-    p.add_argument(
-        "--num-workers",
-        type=_non_negative_int,
-        default=None,
-        metavar="N",
-        help="DataLoader workers per job. Default: estimated",
-    )
-    p.add_argument(
-        "--no-save-results", action="store_true", help="Whether to save results to disk"
-    )
-    p.add_argument(
-        "--compile",
-        nargs="?",
-        const="on",
-        default="off",
-        choices=["off", "on", "both"],
-        help="torch.compile: off (default), on, or both — 'both' runs each cell twice",
-    )
-    p.add_argument(
-        "--scheduler",
-        nargs="+",
-        default=None,
-        choices=list(scheduler_choices()),
-        help="Trial schedulers, for executors that take one (default: fifo)",
-    )
-    # Matrix controls. Everything above selects cells; these say how to run them.
-    p.add_argument(
-        "--passes",
-        type=_positive_int,
-        default=1,
-        metavar="N",
-        help="Repeat the whole matrix N times (default: 1)",
-    )
-    p.add_argument(
-        "--retries",
-        type=_positive_int,
-        default=1,
-        metavar="N",
-        help="Attempts per cell before giving up on it (default: 1)",
-    )
-    p.add_argument(
-        "--resume",
-        action="store_true",
-        help="Skip cells already recorded in master_groups.csv (per pass)",
-    )
-    p.add_argument(
-        "--since",
-        type=str,
-        default="",
-        metavar="TIMESTAMP",
-        help="With --resume, only rows at or after this timestamp count as done (e.g. 20260812_120000)",
-    )
-    sweeps = sweep_names()
-    p.add_argument(
-        "--sweep",
-        choices=sweeps,
-        default="",
-        help=(
-            "Walk an executor's named ladder of feature settings, one run per "
-            f"rung, instead of a single run. Declared by the executors: {', '.join(sweeps)}"
-            if sweeps
-            else argparse.SUPPRESS
-        ),
-    )
-
-    # An executor's own flags, declared by the executor. Anything about the
-    # unified model's extensions used to be written out here, in a parser that
-    # every executor shares.
-    for spec in feature_specs():
-        fs = spec.features()
-        if fs is None:
-            continue
-        group = p.add_argument_group(f"{spec.label} ({spec.slug}) options")
-        fs.add_arguments(group)
-    return p
-
-
 def define_adhoc_experiment(args) -> str:
     """Turn the ad-hoc flags into a registry entry and return its id.
 
@@ -704,8 +513,12 @@ def _feature_argv(args) -> list[str]:
     return argv
 
 
-def run(argv: Sequence[str] | None = None) -> int:
+def execute(args: argparse.Namespace) -> int:
     """Run one experiment, or a whole matrix of them — ``fugue run``.
+
+    Handed a parsed command line by ``core/parser.py``, which is where the
+    entry point lives: building the parser costs nothing and importing this
+    module costs torch, so the two are on either side of the split.
 
     One cell runs here, in this process. More than one — several experiments,
     executors, compile modes, ablation configs, or repeated passes — goes to
@@ -714,8 +527,6 @@ def run(argv: Sequence[str] | None = None) -> int:
     cold TorchInductor cache and a clean CUDA context.
     """
     from fugue.core import campaign
-
-    args = build_parser().parse_args(argv)
 
     # --exp names experiments the registry already has; --model/--dataset
     # describe one it does not. A child process spawned for a matrix cell gets

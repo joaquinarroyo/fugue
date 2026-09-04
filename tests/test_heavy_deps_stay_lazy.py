@@ -41,7 +41,7 @@ CHEAP_PATHS = {
         "from fugue.core.workloads import workload_slugs\nworkload_slugs()"
     ),
     "the figure package": "import fugue.figs.plotter",
-    "the CLI parser": "from fugue.core.cli import build_parser\nbuild_parser()",
+    "the CLI parser": "from fugue.core.parser import build_parser\nbuild_parser()",
 }
 
 

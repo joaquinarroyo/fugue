@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from fugue.core.cli import build_parser
+from fugue.core.parser import build_parser
 
 
 def test_minimal_invocation_parses() -> None:
@@ -119,14 +119,14 @@ def test_seed_and_split_seed_independent() -> None:
 def test_a_run_needs_an_experiment_named_or_described() -> None:
     """Listing and validating are their own sub-commands, so `fugue run` with
     neither --exp nor a description has nothing to do."""
-    from fugue.core.cli import run
+    from fugue.core.parser import run
 
     with pytest.raises(SystemExit, match="--exp"):
         run([])
 
 
 def test_naming_and_describing_an_experiment_at_once_is_refused() -> None:
-    from fugue.core.cli import run
+    from fugue.core.parser import run
 
     with pytest.raises(SystemExit, match="pick one or the other"):
         run(["--exp", "E01", "--model", "mlp", "--dataset", "cal_housing"])
@@ -134,14 +134,14 @@ def test_naming_and_describing_an_experiment_at_once_is_refused() -> None:
 
 def test_a_reversed_range_is_refused_not_crashed() -> None:
     """`known[4:2]` is empty, and indexing cells[0] on that raised IndexError."""
-    from fugue.core.cli import run
+    from fugue.core.parser import run
 
     with pytest.raises(SystemExit, match="selected no experiments"):
         run(["--exp", "E05:E02"])
 
 
 def test_since_without_resume_is_refused() -> None:
-    from fugue.core.cli import run
+    from fugue.core.parser import run
 
     with pytest.raises(SystemExit, match="--since only means something"):
         run(["--exp", "E01", "--since", "20260812_120000"])
