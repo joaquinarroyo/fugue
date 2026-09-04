@@ -163,7 +163,7 @@ figs/plotter.py              # Plot functions — reads master CSVs
 figs/gen_tables.py           # LaTeX table generators (dynamic columns)
 figs/comparisons.py          # What `fugue plots` can draw: each declares its rows, its flags and whether `all` includes it
 figs/gen_comparison.py       # The generic comparison: executors over a set of runs, with and without compile
-figs/interaction.py          # `--comparison interaction`: what compiling did to each strategy, as one ratio per experiment
+figs/interaction.py          # `--comparison interaction`: the compile effect against how long there is to amortise it, and each strategy's break-even
 figs/gen_quality.py          # Accuracy/loss parity (opt-in: --comparison quality)
 figs/studies/ablation.py     # A study, not general reporting: one executor's feature ladder (opt-in: --comparison ablation)
 figs/gen_all_plots.py        # Master script: walks the registry → figs/{timestamp}/{comparison}/
@@ -226,36 +226,52 @@ Two things follow from the shared axis:
   makes them comparable — and the figure is taller by 0.9 in per extra row.
   That is why `speedup` is one row and `vram_peak` is two: `1.51` is narrower
   than `3.87k`.
-- **A bar stands on the line where its quantity has nothing**, which is zero
-  for a measurement and 1 for a ratio (`floor`). The interaction figure is the
-  only one that uses the second: drawn from zero on a log axis, a ratio of 0.5
-  and one of 0.95 are two bars of nearly equal length, since the frame's floor
-  is wherever the data left it. Standing on 1 they are a long bar down and a
-  short one down, and a factor and its inverse are the same bar mirrored.
-  Nothing else about the grammar changes — bars still stand up on one shared
-  axis and the value is still read off it.
-
 The rule lives next to the drawing, at the top of `src/fugue/figs/plotter.py`.
 
-## One scale per metric, not per slice
+## Compilation is a factor, and it is drawn inside the panel
 
-Compilation is a **factor of the design**, not a second study: the campaign is
-4 executors × 2 compile configurations × 15 experiments, and the thesis's claim
-is about the interaction. The renders still come out as `<slug>_nocompile/` and
-`<slug>_compile/`, because the document reports both — but every axis they are
-read on is measured over *both* at once.
+The campaign is **4 executors × 2 compile configurations × 15 experiments**, one
+crossed design and not two studies. The bar figures draw it that way: eight
+series in one panel, each strategy in its colour twice — dark without
+compilation, pale with it (`shades_of`).
 
-`shared_scales()` runs each `Metric`'s aggregation over every compile slice,
-concatenates, and hands one `Scale` back to all of them; `tradeoffs` does the
-same through `scale_df`. Before that each panel asked its own numbers, and the
-pairs the document stacks came out disagreeing — HPO speedup reached 3.58 in
-(a) and 2.93 in (b), so two bars of equal height were two different numbers
-while the text asked the reader to compare them. Wilke, *Fundamentals of Data
-Visualization*, ch. 21, names that one outright.
+They used to be drawn once per configuration into `<slug>_nocompile/` and
+`<slug>_compile/`, and the document stacked the two as (a) and (b). Two things
+were wrong with that. Each panel asked its own numbers for a scale, so the HPO
+speedup pair reached 3.58 in (a) and 2.93 in (b) and two bars of equal height
+were two different numbers — which Wilke, *Fundamentals of Data Visualization*,
+ch. 21, names outright. And even sized alike, the comparison the chapter is
+about happened between two panels. The closest related work does not do it that
+way: HFTA's Fig. 4 facets by workload × GPU and puts precision in the line
+style.
 
-This is why the metrics are a table (`METRICS`) of aggregation plus drawing
-options rather than seven functions that do both: a scale cannot be measured
-across slices if computing it requires drawing.
+Three things follow, and none of them is optional:
+
+- **The reference is the run that did not compile**, fixed for every ratio on
+  the figure (`MetricInput.reference`). Matched by configuration, both baseline
+  bars are 1 by construction and the factor is the one thing the reference
+  cannot show.
+- **An executor that schedules trials draws one series**, on the scheduler that
+  ran each experiment fastest *without* compilation, kept for both bars
+  (`_best_scheduler(chosen_from=…)`). Four schedulers by two configurations is
+  fourteen key entries; the merged table still reports every one.
+- **`base` is drawn per size class.** Eight bars a group over eleven
+  experiments leaves an eighth of an inch each, under what a value label needs.
+  Four experiments wrapped two to a row is what fits, and the size class is the
+  cut because it is the one the scatters facet by.
+
+The key names the two factors separately — four colours, two shades
+(`crossed_keys`) — because eight compound names take three lines above a 3.3 in
+figure.
+
+What stays a directory per configuration is the two **scatters**: both of their
+axes are already spent on metrics, so a third variable has nowhere to go but a
+second panel. `tradeoffs` is the same case and sizes its pair over both slices
+through `scale_df`.
+
+This is also why the metrics are a table (`METRICS`) of aggregation plus drawing
+options rather than seven functions that do both: the driver hands all of them
+one `MetricInput` instead of calling seven signatures twice each.
 
 ## Figure height
 
