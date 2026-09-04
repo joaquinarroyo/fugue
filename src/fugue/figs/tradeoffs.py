@@ -52,6 +52,7 @@ from fugue.figs.plotter import (
     extract_gpu_name,
     figure_note,
     filter_by_gpu,
+    fit_labels,
     keep_fullest_features,
     keys_above,
     log_ratio_axis,
@@ -241,6 +242,14 @@ def plot_power_time(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> No
 
     log_ratio_axis(ax, "x", df["t_rel"])
     log_ratio_axis(ax, "y", df["p_rel"], ticks=POWER_TICKS)
+    # The frame is settled before the names are placed, not after. The solver
+    # works against the limits in force while it runs, so raising the ceiling
+    # afterwards carried every label it had parked near the top out of the
+    # panel — which is how E15's name ended up above the axes, joined to its
+    # point by a leader line crossing the whole figure. The headroom is a
+    # little more generous than the data needs for the same reason: the labels
+    # sit above their markers and have to fit somewhere.
+    ax.set_ylim(min(lo_y, 1.0) * 0.92, max(hi_y, 1.0) * 1.13)
     # Same solver the sibling scatters use: two experiments at the same power
     # printed their names on top of each other.
     place_labels(
@@ -250,7 +259,8 @@ def plot_power_time(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> No
         outliers["p_rel"].values,
         max_move=8,
     )
-    ax.set_ylim(min(lo_y, 1.0) * 0.93, max(hi_y, 1.0) * 1.07)
+    # And whatever it could not fit inside the panel, the panel grows to hold.
+    fit_labels(ax, labels)
 
     # Name each isocurve where it actually crosses the panel. Anchoring them
     # all at the same x put three of the four labels outside the frame.
@@ -305,17 +315,17 @@ def plot_vram_law(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> None
     ks = np.logspace(
         np.log10(sub["k"].min() * 0.85), np.log10(sub["k"].max() * 1.15), 32
     )
-    ax.plot(ks, ks, color="#d8d8d8", lw=1.0, zorder=1)
-    ax.axhline(1.0, color="#d8d8d8", lw=1.0, zorder=1)
-    ax.annotate(
-        pt("vram_law_lower"),
-        (ks[-1], 1.0),
-        textcoords="offset points",
-        xytext=(-4, 4),
-        ha="right",
-        fontsize=7,
-        color=NOTE_COLOR,
-    )
+    # The two references are named in the key above and not on the panel. In
+    # here they had to be written wherever the line still was — one along a
+    # diagonal that leaves the frame, the other floating over the cloud at the
+    # right edge — which put two grey sentences in the middle of the data,
+    # each anchored somewhere the reader has no reason to look. The key is
+    # already where the exponents are read, and that is the comparison: the
+    # fitted exponent of each strategy against the K¹ and K⁰ it sits between.
+    # The dash tells the two references apart there, so they are drawn as they
+    # are labelled — the upper bound dashed, the lower one solid.
+    ax.plot(ks, ks, color="#d0d0d0", lw=1.1, ls=(0, (5, 3)), zorder=1)
+    ax.axhline(1.0, color="#d0d0d0", lw=1.1, zorder=1)
 
     keys = []
     for exc, grp in sub.groupby("executor"):
@@ -360,21 +370,23 @@ def plot_vram_law(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> None
     ax.set_xticklabels([f"{int(k)}" for k in sorted(sub["k"].unique())])
     ax.xaxis.set_minor_formatter(plt.NullFormatter())
     log_ratio_axis(ax, "y", sub["v_rel"])
-    # The y = K reference leaves the panel once the axis follows the data, so
-    # it is named where it is still inside: at the top edge if it crosses it,
-    # at its right end otherwise. Unlabelled, it is a diagonal nobody can read.
-    top = ax.get_ylim()[1]
-    x_edge, x_right = ax.get_xlim()[1], float(ks[-1])
-    anchor = min(top, x_right, x_edge)
-    ax.annotate(
-        pt("vram_law_upper"),
-        (anchor, anchor),
-        textcoords="offset points",
-        xytext=(-4, -10),
-        ha="right",
-        fontsize=7,
-        color=NOTE_COLOR,
-    )
+
+    # The references close the key, after the strategies whose exponents they
+    # bound, and carry that exponent in the same notation the fits use.
+    keys += [
+        plt.Line2D(
+            [0],
+            [0],
+            color="#d0d0d0",
+            lw=1.4,
+            ls=style,
+            label=f"{pt(key)}  ($K^{{{exponent}}}$)",
+        )
+        for key, style, exponent in (
+            ("vram_law_upper", (0, (5, 3)), 1),
+            ("vram_law_lower", "-", 0),
+        )
+    ]
 
     ax.set_xlabel(pt("vram_law_xlabel"), fontsize=8.5, labelpad=6)
     ax.set_ylabel(pt("vram_law_ylabel"), fontsize=8.5, labelpad=6)

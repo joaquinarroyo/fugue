@@ -41,7 +41,7 @@ from adjustText import adjust_text
 from matplotlib import patheffects
 from matplotlib.layout_engine import ConstrainedLayoutEngine
 from matplotlib.patches import Rectangle
-from matplotlib.ticker import FuncFormatter, NullFormatter
+from matplotlib.ticker import FuncFormatter, MaxNLocator, NullFormatter
 
 from fugue.core.executors import (
     baseline_slug,
@@ -725,18 +725,18 @@ def _bar_plot(
     metric_std: str | None = None,
     fmt: str = ".1f",
     show_labels: bool = True,
-    log_scale: bool = False,
 ) -> None:
     """Draw one grouped series-per-experiment chart on *ax*.
 
-    Bars on a linear axis, **markers on a logarithmic one**. A bar encodes its
-    value as a length measured from zero, and a log axis has no zero: the bars
-    started at whatever the autoscale chose, so a run at 197 s against one at
-    289 s — a ratio of 0.68 — drew at a quarter of its height. Suppressing the
-    value labels on the dense charts removed the crutch that had been hiding
-    it. A marker encodes position, which is what a log axis can carry, so the
-    metrics that need orders of magnitude (time, throughput, energy, memory)
-    get dots and the ones that do not (speedup, utilisation) keep their bars.
+    Bars, on a linear axis, always. A bar encodes its value as a length
+    measured from zero, so it can only be drawn where zero is on the frame.
+    The metrics that need orders of magnitude used to get a logarithmic axis
+    here and the bars then started wherever the autoscale landed, which drew a
+    run at 197 s against one at 289 s — a ratio of 0.68 — at a quarter of its
+    height; the answer of the day was to swap them for markers, honest and
+    unreadable. Those metrics moved to :func:`metric_panels`, which gives each
+    experiment a linear axis of its own. What stays here is what one shared
+    axis can carry: speedup, utilisation, ratios.
 
     *df* must have a ``series_key`` column identifying each plot series.
     """
@@ -750,11 +750,7 @@ def _bar_plot(
     x = np.arange(len(experiments))
     width = 0.75 / max(n, 1)
 
-    if log_scale:
-        ax.set_yscale("log")
-
     all_tops: list[float] = []
-    all_bottoms: list[float] = []
 
     for i, sk in enumerate(present):
         sub = df[df[series_col] == sk].set_index("exp_id")
@@ -781,52 +777,26 @@ def _bar_plot(
         errors = errs_clean if errs_clean else [0.0] * len(vals)
         drawn = [(not pd.isna(v)) and v > 0 for v in vals]
 
-        if log_scale:
-            # A missing value is absent, not 1e-3: on a log axis that drew a
-            # bar the full height of the panel.
-            shown = [p for p, keep in zip(positions, drawn) if keep]
-            heights = [v for v, keep in zip(vals, drawn) if keep]
-            spread = [e for e, keep in zip(errors, drawn) if keep]
-            ax.errorbar(
-                shown,
-                heights,
-                yerr=spread,
-                fmt="o",
-                markersize=4.5,
-                color=colour,
-                label=sk,
-                elinewidth=1,
-                capsize=2,
-                alpha=0.95,
-                markeredgecolor="white",
-                markeredgewidth=0.6,
-                linestyle="none",
-            )
-            all_tops += [h + e for h, e in zip(heights, spread)]
-            all_bottoms += [max(h - e, h * 0.5) for h, e in zip(heights, spread)]
-        else:
-            bars = ax.bar(
-                positions,
-                [v if keep else 0 for v, keep in zip(vals, drawn)],
-                width,
-                label=sk,
-                color=colour,
-                yerr=errs_clean if errs_clean else None,
-                capsize=3,
-                error_kw={"elinewidth": 1, "alpha": 0.7},
-            )
-            all_tops += [
-                bar.get_height() + e
-                for bar, e, keep in zip(bars, errors, drawn)
-                if keep
-            ]
+        bars = ax.bar(
+            positions,
+            [v if keep else 0 for v, keep in zip(vals, drawn)],
+            width,
+            label=sk,
+            color=colour,
+            yerr=errs_clean if errs_clean else None,
+            capsize=3,
+            error_kw={"elinewidth": 1, "alpha": 0.7},
+        )
+        all_tops += [
+            bar.get_height() + e for bar, e, keep in zip(bars, errors, drawn) if keep
+        ]
 
         if show_labels:
             for pos, v, keep in zip(positions, vals, drawn):
                 if keep:
                     ax.text(
-                        pos + (0 if log_scale else width / 2),
-                        v * (1.06 if log_scale else 1.01),
+                        pos + width / 2,
+                        v * 1.01,
                         f"{v:{fmt}}",
                         ha="center",
                         va="bottom",
@@ -839,21 +809,181 @@ def _bar_plot(
     # Headroom only for labels that are actually drawn. Reserving it anyway
     # left the tallest bar at a third of the panel on every chart dense enough
     # to have its labels suppressed.
-    if all_tops:
-        y_max = max(all_tops)
-        if log_scale:
-            # Both ends, from the data. Autoscaling a log axis around markers
-            # left half the panel empty below the smallest point, and the old
-            # bars hid it by reaching down to the frame.
-            ax.set_ylim(min(all_bottoms) * 0.75, y_max * (1.6 if show_labels else 1.15))
-        elif show_labels:
-            ax.set_ylim(top=y_max * 1.25)
+    if all_tops and show_labels:
+        ax.set_ylim(top=max(all_tops) * 1.25)
 
-    centre = width * (n - 1) / 2 + (0 if log_scale else width / 2)
+    centre = width * (n - 1) / 2 + width / 2
     ax.set_xticks(x + centre)
     ax.set_xticklabels(experiments, fontsize=7.5)
     style_axes(ax, grid="y")
     keys_above(ax, ax.get_legend_handles_labels()[0])
+
+
+def compact_number(value: float) -> str:
+    """A number short enough to sit at the end of a bar two inches long.
+
+    ``305902`` is nine characters wide at the tip of a bar in a panel that is
+    one third of the page: it either overprints its neighbour or pushes the
+    axis out. ``306k`` says the same thing to the precision this figure is
+    read at, and the tables carry the digit that got rounded away.
+    """
+    magnitude = abs(value)
+    if magnitude >= 1e6:
+        return f"{value / 1e6:.1f}M"
+    # Three significant figures all the way down. Rounding thousands to the
+    # unit put 10 545 and 10 029 samples/s on the page as the same "10k" in
+    # panels where the bars are visibly different lengths.
+    if magnitude >= 1e5:
+        return f"{value / 1e3:.0f}k"
+    if magnitude >= 1e3:
+        return f"{value / 1e3:.1f}k"
+    if magnitude >= 100:
+        return f"{value:.0f}"
+    if magnitude >= 10:
+        return f"{value:.1f}"
+    return f"{value:.2f}"
+
+
+def _tick_number(value: float) -> str:
+    """:func:`compact_number` for an axis tick, where a trailing ``.0`` is noise."""
+    if value == 0:
+        return "0"
+    text = compact_number(value)
+    for suffix in ("k", "M"):
+        if text.endswith(suffix):
+            return text[: -len(suffix)].removesuffix(".0") + suffix
+    return text.removesuffix(".0")
+
+
+def metric_panels(
+    df: pd.DataFrame,
+    experiments: list[str],
+    series_keys: list[str],
+    series_colors: dict[str, str],
+    label: str,
+    *,
+    metric_mean: str = "mean",
+    metric_std: str | None = "std",
+) -> plt.Figure | None:
+    """One panel per experiment: bars from zero, on the panel's own axis.
+
+    Everything drawn this way spans orders of magnitude across the suite —
+    time from 14 s to 1900 s, throughput from 500 to 300 000 samples/s — and
+    that used to put the whole campaign on one logarithmic axis. Nothing
+    bar-shaped survives there: a bar is a length measured from zero and a log
+    axis has no zero, so the bars began wherever the autoscale landed and
+    encoded the frame rather than the data. Markers were the honest answer and
+    a poor figure: forty dots in a row, with nothing saying which four belong
+    to the same workload.
+
+    Small multiples settle both. Each experiment gets a panel and a linear
+    axis of its own, so every bar is again a length from zero, and the
+    comparison the figure exists for — which strategy wins *this* workload —
+    is the one comparison inside a panel. What it gives up is reading absolute
+    values across panels, which the shared log axis could not support either.
+
+    Series are drawn top to bottom in the order of the key above, and are not
+    named per panel: eleven repetitions of the same four names is the width of
+    a column spent on something the colours already say.
+    """
+    series_col = "series_key" if "series_key" in df.columns else "executor"
+    seen = set(df[series_col].unique())
+    present = [sk for sk in series_keys if sk in seen]
+    if not present or not experiments:
+        return None
+
+    n = len(present)
+    # How wide the grid is, is a question about the page and not about the
+    # data: two of these are stacked as a compile/no-compile pair at text
+    # width, so the whole grid has to stay under about half the text block or
+    # LaTeX gives the pair a page of its own and empties the one before it.
+    # More columns is the cheap way to buy that height back — the panels get
+    # narrower, and what a panel needs is a bar and the number at its tip.
+    cols = 2 if len(experiments) <= 4 else (3 if len(experiments) <= 6 else 4)
+    rows = -(-len(experiments) // cols)
+    small = cols >= 4
+    fig, axes = plt.subplots(
+        rows,
+        cols,
+        figsize=(FIG_WIDTH_IN, rows * (0.40 + 0.145 * n) + 0.30),
+        squeeze=False,
+        layout="constrained",
+    )
+    flat = [axes[r][c] for r in range(rows) for c in range(cols)]
+    for spare in flat[len(experiments) :]:
+        spare.axis("off")
+
+    positions = np.arange(n)
+    has_std = bool(metric_std) and metric_std in df.columns
+    for ax, exp_id in zip(flat, experiments):
+        sub = df[df["exp_id"] == exp_id].set_index(series_col)
+        values, errors, colours, ys = [], [], [], []
+        for y, sk in zip(positions, present):
+            if sk not in sub.index:
+                continue
+            value = sub.loc[sk, metric_mean]
+            if pd.isna(value) or value <= 0:
+                continue
+            spread = sub.loc[sk, metric_std] if has_std else 0.0
+            ys.append(y)
+            values.append(float(value))
+            errors.append(0.0 if pd.isna(spread) else float(spread))
+            colours.append(series_colors.get(sk, "#999999"))
+
+        if not values:
+            ax.axis("off")
+            continue
+
+        ax.barh(
+            ys,
+            values,
+            height=0.68,
+            color=colours,
+            xerr=errors,
+            error_kw={"elinewidth": 0.8, "alpha": 0.6, "capsize": 1.6},
+        )
+        top = max(v + e for v, e in zip(values, errors))
+        for y, value, spread in zip(ys, values, errors):
+            ax.text(
+                value + spread + top * 0.03,
+                y,
+                compact_number(value),
+                va="center",
+                ha="left",
+                fontsize=6.0 if small else 6.5,
+                color="#3a3a3a",
+            )
+        # Room for the number at the tip. Without it the longest bar's label
+        # is the thing that widens the axes, and every panel ends up with a
+        # different amount of air on its right.
+        ax.set_xlim(0, top * 1.30)
+        # A missing series leaves its slot empty rather than closing the gap:
+        # the rows have to mean the same thing in every panel for the key
+        # above to identify them.
+        ax.set_ylim(n - 0.5, -0.5)
+        ax.set_yticks([])
+        ax.set_title(exp_id, fontsize=7.5 if small else 8, color="#4a4a4a", pad=3)
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=2 if small else 3, min_n_ticks=2))
+        ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _pos: _tick_number(v)))
+        style_axes(ax, grid="x")
+        ax.tick_params(labelsize=6.0 if small else 6.5)
+
+    handles = [
+        plt.Line2D(
+            [0],
+            [0],
+            marker="s",
+            linestyle="none",
+            markerfacecolor=series_colors.get(sk, "#999999"),
+            markeredgecolor="white",
+            markersize=6,
+            label=sk,
+        )
+        for sk in present
+    ]
+    keys_above(flat[0], handles)
+    fig.supxlabel(label, fontsize=8.5)
+    return fig
 
 
 def _save(
@@ -862,6 +992,7 @@ def _save(
     fname: str,
     gpu_name: str | None = None,  # kept for call-site compat; unused
     tight_rect: tuple[float, float, float, float] | None = None,
+    pad_inches: float = 0.02,
 ) -> None:
     # A figure that lays itself out constrained must not be told to do it
     # again: matplotlib warns and the second pass discards the first.
@@ -871,7 +1002,9 @@ def _save(
     # pad_inches: the default 0.1 in on every side widens the file past
     # FIG_WIDTH_IN, and LaTeX then scales the figure — and its type — back
     # down, which is the whole thing drawing at print width was meant to stop.
-    fig.savefig(output_dir / fname, bbox_inches="tight", pad_inches=0.02)
+    # A grid of panels asks for a little more, since there the tight box lands
+    # on a panel title and on the bottom row's labels rather than on a margin.
+    fig.savefig(output_dir / fname, bbox_inches="tight", pad_inches=pad_inches)
     plt.close(fig)
     print(f"  Saved: {fname}")
 
@@ -887,23 +1020,15 @@ def plot_wallclock(
     output_dir: Path,
     gpu_name: str | None = None,
 ) -> None:
-    agg = agg_groups(groups_df, "T_group")
-    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, 3.3), layout="constrained")
-    _bar_plot(
-        ax,
-        agg,
-        experiments,
-        series_keys,
-        series_colors,
-        "mean",
-        "std",
-        fmt=".1f",
-        log_scale=True,
-    )
     from fugue.figs.i18n import pt
 
-    ax.set_xlabel(pt("xlabel_experiment"))
-    ax.set_ylabel(pt("wallclock_ylabel"))
+    agg = agg_groups(groups_df, "T_group")
+    fig = metric_panels(
+        agg, experiments, series_keys, series_colors, pt("wallclock_ylabel")
+    )
+    if fig is None:
+        print("  Skipping wall-clock plot: no series to draw")
+        return
     _save(fig, output_dir, "wallclock.png", gpu_name=gpu_name)
 
 
@@ -915,23 +1040,15 @@ def plot_throughput(
     output_dir: Path,
     gpu_name: str | None = None,
 ) -> None:
-    agg = agg_groups(groups_df, "throughput_group")
-    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, 3.3), layout="constrained")
-    _bar_plot(
-        ax,
-        agg,
-        experiments,
-        series_keys,
-        series_colors,
-        "mean",
-        "std",
-        fmt=".0f",
-        log_scale=True,
-    )
     from fugue.figs.i18n import pt
 
-    ax.set_xlabel(pt("xlabel_experiment"))
-    ax.set_ylabel(pt("throughput_ylabel"))
+    agg = agg_groups(groups_df, "throughput_group")
+    fig = metric_panels(
+        agg, experiments, series_keys, series_colors, pt("throughput_ylabel")
+    )
+    if fig is None:
+        print("  Skipping throughput plot: no series to draw")
+        return
     _save(fig, output_dir, "throughput.png", gpu_name=gpu_name)
 
 
@@ -943,23 +1060,15 @@ def plot_energy(
     output_dir: Path,
     gpu_name: str | None = None,
 ) -> None:
-    agg = agg_groups(groups_df, "energy_group")
-    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, 3.3), layout="constrained")
-    _bar_plot(
-        ax,
-        agg,
-        experiments,
-        series_keys,
-        series_colors,
-        "mean",
-        "std",
-        fmt=".0f",
-        log_scale=True,
-    )
     from fugue.figs.i18n import pt
 
-    ax.set_xlabel(pt("xlabel_experiment"))
-    ax.set_ylabel(pt("energy_ylabel"))
+    agg = agg_groups(groups_df, "energy_group")
+    fig = metric_panels(
+        agg, experiments, series_keys, series_colors, pt("energy_ylabel")
+    )
+    if fig is None:
+        print("  Skipping energy plot: no series to draw")
+        return
     _save(fig, output_dir, "energy.png", gpu_name=gpu_name)
 
 
@@ -980,22 +1089,14 @@ def plot_energy_efficiency(
         .reset_index()
         .rename(columns={series_col: "series_key"})
     )
-    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, 3.3), layout="constrained")
-    _bar_plot(
-        ax,
-        agg,
-        experiments,
-        series_keys,
-        series_colors,
-        "mean",
-        "std",
-        fmt=".1f",
-        log_scale=True,
-    )
     from fugue.figs.i18n import pt
 
-    ax.set_xlabel(pt("xlabel_experiment"))
-    ax.set_ylabel(pt("energy_eff_ylabel"))
+    fig = metric_panels(
+        agg, experiments, series_keys, series_colors, pt("energy_eff_ylabel")
+    )
+    if fig is None:
+        print("  Skipping energy-efficiency plot: no series to draw")
+        return
     _save(fig, output_dir, "energy_efficiency.png", gpu_name=gpu_name)
 
 
@@ -1162,22 +1263,12 @@ def plot_vram(
         .rename(columns={series_col: "series_key"})
     )
 
-    fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, 3.3), layout="constrained")
-    _bar_plot(
-        ax,
-        agg,
-        experiments,
-        series_keys,
-        series_colors,
-        "mean",
-        "std",
-        fmt=".0f",
-        log_scale=True,
-    )
     from fugue.figs.i18n import pt
 
-    ax.set_xlabel(pt("xlabel_experiment"))
-    ax.set_ylabel(pt("vram_ylabel"))
+    fig = metric_panels(agg, experiments, series_keys, series_colors, pt("vram_ylabel"))
+    if fig is None:
+        print("  Skipping VRAM plot: no series to draw")
+        return
     _save(fig, output_dir, "vram_peak.png", gpu_name=gpu_name)
 
 
@@ -1351,13 +1442,12 @@ def exp_sizes(df: pd.DataFrame) -> pd.Series:
 # ── Frontier scatters ────────────────────────────────────────────────────────
 #
 # Both two-metric figures read the same way: one axis is what a strategy costs,
-# the other what it achieves, and the question is which points nobody beats on
-# both. That is a Pareto frontier, so it is drawn as one — a dotted line through
-# the non-dominated points, a shaded rectangle for the region where a point is
-# better than the reference on both counts, and a name on every point.
+# the other what it costs somewhere else, the good corner is the bottom left
+# one, and the question is which points nobody beats on both. So both carry the
+# same furniture — a pale thread joining the points of one experiment, full
+# colour on the ones nothing beats on both counts, an arrow at the corner every
+# strategy is heading for, and a name on every point.
 
-#: Dotted line through the non-dominated points.
-FRONTIER_COLOR = "#3f3f3f"
 #: Fill of the region that beats the reference on both axes.
 QUADRANT_FACE = "#ecf5ea"
 #: Points off the frontier fade back so the frontier reads first.
@@ -1397,35 +1487,6 @@ def pareto_front(
     return front
 
 
-def draw_frontier(
-    ax: plt.Axes,
-    df: pd.DataFrame,
-    x_col: str,
-    y_col: str,
-    *,
-    x_lower_better: bool = True,
-    y_lower_better: bool = True,
-) -> list:
-    """Draw the Pareto line and return the index labels it passes through."""
-    front = pareto_front(
-        df,
-        x_col,
-        y_col,
-        x_lower_better=x_lower_better,
-        y_lower_better=y_lower_better,
-    )
-    if len(front) >= 2:
-        ax.plot(
-            df.loc[front, x_col],
-            df.loc[front, y_col],
-            linestyle=":",
-            lw=1.3,
-            color=FRONTIER_COLOR,
-            zorder=2,
-        )
-    return front
-
-
 def shade_quadrant(
     ax: plt.Axes,
     x_range: tuple[float | None, float | None],
@@ -1460,6 +1521,107 @@ def shade_quadrant(
             zorder=0,
         )
     )
+
+
+#: The thread that joins the points of one experiment. Pale and thin on
+#: purpose: it is a handle for the eye, not a claim about the space between
+#: two strategies.
+LINK_COLOR = "#cfcfcf"
+
+#: Ink for the corner every strategy is trying to reach.
+TARGET_COLOR = "#5b8f57"
+
+
+def link_by_experiment(
+    ax: plt.Axes,
+    df: pd.DataFrame,
+    x_col: str,
+    y_col: str,
+    *,
+    group_col: str = "exp_id",
+) -> None:
+    """Join the points of one experiment, for identification and nothing else.
+
+    A scatter of thirty-odd points carries three strategies for each of eleven
+    workloads and, without this, no way to tell which three go together short
+    of reading every label. The line is sorted along x so it never crosses
+    itself, which also stops it from suggesting an order it does not have:
+    the segments mean *same experiment*, not *this became that*.
+    """
+    for _key, grp in df.groupby(group_col):
+        if len(grp) < 2:
+            continue
+        ordered = grp.sort_values(x_col)
+        ax.plot(
+            ordered[x_col],
+            ordered[y_col],
+            color=LINK_COLOR,
+            lw=0.7,
+            alpha=0.85,
+            zorder=1,
+            solid_capstyle="round",
+        )
+
+
+def mark_target_corner(ax: plt.Axes, text: str) -> None:
+    """Say which way is better, as a direction rather than as a threshold.
+
+    Both scatters put cost on one axis and cost on the other, so the corner
+    every strategy should be heading for is the bottom left one, and it is the
+    same corner on every figure that reads this way. An arrow states that
+    without having to claim where "good" starts — which is what a shaded
+    region claims, and what only a figure with two comparable axes can.
+    """
+    ax.annotate(
+        "",
+        xy=(0.035, 0.035),
+        xytext=(0.175, 0.135),
+        xycoords="axes fraction",
+        textcoords="axes fraction",
+        arrowprops=dict(arrowstyle="-|>", color=TARGET_COLOR, lw=1.4, alpha=0.8),
+        zorder=6,
+    )
+    ax.text(
+        0.19,
+        0.135,
+        text,
+        transform=ax.transAxes,
+        ha="left",
+        va="center",
+        fontsize=6.5,
+        style="italic",
+        color=TARGET_COLOR,
+        zorder=6,
+    )
+
+
+def fit_labels(ax: plt.Axes, texts: list, *, pad: float = 3.0) -> None:
+    """Widen the frame until every name is inside it.
+
+    The label solver is told to keep its results inside the axes and mostly
+    manages, but a cluster it cannot fit spills over the top edge — which is
+    how one experiment's name ended up above the panel, joined to its point by
+    a leader line crossing the whole figure. Pushing the label back would
+    leave that line pointing at where the label used to be; moving the *frame*
+    moves the marker, the label and the line together.
+    """
+    if not texts:
+        return
+    box = ax.get_window_extent()
+    left = right = bottom = top = 0.0
+    for text in texts:
+        extent = text.get_window_extent()
+        left = min(left, extent.x0 - box.x0 - pad)
+        right = max(right, extent.x1 - box.x1 + pad)
+        bottom = min(bottom, extent.y0 - box.y0 - pad)
+        top = max(top, extent.y1 - box.y1 + pad)
+    if not (left or right or bottom or top):
+        return
+    inverse = ax.transData.inverted()
+    x0, y0 = inverse.transform((box.x0 + left, box.y0 + bottom))
+    x1, y1 = inverse.transform((box.x1 + right, box.y1 + top))
+    ax.set_xlim(x0, x1)
+    ax.set_ylim(y0, y1)
 
 
 def log_ratio_axis(
@@ -1630,7 +1792,11 @@ def figure_note(fig: plt.Figure, text: str) -> None:
     # figure is what a tight bounding box turns into a wider file, which LaTeX
     # answers by scaling the figure down.
     renderer = fig.canvas.get_renderer()  # type: ignore[attr-defined]
-    limit = fig.get_window_extent().width
+    # The note is inset from the left edge, so the room it has is the figure
+    # less that inset — measuring against the full width let a line end a
+    # couple of points past the frame, and a tight bounding box answers that
+    # by widening the file.
+    limit = fig.get_window_extent().width * 0.97
     width = len(text)
     while note.get_window_extent(renderer).width > limit and width > 20:
         width = int(width * 0.9)
@@ -1720,14 +1886,17 @@ def plot_energy_vs_vram(
     # relative memory, and the segments between its vertices joined runs of
     # different experiments — a curve nobody can move along.
     #
-    # The line is not drawn here as it is in the utilisation figure: eleven
-    # experiments would be eleven dotted paths of three points each over a
-    # cloud of 33. What survives is the emphasis, which is the part that says
-    # something: full colour for a point no sibling beats on memory *and*
-    # energy, faded for one that is beaten on both.
+    # The frontier is not drawn as a line here — eleven dotted paths of three
+    # points each over a cloud of 33 is a hatch pattern. What survives of it
+    # is the emphasis: full colour for a point no sibling beats on memory
+    # *and* energy, faded for one that is beaten on both.
     front = set()
     for _exp_id, grp in df.groupby("exp_id"):
         front.update(pareto_front(grp, "x", "y"))
+
+    # The pale thread is a different thing from the frontier: it says which
+    # points belong to the same workload, and only that.
+    link_by_experiment(ax, df, "x", "y")
 
     labels: list = []
     for idx, r in df.iterrows():
@@ -1758,6 +1927,17 @@ def plot_energy_vs_vram(
     log_ratio_axis(ax, "y", df["y"])
 
     place_labels(ax, labels, df["x"].values, df["y"].values)
+    fit_labels(ax, labels)
+    # After the frame has stopped moving: the shading is painted out to the
+    # edges and freezes the limits, so anything that widens them has to have
+    # happened already.
+    #
+    # Below the baseline on both axes is less memory *and* less energy than
+    # running the same jobs one at a time. It is drawn whether or not anything
+    # reached it — the corner is where every strategy is trying to get to, and
+    # a reader who cannot see the target cannot see that nothing hit it.
+    shade_quadrant(ax, (None, 1.0), (None, 1.0))
+    mark_target_corner(ax, pt("corner_better"))
 
     present = [e for e in executors if e in df["executor"].unique()]
     handles = [
@@ -1794,12 +1974,6 @@ def plot_energy_vs_vram(
     ax.set_ylabel(pt("evram_ylabel"), fontsize=8.5, labelpad=6)
     style_axes(ax)
     figure_note(fig, pt("evram_note"))
-    # Below the baseline on both axes: less memory *and* less energy than
-    # running the same jobs one at a time. Drawn only when something is in
-    # there — an empty shaded region reads as a criterion the figure failed to
-    # apply rather than as one nothing met.
-    if bool(((df["x"] < 1.0) & (df["y"] < 1.0)).any()):
-        shade_quadrant(ax, (None, 1.0), (None, 1.0))
     _save(fig, output_dir, "energy_vs_vram.png", gpu_name=gpu_name)
 
 
@@ -1902,21 +2076,21 @@ def plot_scatter_util_vs_time(
 
     fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, 4.6), layout="constrained")
 
-    # ── One frontier per experiment ────────────────────────────────────────
+    # ── One thread per experiment ─────────────────────────────────────────
     #
-    # This replaces the arrows that used to leave each baseline. They answered
-    # "where does this strategy move the experiment" but not "which strategies
-    # are worth considering", and the frontier answers both: it starts at the
-    # baseline — slowest, least occupied — and steps through the points nobody
-    # beats on time *and* occupancy, leaving the dominated ones off the line.
-    #
-    # One frontier per experiment, never a single one across all four: the
-    # vertical axis is relative to each experiment's own baseline, so a point
-    # of E06 and a point of E11 are not comparable and a shared frontier would
-    # invent a ranking between them.
+    # The line joins the points of one experiment and says nothing else. It
+    # was a dotted Pareto frontier for a while, which is a stronger claim than
+    # a reader takes it for: a segment between two vertices is not a path
+    # anybody can move along, and the same ink then had to carry both "these
+    # belong together" and "these are the ones worth considering". The second
+    # of those survives as the emphasis — full colour for a point no sibling
+    # beats on time *and* occupancy — computed per experiment, never across
+    # them: the vertical axis is relative to each experiment's own baseline,
+    # so a point of E06 and one of E11 are not comparable.
     front_idx: set = set()
     for _exp_id, sub in scatter_df.groupby("exp_id"):
-        front_idx.update(draw_frontier(ax, sub, "gpu_util_mean", "T_group"))
+        front_idx.update(pareto_front(sub, "gpu_util_mean", "T_group"))
+    link_by_experiment(ax, scatter_df, "gpu_util_mean", "T_group")
 
     # ── Scatter points ────────────────────────────────────────────────────────
     _label_texts: list = []
@@ -1959,7 +2133,12 @@ def plot_scatter_util_vs_time(
     lo, hi = float(scatter_df["T_group"].min()), float(scatter_df["T_group"].max())
     # A log axis autoscales to the data, which puts the fastest point on the
     # frame; the padding keeps its marker and its label inside the figure.
+    # Both limits are set before the labels are placed, never after: the
+    # solver works against the frame in force when it runs, and moving it
+    # afterwards carries every name it parked near an edge straight out of the
+    # panel.
     ax.set_ylim(lo * 0.88, hi * 1.08)
+    ax.set_xlim(left=0)
 
     place_labels(
         ax,
@@ -1967,6 +2146,7 @@ def plot_scatter_util_vs_time(
         scatter_df["gpu_util_mean"].values,
         scatter_df["T_group"].values,
     )
+    fit_labels(ax, _label_texts)
 
     # ── Legends (executor color + size marker) ────────────────────────────
     present_execs = [e for e in executors if e in scatter_df["executor"].unique()]
@@ -2007,21 +2187,21 @@ def plot_scatter_util_vs_time(
 
     ax.set_xlabel(pt("scatter_xlabel"), fontsize=8.5, labelpad=6)
     ax.set_ylabel(pt("scatter_ylabel"), fontsize=8.5, labelpad=6)
-    ax.set_xlim(left=0)
     style_axes(ax)
     figure_note(fig, pt("scatter_note"))
-    # No attractive quadrant here, unlike the energy-vs-VRAM figure.
-    #
-    # A quadrant needs both axes measured against the same reference. There
-    # only the vertical axis is: time is relative to each experiment's own
-    # baseline, occupancy is an absolute percentage of one device. A single
-    # rectangle then has to pick one occupancy threshold for every experiment,
-    # and whichever it picks is wrong for most of them — drawn at the highest
-    # baseline occupancy of the set (58.5 %), it called E06's Ray run
-    # "attractive" at 50.8 % while E06's own baseline sits at 9.3 %. Its top
-    # edge was no better: nothing here is slower than its own baseline, so the
-    # 1x bound never excluded anything and the box degenerated into a vertical
-    # split of the axes.
+    # The bottom-left corner is marked with an arrow and not with a shaded
+    # rectangle, unlike the energy-vs-VRAM figure. A shaded region claims
+    # where "good" starts, and that needs both axes measured against the same
+    # reference; here only the vertical one is — time is relative to each
+    # experiment's own baseline, occupancy is an absolute percentage of one
+    # device. A rectangle would have to pick one occupancy threshold for every
+    # experiment, and whichever it picks is wrong for most of them: drawn at
+    # the highest baseline occupancy of the set (58.5 %) it called E06's Ray
+    # run "attractive" at 50.8 % while E06's own baseline sits at 9.3 %. The
+    # direction survives that objection — less time at less occupancy is
+    # better for every experiment on the figure — so the direction is what
+    # gets drawn.
+    mark_target_corner(ax, pt("corner_better"))
     _save(fig, output_dir, "scatter_util_vs_time.png", gpu_name=gpu_name)
 
 
