@@ -177,11 +177,14 @@ Every figure is drawn at `FIG_WIDTH_IN` (6.3 in), the text width of the
 document that embeds them, so LaTeX includes them at natural size and 8.5 pt
 in the figure is 8.5 pt on the page.
 
-Height is not free either: figures that the document stacks as a
-compile/no-compile pair must stay at or below **2.5 in**, because a taller pair
-cannot share a page with text and LaTeX answers by giving it a page of its own
-and leaving the previous one half empty. The single-panel figures have more
-room.
+Height is one number too — see *Figure height* below. It used to be a ceiling
+of **2.5 in** for anything the document stacks as a compile/no-compile pair,
+on the grounds that a taller pair cannot share a page with text. Measured on
+the compiled PDF, a pair at 3.3 in each does share one: the pair takes the top
+of the page and five or six lines of text follow it, which is what pages 63,
+68 and 69 look like today. What that ceiling was really protecting against is
+white space, and white space is measured on the PDF rather than predicted from
+the inches — the method is in `../thesis/AGENTS.md`, "Figuras en la página".
 
 ## Bar grammar
 
