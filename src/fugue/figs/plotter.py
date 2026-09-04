@@ -85,6 +85,26 @@ FIG_WIDTH_IN = 6.3
 #: subfigure labels take their share of that.
 PANEL_GRID_MAX_IN = 3.6
 
+# ── Bar orientation ──────────────────────────────────────────────────────────
+#
+# One rule, so the answer does not depend on which month a figure was written:
+#
+#   A bar lies down when it carries its own name beside it. Otherwise it
+#   stands up.
+#
+# The name decides, because a category name is horizontal text. Six
+# configurations called "D + FL + streams" fit at the left of a horizontal bar
+# and have to be rotated under a vertical one, so the ablation ladder
+# (`figs/studies/ablation.py`) is horizontal and stays that way. Everything in
+# this module names its bars once and away from them — `metric_panels` by
+# colour, through the key above the grid; `_bar_plot` by a tick under each
+# group — so nothing has to be rotated to stand them up, and the metric returns
+# to the vertical axis, which is where a reader of a bar chart looks for it.
+#
+# The two orientations used to coexist with no criterion behind them, which is
+# how a compile/no-compile pair could disagree about which way its own bars
+# went.
+
 #: Ink for the furniture: grid, spines, ticks, notes.
 GRID_COLOR = "#efefef"
 SPINE_COLOR = "#e2e2e2"
@@ -781,7 +801,12 @@ def _bar_plot(
     *df* must have a ``series_key`` column identifying each plot series.
     """
     series_col = "series_key" if "series_key" in df.columns else "executor"
-    present = [sk for sk in series_keys if sk in df[series_col].unique()]
+    # Drawn in the order of the key above, which is :func:`key_rank`'s and not
+    # the caller's: the bars and the names of the bars cannot be allowed to
+    # disagree, and the key is the one a reader carries between figures.
+    present = sorted(
+        (sk for sk in series_keys if sk in df[series_col].unique()), key=key_rank
+    )
     n = len(present)
     # A value printed on every bar stops being readable once the groups fill
     # the column: at print width, forty bars leave about eight points each.
@@ -946,13 +971,16 @@ def metric_panels(
     is the one comparison inside a panel. What it gives up is reading absolute
     values across panels, which the shared log axis could not support either.
 
-    Series are drawn top to bottom in the order of the key above, and are not
+    Series are drawn left to right in the order of the key above, and are not
     named per panel: eleven repetitions of the same four names is the width of
-    a column spent on something the colours already say.
+    a column spent on something the colours already say. Which is also why the
+    bars stand up rather than lie down — see *Bar orientation* at the top of
+    this module.
     """
     series_col = "series_key" if "series_key" in df.columns else "executor"
     seen = set(df[series_col].unique())
-    present = [sk for sk in series_keys if sk in seen]
+    # In the order of the key above — see :func:`_bar_plot`, same reason.
+    present = sorted((sk for sk in series_keys if sk in seen), key=key_rank)
     if not present or not experiments:
         return None
 
@@ -966,13 +994,13 @@ def metric_panels(
     cols = 2 if len(experiments) <= 4 else (3 if len(experiments) <= 6 else 4)
     rows = -(-len(experiments) // cols)
     small = cols >= 4
-    # And a ceiling on the result. The height follows the data — the series
-    # count and the row count both feed it — and two of these are stacked as a
+    # And a ceiling on the result. The height follows the row count — with the
+    # bars standing up, a fifth series widens a panel rather than lengthening
+    # it, and the width is the page's — and two of these are stacked as a
     # compile/no-compile pair at text width, so an unbounded grid is a pair
-    # that outgrows the page. Seven series over nine experiments would reach
-    # 4.5 in, i.e. 9.1 in for the pair against a text block of 9.5. Past the
-    # ceiling the panels compress, which is the part that degrades gracefully.
-    height = min(rows * (0.40 + 0.145 * n) + 0.30, PANEL_GRID_MAX_IN)
+    # that outgrows the page. Past the ceiling the panels compress, which is
+    # the part that degrades gracefully.
+    height = min(rows * 0.92 + 0.34, PANEL_GRID_MAX_IN)
     fig, axes = plt.subplots(
         rows,
         cols,
@@ -988,15 +1016,15 @@ def metric_panels(
     has_std = bool(metric_std) and metric_std in df.columns
     for ax, exp_id in zip(flat, experiments):
         sub = df[df["exp_id"] == exp_id].set_index(series_col)
-        values, errors, colours, ys = [], [], [], []
-        for y, sk in zip(positions, present):
+        values, errors, colours, xs = [], [], [], []
+        for x, sk in zip(positions, present):
             if sk not in sub.index:
                 continue
             value = sub.loc[sk, metric_mean]
             if pd.isna(value) or value <= 0:
                 continue
             spread = sub.loc[sk, metric_std] if has_std else 0.0
-            ys.append(y)
+            xs.append(x)
             values.append(float(value))
             errors.append(0.0 if pd.isna(spread) else float(spread))
             colours.append(series_colors.get(sk, "#999999"))
@@ -1005,38 +1033,43 @@ def metric_panels(
             ax.axis("off")
             continue
 
-        ax.barh(
-            ys,
+        ax.bar(
+            xs,
             values,
-            height=0.68,
+            width=0.68,
             color=colours,
-            xerr=errors,
+            yerr=errors,
             error_kw={"elinewidth": 0.8, "alpha": 0.6, "capsize": 1.6},
         )
         top = max(v + e for v, e in zip(values, errors))
-        for y, value, spread in zip(ys, values, errors):
+        for x, value, spread in zip(xs, values, errors):
             ax.text(
-                value + spread + top * 0.03,
-                y,
+                x,
+                value + spread + top * 0.04,
                 compact_number(value),
-                va="center",
-                ha="left",
+                ha="center",
+                va="bottom",
+                # Upright, at the width a panel of this grid actually has:
+                # four numbers side by side over four bars is about eight
+                # points each, and "10.3k" is wider than that. Rotated, each
+                # one costs its line height instead of its length.
+                rotation=90,
                 fontsize=6.0 if small else 6.5,
                 color="#3a3a3a",
             )
-        # Room for the number at the tip. Without it the longest bar's label
-        # is the thing that widens the axes, and every panel ends up with a
-        # different amount of air on its right.
-        ax.set_xlim(0, top * 1.30)
+        # Room for the number above the tip. Without it the tallest bar's
+        # label is the thing that raises the axes, and every panel ends up
+        # with a different amount of air over it.
+        ax.set_ylim(0, top * 1.42)
         # A missing series leaves its slot empty rather than closing the gap:
-        # the rows have to mean the same thing in every panel for the key
+        # the columns have to mean the same thing in every panel for the key
         # above to identify them.
-        ax.set_ylim(n - 0.5, -0.5)
-        ax.set_yticks([])
+        ax.set_xlim(-0.5, n - 0.5)
+        ax.set_xticks([])
         ax.set_title(exp_id, fontsize=7.5 if small else 8, color="#4a4a4a", pad=3)
-        ax.xaxis.set_major_locator(MaxNLocator(nbins=2 if small else 3, min_n_ticks=2))
-        ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _pos: tick_number(v)))
-        style_axes(ax, grid="x")
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=2 if small else 3, min_n_ticks=2))
+        ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _pos: tick_number(v)))
+        style_axes(ax, grid="y")
         ax.tick_params(labelsize=6.0 if small else 6.5)
 
     handles = [
@@ -1053,7 +1086,9 @@ def metric_panels(
         for sk in present
     ]
     keys_above(flat[0], handles)
-    fig.supxlabel(label, fontsize=8.5)
+    # The metric is on the vertical axis now, which is where the i18n keys
+    # said it was all along: `wallclock_ylabel`, `throughput_ylabel`.
+    fig.supylabel(label, fontsize=8.5)
     return fig
 
 
@@ -1604,6 +1639,31 @@ def style_axes(ax: plt.Axes, *, grid: Literal["both", "x", "y"] = "both") -> Non
     ax.set_axisbelow(True)
 
 
+def key_rank(label: str) -> int:
+    """Where an entry belongs in a key, judged by the name it carries.
+
+    The registry declares the executors in the order the document introduces
+    them — the reference first, then the strategies — and that is the order a
+    reader has already learnt by the time they reach a figure. Everything that
+    is not a strategy (a size class, a reference law, an isocurve, the star at
+    the baseline's own point) ranks after all of them, keeping the order the
+    caller appended it in.
+
+    Matched on the prefix, so a series that adds a qualifier — ``Ray (asha)``,
+    ``MPS (compile=True)`` — sorts with the executor it belongs to instead of
+    falling to the end. Longest match wins, which is what decides it if one
+    executor's label is ever a prefix of another's.
+    """
+    ranks: dict[str, int] = {}
+    for i, slug in enumerate(executor_slugs()):
+        ranks[executor_label(slug)] = i
+        # The slug too, for the figures that group by the ``executor`` column
+        # directly and never build a display key out of it.
+        ranks.setdefault(slug, i)
+    matched = [(len(name), i) for name, i in ranks.items() if label.startswith(name)]
+    return max(matched)[1] if matched else len(executor_slugs())
+
+
 def keys_above(ax: plt.Axes, handles: list) -> None:
     """The key as one frameless strip above the plot, left aligned.
 
@@ -1611,9 +1671,18 @@ def keys_above(ax: plt.Axes, handles: list) -> None:
     figure this wide and puts the key where it is read last. ``loc="outside
     upper left"`` is what makes constrained layout reserve the strip; a legend
     anchored to the axes gets clipped on save instead.
+
+    The order is settled here rather than by each caller. A figure builds its
+    key from whatever it happened to iterate over — ``groupby`` sorts by slug,
+    ``unique`` follows the rows — so the same four names came out as *MPS,
+    Ray, Baseline, Modelo Unificado* in one panel and in another order in the
+    figure beside it, and the reader had to re-read a key they had already
+    learnt. It is one order for the whole document, and it is
+    :func:`key_rank`'s.
     """
     if not handles:
         return
+    handles = sorted(handles, key=lambda h: key_rank(h.get_label()))
     fig = ax.figure
     limit = fig.get_window_extent().width
     for ncol in range(len(handles), 0, -1):
