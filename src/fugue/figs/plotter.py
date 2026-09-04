@@ -822,15 +822,27 @@ def agg_groups(groups_df: pd.DataFrame, metric: str) -> pd.DataFrame:
     )
 
 
-def compute_speedup(groups_df: pd.DataFrame) -> pd.DataFrame:
+def compute_speedup(
+    groups_df: pd.DataFrame, reference: pd.DataFrame | None = None
+) -> pd.DataFrame:
     """Add 'speedup' column relative to seq baseline (per exp_id).
+
     Returns df unchanged (without 'speedup') if no seq rows are present.
+
+    *reference* is where the sequential run comes from, when that is not
+    *groups_df* itself. A figure that draws both compile configurations at once
+    needs **one** denominator for all of them: matched by configuration, the
+    two baseline bars are both 1 by construction and the compile factor is the
+    one thing the reference cannot show. Fixed at the sequential run that did
+    not compile, every bar on the figure — the baseline's own included — is a
+    multiple of the same measurement.
     """
     if BASELINE not in groups_df["executor"].unique():
         return groups_df.copy()
     df = groups_df.copy()
+    ref = df if reference is None else reference
     seq_T = (
-        df[df["executor"] == BASELINE]
+        ref[ref["executor"] == BASELINE]
         .groupby("exp_id")["T_group"]
         .mean()
         .rename("T_seq")
@@ -912,7 +924,7 @@ def _bar_plot(
     metric_std: str | None = None,
     fmt: str = ".1f",
     show_labels: bool = True,
-    floor: float = 0.0,
+    keys: list | None = None,
 ) -> None:
     """Draw one grouped series-per-experiment chart on *ax*.
 
@@ -930,16 +942,6 @@ def _bar_plot(
     the campaign looks like, and the axis says so.
 
     *df* must have a ``series_key`` column identifying each plot series.
-
-    *floor* is where a bar starts, and it exists because zero is not always
-    where a quantity has nothing. A ratio's nothing is 1: an experiment that
-    compilation left alone should draw no bar at all, and one that halved and
-    one that doubled should draw the same bar in opposite directions. Drawn
-    from zero on a logarithmic axis they instead start wherever the frame
-    happens to land, and 0.5 next to 0.95 is two bars of nearly equal length —
-    which is the reading error this whole grammar exists to prevent. The rule
-    is unchanged: bars stand up, on one shared axis, and the value is read off
-    that axis. What moves is which line they stand on.
     """
     series_col = "series_key" if "series_key" in df.columns else "executor"
     # Drawn in the order of the key above, which is :func:`key_rank`'s and not
@@ -984,9 +986,8 @@ def _bar_plot(
 
         ax.bar(
             positions,
-            [v - floor if keep else 0 for v, keep in zip(vals, drawn)],
+            [v if keep else 0 for v, keep in zip(vals, drawn)],
             width,
-            bottom=floor,
             label=sk,
             color=colour,
             yerr=errs_clean if errs_clean else None,
@@ -1003,19 +1004,13 @@ def _bar_plot(
                     # on a logarithmic one, and `v * 1.01` is a hair on one and
                     # a centimetre on the other. It also has to clear the error
                     # bar, which is drawn from the same tip.
-                    #
-                    # A bar that hangs below the floor carries its number below
-                    # itself, for the same reason one that stands above carries
-                    # it above: the label belongs at the tip, and the tip is
-                    # the end away from the line the bar stands on.
-                    below = v < floor
                     ax.annotate(
                         compact_number(v),
-                        (pos, v - (e or 0.0) if below else v + (e or 0.0)),
+                        (pos, v + (e or 0.0)),
                         textcoords="offset points",
-                        xytext=(0, -3 if below else 3),
+                        xytext=(0, 3),
                         ha="center",
-                        va="top" if below else "bottom",
+                        va="bottom",
                         fontsize=LABEL_PT_MAX,
                         rotation=0,
                         color="#3a3a3a",
@@ -1035,7 +1030,7 @@ def _bar_plot(
     ax.set_xticks(x + centre)
     ax.set_xticklabels(experiments, fontsize=7.5)
     style_axes(ax, grid="y")
-    keys_above(ax, ax.get_legend_handles_labels()[0])
+    keys_above(ax, keys if keys is not None else ax.get_legend_handles_labels()[0])
 
 
 def compact_number(value: float) -> str:
@@ -1178,26 +1173,9 @@ def metric_scale(agg: pd.DataFrame, *, top: float | None = None) -> Scale:
     )
 
 
-def _ratio_scale(agg: pd.DataFrame) -> Scale:
-    """The scale for a metric whose zero is 1, and which is always logarithmic.
-
-    :data:`LOG_SPREAD` does not decide this one. A ratio drawn linearly puts a
-    factor and its inverse at different distances from the line they are read
-    against — halving looks like a smaller effect than doubling — and the
-    figure exists to compare exactly those two directions.
-
-    The frame reaches 1 even when nothing does: an effect entirely on one side
-    still has to be seen to be on a side, and a panel that starts above its own
-    reference line hides it.
-    """
-    values = agg.loc[agg["mean"] > 0, "mean"]
-    lo, hi = float(values.min()), float(values.max())
-    # Room for the value labels, which hang below the bars that point down and
-    # stand above the ones that point up.
-    return Scale(log=True, bottom=min(lo, 1.0) * 0.70, top=max(hi, 1.0) * 1.45)
-
-
-def _relative_to_baseline(agg: pd.DataFrame) -> pd.DataFrame:
+def _relative_to_baseline(
+    agg: pd.DataFrame, reference_key: str | None = None
+) -> pd.DataFrame:
     """Divide every series by the baseline of its own experiment.
 
     The deviation travels with it: a ratio of means is what the bar shows, and
@@ -1205,8 +1183,13 @@ def _relative_to_baseline(agg: pd.DataFrame) -> pd.DataFrame:
     means something else. An experiment with no baseline row drops out — there
     is nothing to divide by, and a bar of NaN reads as a missing measurement
     rather than as a missing reference.
+
+    *reference_key* names which drawn series is that baseline, for a figure
+    whose series are more than the executor: with the compile factor inside the
+    panel the baseline appears twice, and only the run that did not compile is
+    the reference the whole figure is read against.
     """
-    base = agg[agg["series_key"] == EXECUTOR_LABELS.get(BASELINE)]
+    base = agg[agg["series_key"] == (reference_key or EXECUTOR_LABELS.get(BASELINE))]
     reference = base.set_index("exp_id")["mean"]
     out = agg.copy()
     divisor = out["exp_id"].map(reference)
@@ -1214,6 +1197,27 @@ def _relative_to_baseline(agg: pd.DataFrame) -> pd.DataFrame:
     if "std" in out.columns:
         out["std"] = out["std"] / divisor
     return out.dropna(subset=["mean"])
+
+
+def crossed_keys(
+    strategies: list[tuple[str, str]], levels: list[tuple[str, str]]
+) -> list:
+    """A key for a figure whose series are two factors crossed.
+
+    Eight compound names — "Modelo Unificado (sin compilar)" and its seven
+    siblings — take three lines above a 3.3 in figure and leave the figure two
+    thirds of itself. Naming the factors separately is one line: the strategies
+    by colour, the two configurations by shade. What the reader has to learn is
+    that the pale bar of a pair is the compiled one, which is a sentence rather
+    than eight names.
+
+    The shade swatches carry no hue on purpose. They stand for a lightness that
+    every colour in the figure applies to itself, and drawn in one strategy's
+    colour they would read as that strategy.
+    """
+    from matplotlib.patches import Patch
+
+    return [Patch(facecolor=colour, label=name) for name, colour in strategies + levels]
 
 
 def _metric_rows(experiments: list[str], rows: int) -> list[list[str]]:
@@ -1232,7 +1236,7 @@ def _draw_metric(
     fmt: str,
     reference: float | None,
     scale: Scale,
-    ratio: bool,
+    keys: list | None,
 ) -> tuple[plt.Figure, bool]:
     """One figure with *rows* rows of groups, or None if the numbers do not fit.
 
@@ -1260,7 +1264,7 @@ def _draw_metric(
             "mean",
             "std",
             fmt=fmt,
-            floor=1.0 if ratio else 0.0,
+            keys=keys,
         )
         ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _pos: tick_number(v)))
         if reference is not None:
@@ -1277,12 +1281,6 @@ def _draw_metric(
     # its final row: on the HPO VRAM pair the bars of the first row ran out
     # through the top of the frame.
     scale.apply(flat[0])  # shared, so the first sets all of them
-    if ratio:
-        # Labelled in multiples, per row: the rows share their limits but each
-        # keeps its own ticks, so relabelling only the first leaves the others
-        # reading the same axis in another notation.
-        for ax in flat:
-            log_ratio_axis(ax, "y", agg["mean"], mark_one=False)
 
     # The axis labels first, the fitting after. Constrained layout gives the
     # left strip to the y label and the bottom one to the x label, which
@@ -1299,6 +1297,15 @@ def _draw_metric(
         for ax in flat:
             for text in ax.texts:
                 text.set_fontsize(min(sizes))
+    else:
+        # All or none. `fit_bar_labels` clears the row it could not fit, which
+        # on a figure whose other rows did fit ships one row of numbers and two
+        # without — and a reader who finds values over E09 and none over E01
+        # reads that as a property of E01. Eight series over eleven
+        # experiments is where this started happening.
+        for ax in flat:
+            for text in list(ax.texts):
+                text.remove()
     return fig, all(sizes)
 
 
@@ -1314,8 +1321,7 @@ def _metric_figure(
     fmt: str = ".1f",
     reference: float | None = None,
     top: float | None = None,
-    scale: Scale | None = None,
-    ratio: bool = False,
+    keys: list | None = None,
 ) -> None:
     """The house bar chart: one axis, a group of bars per experiment.
 
@@ -1338,23 +1344,16 @@ def _metric_figure(
     floor. :func:`metric_scale` answers that with a logarithmic scale, and the
     labels are then the only exact numbers on the figure.
 
-    *scale* is that scale, measured elsewhere. A figure drawn on its own asks
-    its own numbers for one; a figure the document prints beside another of the
-    same metric is handed the scale both were measured on, so that a bar of a
-    given height means the same thing in both.
-
-    *ratio* says the metric is a multiple rather than a quantity, which changes
-    three things together: the bars stand on 1 instead of on 0, the axis is
-    logarithmic whatever the spread, and it is labelled in multiples. A factor
-    and its inverse are then the same bar drawn in opposite directions, which
-    is what the *SIGPLAN Empirical Evaluation Checklist* asks of a figure of
-    ratios and what a linear axis cannot give.
+    One figure now carries both compile configurations, so the scale is one
+    scale and there is nothing to keep in step with anything else: what used to
+    be a pair of panels sized on their own numbers — 3.58 in (a) against 2.93
+    in (b) on the HPO speedup — is a single axis both halves of the factor are
+    drawn on.
     """
     if agg.empty or not experiments:
         print(f"  Skipping {fname}: no series to draw")
         return
-    if scale is None:
-        scale = _ratio_scale(agg) if ratio else metric_scale(agg, top=top)
+    scale = metric_scale(agg, top=top)
     for rows in (1, 2, 3):
         fig, fitted = _draw_metric(
             agg,
@@ -1366,7 +1365,7 @@ def _metric_figure(
             fmt,
             reference,
             scale,
-            ratio,
+            keys,
         )
         # Three rows and still no room is a figure that goes without its
         # numbers rather than one that does not get drawn: the axis and the
@@ -1377,28 +1376,45 @@ def _metric_figure(
         plt.close(fig)
 
 
-def _agg_wallclock(
-    gdf: pd.DataFrame, idf: pd.DataFrame, executors: list[str]
-) -> pd.DataFrame:
-    return agg_groups(gdf, "T_group")
+@dataclass(frozen=True)
+class MetricInput:
+    """The rows a bar figure draws, and the reference its ratios are taken against.
+
+    The reference is a field rather than an assumption because the figures draw
+    both compile configurations at once. A ratio matched *within* a
+    configuration makes the baseline 1 in both of them by construction, and the
+    compile factor becomes the one thing the reference cannot show. Fixed
+    instead at the runs that did not compile, every bar — the baseline's own
+    included — is a multiple of the same measurement, and the figure reports
+    what compiling did to the reference too.
+    """
+
+    groups: pd.DataFrame
+    individual: pd.DataFrame
+    executors: list[str]
+    #: Rows whose sequential runs every ratio is divided by. ``None`` means
+    #: *groups* itself, which is right for a frame that is already one
+    #: configuration.
+    reference: pd.DataFrame | None = None
+    #: Series key that reference carries on the drawn figure, for the metrics
+    #: that divide by a drawn series rather than by a column.
+    reference_key: str | None = None
 
 
-def _agg_throughput(
-    gdf: pd.DataFrame, idf: pd.DataFrame, executors: list[str]
-) -> pd.DataFrame:
-    return agg_groups(gdf, "throughput_group")
+def _agg_wallclock(mi: MetricInput) -> pd.DataFrame:
+    return agg_groups(mi.groups, "T_group")
 
 
-def _agg_energy(
-    gdf: pd.DataFrame, idf: pd.DataFrame, executors: list[str]
-) -> pd.DataFrame:
-    return agg_groups(gdf, "energy_group")
+def _agg_throughput(mi: MetricInput) -> pd.DataFrame:
+    return agg_groups(mi.groups, "throughput_group")
 
 
-def _agg_energy_efficiency(
-    gdf: pd.DataFrame, idf: pd.DataFrame, executors: list[str]
-) -> pd.DataFrame:
-    df = gdf.copy()
+def _agg_energy(mi: MetricInput) -> pd.DataFrame:
+    return agg_groups(mi.groups, "energy_group")
+
+
+def _agg_energy_efficiency(mi: MetricInput) -> pd.DataFrame:
+    df = mi.groups.copy()
     df["samples_per_j"] = df["total_samples"] / df["energy_group"].replace(0, np.nan)
     series_col = "series_key" if "series_key" in df.columns else "executor"
     agg = (
@@ -1414,15 +1430,13 @@ def _agg_energy_efficiency(
     # what it argues, in these words, is "the unified model spends 45 % of the
     # sequential energy against 71 % for MPS". That is this figure. The
     # magnitude is in the tables.
-    return _relative_to_baseline(agg)
+    return _relative_to_baseline(agg, mi.reference_key)
 
 
-def _agg_speedup(
-    gdf: pd.DataFrame, idf: pd.DataFrame, executors: list[str]
-) -> pd.DataFrame:
-    if BASELINE not in gdf["executor"].unique():
+def _agg_speedup(mi: MetricInput) -> pd.DataFrame:
+    if BASELINE not in mi.groups["executor"].unique():
         return pd.DataFrame()
-    df = compute_speedup(gdf)
+    df = compute_speedup(mi.groups, mi.reference)
     if "speedup" not in df.columns:
         return pd.DataFrame()
     series_col = "series_key" if "series_key" in df.columns else "executor"
@@ -1507,10 +1521,8 @@ def plot_ratio(
     )
 
 
-def _agg_gpu_util(
-    gdf: pd.DataFrame, idf: pd.DataFrame, executors: list[str]
-) -> pd.DataFrame:
-    gpu_df = build_gpu_util_df(gdf, idf, executors)
+def _agg_gpu_util(mi: MetricInput) -> pd.DataFrame:
+    gpu_df = build_gpu_util_df(mi.groups, mi.individual, mi.executors)
     if gpu_df.empty or gpu_df["gpu_util_mean"].isna().all():
         return pd.DataFrame()
 
@@ -1523,10 +1535,8 @@ def _agg_gpu_util(
     )
 
 
-def _agg_vram(
-    gdf: pd.DataFrame, idf: pd.DataFrame, executors: list[str]
-) -> pd.DataFrame:
-    vram_df = build_vram_df(gdf, idf, executors)
+def _agg_vram(mi: MetricInput) -> pd.DataFrame:
+    vram_df = build_vram_df(mi.groups, mi.individual, mi.executors)
     if vram_df.empty or vram_df["vram_peak_mb"].isna().all():
         return pd.DataFrame()
 
@@ -1544,17 +1554,17 @@ class Metric:
     """One bar figure of the standard set: what to aggregate, and how to draw it.
 
     The seven used to be seven functions that each computed their numbers and
-    immediately drew them. Splitting the aggregation out is what makes the
-    scale measurable without drawing: :func:`shared_scales` runs these over
-    every compile slice and hands one scale back to all of them, so the pair
-    the document prints as (a) and (b) is a pair the reader can compare.
+    immediately drew them, from one compile configuration at a time. Naming
+    them in a table is what lets the driver hand all of them the same
+    :class:`MetricInput` — both configurations, one reference — instead of
+    calling seven signatures twice each.
     """
 
     fname: str
     #: :mod:`fugue.figs.i18n` key of the y-axis label, resolved at draw time so
     #: that ``--lang`` still decides it.
     label_key: str
-    aggregate: Callable[[pd.DataFrame, pd.DataFrame, list[str]], pd.DataFrame]
+    aggregate: Callable[[MetricInput], pd.DataFrame]
     #: The line every bar is read against — the baseline at 1, the device at
     #: 100 % — or nothing, for a metric with no such rule.
     reference: float | None = None
@@ -1586,30 +1596,51 @@ METRICS: tuple[Metric, ...] = (
 )
 
 
-def shared_scales(
-    slices: Sequence[tuple[pd.DataFrame, pd.DataFrame]],
-    executors: list[str],
-) -> dict[str, Scale]:
-    """One scale per metric, measured over *every* slice rather than each one.
+def run_metric_plots(
+    mi: MetricInput,
+    experiments: list[str],
+    series_keys: list[str],
+    series_colors: dict[str, str],
+    out_dir: Path,
+    gpu_name: str | None = None,
+    keys: list | None = None,
+    suffix: str = "",
+) -> None:
+    """The seven bar figures, from one frame that holds every configuration.
 
-    The compile factor is drawn as two renders of the same figure, and the
-    document stacks them. Measured per render they came out on axes that
-    disagreed — the base speedup panels reached 3.0 and 2.0 — which makes the
-    comparison the surrounding text asks for unreadable off the page. Wilke,
-    *Fundamentals of Data Visualization*, ch. 21, is explicit about it.
+    They used to be drawn once per compile slice into a directory each, and the
+    document stacked the two as (a) and (b). That is two reports of one crossed
+    design: the reader is asked to compare panels sized on their own numbers,
+    and on the HPO speedup pair those were 3.58 and 2.93, so two bars of equal
+    height were two different numbers. The factor belongs inside the panel,
+    which is where the closest related work puts it (HFTA, Fig. 4) and where
+    one axis makes the comparison rather than promising it.
 
-    Keyed by file name, which is what identifies a figure to the caller.
+    *suffix* names a slice of the campaign, for a comparison drawn a few
+    experiments at a time. Doubling the series doubled the bars per group, and
+    eleven experiments by eight bars leaves an eighth of an inch each — under
+    what a value label needs, so the whole figure shipped without any. Four
+    experiments is the density that fits, wrapped two to a row, which is what
+    HPO happens to be. Which slice a figure is stays in its file name and in
+    the caption that includes it; a title would land in the key's band.
     """
-    scales: dict[str, Scale] = {}
+    from fugue.figs.i18n import pt
+
     for metric in METRICS:
-        aggs = [metric.aggregate(gdf, idf, executors) for gdf, idf in slices]
-        drawn = [agg for agg in aggs if not agg.empty]
-        if not drawn:
-            continue
-        scales[metric.fname] = metric_scale(
-            pd.concat(drawn, ignore_index=True), top=metric.top
+        stem, dot, extension = metric.fname.rpartition(".")
+        _metric_figure(
+            metric.aggregate(mi),
+            experiments,
+            series_keys,
+            series_colors,
+            pt(metric.label_key),
+            out_dir,
+            f"{stem}{suffix}{dot}{extension}",
+            gpu_name=gpu_name,
+            reference=metric.reference,
+            top=metric.top,
+            keys=keys,
         )
-    return scales
 
 
 # ── Scatter helpers ──────────────────────────────────────────────────────────
@@ -1629,12 +1660,19 @@ def _scheduled_rows(df: pd.DataFrame) -> pd.Series:
     )
 
 
-def _best_scheduler(df: pd.DataFrame) -> pd.DataFrame:
+def _best_scheduler(
+    df: pd.DataFrame, chosen_from: pd.DataFrame | None = None
+) -> pd.DataFrame:
     """Keep only each experiment's fastest scheduler, per scheduling executor.
 
     A scheduler that prunes trades accuracy for time on purpose; drawing all
     four as separate series buried the comparison the figure is about. Rows
     from executors that do not schedule pass through unchanged.
+
+    *chosen_from* is where "fastest" is measured, when that is not *df*. A
+    figure that draws both compile configurations has to pick the scheduler
+    once and keep it for both, or the pair differs in two things at once and
+    the factor is no longer what separates the bars.
     """
     if "scheduler" not in df.columns:
         return df
@@ -1643,8 +1681,11 @@ def _best_scheduler(df: pd.DataFrame) -> pd.DataFrame:
         return df
     non_hpo = df[~is_ray_hpo]
     ray_hpo = df[is_ray_hpo].copy()
+    judged = (
+        ray_hpo if chosen_from is None else chosen_from[_scheduled_rows(chosen_from)]
+    )
     best_sched = (
-        ray_hpo.groupby(["exp_id", "scheduler"])["T_group"]
+        judged.groupby(["exp_id", "scheduler"])["T_group"]
         .mean()
         .reset_index()
         .sort_values("T_group")
@@ -2426,39 +2467,24 @@ def plot_scatter_util_vs_time(
     _save(fig, output_dir, "scatter_util_vs_time.png", gpu_name=gpu_name)
 
 
-def run_all_plots(
+def run_scatter_plots(
     gdf: pd.DataFrame,
     idf: pd.DataFrame,
     experiments: list[str],
-    series_keys: list[str],
-    series_colors: dict[str, str],
     executors: list[str],
     out_dir: Path,
     gpu_name: str | None = None,
-    scales: dict[str, Scale] | None = None,
 ) -> None:
-    """Run all 9 standard comparison plots for one (experiments, compile) slice.
+    """The two scatters, still drawn one compile configuration at a time.
 
-    *scales* is what :func:`shared_scales` measured over every slice. Absent,
-    each figure asks its own numbers — which is right for a slice drawn on its
-    own and wrong for one the document prints beside another.
+    The bar figures take the factor inside the panel; these cannot. Both of
+    their axes are already spent on metrics, so the only place left for a third
+    variable is a second panel — which is why these keep a directory per
+    configuration while the bars no longer do. The document includes one of
+    each rather than stacking them, so they are each read on their own and
+    nothing here has to make two of them agree; :func:`faceted_scatter` takes
+    ``limits_from`` for the day that changes.
     """
-    from fugue.figs.i18n import pt
-
-    for metric in METRICS:
-        _metric_figure(
-            metric.aggregate(gdf, idf, executors),
-            experiments,
-            series_keys,
-            series_colors,
-            pt(metric.label_key),
-            out_dir,
-            metric.fname,
-            gpu_name=gpu_name,
-            reference=metric.reference,
-            top=metric.top,
-            scale=(scales or {}).get(metric.fname),
-        )
     plot_scatter_util_vs_time(
         gdf, idf, experiments, executors, out_dir, gpu_name=gpu_name
     )
@@ -2790,15 +2816,24 @@ def main(argv: Sequence[str] | None = None) -> None:
     # The same set `fugue plots` draws, called the same way: this used to be a
     # second copy of the nine calls, so a figure added to one entry point was
     # missing from the other until somebody noticed.
-    run_all_plots(
-        groups_f,
-        individual_f,
+    #
+    # Whatever `--group-by` and `--filter` left is drawn as it stands. This
+    # entry point exists to look at an arbitrary slice, so it takes no view on
+    # what the reference should be: with a frame that holds both compile
+    # configurations the ratios are matched inside each, which is the older
+    # behaviour and the wrong one for a figure meant to report the factor —
+    # that figure is `fugue plots`.
+    gpu_name = extract_gpu_name(groups_f)
+    run_metric_plots(
+        MetricInput(groups_f, individual_f, executors),
         experiments,
         series_keys,
         series_colors,
-        executors,
         output_dir,
-        gpu_name=extract_gpu_name(groups_f),
+        gpu_name=gpu_name,
+    )
+    run_scatter_plots(
+        groups_f, individual_f, experiments, executors, output_dir, gpu_name=gpu_name
     )
     if args.ratio_base:
         plot_ratio(
