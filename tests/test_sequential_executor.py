@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 
 from fugue.core.executors import SequentialExecutor
+from fugue.core.executors import seq as seq_mod
 from fugue.helpers.splitting import SplitSpec
 from fugue.helpers.training import JobSpec, TrainingManager
 
@@ -125,6 +126,46 @@ def test_handles_empty_job_list_gracefully(mocked_train_one) -> None:
     assert group_metrics["total_samples"] == 0
     assert group_metrics["energy_group"] == 0
     assert group_metrics["compile"] is False
+
+
+def test_group_energy_is_measured_over_the_group_when_the_device_reports_it(
+    mocked_train_one, monkeypatch
+) -> None:
+    """The whole group, one window — the same way every other executor reports it.
+
+    It used to be the sum of the per-job windows, and those do not tile the
+    group: between one job and the next this executor loads a dataset, builds a
+    model and tears the previous one down, with nothing sampling the device. On
+    the recorded campaign that gap is 48 s of 493 s at the median, so the
+    baseline's energy came out about 2.5 % low — and it is the denominator of
+    every energy ratio in the comparison.
+    """
+    measured = {
+        "energy_j": 999.0,
+        "gpu_util_mean": 42.0,
+        "gpu_util_max": 88.0,
+        "vram_peak_mb": 1234.0,
+    }
+    monkeypatch.setattr(seq_mod.GPUMonitor, "start", lambda self: None, raising=True)
+    monkeypatch.setattr(seq_mod.GPUMonitor, "stop", lambda self: None, raising=True)
+    monkeypatch.setattr(
+        seq_mod.GPUMonitor, "summary", lambda self: dict(measured), raising=True
+    )
+
+    _, group_metrics = SequentialExecutor().execute(_make_jobs(4), gpu_index=0, seed=0)
+    # Not 4 x 50.0, which is what summing the per-job windows gives.
+    assert group_metrics["energy_group"] == 999.0
+
+
+def test_group_energy_falls_back_to_the_jobs_when_the_device_reports_nothing(
+    mocked_train_one,
+) -> None:
+    """No NVML, no card, no samples: the per-job sum is still better than blank.
+
+    This is the path every machine without a GPU takes, this suite included.
+    """
+    _, group_metrics = SequentialExecutor().execute(_make_jobs(4), gpu_index=0, seed=0)
+    assert group_metrics["energy_group"] == 4 * 50.0
 
 
 def test_energy_is_blank_when_no_job_measured_it(monkeypatch) -> None:

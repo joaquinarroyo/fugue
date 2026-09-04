@@ -230,7 +230,7 @@ def test_set_compute_mode_falls_back_to_non_interactive_sudo(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A plain nvidia-smi fails without root; sudo -n must never prompt."""
-    calls: list[_Invocation] = []
+    calls: list[list[str]] = []
 
     def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         calls.append(cmd)
