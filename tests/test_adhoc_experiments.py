@@ -11,11 +11,8 @@ from __future__ import annotations
 
 import pytest
 
-from fugue.core.cli import (
-    _adhoc_argv,
-    build_parser,
-    define_adhoc_experiment,
-)
+from fugue.core.cli import _adhoc_argv, define_adhoc_experiment
+from fugue.core.parser import build_parser
 from fugue.core.workloads import parse_search_space
 from fugue.helpers.registries import Registries
 

@@ -32,12 +32,17 @@ import inspect
 import json
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fugue.core.executors import baseline_slug, get_executor, parallel_slugs
 from fugue.core.workloads import workload_class
-from fugue.helpers.hardware import HardwareBudget
-from fugue.helpers.registries import Registries
+
+# `HardwareBudget` and `Registries` are imported where they are used, not here:
+# both pull torch, and `fugue simulate --help` is a page of flags. The
+# simulation itself imports them, and by then the process is reading profiles
+# and asking the driver about the card anyway.
+if TYPE_CHECKING:
+    from fugue.helpers.hardware import HardwareBudget
 
 #: Ray's fixed head cost (``ray.init()`` plus dashboard). The executor measures
 #: it at runtime; here it is an assumption, so it is a flag.
@@ -73,6 +78,8 @@ def experiment_plan(
     Multi-model experiments train several pairs at once and have no one profile
     to simulate against, so they are left out rather than guessed at.
     """
+    from fugue.helpers.registries import Registries
+
     runs = registry if registry is not None else Registries.RUNS
     plan: list[tuple[str, str, int]] = []
     for exp_id, cfg in runs.items():
@@ -282,6 +289,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         help=f"Ray's fixed head overhead (default: {DEFAULT_RAY_HEAD_MB:.0f})",
     )
     args = parser.parse_args(argv)
+
+    from fugue.helpers.hardware import HardwareBudget
+    from fugue.helpers.registries import Registries
 
     measured = HardwareBudget.measured(args.gpu)
     hardware = HardwareBudget(

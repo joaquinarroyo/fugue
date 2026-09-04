@@ -122,6 +122,17 @@ together so an optimizer cannot exist for three executors and be missing in the
 fourth). A workload declares the config keys it needs (`required_keys`) and how
 to validate its own shape, which is what `fugue validate` asks.
 
+**A registry is a table of names, and reading it must not import torch.** Every
+one of them — executors, workloads, tasks, optimizers — names its built-ins by
+import path and resolves one when somebody asks for it, so `--exec`, `--type`
+and `--task` can print their choices for the price of a dict. That is what
+makes `fugue run --help` answer in 0.04 s instead of 1.5 s (measured on the
+macOS dev box; the runner is slower and the ratio holds), and it is guarded by
+`tests/test_torch_free_paths.py`: adding a `import torch` at the top of a
+registry turns the suite red rather than quietly making every CLI invocation a
+second slower. The implementations live next door — `src/fugue/helpers/task_kernels.py`,
+`src/fugue/helpers/optimizer_builders.py` — where torch is already paid for.
+
 Key files, relative to `src/fugue/` — except `registry/`, which is a data
 directory at the repo root:
 ```
@@ -129,15 +140,18 @@ helpers/experiments.py       # The built-in catalogue: E01–E17 (E16–E17 = Un
 registry/                    # Yours, not the tool's: experiments.json you write, ram_profiles.json `fugue profile` measures
 
 core/commands.py             # `fugue` dispatcher: the sub-command table, the only entry point
-core/cli.py                  # ExperimentRunner + `fugue run` (matrix flags, ad-hoc --model/--dataset)
+core/parser.py               # `fugue run`'s command line, and its entry point. Torch-free: `--help` costs nothing
+core/cli.py                  # ExperimentRunner + what `fugue run` does once the argv is accepted
 core/campaign.py             # Matrix behind a multi-cell `fugue run`: expand, resume, retries, watchdog
 core/executors/registry.py   # Executor specs by slug: class, label, colour, capabilities
 core/executors/              # One file per executor: seq.py, mps.py (+MPSManager), ray.py (+TrainActor, HpoTrainable), unified.py (MultiModel + UnifiedTrainer)
 core/workloads.py            # Workload registry + EnsembleWorkload, CVWorkload, HPOWorkload, MultiModelWorkload
 
 helpers/training.py          # JobSpec (frozen dataclass) + TrainingManager.train_one()
-helpers/tasks.py             # Task registry: loss, output shaping, what "acc" means, and the K-sub-model kernels
-helpers/optimizers.py        # Optimizer registry: per-job build + the stacked build the unified model needs
+helpers/tasks.py             # Task registry: three names by import path, resolved on use. Torch-free
+helpers/task_kernels.py      # What those names resolve to: loss, output shaping, "acc", and the K-sub-model kernels
+helpers/optimizers.py        # Optimizer registry, same shape and same reason. Torch-free
+helpers/optimizer_builders.py # Per-job build + the stacked build the unified model needs
 helpers/stacked_optim.py     # StackedSGD/StackedAdam: optimizers over stacked params, per-sub-model hyperparameters
 helpers/hardware.py          # GPUMonitor, estimate_max_parallel(), optimize_cluster_layout(), gpu_compute_mode()
 helpers/prefetch.py          # Downloads the datasets ahead of a run, so a campaign does not stall on the network
