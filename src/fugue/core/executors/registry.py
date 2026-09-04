@@ -351,7 +351,7 @@ register_spec(
 register_spec(
     ExecutorSpec(
         slug="unified_model",
-        label="Modelo Unificado",
+        label="Unified Model",
         color="#DD8452",
         target="fugue.core.executors.unified:UnifiedModelExecutor",
         features_target="fugue.core.executors.unified_features:FEATURES",

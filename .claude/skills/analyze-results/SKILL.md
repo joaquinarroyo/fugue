@@ -151,7 +151,9 @@ fugue plotter --filter scheduler=asha --group-by executor scheduler
 
 ## Output: Plots
 
-Each comparison generates 8 plots. All plots show the GPU name as a small footer annotation ("en GPU Tesla T4"):
+Each comparison generates 9 plots. The GPU is not printed on them — every figure in a
+render comes from one card, named in the caption and in the tables, so a footer on each
+panel would repeat it nine times per folder:
 
 | File | What it shows |
 |------|--------------|

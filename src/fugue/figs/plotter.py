@@ -99,7 +99,44 @@ NOTE_COLOR = "#a0a0a0"
 # executor registered by a plugin draws itself without editing this file. The
 # import is cheap on purpose: core.executors.registry pulls no torch.
 EXECUTOR_COLORS = executor_colors()
-EXECUTOR_LABELS = executor_labels()
+_REGISTRY_LABELS = executor_labels()
+
+
+def executor_label(slug: str) -> str:
+    """What to call an executor on a figure, in the figure's language.
+
+    The registry's label is English, because the registry is core code and the
+    rule for core code is English only. A thesis in Spanish needs the Spanish
+    name, and reading the registry string verbatim is what put "Modelo
+    Unificado" on the axes of `fugue plots --lang en`. The translation is keyed
+    on the slug and optional: an executor from a plugin, with no entry, keeps
+    the name it registered.
+    """
+    from fugue.figs.i18n import pt
+
+    return pt(f"exec_{slug}", default=_REGISTRY_LABELS.get(slug, slug))
+
+
+class _ExecutorLabels(dict):
+    """``EXECUTOR_LABELS`` as it always read, resolved per lookup.
+
+    A module-level dict was resolved at import, before ``set_lang`` had run, so
+    it could only ever hold one language. Kept as a mapping because a dozen
+    call sites do ``.get(slug, slug)`` and the language is the only thing that
+    was wrong with them.
+    """
+
+    def get(self, key, default=None):  # type: ignore[override]
+        return executor_label(key) if key else default
+
+    def __getitem__(self, key):
+        return executor_label(key)
+
+    def items(self):
+        return [(slug, executor_label(slug)) for slug in _REGISTRY_LABELS]
+
+
+EXECUTOR_LABELS = _ExecutorLabels(_REGISTRY_LABELS)
 
 # Executors whose GPU util comes from the groups CSV (group-level device
 # monitor) rather than from per-job sampling.
@@ -800,7 +837,7 @@ def _bar_plot(
             for pos, v, keep in zip(positions, vals, drawn):
                 if keep:
                     ax.text(
-                        pos + width / 2,
+                        pos,
                         v * 1.01,
                         f"{v:{fmt}}",
                         ha="center",
@@ -817,7 +854,12 @@ def _bar_plot(
     if all_tops and show_labels:
         ax.set_ylim(top=max(all_tops) * 1.25)
 
-    centre = width * (n - 1) / 2 + width / 2
+    # ax.bar centres each bar on its position (align="center" is the default),
+    # so a group of n spans from the first position to the last and its centre
+    # is the midpoint of those. The extra half-width came from assuming
+    # align="edge": it put every tick and every value label 0.09 to the right
+    # of the group it named, against a bar 0.19 wide.
+    centre = width * (n - 1) / 2
     ax.set_xticks(x + centre)
     ax.set_xticklabels(experiments, fontsize=7.5)
     style_axes(ax, grid="y")

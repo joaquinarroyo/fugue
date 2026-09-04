@@ -191,6 +191,10 @@ _PLOT: dict[str, dict[str, str]] = {
         "size_large": "Modelos grandes",
         # What the marks mean — on the figure, not only in the caption
         "corner_better": "mejor en ambos ejes",
+        # Executor labels. The registry holds the English name, since it is
+        # core code and core code is English; the figures of a thesis in
+        # Spanish need the Spanish one, and this is where that lives.
+        "exec_unified_model": "Modelo Unificado",
         "evram_note": (
             "Cada punto es un experimento ejecutado con una estrategia ·  La línea gris une los "
             "puntos de un mismo experimento, sólo para poder seguirlos ·  En color pleno, los "
@@ -259,7 +263,6 @@ _PLOT: dict[str, dict[str, str]] = {
         "branch_streams": "Rama: Streams",
         "branch_compile": "Rama: Compile",
         # GPU footer label
-        "gpu_label": "en GPU {name}",
     },
     "en": {
         "quality_xlabel": "Experiment",
@@ -272,6 +275,7 @@ _PLOT: dict[str, dict[str, str]] = {
         "size_large": "Large models",
         # What the marks mean — on the figure, not only in the caption
         "corner_better": "better on both axes",
+        "exec_unified_model": "Unified Model",
         "evram_note": (
             "Each point is one experiment run with one strategy ·  The grey line joins the "
             "points of one experiment, only so they can be followed ·  In full colour, those no "
@@ -340,11 +344,21 @@ _PLOT: dict[str, dict[str, str]] = {
         "branch_streams": "Branch: Streams",
         "branch_compile": "Branch: Compile",
         # GPU footer label
-        "gpu_label": "on GPU {name}",
     },
 }
 
 
-def pt(key: str) -> str:
-    """Return a matplotlib plot string for the current language."""
-    return _PLOT[_LANG][key]
+def pt(key: str, default: str | None = None) -> str:
+    """Return a matplotlib plot string for the current language.
+
+    A missing key raises, which is what catches a figure asking for a string
+    nobody wrote. ``default`` opts out of that for the keys that are genuinely
+    optional — the per-executor names, where an executor registered by a plugin
+    has no entry here and keeps the label it registered.
+    """
+    try:
+        return _PLOT[_LANG][key]
+    except KeyError:
+        if default is None:
+            raise
+        return default
