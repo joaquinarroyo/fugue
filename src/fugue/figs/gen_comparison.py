@@ -263,10 +263,17 @@ def _draw_scatters(
     *,
     compile_: bool,
     out_dir: Path,
+    spec: Spec,
     executors: list[str],
     exps: list[str],
 ) -> None:
-    """The two scatters, which keep a directory per configuration."""
+    """The two scatters, which keep a directory per configuration.
+
+    Faceted by size class only where the campaign has the experiments to fill
+    the panels. HPO has four across three classes, so faceting it leaves a
+    panel holding one point, and "the best and the worst of this panel" is then
+    one run named twice.
+    """
     gdf, idf = slice_by_compile(groups, individual, exps, compile_)
     gdf = gdf[gdf["executor"].isin(executors)]
     if not idf.empty:
@@ -282,6 +289,7 @@ def _draw_scatters(
         executors,
         out_dir,
         gpu_name=extract_gpu_name(gdf),
+        facet=spec.facet_by_size,
     )
 
 
@@ -326,6 +334,7 @@ def generate(ctx: Context, spec: Spec) -> None:
             individual,
             compile_=compile_,
             out_dir=ctx.out_dir / f"{spec.slug}_{label}",
+            spec=spec,
             executors=executors,
             exps=exps,
         )

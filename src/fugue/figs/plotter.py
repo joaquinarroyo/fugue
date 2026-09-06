@@ -2140,10 +2140,15 @@ def _worth_naming(sub: pd.DataFrame) -> pd.DataFrame:
     statistical outliers, the Pareto frontier, whatever happened to be
     isolated enough to fit a label — ended up naming half the cloud, and a
     figure that points at everything points at nothing.
+
+    And nothing at all when there is only one candidate: "the best and the
+    worst of this panel" is a comparison, and a panel holding one point has
+    nobody to compare it against. Highlighted anyway, the single point came out
+    ringed and labelled as if it had won something.
     """
     candidates = sub[sub["executor"] != BASELINE]
-    if candidates.empty:
-        return candidates
+    if len(candidates) < 2:
+        return candidates.iloc[:0]
     outcome = candidates["y"].astype(float)
     return candidates.loc[sorted({outcome.idxmin(), outcome.idxmax()})]
 
@@ -2161,6 +2166,7 @@ def faceted_scatter(
     underlay: Callable[[plt.Axes, int], None] | None = None,
     extra_keys: list | None = None,
     limits_from: pd.DataFrame | None = None,
+    facet: bool = True,
 ) -> plt.Figure | None:
     """One panel per size class, sharing both axes.
 
@@ -2186,7 +2192,13 @@ def faceted_scatter(
     """
     from fugue.figs.i18n import pt as pt_
 
-    sizes = [s for s in SIZE_ORDER if s in set(df["size"])]
+    # ``None`` is the whole campaign in one panel, for a comparison with too
+    # few experiments to split: HPO has four across three classes, so faceting
+    # it leaves panels holding a single point, where "the best and the worst of
+    # this panel" are the same run and the figure names it twice.
+    sizes: list[str | None] = (
+        [s for s in SIZE_ORDER if s in set(df["size"])] if facet else [None]
+    )
     if not sizes or df.empty:
         return None
     extent = df if limits_from is None or limits_from.empty else limits_from
@@ -2224,7 +2236,7 @@ def faceted_scatter(
         panels[0].set_xlim(0, float(extent["x"].max()) * 1.12)
 
     for index, (ax, size) in enumerate(zip(panels, sizes)):
-        sub = df[df["size"] == size].copy()
+        sub = (df if size is None else df[df["size"] == size]).copy()
         # Where each point sits on the drawn panel, 0 to 1 on each side. The
         # naming rule asks whether two markers look adjacent, which is a
         # question about the picture and not about the numbers.
@@ -2316,8 +2328,10 @@ def faceted_scatter(
 
         # How many experiments back the panel: four points and six do not carry
         # the same weight, and the reader cannot count them through the overlap.
+        # Unfaceted there is no class to name, only the count.
+        named_class = "" if size is None else f"{class_labels[size].split('  (')[0]}  "
         ax.set_title(
-            f"{class_labels[size].split('  (')[0]}  (n={sub['exp_id'].nunique()})",
+            f"{named_class}(n={sub['exp_id'].nunique()})",
             fontsize=7.5,
             color="#4a4a4a",
             pad=4,
@@ -2373,6 +2387,7 @@ def plot_energy_vs_vram(
     executors: list[str],
     output_dir: Path,
     gpu_name: str | None = None,
+    facet: bool = True,
 ) -> None:
     """The two costs of concurrency that are not time, by size class.
 
@@ -2438,6 +2453,7 @@ def plot_energy_vs_vram(
         x_ticks=tuple(range(1, int(np.ceil(df["x"].max())) + 1)),
         gpu_name=gpu_name,
         baseline_star=True,
+        facet=facet,
     )
     if fig is None:
         print("  Skipping energy-vs-VRAM plot: no size class to draw")
@@ -2452,6 +2468,7 @@ def plot_scatter_util_vs_time(
     executors: list[str],
     output_dir: Path,
     gpu_name: str | None = None,
+    facet: bool = True,
 ) -> None:
     """What the time cost in occupancy, by size class.
 
@@ -2518,6 +2535,7 @@ def plot_scatter_util_vs_time(
         # sense the ratio axes mean.
         x_is_ratio=False,
         gpu_name=gpu_name,
+        facet=facet,
     )
     if fig is None:
         print("  Skipping scatter plot: no size class to draw")
@@ -2532,6 +2550,7 @@ def run_scatter_plots(
     executors: list[str],
     out_dir: Path,
     gpu_name: str | None = None,
+    facet: bool = True,
 ) -> None:
     """The two scatters, still drawn one compile configuration at a time.
 
@@ -2544,9 +2563,11 @@ def run_scatter_plots(
     ``limits_from`` for the day that changes.
     """
     plot_scatter_util_vs_time(
-        gdf, idf, experiments, executors, out_dir, gpu_name=gpu_name
+        gdf, idf, experiments, executors, out_dir, gpu_name=gpu_name, facet=facet
     )
-    plot_energy_vs_vram(gdf, idf, experiments, executors, out_dir, gpu_name=gpu_name)
+    plot_energy_vs_vram(
+        gdf, idf, experiments, executors, out_dir, gpu_name=gpu_name, facet=facet
+    )
 
 
 # ── Summary table ────────────────────────────────────────────────────────────
