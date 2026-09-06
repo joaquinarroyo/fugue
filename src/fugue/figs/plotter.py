@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import colorsys
+import math
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
@@ -41,7 +42,7 @@ import pandas as pd
 from adjustText import adjust_text
 from matplotlib import patheffects
 from matplotlib.layout_engine import ConstrainedLayoutEngine
-from matplotlib.ticker import FuncFormatter, NullFormatter
+from matplotlib.ticker import FuncFormatter, MultipleLocator, NullFormatter
 
 from fugue.core.executors import (
     baseline_slug,
@@ -1118,27 +1119,73 @@ def _save(
 class Scale:
     """One vertical scale, detached from the figure that will carry it.
 
-    A scale used to be decided while drawing, from the frame being drawn. That
-    is right for a figure that stands alone and wrong for the ones this package
-    ships in pairs: the same metric, the same executors, once without
-    ``torch.compile`` and once with, and the document sets the two panels one
-    above the other. Computed per panel, the pair came out with axes that
-    disagreed — the speedup panels reached 3.0 and 2.0 — so two bars of equal
-    height meant different numbers and the comparison the text asks the reader
-    to make was not on the page.
-
-    Separating the scale from the drawing is what lets one be measured over
-    every slice and handed to each of them (:func:`shared_scales`).
+    Separating it from the drawing is what lets it be measured over exactly the
+    rows a figure draws, and what makes the rule below testable without
+    rendering anything.
     """
 
     log: bool
     bottom: float
     top: float
+    #: Distance between ticks, when the scale picked a round one. ``None``
+    #: leaves the locator to matplotlib, which is right for a logarithmic axis.
+    step: float | None = None
 
     def apply(self, ax: plt.Axes) -> None:
         if self.log:
             ax.set_yscale("log")
         ax.set_ylim(self.bottom, self.top)
+        if self.step:
+            ax.yaxis.set_major_locator(MultipleLocator(self.step))
+
+
+#: Room over the tallest bar for the number that sits on it, before the top is
+#: rounded up to a tick. The rounding usually adds more; this is the floor.
+LABEL_HEADROOM = 1.08
+
+#: How many ticks a linear axis may carry. Under four the frame says nothing
+#: between its ends; over eight, a 3.3 in figure crowds them.
+TICK_RANGE = (4, 8)
+
+#: Round distances between ticks, as a factor on a power of ten. Ordered by
+#: preference, which breaks ties between two steps that waste the same room:
+#: an axis counting in halves reads better than one counting in 2.5s.
+STEP_FACTORS = (1.0, 2.0, 5.0, 2.5)
+
+
+def nice_top(highest: float) -> tuple[float, float]:
+    """Where a linear axis ends, and how far apart its ticks are.
+
+    The top used to be the tallest bar plus a flat 25 %, which lands wherever
+    the data happens to leave it: a figure whose bars reached 2.29 got an axis
+    to 7.4 and spent two thirds of the panel on nothing. The rule now is the
+    one anybody drawing an axis by hand would use — stop at the first round
+    number above the tallest bar, leaving room for the number printed on it.
+
+    Every round step within a decade of the data is tried, and the one that
+    ends the axis *soonest* wins, provided it leaves between four and eight
+    ticks. Choosing the step first and rounding afterwards overshoots: for a
+    campaign topping out at 5.78 the natural step is 2, which ends the axis at
+    8, while a step of 1 ends it at 7 and reads the same.
+
+    Returned together because they are one decision: the top has to *be* a
+    tick, or the frame ends between two of them.
+    """
+    if not math.isfinite(highest) or highest <= 0:
+        return 1.0, 0.5
+    target = highest * LABEL_HEADROOM
+    decade = math.floor(math.log10(target))
+    candidates = []
+    for exponent in (decade - 2, decade - 1, decade):
+        for rank, factor in enumerate(STEP_FACTORS):
+            step = factor * 10.0**exponent
+            top = math.ceil(target / step) * step
+            if TICK_RANGE[0] <= round(top / step) <= TICK_RANGE[1]:
+                candidates.append((top, rank, step))
+    if not candidates:
+        return target, 0.0
+    top, _rank, step = min(candidates)
+    return top, step
 
 
 def metric_scale(agg: pd.DataFrame, *, top: float | None = None) -> Scale:
@@ -1162,8 +1209,10 @@ def metric_scale(agg: pd.DataFrame, *, top: float | None = None) -> Scale:
     spread = agg["mean"] + agg.get("std", 0).fillna(0)
     values = agg.loc[agg["mean"] > 0, "mean"]
     if values.empty or values.max() / values.min() <= LOG_SPREAD:
-        ceiling = top if top is not None else float(spread.max()) * 1.25
-        return Scale(log=False, bottom=0.0, top=ceiling)
+        if top is not None:
+            return Scale(log=False, bottom=0.0, top=top)
+        ceiling, step = nice_top(float(spread.max()))
+        return Scale(log=False, bottom=0.0, top=ceiling, step=step)
     # The top is where the tallest label ends, not where the tallest bar does:
     # a number set on its side is as tall as it is long, and on a log axis that
     # is a factor rather than a distance. Two and a half is about a third of a
@@ -1353,7 +1402,16 @@ def _metric_figure(
     if agg.empty or not experiments:
         print(f"  Skipping {fname}: no series to draw")
         return
-    scale = metric_scale(agg, top=top)
+    # Measured over the rows this figure draws and not over everything the
+    # caller aggregated. A comparison split into figures — `base` is drawn a
+    # size class at a time — hands the same frame to each of them, and scaled
+    # on all of it the large-model figure got the small-model figure's ceiling:
+    # bars reaching 2.29 under an axis to 7.4.
+    drawn = agg[agg["exp_id"].isin(experiments)]
+    if drawn.empty:
+        print(f"  Skipping {fname}: no series to draw")
+        return
+    scale = metric_scale(drawn, top=top)
     for rows in (1, 2, 3):
         fig, fitted = _draw_metric(
             agg,
