@@ -30,12 +30,13 @@ from fugue.figs.plotter import (  # noqa: E402
     FIG_WIDTH_IN,
     LABEL_PT_MAX,
     _bar_plot,
-    _fit_axis,
     _metric_figure,
     compact_number,
     executor_label,
     fit_bar_labels,
     keys_above,
+    metric_scale,
+    nice_top,
     tick_number,
 )
 
@@ -295,7 +296,7 @@ def test_the_axis_goes_logarithmic_when_the_campaign_does_not_fit_on_a_linear_on
     tight = _grid(4)  # 100 to 700: one axis holds it
     fig, ax = plt.subplots()
     _bar_plot(ax, tight, _exps(4), SERIES, COLORS, "mean", "std")
-    _fit_axis(ax, tight)
+    metric_scale(tight).apply(ax)
     assert ax.get_yscale() == "linear"
     plt.close(fig)
 
@@ -303,9 +304,99 @@ def test_the_axis_goes_logarithmic_when_the_campaign_does_not_fit_on_a_linear_on
     wide.loc[wide["exp_id"] == "E04", "mean"] *= 1000
     fig, ax = plt.subplots()
     _bar_plot(ax, wide, _exps(4), SERIES, COLORS, "mean", "std")
-    _fit_axis(ax, wide)
+    metric_scale(wide).apply(ax)
     assert ax.get_yscale() == "log"
     # Every bar still inside the frame, which is the point of moving the floor.
     bottom, top = ax.get_ylim()
     assert bottom < wide["mean"].min() and top > wide["mean"].max()
     plt.close(fig)
+
+
+@pytest.mark.parametrize(
+    ("highest", "top", "step"),
+    [
+        # The case this rule was written for: bars reaching 2.29 under an axis
+        # to 7.4, because the scale came from a slice the figure did not draw.
+        (2.29, 2.5, 0.5),
+        # Choosing the step first and rounding after gives 8 here, since the
+        # natural step for a span of six is 2. Trying every step and keeping
+        # the one that ends soonest gives 7.
+        (5.78, 7.0, 1.0),
+        (1.97, 2.5, 0.5),
+        (0.85, 1.0, 0.2),
+        (10800.0, 12000.0, 2000.0),
+        (0.043, 0.05, 0.01),
+    ],
+)
+def test_a_linear_axis_stops_at_a_round_number_above_the_tallest_bar(
+    highest, top, step
+) -> None:
+    assert nice_top(highest) == pytest.approx((top, step))
+
+
+def test_the_axis_leaves_room_for_the_number_on_the_tallest_bar() -> None:
+    """And never so much that the bars sit in the bottom third.
+
+    The rule replaced a flat 25 % of headroom, which on a campaign whose tallest
+    bar was an outlier left everything else unreadable.
+    """
+    for highest in (0.4, 1.0, 2.29, 5.78, 61.8, 455_000.0):
+        top, step = nice_top(highest)
+        assert top > highest, highest
+        assert top / highest <= 1.45, highest
+        # The top is a tick, or the frame ends between two of them.
+        assert round(top / step) == pytest.approx(top / step)
+
+
+def _crossed() -> pd.DataFrame:
+    """A campaign run both ways: the shape the bar figures now draw from."""
+    return pd.DataFrame(
+        [
+            {
+                "exp_id": f"E{i:02d}",
+                "executor": s,
+                "compile": compiled,
+                "T_group": (100.0 * i + 10 * j) * (1.4 if compiled else 1.0),
+            }
+            for i in range(1, 4)
+            for j, s in enumerate(SERIES)
+            for compiled in (False, True)
+        ]
+    )
+
+
+def test_the_key_reads_the_reference_before_the_treatment() -> None:
+    """Both halves of the compile factor sit in one panel, control first.
+
+    Ordered the way `series_order` orders its extras — alphabetically — the two
+    levels come out treatment first on a figure whose every ratio is divided by
+    the control, and "compilando" happens to sort before "sin compilar". The
+    order is the factor's, so it is built rather than sorted.
+    """
+    from fugue.figs.gen_comparison import _configurations, _series
+    from fugue.figs.i18n import pt
+    from fugue.figs.plotter import add_series_key
+
+    df = add_series_key(_configurations(_crossed()), ["executor", "configuration"])
+    keys, colours, reference = _series(df, SERIES)
+
+    assert len(keys) == 2 * len(SERIES)
+    # Read in pairs: each executor's control, then the same executor compiled.
+    for control, treated in zip(keys[::2], keys[1::2]):
+        assert control.endswith(f"({pt('compile_off')})")
+        assert treated.endswith(f"({pt('compile_on')})")
+        assert control.split(" (")[0] == treated.split(" (")[0]
+
+    assert reference == keys[0], "the baseline's uncompiled run is the reference"
+    # And it is the solid shade of the two, which is the same statement in ink:
+    # `shades_of` runs dark to light, so the reference gets the dark end.
+    for control, treated in zip(keys[::2], keys[1::2]):
+        assert _lightness(colours[control]) < _lightness(colours[treated])
+
+
+def _lightness(hex_colour: str) -> float:
+    import colorsys
+
+    import matplotlib.colors
+
+    return colorsys.rgb_to_hls(*matplotlib.colors.to_rgb(hex_colour))[1]
