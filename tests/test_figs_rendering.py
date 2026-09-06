@@ -36,6 +36,7 @@ from fugue.figs.plotter import (  # noqa: E402
     fit_bar_labels,
     keys_above,
     metric_scale,
+    nice_top,
     tick_number,
 )
 
@@ -309,6 +310,42 @@ def test_the_axis_goes_logarithmic_when_the_campaign_does_not_fit_on_a_linear_on
     bottom, top = ax.get_ylim()
     assert bottom < wide["mean"].min() and top > wide["mean"].max()
     plt.close(fig)
+
+
+@pytest.mark.parametrize(
+    ("highest", "top", "step"),
+    [
+        # The case this rule was written for: bars reaching 2.29 under an axis
+        # to 7.4, because the scale came from a slice the figure did not draw.
+        (2.29, 2.5, 0.5),
+        # Choosing the step first and rounding after gives 8 here, since the
+        # natural step for a span of six is 2. Trying every step and keeping
+        # the one that ends soonest gives 7.
+        (5.78, 7.0, 1.0),
+        (1.97, 2.5, 0.5),
+        (0.85, 1.0, 0.2),
+        (10800.0, 12000.0, 2000.0),
+        (0.043, 0.05, 0.01),
+    ],
+)
+def test_a_linear_axis_stops_at_a_round_number_above_the_tallest_bar(
+    highest, top, step
+) -> None:
+    assert nice_top(highest) == pytest.approx((top, step))
+
+
+def test_the_axis_leaves_room_for_the_number_on_the_tallest_bar() -> None:
+    """And never so much that the bars sit in the bottom third.
+
+    The rule replaced a flat 25 % of headroom, which on a campaign whose tallest
+    bar was an outlier left everything else unreadable.
+    """
+    for highest in (0.4, 1.0, 2.29, 5.78, 61.8, 455_000.0):
+        top, step = nice_top(highest)
+        assert top > highest, highest
+        assert top / highest <= 1.45, highest
+        # The top is a tick, or the frame ends between two of them.
+        assert round(top / step) == pytest.approx(top / step)
 
 
 def _crossed() -> pd.DataFrame:
