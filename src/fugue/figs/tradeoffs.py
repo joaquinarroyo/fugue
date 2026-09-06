@@ -174,7 +174,24 @@ def _exec_keys(df: pd.DataFrame) -> list:
 # ── 1. Power against time, with energy as isocurves ──────────────────────────
 
 
-def plot_power_time(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> None:
+def _power_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    """The rows this figure draws, on the coordinates it draws them on."""
+    out = frame.dropna(subset=["p_rel"]).copy()
+    if out.empty:
+        return out
+    out["x"], out["y"] = out["t_rel"], out["p_rel"]
+    out = out.reset_index(drop=True)
+    out["size"] = exp_sizes(out)
+    return out
+
+
+def plot_power_time(
+    df: pd.DataFrame,
+    out_dir: Path,
+    gpu_name: str | None,
+    *,
+    scale_df: pd.DataFrame | None = None,
+) -> None:
     """Where the energy went: how much longer it ran, and how hard it pulled.
 
     Energy is the product of the two axes, so a constant energy ratio is a
@@ -187,17 +204,20 @@ def plot_power_time(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> No
     other, and the answer turns out to depend on how big the models are. One
     panel held all forty-five points and said only "power is about 1x".
     """
-    df = df.dropna(subset=["p_rel"]).copy()
+    df = _power_frame(df)
     if df.empty:
         print("  Skipping power plot: no energy readings")
         return
-    df["x"], df["y"] = df["t_rel"], df["p_rel"]
-    df = df.reset_index(drop=True)
-    df["size"] = exp_sizes(df)
+    # The frame, the isocurves and the ticks come from every compile slice at
+    # once when the caller has them: the document stacks the two and a
+    # reference curve that moves between the panels is not a reference.
+    extent = df if scale_df is None else _power_frame(scale_df)
+    if extent.empty:
+        extent = df
 
     # Only the levels the data reaches, and at most a handful: every round
     # ratio drawn at once is a hatch pattern, not a reference.
-    lo_e, hi_e = float(df["e_rel"].min()), float(df["e_rel"].max())
+    lo_e, hi_e = float(extent["e_rel"].min()), float(extent["e_rel"].max())
     levels = [level for level in EDP_LEVELS if lo_e * 0.9 <= level <= hi_e * 1.1]
     # Three at most, because there are three dash patterns to tell them
     # apart with, and a fourth grey diagonal is a hatch rather than a
@@ -205,8 +225,8 @@ def plot_power_time(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> No
     while len(levels) > 3:
         levels = levels[::2]
     span = np.logspace(
-        np.log10(float(df["x"].min()) * 0.7),
-        np.log10(float(df["x"].max()) * 1.4),
+        np.log10(float(extent["x"].min()) * 0.7),
+        np.log10(float(extent["x"].max()) * 1.4),
         64,
     )
 
@@ -254,6 +274,7 @@ def plot_power_time(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> No
             )
             for level, style in zip(levels, styles)
         ],
+        limits_from=extent,
     )
     if fig is None:
         print("  Skipping power plot: no size class to draw")
@@ -285,7 +306,13 @@ def _spread(frame: pd.DataFrame, rows: list) -> None:
         frame.loc[row, "k_drawn"] *= 1 + COLLISION_NUDGE * offset
 
 
-def plot_vram_law(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> None:
+def plot_vram_law(
+    df: pd.DataFrame,
+    out_dir: Path,
+    gpu_name: str | None,
+    *,
+    scale_df: pd.DataFrame | None = None,
+) -> None:
     """What each strategy pays in memory as the number of jobs grows.
 
     The two reference lines are the ends of the range a strategy can land in:
@@ -405,17 +432,25 @@ def plot_vram_law(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> None
 
     # The y = K reference runs far above the data, and letting it drive the
     # autoscale left the top third of the panel empty with the fitted curves
-    # squashed below. The axis belongs to the measurements.
-    ax.set_ylim(float(sub["v_rel"].min()) * 0.85, float(sub["v_rel"].max()) * 1.2)
+    # squashed below. The axis belongs to the measurements — to every compile
+    # slice's, when the caller has them, because the document stacks the two.
+    extent = (
+        sub
+        if scale_df is None
+        else scale_df[(scale_df["k"] > 0) & scale_df["v_rel"].notna()]
+    )
+    if extent.empty:
+        extent = sub
+    ax.set_ylim(float(extent["v_rel"].min()) * 0.85, float(extent["v_rel"].max()) * 1.2)
     ax.set_xscale("log")
     # White at the right edge. Without it the last column's name runs into the
     # frame, and a figure that ends flush against its own border reads as
     # cropped.
-    ax.set_xlim(float(sub["k"].min()) * 0.80, float(sub["k"].max()) * 1.45)
-    ax.set_xticks(sorted(sub["k"].unique()))
-    ax.set_xticklabels([f"{int(k)}" for k in sorted(sub["k"].unique())])
+    ax.set_xlim(float(extent["k"].min()) * 0.80, float(extent["k"].max()) * 1.45)
+    ax.set_xticks(sorted(extent["k"].unique()))
+    ax.set_xticklabels([f"{int(k)}" for k in sorted(extent["k"].unique())])
     ax.xaxis.set_minor_formatter(plt.NullFormatter())
-    log_ratio_axis(ax, "y", sub["v_rel"])
+    log_ratio_axis(ax, "y", extent["v_rel"])
 
     # The references close the key, after the strategies whose exponents they
     # bound, and carry that exponent in the same notation the fits use.
@@ -455,7 +490,13 @@ def plot_vram_law(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> None
 # ── 3. On how many workloads, not by how much on average ─────────────────────
 
 
-def plot_profile(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> None:
+def plot_profile(
+    df: pd.DataFrame,
+    out_dir: Path,
+    gpu_name: str | None,
+    *,
+    scale_df: pd.DataFrame | None = None,
+) -> None:
     """For each factor, on what fraction of the workloads a strategy reaches it.
 
     A geometric mean says how much a strategy wins by and hides where it does
@@ -464,6 +505,18 @@ def plot_profile(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> None:
     halved the metric. Ratios are taken against the fixed sequential baseline
     rather than against the best strategy, so a curve does not move when
     another strategy is added or removed.
+
+    This is the one figure of the package that keeps a panel per compile
+    configuration *and* whose factor would have fitted inside it. Both
+    configurations were drawn here for a while, colour by strategy and dash by
+    configuration, which is what the bar figures do with shade and what HFTA
+    does with line style. It did not survive the page: three step curves in a
+    panel are three readings, six in the same 0.5x-to-0.95x band are a knot.
+    The memory panel held up and the time panel did not, and a figure whose two
+    halves need different treatments is two figures.
+
+    So the pair stays, sized over both slices through *scale_df* — the reader
+    is comparing panels, and they have to be the same panel twice.
     """
     plt = _plt()
     panels = (("t_rel", pt("profile_time")), ("v_rel", pt("profile_vram")))
@@ -478,13 +531,19 @@ def plot_profile(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> None:
     total = df["exp_id"].nunique()
     for ax, (col, title) in zip(axes, panels):
         sub = df.dropna(subset=[col])
+        # The horizontal axis spans every compile slice, when the caller has
+        # them: the document stacks the two and the curves are read against
+        # each other across the pair.
+        extent = sub if scale_df is None else scale_df.dropna(subset=[col])
+        if extent.empty:
+            extent = sub
         for exc, grp in sub.groupby("executor"):
             ratios = np.sort(grp[col].to_numpy())
             share = np.arange(1, len(ratios) + 1) / total
             # Out to the right edge: once a strategy reaches 100 % it stays
             # there, and stopping at its last point made the three curves look
             # like they had different supports.
-            edge = float(sub[col].max()) * 1.15
+            edge = float(extent[col].max()) * 1.15
             ax.step(
                 np.concatenate([ratios, [edge]]),
                 np.concatenate([share, share[-1:]]),
@@ -494,7 +553,7 @@ def plot_profile(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> None:
                 solid_joinstyle="round",
             )
         ax.axvline(1.0, color="#d8d8d8", lw=1, zorder=1)
-        log_ratio_axis(ax, "x", sub[col])
+        log_ratio_axis(ax, "x", extent[col])
         ax.set_ylim(0, 1.02)
         ax.set_yticks([0, 0.25, 0.5, 0.75, 1.0])
         ax.set_yticklabels(["0", "25 %", "50 %", "75 %", "100 %"])
@@ -506,21 +565,33 @@ def plot_profile(df: pd.DataFrame, out_dir: Path, gpu_name: str | None) -> None:
 
 
 def generate(ctx: Context) -> None:
-    """Draw the three figures, once per compile slice."""
-    for compile_ in compile_slices(ctx.groups):
+    """Draw the three figures, once per compile slice and on one set of axes.
+
+    Every slice is built before any is drawn, because the axes are measured
+    over all of them. Compilation is a factor of this design and not a second
+    study, so the panels the document stacks as (a) and (b) have to be read
+    against each other — which they cannot be when each was sized on its own
+    points and the same distance means a different ratio in each.
+    """
+    slices = {
+        compile_: build_long(ctx, compile_) for compile_ in compile_slices(ctx.groups)
+    }
+    drawn = [frame for frame in slices.values() if not frame.empty]
+    both = pd.concat(drawn, ignore_index=True) if drawn else pd.DataFrame()
+
+    gpu_name = extract_gpu_name(ctx.groups)
+    for compile_, df in slices.items():
         label = "compile" if compile_ else "nocompile"
         out_dir = ctx.out_dir / f"tradeoffs_{label}"
-        df = build_long(ctx, compile_)
         print(f"\n{'=' * 60}")
         print(f"  [tradeoffs/{label}] {len(df)} (experiment, executor) pairs")
         if df.empty:
             print("  No data — skipping.")
             continue
         out_dir.mkdir(parents=True, exist_ok=True)
-        gpu_name = extract_gpu_name(ctx.groups)
-        plot_power_time(df, out_dir, gpu_name)
-        plot_vram_law(df, out_dir, gpu_name)
-        plot_profile(df, out_dir, gpu_name)
+        plot_power_time(df, out_dir, gpu_name, scale_df=both)
+        plot_vram_law(df, out_dir, gpu_name, scale_df=both)
+        plot_profile(df, out_dir, gpu_name, scale_df=both)
 
 
 def rows(groups: pd.DataFrame) -> pd.Series:

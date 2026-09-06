@@ -369,12 +369,21 @@ def test_nothing_but_the_baseline_disqualifies_a_point() -> None:
     assert set(_worth_naming(panel)["exp_id"]) == {"E01", "E03"}
 
 
-def test_a_panel_with_one_strategy_names_it_once() -> None:
-    """Best and worst are the same point; it gets one name, not two."""
+def test_a_panel_with_one_point_names_nothing() -> None:
+    """It used to name it once, having deduplicated best and worst into one.
+
+    Naming it at all is the part that was wrong: the rule answers "which run
+    was the best of this panel and which the worst", and a panel holding one
+    point has nobody to compare it against. It came out ringed in dark and
+    labelled anyway, as if it had won something — which is what the HPO
+    scatters looked like, four experiments split across three size classes.
+    """
     from fugue.figs.plotter import _worth_naming
 
-    named = _worth_naming(_panel([("mp", 0.3, 0.4)]))
-    assert list(named["exp_id"]) == ["E01"]
+    assert _worth_naming(_panel([("mp", 0.3, 0.4)])).empty
+    # Two is where the comparison starts existing, and both ends are named.
+    two = _worth_naming(_panel([("mp", 0.3, 0.4), ("ray", 0.8, 0.9)]))
+    assert set(two["exp_id"]) == {"E01", "E02"}
 
 
 def test_a_panel_of_baselines_names_nothing() -> None:

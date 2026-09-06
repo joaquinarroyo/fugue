@@ -54,6 +54,7 @@ def test_every_comparison_is_registered() -> None:
     assert set(cmp.comparison_slugs()) == {
         "base",
         "hpo",
+        "interaction",
         "quality",
         "ablation",
         "tradeoffs",
