@@ -9,9 +9,13 @@ parser, the chain and the filter block.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pandas as pd
 import pytest
 
+from fugue.core.executors import ExecutorSpec
+from fugue.core.executors.features import Feature, FeatureSet, Rung, Sweep
 from fugue.figs import comparisons as cmp
 from fugue.figs.gen_all_plots import build_parser
 
@@ -188,3 +192,92 @@ def test_a_comparison_without_rows_is_skipped_and_says_so(
     assert "ablation" not in drawn
     assert "ablation (no rows in these results)" in out
     assert "Drawn   :" in out
+
+
+# ── A comparison per declared sweep ──────────────────────────────────────────
+
+
+def _declaring(slug: str, sweep_name: str) -> ExecutorSpec:
+    """An executor that declares one sweep of two rungs, and nothing else."""
+    return ExecutorSpec(
+        slug=slug,
+        label=slug.title(),
+        features_target=FeatureSet(
+            features=(Feature(name="wide", flag=f"--{slug}-wide", key="w", help=""),),
+            sweeps=(
+                Sweep(
+                    name=sweep_name,
+                    help="one cell per width",
+                    rungs=(
+                        Rung("A: narrow", False, ()),
+                        Rung("B: +wide", False, ("wide",)),
+                    ),
+                ),
+            ),
+        ),
+    )
+
+
+def _context() -> cmp.Context:
+    return cmp.Context(
+        groups=pd.DataFrame(), individual=pd.DataFrame(), out_dir=Path(".")
+    )
+
+
+def _restoring(before: set[str]) -> None:
+    for slug in set(cmp.comparison_slugs()) - before:
+        del cmp._REGISTRY[slug]
+
+
+def test_a_second_executors_sweep_draws_itself() -> None:
+    """The ablation is not a special case: whoever declares a sweep gets the
+    figure, with its own slug, and nobody edits ``comparisons.py`` to say so."""
+    before = set(cmp.comparison_slugs())
+    try:
+        cmp.register_sweep_comparisons([_declaring("widener", "widening")])
+        drawn = cmp.get_comparison("widening")
+        assert drawn.params == (("sweep", "widening"),)
+        assert not drawn.selectable_executors
+        assert drawn.help == "one cell per width"
+        # And the one that was there keeps its own.
+        assert cmp.get_comparison("ablation").params == (("sweep", "ablation"),)
+    finally:
+        _restoring(before)
+
+
+def test_two_executors_cannot_declare_the_same_sweep() -> None:
+    """Two figures fighting over ``table_<name>.tex``, which is a ValueError
+    and not a race to write it."""
+    before = set(cmp.comparison_slugs())
+    try:
+        with pytest.raises(ValueError, match="already registered"):
+            cmp.register_sweep_comparisons([_declaring("clashing", "ablation")])
+    finally:
+        _restoring(before)
+
+
+def test_the_sweep_reaches_both_of_its_targets() -> None:
+    """``params`` is the only thing a looped registration adds, and it is what
+    tells one shared drawing function which sweep it is drawing."""
+    seen: dict[str, str] = {}
+    spec = cmp.Comparison(
+        slug="probe",
+        help="",
+        target=lambda ctx, sweep: seen.update(generate=sweep),
+        rows_target=lambda groups, sweep: (
+            seen.update(rows=sweep) or pd.Series(True, index=groups.index)
+        ),
+        params=(("sweep", "widening"),),
+    )
+    spec.rows(_groups())
+    spec.generate(_context())
+    assert seen == {"generate": "widening", "rows": "widening"}
+
+
+def test_a_comparison_without_params_still_takes_one_argument() -> None:
+    """The three that are registered one by one did not change signature."""
+    calls: list[object] = []
+    spec = cmp.Comparison(slug="probe", help="", target=calls.append)
+    ctx = _context()
+    spec.generate(ctx)
+    assert calls == [ctx]

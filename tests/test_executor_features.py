@@ -9,7 +9,7 @@ its own would have meant editing all four.
 What matters here is that moving the declaration changed nothing measurable:
 the six rungs, the flags they expand to and the signature each records are what
 the campaign produced before, because 1152 recorded runs are keyed by that
-string and ``figs/gen_ablation.py`` reads it back out of the CSV.
+string and ``figs/gen_features.py`` reads it back out of the CSV.
 """
 
 from __future__ import annotations

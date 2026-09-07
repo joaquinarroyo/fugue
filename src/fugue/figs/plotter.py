@@ -99,8 +99,8 @@ FIG_HEIGHT_IN = 3.3
 #   key above, and the value is read off the vertical axis.
 #
 # That is `_bar_plot` — every metric, a group of bars per experiment —
-# `figs/gen_quality.py` and the ablation ladder in
-# `figs/studies/ablation.py`, which was the last one lying down: its six
+# `figs/gen_quality.py` and the feature ladder in
+# `figs/gen_features.py`, which was the last one lying down: its
 # configurations are named under their own bars, tilted, which costs less than
 # the second orientation cost the reader.
 #
@@ -277,8 +277,8 @@ def keep_fullest_features(
     so the answer does not depend on how the strings happened to sort.
 
     Rows without a signature — every executor that declares no features — pass
-    through untouched. The ablation is the one report that wants the other
-    configurations, and it is the one that does not call this.
+    through untouched. The sweep figures are the one report that wants the
+    other configurations, and they are the ones that do not call this.
     """
     if "features" not in groups.columns:
         return groups, individual

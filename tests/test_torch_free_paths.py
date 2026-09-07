@@ -62,7 +62,7 @@ def test_sizing_an_experiment_costs_no_torch() -> None:
 def test_the_figure_modules_import_without_torch() -> None:
     loaded, _ = _torch_free(
         "import fugue.figs.gen_tables, fugue.figs.plotter, fugue.figs.gen_all_plots\n"
-        "import fugue.figs.comparisons, fugue.figs.gen_comparison, fugue.figs.studies.ablation"
+        "import fugue.figs.comparisons, fugue.figs.gen_comparison, fugue.figs.gen_features"
     )
     assert not loaded
 

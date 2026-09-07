@@ -100,14 +100,13 @@ class UnifiedModelFeatures:
 #: terminal step of each. It lives here, next to the features it toggles,
 #: rather than in the campaign that spawns the cells: what the rungs are is
 #: this executor's knowledge, that a sweep is one cell per rung is not.
-#: ``figs/studies/ablation.py`` reads the same six signatures back out of the CSV.
+#: ``figs/gen_features.py`` reads the same six signatures back out of the CSV.
 ABLATION = Sweep(
     name="ablation",
     help="the six unified-model extension configs, one run each",
     # `short` is what the figures and the ablation table print: the step this
     # rung adds, read under the branch it extends, which is why two of them are
-    # "fl". They used to be a list in `figs/studies/ablation.py`, matched to
-    # these by position.
+    # "fl". They used to be a list in `figs/`, matched to these by position.
     rungs=(
         Rung("A: baseline (paper-equivalent)", False, (), short="Baseline"),
         Rung("B: +vmap", False, ("vectorized_fwd",), short="Vmap"),

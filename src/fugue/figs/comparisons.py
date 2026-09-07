@@ -33,6 +33,7 @@ from typing import Any
 
 import pandas as pd
 
+from fugue.core.executors import feature_specs
 from fugue.helpers.targets import resolve
 
 
@@ -63,21 +64,26 @@ class Comparison:
     #: Offers ``--<slug>-executors``; false for a comparison whose series are
     #: not executors.
     selectable_executors: bool = True
-    #: ``generate(ctx) -> None``, or the ``"module:attr"`` path of one.
-    target: str | Callable[[Context], None] = ""
-    #: ``rows(groups) -> Series[bool]``, or the ``"module:attr"`` path of one.
-    #: Absent means every row, which is the right answer for a comparison that
-    #: filters nothing out.
-    rows_target: str | Callable[[pd.DataFrame], Any] = ""
+    #: ``generate(ctx, **params) -> None``, or the ``"module:attr"`` path of
+    #: one. ``params`` is empty for a comparison registered on its own.
+    target: str | Callable[..., None] = ""
+    #: ``rows(groups, **params) -> Series[bool]``, or the ``"module:attr"``
+    #: path of one. Absent means every row, which is the right answer for a
+    #: comparison that filters nothing out.
+    rows_target: str | Callable[..., Any] = ""
+    #: Fixed keyword arguments for both targets, for the comparisons that are
+    #: registered in a loop rather than one by one: a figure drawn once per
+    #: declared sweep has to be told which sweep it is drawing.
+    params: tuple[tuple[str, Any], ...] = ()
 
     def generate(self, ctx: Context) -> None:
-        resolve(self.target)(ctx)
+        resolve(self.target)(ctx, **dict(self.params))
 
     def rows(self, groups: pd.DataFrame) -> Any:
         """Mask of the rows this comparison draws from."""
         if not self.rows_target:
             return pd.Series(True, index=groups.index)
-        return resolve(self.rows_target)(groups)
+        return resolve(self.rows_target)(groups, **dict(self.params))
 
 
 _REGISTRY: dict[str, Comparison] = {}
@@ -164,12 +170,39 @@ register_comparison(
     )
 )
 
-register_comparison(
-    Comparison(
-        slug="ablation",
-        help="the unified model's feature ladder, rung by rung",
-        selectable_executors=False,
-        target="fugue.figs.studies.ablation:generate_comparison",
-        rows_target="fugue.figs.studies.ablation:rows",
-    )
-)
+
+def register_sweep_comparisons(specs: list[Any] | None = None) -> None:
+    """One comparison per declared sweep, rather than one named ``ablation``.
+
+    What the figure answers — what each rung is worth over the one it extends
+    — is a question about any executor that declares a sweep, and there used
+    to be a ``figs/studies/`` package whose whole reason for existing was that
+    this one had not been written that way.
+
+    The slug is the sweep's name, so nothing downstream is renamed: the flag
+    is still ``--ablation-gpu``, the directory still ``ablation/`` and the
+    table still ``table_ablation.tex``. Two executors declaring one name is a
+    ``ValueError`` from :func:`register_comparison`, which is the right
+    answer: they are two figures fighting over one output file.
+
+    The registry resolves a declaration by import path, so this costs no torch
+    — which is what ``unified_features.py`` is kept apart from ``unified.py``
+    for. Plugins are loaded before any registry is read (see
+    ``core.commands``), so theirs are here too by the time this runs.
+    """
+    for spec in feature_specs() if specs is None else specs:
+        features = spec.features()
+        for sweep in features.sweeps if features is not None else ():
+            register_comparison(
+                Comparison(
+                    slug=sweep.name,
+                    help=sweep.help,
+                    selectable_executors=False,
+                    target="fugue.figs.gen_features:generate_comparison",
+                    rows_target="fugue.figs.gen_features:rows",
+                    params=(("sweep", sweep.name),),
+                )
+            )
+
+
+register_sweep_comparisons()
