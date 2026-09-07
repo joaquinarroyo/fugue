@@ -128,6 +128,24 @@ _TABLE: dict[str, dict[str, str]] = {
         "legend_summary_util": r"Mediana de la utilizaci\'{o}n media del"
         r" dispositivo. No ordena por rendimiento; en negrita la mayor de cada"
         r" columna.",
+        # Integral (synthesis) table
+        "col_integral_energy": "Energ.",
+        "integral_row_mp": "MPS",
+        "integral_row_ray_fifo": "Ray (FIFO)",
+        "integral_row_ray_best": "Ray (mejor plan.)",
+        "integral_row_unified_model": "Modelo Unif.",
+        "caption_integral": r"S\'{i}ntesis por estrategia sobre E01--E15, en las"
+        r" dos configuraciones de compilaci\'{o}n.",
+        "legend_integral": r"Cada celda es la \textbf{mediana} y, entre"
+        r" corchetes, el rango m\'{i}nimo--m\'{a}ximo sobre los experimentos."
+        r" \emph{Spd}, energ\'{i}a y VRAM son relativas al \emph{baseline}"
+        r" secuencial \textbf{sin} compilar de cada experimento."
+        r"\quad La mediana, y no la media geom\'{e}trica con que se resume el"
+        r" \emph{speedup} agregado, porque la distribuci\'{o}n del Modelo"
+        r" Unificado es fuertemente asim\'{e}trica y la geom\'{e}trica la resume"
+        r" peor.\quad Ray aparece dos veces: bajo FIFO, la \'{u}nica fila"
+        r" comparable a igual trabajo, y bajo el planificador m\'{a}s r\'{a}pido"
+        r" de cada experimento, que poda y por lo tanto no lo es.",
     },
     "en": {
         "babel_lang": "english",
@@ -225,6 +243,23 @@ _TABLE: dict[str, dict[str, str]] = {
         r" better}; the best of each column in bold.",
         "legend_summary_util": r"Median of the mean device utilisation. It does"
         r" not rank performance; the highest of each column in bold.",
+        # Integral (synthesis) table
+        "col_integral_energy": "Energy",
+        "integral_row_mp": "MPS",
+        "integral_row_ray_fifo": "Ray (FIFO)",
+        "integral_row_ray_best": "Ray (best sched.)",
+        "integral_row_unified_model": "Unified Model",
+        "caption_integral": r"Synthesis per strategy over E01--E15, in both"
+        r" compile configurations.",
+        "legend_integral": r"Each cell is the \textbf{median} and, in brackets,"
+        r" the min--max range over the experiments. Spd, energy and VRAM are"
+        r" relative to each experiment's sequential baseline that did"
+        r" \textbf{not} compile.\quad The median, and not the geometric mean the"
+        r" aggregate speedup uses, because the Unified Model's distribution is"
+        r" strongly asymmetric and the geometric mean summarises it worse."
+        r"\quad Ray appears twice: under FIFO, the only row comparable at equal"
+        r" work, and under each experiment's fastest scheduler, which prunes and"
+        r" therefore is not.",
     },
 }
 

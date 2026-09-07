@@ -73,6 +73,20 @@ METRICS: tuple[Metric, ...] = (
 )
 
 
+def _series_column(df: pd.DataFrame) -> pd.Series:
+    """``executor`` on its own, or ``executor:scheduler`` where there is one.
+
+    Built rather than assumed: ``np.where`` evaluates both of its branches, so
+    reaching for a ``scheduler`` column that a results file may not have breaks
+    on the frame that does not have it rather than on the one that does.
+    """
+    ex = df["executor"].astype(str)
+    if "scheduler" not in df.columns:
+        return ex
+    sched = df["scheduler"]
+    return ex.where(sched.isna(), ex + ":" + sched.astype(str))
+
+
 def cells(groups: pd.DataFrame, individual: pd.DataFrame) -> pd.DataFrame:
     """One row per (experiment, series, compile), with every metric on it.
 
@@ -87,11 +101,7 @@ def cells(groups: pd.DataFrame, individual: pd.DataFrame) -> pd.DataFrame:
     """
     base_slug = baseline_slug()
     g = groups.copy()
-    g["series"] = np.where(
-        g.get("scheduler").notna() if "scheduler" in g else False,
-        g["executor"].astype(str) + ":" + g.get("scheduler").astype(str),
-        g["executor"].astype(str),
-    )
+    g["series"] = _series_column(g)
     per = (
         g.groupby(["exp_id", "executor", "series", "compile"])
         .agg(
@@ -119,6 +129,39 @@ def cells(groups: pd.DataFrame, individual: pd.DataFrame) -> pd.DataFrame:
     # because the baseline never has two jobs resident.
     is_base = per.executor == base_slug
     per.loc[is_base, "gpu_util_mean"] = per.loc[is_base, "exp_id"].map(seq_util)
+
+    # Δ accuracy in points, against the same experiment's sequential run. Only
+    # the classification experiments have one: a regression job reports R², and
+    # averaging the two would be averaging different quantities.
+    if "final_val_acc" in individual.columns:
+        # The per-job frame records no scheduler — it is a property of the run,
+        # not of the job — so it comes back over ``group_id``. Without it every
+        # Ray row would share one number, and telling FIFO apart from a
+        # scheduler that prunes is the entire point of the two Ray rows.
+        ind_acc = individual
+        if "scheduler" not in ind_acc.columns and "group_id" in ind_acc.columns:
+            ind_acc = ind_acc.merge(
+                g[["group_id", "scheduler"]].drop_duplicates()
+                if "scheduler" in g.columns
+                else g[["group_id"]].drop_duplicates(),
+                on="group_id",
+                how="left",
+            )
+        acc = (
+            ind_acc.assign(series=_series_column(ind_acc))
+            .groupby(["exp_id", "series", "compile"])["final_val_acc"]
+            .mean()
+            .reset_index()
+        )
+        seq_acc = acc[
+            (acc.series == base_slug) & (~acc.compile.astype(bool))
+        ].set_index("exp_id")["final_val_acc"]
+        acc["d_acc"] = 100.0 * (acc.final_val_acc - acc.exp_id.map(seq_acc))
+        per = per.merge(
+            acc[["exp_id", "series", "compile", "d_acc"]],
+            on=["exp_id", "series", "compile"],
+            how="left",
+        )
 
     reg = load_registry()
     per["workload"] = per.exp_id.map(lambda e: reg.get(e, {}).get("type", ""))
@@ -233,6 +276,139 @@ def gen_summary_tex(
     )
 
 
+#: Rows of the integral table, in reading order. Ray appears twice on purpose:
+#: under FIFO it is the only row comparable at equal work, and under its
+#: fastest scheduler it is the one a user would actually run. Collapsing them
+#: would hide that the second number buys its speed by doing less.
+_INTEGRAL_ROWS = ("mp", "ray:fifo", "ray:best", "unified_model")
+
+#: Columns of the integral table: the metric and how it reduces. Utilisation
+#: carries no range, because a spread over fifteen experiments of a quantity
+#: that does not order the strategies is noise dressed as data.
+_INTEGRAL_COLS = (
+    ("r_time", True, True),
+    ("r_energy", True, True),
+    ("r_vram", True, True),
+    ("gpu_util_mean", False, False),
+    ("d_acc", False, True),
+)
+
+
+def _integral_series(per: pd.DataFrame, row: str) -> pd.DataFrame:
+    """The rows of the frame that one integral row summarises."""
+    if row == "ray:best":
+        ray = per[per.executor == "ray"]
+        return _one_scheduler(ray) if not ray.empty else ray
+    if ":" in row:
+        return per[per.series == row]
+    return per[per.executor == row]
+
+
+def gen_integral_tex(
+    groups: pd.DataFrame,
+    individual: pd.DataFrame,
+    *,
+    out_format: str = "tex",
+) -> str:
+    """Every dimension at once, one row per strategy: median and range.
+
+    The median and not the geometric mean, because the Modelo Unificado's
+    distribution is strongly asymmetric — its speedup runs from 0.70 to 5.78 —
+    and a mean summarises that worse than the middle of it does.
+    """
+    per = cells(groups, individual)
+    per = per[per.executor != baseline_slug()]
+
+    def cell(
+        sub: pd.DataFrame,
+        col: str,
+        ratio: bool,
+        with_range: bool,
+        bold: bool = False,
+    ) -> str:
+        v = pd.Series(sub[col]).replace([np.inf, -np.inf], np.nan).dropna()
+        if v.empty:
+            return "---"
+        fmt = (lambda x: f"{x:.2f}") if ratio else (lambda x: f"{x:.1f}")
+        mid = fmt(float(v.median()))
+        if bold:
+            mid = rf"\textbf{{{mid}}}"
+        if not with_range:
+            return mid
+        return rf"{mid} \rg{{{fmt(float(v.min()))}}}{{{fmt(float(v.max()))}}}"
+
+    body = [
+        r"\begingroup",
+        r"\small",
+        r"\renewcommand{\arraystretch}{1.2}",
+        r"\setlength{\tabcolsep}{4pt}",
+        r"\begin{tabular}{@{} l r r r r r @{}}",
+        r"\toprule",
+        " & ".join(
+            rf"\textbf{{{h}}}"
+            for h in (
+                tt("col_executor"),
+                "Spd",
+                tt("col_integral_energy"),
+                "VRAM",
+                "$U$",
+                r"$\Delta$acc",
+            )
+        )
+        + r" \\",
+        r"& \small(rel.) & \small(rel.) & \small(rel.) & \small(\%) & \small(pp) \\",
+        r"\midrule",
+    ]
+
+    for compiled, header in (
+        (False, tt("header_no_compile")),
+        (True, tt("header_with_compile")),
+    ):
+        body.append(rf"\multicolumn{{6}}{{@{{}}l}}{{\textit{{\small {header}}}}} \\")
+        body.append(r"\addlinespace[2pt]")
+        subs = {}
+        for row in _INTEGRAL_ROWS:
+            s = _integral_series(per, row)
+            s = s[s.compile.astype(bool) == compiled]
+            if not s.empty:
+                subs[row] = s
+        # The best of each column, within its own compile block. Only the three
+        # ratios: which utilisation is "best" is exactly the question §5.7
+        # answers with "none of them", and a Δ accuracy closest to zero is not
+        # an achievement, it is the absence of a problem.
+        best_of: dict[str, str] = {}
+        for col, _ratio, _rng in _INTEGRAL_COLS[:3]:
+            vals = {r: median(s[col]) for r, s in subs.items()}
+            vals = {r: v for r, v in vals.items() if not np.isnan(v)}
+            if vals:
+                pick = max if col == "r_time" else min
+                best_of[col] = pick(vals, key=lambda r: vals[r])
+        for row, sub in subs.items():
+            label = tt(f"integral_row_{row.replace(':', '_')}")
+            cells_out = [
+                cell(sub, col, ratio, rng, bold=best_of.get(col) == row)
+                for col, ratio, rng in _INTEGRAL_COLS
+            ]
+            body.append(" & ".join([label, *cells_out]) + r" \\")
+        if not compiled:
+            body.append(r"\midrule")
+
+    body += [
+        r"\bottomrule",
+        r"\end{tabular}",
+        r"",
+        r"\vspace{6pt}",
+        r"\noindent{\scriptsize" "\n" + tt("legend_integral") + "\n}",
+        r"\endgroup",
+    ]
+    fragment = "\n".join(body)
+    if out_format == "tex":
+        return fragment
+    return _make_standalone(
+        fragment, tt("caption_integral"), "tab:integral", "240mm", "120mm"
+    )
+
+
 def generate(out_dir: Path, groups: pd.DataFrame, individual: pd.DataFrame) -> None:
     """Write one summary table per dimension, used or not.
 
@@ -247,3 +423,9 @@ def generate(out_dir: Path, groups: pd.DataFrame, individual: pd.DataFrame) -> N
             gen_summary_tex(groups, individual, metric),
             gen_summary_tex(groups, individual, metric, out_format="pdf"),
         )
+    emit_table(
+        out_dir,
+        "table_integral",
+        gen_integral_tex(groups, individual),
+        gen_integral_tex(groups, individual, out_format="pdf"),
+    )
