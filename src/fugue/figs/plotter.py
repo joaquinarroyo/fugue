@@ -256,6 +256,21 @@ def _fullest(signatures: list[str], keys: list[str]) -> str:
     return max(signatures, key=lambda sig: _feature_rank(sig, keys))
 
 
+def has_feature_signature(groups: pd.DataFrame) -> pd.Series:
+    """Which rows were run by an executor that declares features.
+
+    "The row carries a signature" was written out in three places, and two of
+    them had already drifted over whether a column of spaces counts. Results
+    with no ``features`` column at all are somebody else's campaign, and the
+    answer there is no row rather than a KeyError.
+    """
+    if "features" not in groups.columns:
+        return pd.Series(False, index=groups.index)
+    return groups["features"].notna() & (
+        groups["features"].astype(str).str.strip() != ""
+    )
+
+
 def keep_fullest_features(
     groups: pd.DataFrame, individual: pd.DataFrame | None = None
 ) -> tuple[pd.DataFrame, pd.DataFrame | None]:
@@ -282,7 +297,7 @@ def keep_fullest_features(
     """
     if "features" not in groups.columns:
         return groups, individual
-    signed = groups["features"].notna() & (groups["features"].astype(str) != "")
+    signed = has_feature_signature(groups)
     if not signed.any():
         return groups, individual
 
