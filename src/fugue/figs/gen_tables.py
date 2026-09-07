@@ -740,8 +740,14 @@ def gen_base_merged_tex(
     parallel: list[tuple[str, str]] | None = None,
     out_format: str = "tex",
     gpu_name: str | None = None,
+    workload: str | None = None,
 ) -> str:
-    """Merged base table: one row per executor, sin/con torch.compile blocks.
+    """Merged base table: two rows per executor, one per compile configuration.
+
+    *workload* restricts it to one type. Eleven experiments of eight rows is
+    eighty-eight, which runs onto a second page and reads cramped on both;
+    split by the axis the chapter groups on, each table is one workload and
+    fits where it is discussed.
 
     *parallel*: parallel executors to include below seq; defaults to ``BASE_PARALLEL``.
     *out_format*: ``"tex"`` returns a tabular-only fragment for ``\\input{}``;
@@ -751,6 +757,10 @@ def gen_base_merged_tex(
     """
     if parallel is None:
         parallel = _base_parallel()
+    if workload is not None:
+        reg_all = load_registry()
+        keep = {e for e in agg["exp_id"] if reg_all.get(e, {}).get("type") == workload}
+        agg = agg[agg["exp_id"].isin(keep)]
 
     all_execs: list[tuple[str, str]] = [_baseline_row()] + list(parallel)
     n_info = 5  # Exp, Modelo, Dataset, Tam, N

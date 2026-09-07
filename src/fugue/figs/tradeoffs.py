@@ -155,6 +155,7 @@ def build_long(ctx: Context, compile_: bool) -> pd.DataFrame:
     # energy reading would take it out of the VRAM law and the time profile
     # too, which do not use energy — one NVML failure would silently move a
     # published percentage and a fitted exponent.
+    df["compiled"] = bool(compile_)
     return df[df["executor"] != baseline].dropna(subset=["t_rel"])
 
 
@@ -319,6 +320,7 @@ def plot_vram_law(
     col: str = "v_rel",
     ylabel_key: str = "vram_law_ylabel",
     fname: str = "tradeoff_vram_law.png",
+    law_key: str = "vram_law",
 ) -> None:
     """What each strategy pays, or gains, as the number of jobs grows.
 
@@ -396,26 +398,47 @@ def plot_vram_law(
     )
 
     keys = []
+    has_both = "compiled" in sub.columns and sub["compiled"].nunique() > 1
     for exc, grp in sub.groupby("executor"):
         colour = EXECUTOR_COLORS.get(exc, "#999999")
-        ax.scatter(
-            grp["k_drawn"],
-            grp[col],
-            color=colour,
-            s=SUMMARY_SIZE,
-            edgecolors="white",
-            linewidths=0.9,
-            zorder=3,
-        )
+        # The factor inside the panel, as a fill and not a second figure: the
+        # exponents differ between the two configurations —compiling steepens
+        # every strategy's dependence on K— so drawing one panel per
+        # configuration hides the comparison the pair exists to make, and
+        # pooling them into one fit hides the difference itself.
+        for compiled, part in grp.groupby("compiled") if has_both else [(False, grp)]:
+            ax.scatter(
+                part["k_drawn"],
+                part[col],
+                color=colour if not compiled else "white",
+                edgecolors=colour if compiled else "white",
+                s=SUMMARY_SIZE,
+                linewidths=1.2 if compiled else 0.9,
+                zorder=3,
+            )
         label = EXECUTOR_LABELS.get(exc, exc)
         # Two distinct job counts at least: with one, the log-x values are
         # identical, the fit is rank-deficient and numpy still returns a
         # finite slope — which would go into the key as a measured exponent.
-        if len(grp) >= 3 and grp["k"].nunique() >= 2:
-            slope, intercept = np.polyfit(np.log(grp["k"]), np.log(grp[col]), 1)
-            fitted = np.exp(intercept) * ks**slope
-            ax.plot(ks, fitted, color=colour, lw=1.4, alpha=0.75, zorder=2)
-            label = f"{label}  ($K^{{{slope:.2f}}}$)"
+        exponents = []
+        for compiled, part in grp.groupby("compiled") if has_both else [(False, grp)]:
+            if len(part) < 3 or part["k"].nunique() < 2:
+                continue
+            slope, intercept = np.polyfit(np.log(part["k"]), np.log(part[col]), 1)
+            ax.plot(
+                ks,
+                np.exp(intercept) * ks**slope,
+                color=colour,
+                lw=1.4,
+                alpha=0.75,
+                ls="--" if compiled else "-",
+                zorder=2,
+            )
+            exponents.append(slope)
+        if exponents:
+            label = (
+                f"{label}  (" + " / ".join(f"$K^{{{e:.2f}}}$" for e in exponents) + ")"
+            )
         keys.append(
             plt.Line2D(
                 [0],
@@ -477,8 +500,8 @@ def plot_vram_law(
             label=f"{pt(key)}  ($K^{{{exponent}}}$)",
         )
         for key, style, exponent in (
-            ("vram_law_upper", (0, (5, 3)), 1),
-            ("vram_law_lower", "-", 0),
+            (f"{law_key}_upper", (0, (5, 3)), 1),
+            (f"{law_key}_lower", "-", 0),
         )
     ]
 
@@ -635,16 +658,22 @@ def generate(ctx: Context) -> None:
             continue
         out_dir.mkdir(parents=True, exist_ok=True)
         plot_power_time(df, out_dir, gpu_name, scale_df=both)
-        plot_vram_law(df, out_dir, gpu_name, scale_df=both)
-        plot_vram_law(
-            df,
-            out_dir,
-            gpu_name,
-            scale_df=both,
-            col="s_rel",
-            ylabel_key="time_law_ylabel",
-            fname="tradeoff_time_law.png",
-        )
+        # The laws are drawn once, over both slices, from the loop's last
+        # pass: the factor lives inside the panel here the way it does in the
+        # bar figures, so a second copy per slice would be the same figure
+        # twice with half its points each.
+        if compile_ == max(slices):
+            plot_vram_law(both, ctx.out_dir, gpu_name, scale_df=both)
+            plot_vram_law(
+                both,
+                ctx.out_dir,
+                gpu_name,
+                scale_df=both,
+                col="s_rel",
+                ylabel_key="time_law_ylabel",
+                fname="tradeoff_time_law.png",
+                law_key="time_law",
+            )
         plot_profile(df, out_dir, gpu_name, scale_df=both)
 
 
