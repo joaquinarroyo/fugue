@@ -385,11 +385,11 @@ _PLOT: dict[str, dict[str, str]] = {
         "evram_xlabel": "Pico de VRAM, relativo al Baseline",
         "evram_ylabel": "Energía consumida, relativa al Baseline",
         "evram_baseline": "Baseline",
-        # Feature-sweep plots. Neutral keys, with `<sweep>_<key>` overriding
-        # them where one sweep wants its own wording (`sweep_string`). The
-        # speedup names what it is measured against \u2014 the first rung, of the
-        # executor that declared the ladder \u2014 instead of spelling one of each
-        # into the string.
+        # Feature-sweep plots, keyed on no sweep in particular: whoever
+        # declares a ladder is drawn with these. The speedup is a template
+        # because what it is measured against is the sweep's first rung, of
+        # the executor that declared it, and the key it replaces spelled
+        # "Baseline del Modelo Unificado" into the string.
         "sweep_throughput_ylabel": "Rendimiento (muestras/s)",
         "sweep_speedup_ylabel": "Speedup (vs. {rung} del {executor})",
         "family_heterogeneous": "Heterog\u00e9neos",

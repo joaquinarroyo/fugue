@@ -133,7 +133,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         # name: a campaign with no sweep has no ablation rows and grows no
         # ablation figures, and a plugin's own study appears the run after it
         # is measured without anybody learning its slug.
-        if not spec.rows(groups_raw).any():
+        #
+        # Asked once: a comparison's rows are its own to work out, and one
+        # drawn per declared sweep resolves that declaration to answer.
+        rows = spec.rows(groups_raw)
+        if not rows.any():
             skipped.append(f"{spec.slug} (no rows in these results)")
             continue
         drawn.append(spec.slug)
@@ -144,10 +148,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 individual=individual_raw,
                 out_dir=root_dir,
                 gpu_filter=resolve_gpu_filter(
-                    groups_raw,
-                    gpu or None,
-                    spec.rows(groups_raw),
-                    label=spec.slug,
+                    groups_raw, gpu or None, rows, label=spec.slug
                 ),
                 executors=getattr(args, f"{spec.slug}_executors", None),
                 experiments=args.experiments,

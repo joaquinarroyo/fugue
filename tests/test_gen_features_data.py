@@ -339,8 +339,11 @@ def test_a_longer_ladder_draws_every_rung() -> None:
     assert [ladder.branch(i) for i in range(8)] == [0, 0, 1, 1, 2, 2, 3, 3]
     assert len(layout.separators) == 3
     assert all(tree_prefix(ladder, i) for i in range(1, 8))
-    # A fourth branch reuses the first branch's hue rather than raising.
-    assert layout.colours[6] == layout.colours[2]
+    # Every branch its own hue: two drawn the same colour, at the same x and
+    # on the same side of the line, would be one line as far as a reader is
+    # concerned.
+    heads = [next(i for i in range(8) if ladder.branch(i) == b) for b in (1, 2, 3)]
+    assert len({layout.colours[i] for i in heads}) == 3
 
 
 def test_the_ladder_lays_itself_out_from_the_branches() -> None:
@@ -454,7 +457,7 @@ def test_branches_declared_out_of_order_stay_inside_the_frame() -> None:
         )
     )
     positions = Layout.of(ladder).positions
-    assert positions[-1] < positions.max()
+    assert positions[-1] < max(positions)
 
 
 # ── The footnote marks ───────────────────────────────────────────────────────
