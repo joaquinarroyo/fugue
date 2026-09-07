@@ -34,6 +34,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -113,13 +114,16 @@ class Ladder:
                 candidate = rungs[j]
                 if not set(candidate.enabled) <= enabled:
                     continue
-                # The fullest candidate first; on a tie, the one that already
-                # compiles the way this rung does — that is what hangs D+FL
-                # off D rather than off B.
-                key = (len(candidate.enabled), candidate.compile == rung.compile)
+                # One that already compiles the way this rung does first —
+                # that is what hangs D+FL off D rather than off B — and among
+                # those, the fullest. Ranked the other way round, a compiled
+                # rung hangs off an uncompiled one whenever that one happens
+                # to declare more features, and is then drawn and connected
+                # as a rung of the branch it is not on.
+                key = (candidate.compile == rung.compile, len(candidate.enabled))
                 if best is None or key > (
-                    len(rungs[best].enabled),
                     rungs[best].compile == rung.compile,
+                    len(rungs[best].enabled),
                 ):
                     best = j
             parent.append(best)
@@ -432,6 +436,19 @@ def _strip_legacy_tokens(features: pd.Series) -> pd.Series:
     return features.fillna("").astype(str).str.replace(r",br:[01]", "", regex=True)
 
 
+def _by_the_declaring_executor(decl: Declaration, groups: pd.DataFrame) -> Any:
+    """Rows run by the executor whose declaration this figure draws.
+
+    A signature is not enough on its own now that more than one executor
+    can declare a sweep: two that share a feature key would write the same
+    string, and their runs would be averaged into one cell. An absent column
+    excludes nobody, which is what a frame assembled by hand in a test has.
+    """
+    if "executor" not in groups.columns:
+        return pd.Series(True, index=groups.index)
+    return groups["executor"] == decl.executor
+
+
 def sweep_experiments(
     decl: Declaration, groups_df: pd.DataFrame, reg: dict | None = None
 ) -> list[str]:
@@ -451,11 +468,12 @@ def sweep_experiments(
     if groups_df.empty or needed - set(groups_df.columns) or not decl.configs:
         return []
     compiled_baseline, baseline_features = decl.configs[0]
-    df = groups_df.copy()
-    df["features"] = _strip_legacy_tokens(df["features"])
-    swept = df[
-        (df["features"] == baseline_features)
-        & (df["compile"].astype(bool) == compiled_baseline)
+    # Read off the columns rather than out of a copy of the frame: this is
+    # asked of the unfiltered results three times per render.
+    swept = groups_df[
+        (_strip_legacy_tokens(groups_df["features"]) == baseline_features)
+        & (groups_df["compile"].astype(bool) == compiled_baseline)
+        & _by_the_declaring_executor(decl, groups_df)
     ]
     present = set(swept["exp_id"].dropna().unique())
     registry = reg if reg is not None else load_registry()
@@ -497,10 +515,13 @@ def load_sweep(
     that is stripped here so the declared signatures match both old and new
     rows uniformly.
     """
-    has_signature = has_feature_signature(groups_df)
     if experiments is None:
         experiments = sweep_experiments(decl, groups_df)
-    mask = has_signature & groups_df["exp_id"].isin(experiments)
+    mask = (
+        has_feature_signature(groups_df)
+        & groups_df["exp_id"].isin(experiments)
+        & _by_the_declaring_executor(decl, groups_df)
+    )
     df = groups_df[mask].copy()
 
     if "features" in df.columns:
@@ -573,28 +594,15 @@ def _get_eff(agg: Cells, decl: Declaration, exp_id: str, i: int) -> float:
 # ── Strings ───────────────────────────────────────────────────────────────────
 
 
-def sweep_string(sweep: str, key: str, **fmt: object) -> str:
-    """This sweep's string for ``key``, or the generic one.
-
-    The same shape the executor labels use: a neutral key every sweep can be
-    drawn with, and a per-sweep override that wins where one exists. The keys
-    used to be spelled ``ablation_*`` whether they described the figure, the
-    campaign it was run on, or the executor that declared it.
-
-    The override is looked up first and the generic key only when there is no
-    override — passing ``pt("sweep_" + key)`` as the ``default=`` argument
-    reads that way but is evaluated first, so a sweep-only string with no
-    generic twin would raise before its own entry was ever read.
-    """
-    own = pt(f"{sweep}_{key}", default="")
-    return (own or pt(f"sweep_{key}")).format(**fmt)
-
-
 def _speedup_ylabel(decl: Declaration) -> str:
-    """What the speedup is measured against: the first rung, of that executor."""
-    return sweep_string(
-        decl.name,
-        "speedup_ylabel",
+    """What the speedup is measured against: the first rung, of that executor.
+
+    Built rather than written out, which is what makes the string neutral:
+    the keys used to be spelled ``ablation_*`` whether they described the
+    figure, the campaign it was run on, or the executor that declared it, and
+    the speedup's said "Baseline del Modelo Unificado" outright.
+    """
+    return pt("sweep_speedup_ylabel").format(
         rung=decl.labels[0],
         executor=executor_label(decl.executor),
     )
@@ -620,21 +628,17 @@ _FAMILY_MARGIN = 0.095
 
 def gen_sweep_plots(
     decl: Declaration,
-    agg_df: pd.DataFrame,
+    agg: Cells,
     out_dir: Path,
+    exps: list[str],
+    reg: dict,
     gpu_name: str | None = None,
-    _agg: Cells | None = None,
-    experiments: list[str] | None = None,
-    reg: dict | None = None,
 ) -> None:
     """Generate <sweep>_throughput.png and <sweep>_speedup.png into out_dir."""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    agg = _agg if _agg is not None else _build_agg(agg_df)
-    reg = load_registry() if reg is None else reg
-    exps = experiments or sweep_experiments(decl, agg_df, reg)
     if not exps:
         print("  No swept rows — skipping plots.")
         return
+    out_dir.mkdir(parents=True, exist_ok=True)
     _plot_throughput(decl, agg, out_dir, exps, reg, gpu_name=gpu_name)
     _plot_speedup(decl, agg, out_dir, exps, gpu_name=gpu_name)
 
@@ -798,7 +802,7 @@ def _plot_throughput(
     # Placed by hand between the family names and the panels: left to itself it
     # lands on the far edge, on top of the family label of the middle row.
     fig.supylabel(
-        sweep_string(decl.name, "throughput_ylabel"),
+        pt("sweep_throughput_ylabel"),
         x=0.055 if families else 0.01,
         fontsize=8.5,
     )
@@ -1054,7 +1058,9 @@ def _exp_cells(reg: dict, exp_id: str, marker: str) -> tuple[str, str, str, str]
     workload how it stores its pairs.
     """
     cfg = reg.get(exp_id, {})
-    model, dataset, kind = exp_cells(cfg)
+    # An id the registry does not carry names nothing, and a blank cell in a
+    # table of six columns reads as a rendering fault rather than a gap.
+    model, dataset, kind = (cell or "---" for cell in exp_cells(cfg))
     if len(model_dataset_pairs(cfg)) != 1:
         # The model column already names the shape and the footnote names the
         # models; the type column would say the same word a third time.
@@ -1090,10 +1096,9 @@ def _caption(decl: Declaration, groups: list[tuple[str, list[str]]]) -> str:
 
 def gen_sweep_table(
     decl: Declaration,
-    agg_df: pd.DataFrame,
-    _agg: Cells | None = None,
-    experiments: list[str] | None = None,
-    reg: dict | None = None,
+    agg: Cells,
+    exps: list[str],
+    reg: dict,
 ) -> tuple[str, list[tuple[str, list[str]]]]:
     """The LaTeX fragment (rows = experiments + config sub-rows), and the
     families it grouped them into, which is what the caption names.
@@ -1107,9 +1112,6 @@ def gen_sweep_table(
     time, utilization, efficiency and speedup are shaded together.
     Best per experiment = config with lowest T_group.
     """
-    agg = _agg if _agg is not None else _build_agg(agg_df)
-    reg = load_registry() if reg is None else reg
-    exps = experiments or sweep_experiments(decl, agg_df, reg)
     labels = decl.labels
 
     def get_t(exp: str, cfg: int) -> float:
@@ -1277,13 +1279,11 @@ def generate(
     print(f"  [{sweep}] plots + table_{sweep}{gpu_info}")
     print(f"  Experiments : {exps}")
     agg = _build_agg(df)
-    gen_sweep_plots(
-        decl, df, plot_dir, gpu_name=gpu_label, _agg=agg, experiments=exps, reg=reg
-    )
+    gen_sweep_plots(decl, agg, plot_dir, exps, reg, gpu_name=gpu_label)
     # Built once: the standalone preview is the same fragment with a caption
     # around it, and rendering the body twice to get one of each was the
     # whole table's worth of lookups repeated.
-    fragment, groups = gen_sweep_table(decl, df, _agg=agg, experiments=exps, reg=reg)
+    fragment, groups = gen_sweep_table(decl, agg, exps, reg)
     emit_table(
         out_dir,
         f"table_{sweep}",
@@ -1309,8 +1309,13 @@ def rows(groups_raw: pd.DataFrame, sweep: str) -> pd.Series:
     also ran under the other executors, often on another card, and counting
     those picks the wrong GPU and then filters the whole figure away.
     """
-    swept = sweep_experiments(Declaration.of(sweep), groups_raw)
-    return groups_raw["exp_id"].isin(swept) & has_feature_signature(groups_raw)
+    decl = Declaration.of(sweep)
+    swept = sweep_experiments(decl, groups_raw)
+    return (
+        groups_raw["exp_id"].isin(swept)
+        & has_feature_signature(groups_raw)
+        & _by_the_declaring_executor(decl, groups_raw)
+    )
 
 
 def generate_comparison(ctx, sweep: str) -> None:

@@ -37,7 +37,7 @@ from typing import Any
 
 import pandas as pd
 
-from fugue.core.executors import feature_specs
+from fugue.core.executors import ExecutorSpec, declared_sweeps
 from fugue.helpers.targets import resolve
 
 
@@ -104,6 +104,11 @@ _SLUG = re.compile(r"[a-z][a-z0-9_]*\Z")
 
 def register_comparison(spec: Comparison) -> Comparison:
     """Add a comparison, rejecting a slug that is unusable or already taken."""
+    if spec.slug == "all":
+        raise ValueError(
+            "comparison slug 'all' is how the driver spells every comparison, "
+            "so a comparison of that name could never be asked for on its own"
+        )
     if not _SLUG.match(spec.slug):
         raise ValueError(
             f"comparison slug {spec.slug!r} is not a name a flag can be built "
@@ -190,7 +195,7 @@ register_comparison(
 )
 
 
-def register_sweep_comparisons(specs: list[Any] | None = None) -> None:
+def register_sweep_comparisons(specs: list[ExecutorSpec] | None = None) -> None:
     """One comparison per declared sweep, rather than one named ``ablation``.
 
     What the figure answers — what each rung is worth over the one it extends
@@ -209,29 +214,26 @@ def register_sweep_comparisons(specs: list[Any] | None = None) -> None:
     for. Plugins are loaded before any registry is read (see
     ``core.commands``), so theirs are here too by the time this runs.
     """
-    for spec in feature_specs() if specs is None else specs:
-        features = spec.features()
-        for sweep in features.sweeps if features is not None else ():
-            try:
-                register_comparison(
-                    Comparison(
-                        slug=sweep.name,
-                        help=sweep.help,
-                        selectable_executors=False,
-                        target="fugue.figs.gen_features:generate_comparison",
-                        rows_target="fugue.figs.gen_features:rows",
-                        params=(("sweep", sweep.name),),
-                    )
+    for spec, sweep in declared_sweeps(specs):
+        try:
+            register_comparison(
+                Comparison(
+                    slug=sweep.name,
+                    help=sweep.help,
+                    selectable_executors=False,
+                    target="fugue.figs.gen_features:generate_comparison",
+                    rows_target="fugue.figs.gen_features:rows",
+                    params=(("sweep", sweep.name),),
                 )
-            except ValueError as clash:
-                # Named, because the message is about a string this module
-                # never wrote: without the executor, a lab reads "comparison
-                # 'base' is already registered" and has nowhere to go.
-                raise ValueError(
-                    f"executor {spec.slug!r} declares a sweep named "
-                    f"{sweep.name!r}, which cannot be its own comparison: "
-                    f"{clash}"
-                ) from None
+            )
+        except ValueError as clash:
+            # Named, because the message is about a string this module never
+            # wrote: without the executor, a lab reads "comparison 'base' is
+            # already registered" and has nowhere to go.
+            raise ValueError(
+                f"executor {spec.slug!r} declares a sweep named "
+                f"{sweep.name!r}, which cannot be its own comparison: {clash}"
+            ) from None
 
 
 register_sweep_comparisons()

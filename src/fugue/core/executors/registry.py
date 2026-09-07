@@ -281,7 +281,9 @@ def declared_sweeps(
 def sweep_names() -> list[str]:
     """Every sweep any registered executor declares, deduplicated in order."""
     names: list[str] = []
-    names += [s.name for _, s in declared_sweeps() if s.name not in names]
+    for _, sweep in declared_sweeps():
+        if sweep.name not in names:
+            names.append(sweep.name)
     return names
 
 

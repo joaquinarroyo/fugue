@@ -259,16 +259,18 @@ def _fullest(signatures: list[str], keys: list[str]) -> str:
 def has_feature_signature(groups: pd.DataFrame) -> pd.Series:
     """Which rows were run by an executor that declares features.
 
-    "The row carries a signature" was written out in three places, and two of
-    them had already drifted over whether a column of spaces counts. Results
-    with no ``features`` column at all are somebody else's campaign, and the
-    answer there is no row rather than a KeyError.
+    "The row carries a signature" was written out in three places. Empty is
+    the test, not blank: a cell of spaces is a malformed signature, and the
+    reader that drops all but the fullest configuration has to compare it
+    and discard it rather than read it as a run that declares no features
+    and keep it beside the one it duplicates.
+
+    Results with no ``features`` column at all are somebody else's campaign,
+    and the answer there is no row rather than a KeyError.
     """
     if "features" not in groups.columns:
         return pd.Series(False, index=groups.index)
-    return groups["features"].notna() & (
-        groups["features"].astype(str).str.strip() != ""
-    )
+    return groups["features"].notna() & (groups["features"].astype(str) != "")
 
 
 def keep_fullest_features(
