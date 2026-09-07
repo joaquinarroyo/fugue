@@ -450,15 +450,23 @@ HPO = Spec(
 )
 
 
-def _no_table(
+def _table_summary(
     out_dir: Path, groups: pd.DataFrame, individual: pd.DataFrame, executors: list[str]
 ) -> None:
-    """The figures of this comparison have no table of their own.
+    """The aggregate table of each dimension, over every run.
 
-    The merged tables stay grouped by size class, where the grouping costs
-    nothing and matches how the chapter's guidance is written; only the figures
-    move to the workload axis.
+    This comparison is the one that holds all fifteen experiments, so it is
+    where an aggregate over all of them belongs. The merged tables stay
+    grouped by size class and keep their own comparisons: there the grouping
+    costs nothing and matches how the closing guidance is written.
     """
+    from fugue.figs import summaries
+
+    gdf = groups[groups["executor"].isin(executors)]
+    if gdf.empty:
+        print("  No data for the summary tables — skipping.")
+        return
+    summaries.generate(out_dir, gdf, individual)
 
 
 WORKLOAD = Spec(
@@ -469,7 +477,7 @@ WORKLOAD = Spec(
     # everywhere else — the same strategy drawn two ways inside one comparison.
     one_scheduler=True,
     facet="type",
-    table=_no_table,
+    table=_table_summary,
     empty_note="No runs in the results — skipping.",
 )
 
