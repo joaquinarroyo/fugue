@@ -184,10 +184,19 @@ def _one_scheduler(per: pd.DataFrame) -> pd.DataFrame:
 
 
 def _fmt(value: float, metric: Metric, best: bool = False) -> str:
+    """One cell, highlighted when it wins its column.
+
+    The same green the merged tables use for the fastest cell of an experiment,
+    rather than bold on its own: the document has one way of saying "this is
+    the one", and a reader who learnt it on the first table should not have to
+    learn a second.
+    """
     if np.isnan(value):
         return "---"
     text = f"{value:.2f}" if metric.ratio else f"{value:.1f}"
-    return rf"\textbf{{{text}}}" if best else text
+    if not best:
+        return text
+    return rf"\cellcolor{{best}}\textbf{{{text}}}"
 
 
 def gen_summary_tex(
@@ -213,11 +222,10 @@ def gen_summary_tex(
         r"\renewcommand{\arraystretch}{1.15}",
         r"\setlength{\tabcolsep}{6pt}",
         r"\begin{adjustbox}{center}",
-        r"\begin{tabular}{@{} l c " + "r" * (1 + len(types)) + r" @{}}",
+        r"\begin{tabular}{@{} l " + "r" * (1 + len(types)) + r" @{}}",
         r"\toprule",
         " & ".join(
-            [rf"\textbf{{{tt('col_executor')}}}", rf"\textbf{{{tt('col_compile')}}}"]
-            + [rf"\textbf{{{h}}}" for h in heads]
+            [rf"\textbf{{{tt('col_executor')}}}"] + [rf"\textbf{{{h}}}" for h in heads]
         )
         + r" \\",
         r"\midrule",
@@ -252,9 +260,12 @@ def gen_summary_tex(
 
     for ex in execs:
         for c in (False, True):
-            label = EXECUTOR_LABELS.get(ex, ex) if not c else ""
-            mark = tt("compile_short_yes") if c else tt("compile_short_no")
-            row = [label, mark] + [
+            label = (
+                EXECUTOR_LABELS.get(ex, ex)
+                if not c
+                else r"\quad{\small +\,\texttt{compile}}"
+            )
+            row = [label] + [
                 _fmt(grid[(ex, c, w)], metric, best=winner.get(w) == (ex, c))
                 for w in [None, *types]
             ]
@@ -366,38 +377,45 @@ def gen_integral_tex(
         r"\midrule",
     ]
 
-    for compiled, header in (
-        (False, tt("header_no_compile")),
-        (True, tt("header_with_compile")),
-    ):
-        body.append(rf"\multicolumn{{6}}{{@{{}}l}}{{\textit{{\small {header}}}}} \\")
-        body.append(r"\addlinespace[2pt]")
-        subs = {}
-        for row in _INTEGRAL_ROWS:
-            s = _integral_series(per, row)
-            s = s[s.compile.astype(bool) == compiled]
-            if not s.empty:
-                subs[row] = s
-        # The best of each column, within its own compile block. Only the three
-        # ratios: which utilisation is "best" is exactly the question §5.7
-        # answers with "none of them", and a Δ accuracy closest to zero is not
-        # an achievement, it is the absence of a problem.
-        best_of: dict[str, str] = {}
-        for col, _ratio, _rng in _INTEGRAL_COLS[:3]:
-            vals = {r: median(s[col]) for r, s in subs.items()}
-            vals = {r: v for r, v in vals.items() if not np.isnan(v)}
-            if vals:
-                pick = max if col == "r_time" else min
-                best_of[col] = pick(vals, key=lambda r: vals[r])
-        for row, sub in subs.items():
-            label = tt(f"integral_row_{row.replace(':', '_')}")
+    # One block per strategy, two rows inside it, instead of one block per
+    # compile configuration with every strategy repeated. The factor modifies
+    # the row above it, which is how the merged tables carry it, and it puts
+    # the two numbers a reader compares next to each other rather than half a
+    # table apart.
+    subs: dict[tuple[str, bool], pd.DataFrame] = {}
+    for row in _INTEGRAL_ROWS:
+        for compiled in (False, True):
+            sub = _integral_series(per, row)
+            sub = sub[sub.compile.astype(bool) == compiled]
+            if not sub.empty:
+                subs[(row, compiled)] = sub
+
+    # The best of each column over the whole column, both configurations
+    # included: the factor is a row here, so the column is one comparison.
+    best_of: dict[str, tuple[str, bool]] = {}
+    for col, _ratio, _rng in _INTEGRAL_COLS[:3]:
+        vals = {k: median(v[col]) for k, v in subs.items()}
+        vals = {k: v for k, v in vals.items() if not np.isnan(v)}
+        if vals:
+            pick = max if col == "r_time" else min
+            best_of[col] = pick(vals, key=lambda k: vals[k])
+
+    for row in _INTEGRAL_ROWS:
+        for compiled in (False, True):
+            sub = subs.get((row, compiled))
+            if sub is None:
+                continue
+            label = (
+                tt(f"integral_row_{row.replace(':', '_')}")
+                if not compiled
+                else r"\quad{\small +\,\texttt{compile}}"
+            )
             cells_out = [
-                cell(sub, col, ratio, rng, bold=best_of.get(col) == row)
+                cell(sub, col, ratio, rng, bold=best_of.get(col) == (row, compiled))
                 for col, ratio, rng in _INTEGRAL_COLS
             ]
             body.append(" & ".join([label, *cells_out]) + r" \\")
-        if not compiled:
-            body.append(r"\midrule")
+        body.append(r"\addlinespace[2pt]")
 
     body += [
         r"\bottomrule",

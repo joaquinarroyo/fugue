@@ -338,8 +338,8 @@ def _both_tables() -> list[str]:
 
 
 @pytest.mark.parametrize("tex", _both_tables())
-def test_the_compile_factor_is_a_column_and_not_a_block(tex: str) -> None:
-    """The factor rides in a column, the way the figures put it in the panel.
+def test_the_compile_factor_is_a_row_and_not_a_block(tex: str) -> None:
+    """The factor rides in a row, the way the figures put it in the panel.
 
     It used to split the table into a sin/con pair of four-metric blocks, with
     a spanner and two cmidrules over them. That is the same factor drawn two
@@ -350,7 +350,11 @@ def test_the_compile_factor_is_a_column_and_not_a_block(tex: str) -> None:
     assert preamble, "no tabular preamble to read the column count from"
 
     assert not re.search(r"\\cmidrule", tex), "the compile spanner is still there"
-    assert r"\textbf{Comp.}" in tex, "the compile column is missing"
+    # The compiled row names itself as a modifier of the row above rather than
+    # answering a yes/no column, which is what a second configuration of the
+    # same executor is.
+    assert r"+\,\texttt{compile}" in tex, "the compiled row is not labelled"
+    assert r"\textbf{Comp.}" not in tex, "the yes/no column came back"
 
     # Two rows per executor, and the second one repeats no identity cell.
     rows = [r for r in tex.splitlines() if r.startswith((" & ", "E01", "E12"))]
