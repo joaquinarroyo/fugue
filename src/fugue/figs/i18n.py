@@ -99,7 +99,11 @@ _TABLE: dict[str, dict[str, str]] = {
         r" agrupados en {groups}."
         r" Cada nodo del \'arbol activa su extensi\'on sobre las del nodo padre"
         r" (configuraciones incrementales).",
-        "legend_spd_base": r"\quad\textbf{Spd}\,$=T_{\text{Baseline}}/T_{\text{config}}$: \emph{speedup} relativo al tiempo de la configuraci\'on \emph{Baseline}.",
+        # ``{rung}`` is substituted textually (see ``gen_features._spd_legend``):
+        # every other brace here is LaTeX's, so ``format`` cannot be used. It
+        # names the rung the speedup is measured against, which is the sweep's
+        # first one and not the word "Baseline".
+        "legend_spd_base": r"\quad\textbf{Spd}\,$=T_{\text{{rung}}}/T_{\text{config}}$: \emph{speedup} relativo al tiempo de la configuraci\'on \emph{{rung}}.",
         # What an experiment's jobs have in common, which is the axis the
         # sweep figures group by. Derived from the workload, not from a list
         # of ids, so they are not the ablation's strings any more.
@@ -230,7 +234,7 @@ _TABLE: dict[str, dict[str, str]] = {
         r" grouped into {groups}."
         r" Each tree node activates its extension on top of the parent's"
         r" (incremental configurations).",
-        "legend_spd_base": r"\quad\textbf{Spd}\,$=T_{\text{Baseline}}/T_{\text{config}}$: speedup relative to the Baseline configuration wall-clock time.",
+        "legend_spd_base": r"\quad\textbf{Spd}\,$=T_{\text{{rung}}}/T_{\text{config}}$: speedup relative to the {rung} configuration wall-clock time.",
         "family_heterogeneous": "Heterogeneous",
         "family_struct_homog": "Structurally homogeneous",
         "family_pure_homog": "Purely homogeneous",

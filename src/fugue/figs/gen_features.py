@@ -195,6 +195,30 @@ def _shades(branch: int) -> tuple[str, ...]:
     return _BRANCH_SHADES[(branch - 1) % len(_BRANCH_SHADES)]
 
 
+def _ramp(shades: tuple[str, ...], count: int) -> list[str]:
+    """``count`` steps from the pale end of a hue to its dark one.
+
+    Two rungs get the two declared shades and nothing is mixed, which is the
+    branch length this campaign has. A longer branch used to clamp to the last
+    shade, so its third rung onwards were painted the same dark end and
+    nothing on the figure told a terminal from its parent.
+    """
+    ends = [tuple(int(shade[k : k + 2], 16) for k in (1, 3, 5)) for shade in shades]
+    if count <= 1:
+        return [shades[0]]
+    steps = []
+    for k in range(count):
+        weight = k / (count - 1)
+        steps.append(
+            "#"
+            + "".join(
+                f"{round(first + (last - first) * weight):02X}"
+                for first, last in zip(ends[0], ends[-1])
+            )
+        )
+    return steps
+
+
 #: Distance between two branches, in bar widths. Wide enough to read as a gap.
 _BRANCH_GAP = 1.1
 
@@ -232,6 +256,7 @@ class Layout:
             starts[branch] = cursor
             cursor += _BAR_STEP * counts[branch] + (_BRANCH_GAP - _BAR_STEP)
 
+        ramps = {b: _ramp(_shades(b), counts[b]) for b in order}
         positions: list[float] = []
         colours: list[str] = []
         seen: dict[int, int] = {}
@@ -239,8 +264,7 @@ class Layout:
             index = seen.get(branch, 0)
             seen[branch] = index + 1
             positions.append(starts[branch] + _BAR_STEP * index)
-            shades = _shades(branch)
-            colours.append(shades[min(index, len(shades) - 1)])
+            colours.append(ramps[branch][index])
 
         separators = tuple(
             (starts[later] + starts[earlier] + _BAR_STEP * (counts[earlier] - 1)) / 2
@@ -430,14 +454,18 @@ def sweep_experiments(
 
 
 def _families(exps: list[str], reg: dict) -> list[tuple[str, list[str]]]:
-    """The experiments to be drawn, grouped by family, in the drawn order."""
-    grouped: list[tuple[str, list[str]]] = []
-    for exp in exps:
-        family = family_of(reg.get(exp, {}))
-        if grouped and grouped[-1][0] == family:
-            grouped[-1][1].append(exp)
-        else:
-            grouped.append((family, [exp]))
+    """The experiments to be drawn, grouped by family, families in their order.
+
+    Every member of a family, not a run of neighbours: ``generate`` sorts the
+    experiments before it draws them, but ``gen_sweep_table`` takes a list
+    from its caller too, and grouping by adjacency printed one sub-heading
+    twice for a list that happened to interleave.
+    """
+    grouped = []
+    for family in _FAMILY_ORDER:
+        members = [exp for exp in exps if family_of(reg.get(exp, {})) == family]
+        if members:
+            grouped.append((family, members))
     return grouped
 
 
@@ -537,8 +565,14 @@ def sweep_string(sweep: str, key: str, **fmt: object) -> str:
     drawn with, and a per-sweep override that wins where one exists. The keys
     used to be spelled ``ablation_*`` whether they described the figure, the
     campaign it was run on, or the executor that declared it.
+
+    The override is looked up first and the generic key only when there is no
+    override — passing ``pt("sweep_" + key)`` as the ``default=`` argument
+    reads that way but is evaluated first, so a sweep-only string with no
+    generic twin would raise before its own entry was ever read.
     """
-    return pt(f"{sweep}_{key}", default=pt(f"sweep_{key}")).format(**fmt)
+    own = pt(f"{sweep}_{key}", default="")
+    return (own or pt(f"sweep_{key}")).format(**fmt)
 
 
 def _speedup_ylabel(decl: Declaration) -> str:
@@ -718,7 +752,11 @@ def _plot_throughput(
         # Tilted: "Baseline" and "Vmap" are wider than the 0.7 units between
         # their bars, and upright they printed as one word.
         ax.set_xticklabels(labels, fontsize=6.5, rotation=30, ha="right")
-        ax.set_xlim(positions[0] - 0.55, positions[-1] + 0.55)
+        # The extremes, not the first and last rung: a branch is laid out
+        # where the branch order puts it, and a sweep that declares its
+        # branches interleaved has its widest bar somewhere in the middle of
+        # the list. Framing on the ends dropped whole branches off the panel.
+        ax.set_xlim(positions.min() - 0.55, positions.max() + 0.55)
         if top > 0:
             # Room for the label over the tallest bar.
             ax.set_ylim(0, top * 1.18)
@@ -981,6 +1019,19 @@ def _fmt_u(val: float) -> str:
 _MARKERS = (r"\dag", r"\ddag", r"\S", r"\P")
 
 
+def _marker(index: int) -> str:
+    """The ``index``-th footnote mark, doubled once the four run out.
+
+    Wrapping instead would hand a fifth experiment the mark the first one
+    already has, which is two rows pointing at each other's footnote —
+    exactly the wrong-PDF-without-an-exception this function was rewritten to
+    stop. A repeated mark takes braces to stay one superscript; a single one
+    does not, and is left as it was written.
+    """
+    token = _MARKERS[index % len(_MARKERS)] * (index // len(_MARKERS) + 1)
+    return f"$^{token}$" if index < len(_MARKERS) else f"$^{{{token}}}$"
+
+
 def footnotes(reg: dict, exps: list[str]) -> dict[str, tuple[str, str]]:
     """Marker and text per experiment in the table that trains several pairs.
 
@@ -995,7 +1046,7 @@ def footnotes(reg: dict, exps: list[str]) -> dict[str, tuple[str, str]]:
         pairs = model_dataset_pairs(reg.get(exp, {}))
         if len(pairs) < 2:
             continue
-        marker = f"$^{_MARKERS[len(out) % len(_MARKERS)]}$"
+        marker = _marker(len(out))
         detail = " $+$ ".join(
             f"{MODEL_NAMES.get(str(model or ''), _tex(str(model or '')))}/"
             f"{DATASET_NAMES.get(str(data or ''), _tex(str(data or '')))}"
@@ -1014,12 +1065,21 @@ def _exp_cells(reg: dict, exp_id: str, marker: str) -> tuple[str, str, str, str]
     workload how it stores its pairs.
     """
     cfg = reg.get(exp_id, {})
-    model, dataset, tipo = exp_cells(cfg)
+    model, dataset, kind = exp_cells(cfg)
     if len(model_dataset_pairs(cfg)) != 1:
         # The model column already names the shape and the footnote names the
         # models; the type column would say the same word a third time.
-        tipo = "---"
-    return f"{model}{marker}", dataset, str(get_k(cfg) or "---"), tipo
+        kind = "---"
+    return f"{model}{marker}", dataset, str(get_k(cfg) or "---"), kind
+
+
+def _spd_legend(decl: Declaration) -> str:
+    """The legend names the rung the speedup is measured against.
+
+    Substituted by hand rather than with ``format``: the string is LaTeX
+    and every other brace in it is the document's, not a placeholder.
+    """
+    return tt("legend_spd_base").replace("{rung}", decl.labels[0])
 
 
 def _caption(decl: Declaration, groups: list[tuple[str, list[str]]]) -> str:
@@ -1034,7 +1094,9 @@ def _caption(decl: Declaration, groups: list[tuple[str, list[str]]]) -> str:
     else:
         joined = named[0] if named else ""
     return tt("caption_sweep").format(
-        executor=executor_label(decl.executor),
+        # Escaped: the label falls back to the one the executor registered and
+        # then to its slug, and a slug in this project carries an underscore.
+        executor=_tex(executor_label(decl.executor)),
         n=sum(len(exps) for _, exps in groups),
         groups=joined,
     )
@@ -1078,7 +1140,7 @@ def gen_sweep_table(
 
     marks = footnotes(reg, exps)
 
-    # Exp + Modelo + Dataset + N + Tipo + Config + T + U + Ef + VRAM + Spd.
+    # Exp + Model + Dataset + N + Type + Config + T + U + Ef + VRAM + Spd.
     # Ef. sits beside the time it is traded against: this is the only table in
     # the document where the energy cost of each extension can be read off.
     ncols = 11
@@ -1110,7 +1172,7 @@ def gen_sweep_table(
 
         for e_idx, exp in enumerate(group_exps):
             marker = marks.get(exp, ("", ""))[0]
-            modelo_cell, dataset_cell, n_str, tipo_cell = _exp_cells(reg, exp, marker)
+            model_cell, dataset_cell, n_str, kind_cell = _exp_cells(reg, exp, marker)
             t_base = get_t(exp, 0)
             for cfg_idx, cfg_label in enumerate(labels):
                 t_val = get_t(exp, cfg_idx)
@@ -1135,10 +1197,10 @@ def gen_sweep_table(
                 cfg_cell = tree_prefix(decl.ladder, cfg_idx) + cfg_label.replace(
                     "_", r"\_"
                 )
-                # Exp/Modelo/Dataset/N/Tipo only on the first sub-row
+                # Exp/Model/Dataset/N/Type only on the first sub-row
                 if cfg_idx == 0:
                     row = (
-                        f"{exp} & {modelo_cell} & {dataset_cell} & {n_str} & {tipo_cell}"
+                        f"{exp} & {model_cell} & {dataset_cell} & {n_str} & {kind_cell}"
                         f" & {cfg_cell} & {t_str} & {u_str} & {eff_str}"
                         f" & {vram_str} & {spd_str} \\\\"
                     )
@@ -1172,7 +1234,7 @@ def gen_sweep_table(
         + "\n"
         + tt("legend_vram")
         + "\n"
-        + tt("legend_spd_base")
+        + _spd_legend(decl)
         + "\n"
         + footnote_lines
         + "\n"

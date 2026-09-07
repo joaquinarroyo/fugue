@@ -21,11 +21,15 @@ and the flag made a plugin's own study invisible until somebody guessed its
 name.
 
 Both targets are import paths, resolved on first use, so listing what can be
-drawn costs nothing.
+drawn costs nothing. Enumerating the sweeps does resolve each executor's
+``FeatureSet`` — there is no reading a declaration's names without it — which
+is why a declaration is kept in a module apart from the executor it belongs
+to (see ``core.executors.unified_features``).
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -89,8 +93,23 @@ class Comparison:
 _REGISTRY: dict[str, Comparison] = {}
 
 
+#: What a slug may be spelled with. The driver builds ``--<slug>-gpu`` from it
+#: and then reads the value back off the parsed namespace, where argparse has
+#: turned the dashes into underscores — so a slug with a dash of its own parses
+#: into one attribute and is looked up under another. That used to be
+#: unreachable, since every slug was written out here; a slug is a sweep's
+#: declared name now, and a plugin's is worth checking rather than trusting.
+_SLUG = re.compile(r"[a-z][a-z0-9_]*\Z")
+
+
 def register_comparison(spec: Comparison) -> Comparison:
-    """Add a comparison, rejecting a slug that is already taken."""
+    """Add a comparison, rejecting a slug that is unusable or already taken."""
+    if not _SLUG.match(spec.slug):
+        raise ValueError(
+            f"comparison slug {spec.slug!r} is not a name a flag can be built "
+            f"from: lowercase letters, digits and underscores, starting with a "
+            f"letter"
+        )
     if spec.slug in _REGISTRY:
         raise ValueError(f"comparison {spec.slug!r} is already registered")
     _REGISTRY[spec.slug] = spec
@@ -193,16 +212,26 @@ def register_sweep_comparisons(specs: list[Any] | None = None) -> None:
     for spec in feature_specs() if specs is None else specs:
         features = spec.features()
         for sweep in features.sweeps if features is not None else ():
-            register_comparison(
-                Comparison(
-                    slug=sweep.name,
-                    help=sweep.help,
-                    selectable_executors=False,
-                    target="fugue.figs.gen_features:generate_comparison",
-                    rows_target="fugue.figs.gen_features:rows",
-                    params=(("sweep", sweep.name),),
+            try:
+                register_comparison(
+                    Comparison(
+                        slug=sweep.name,
+                        help=sweep.help,
+                        selectable_executors=False,
+                        target="fugue.figs.gen_features:generate_comparison",
+                        rows_target="fugue.figs.gen_features:rows",
+                        params=(("sweep", sweep.name),),
+                    )
                 )
-            )
+            except ValueError as clash:
+                # Named, because the message is about a string this module
+                # never wrote: without the executor, a lab reads "comparison
+                # 'base' is already registered" and has nowhere to go.
+                raise ValueError(
+                    f"executor {spec.slug!r} declares a sweep named "
+                    f"{sweep.name!r}, which cannot be its own comparison: "
+                    f"{clash}"
+                ) from None
 
 
 register_sweep_comparisons()

@@ -26,11 +26,13 @@ from fugue.figs.gen_features import (
     Ladder,
     Layout,
     _build_agg,
+    _families,
     _fmt_spd,
     _fmt_t,
     _fmt_u,
     _get_metric,
     _get_throughput,
+    _marker,
     family_of,
     footnotes,
     load_sweep,
@@ -415,3 +417,84 @@ def test_only_the_experiments_in_the_table_get_a_footnote() -> None:
     assert set(footnotes(reg, ["E17"])) == {"E17"}
     # The marker is handed out by position in the table, not by id.
     assert footnotes(reg, ["E17"])["E17"][0] == r"$^\dag$"
+
+
+# ── Ladders this campaign does not have ──────────────────────────────────────
+
+
+def test_a_branch_of_three_darkens_across_all_three() -> None:
+    """Clamping to the last declared shade painted every rung past the second
+    the same dark end, so nothing told a terminal from its parent."""
+    ladder = Ladder.of(
+        _sweep(
+            Rung("A", False, ()),
+            Rung("B", False, ("x",)),
+            Rung("C", False, ("x", "s")),
+            Rung("C+", False, ("x", "s", "f")),
+            Rung("C++", False, ("x", "s", "f", "g")),
+            Rung("D", True, ("x",)),
+        )
+    )
+    colours = Layout.of(ladder).colours
+    branch = [c for i, c in enumerate(colours) if ladder.branch(i) == 1]
+    assert len(branch) == 3
+    assert len(set(branch)) == 3
+    # The ends are still the declared pair; only the middle is mixed.
+    assert (branch[0], branch[-1]) == ("#7373FF", "#0000BF")
+
+
+def test_a_branch_of_two_is_the_declared_pair_exactly() -> None:
+    """The ramp must not move the colours the thesis mirrors in its preamble."""
+    assert DECL.layout.colours == (
+        "#AAAAAA",
+        "#555555",
+        "#7373FF",
+        "#0000BF",
+        "#008000",
+        "#004D00",
+    )
+
+
+def test_branches_declared_out_of_order_stay_inside_the_frame() -> None:
+    """The panel is framed on the extremes, not on the first and last rung:
+    a sweep that interleaves its branches has its widest bar in the middle of
+    the list, and framing on the ends dropped whole branches off the figure."""
+    ladder = Ladder.of(
+        _sweep(
+            Rung("A", False, ()),
+            Rung("B", False, ("x",)),
+            Rung("C", False, ("x", "s")),
+            Rung("D", True, ("x",)),
+            Rung("D+", True, ("x", "f")),
+            Rung("C+", False, ("x", "s", "f")),
+        )
+    )
+    positions = Layout.of(ladder).positions
+    assert positions[-1] < positions.max()
+
+
+# ── The footnote marks ───────────────────────────────────────────────────────
+
+
+def test_the_marks_do_not_wrap_onto_each_other() -> None:
+    """A fifth multi-pair experiment used to be handed the first one's mark, so
+    two rows pointed at each other's footnote."""
+    marks = [_marker(i) for i in range(6)]
+    assert marks[:4] == [r"$^\dag$", r"$^\ddag$", r"$^\S$", r"$^\P$"]
+    assert len(set(marks)) == len(marks)
+    # Repeated marks take braces or only the first token is the superscript.
+    assert marks[4] == r"$^{\dag\dag}$"
+
+
+# ── Grouping does not depend on the order it is handed ───────────────────────
+
+
+def test_a_family_is_one_group_however_the_list_is_ordered() -> None:
+    """``gen_sweep_table`` takes an experiment list from its caller too, and
+    grouping by adjacency printed one sub-heading twice."""
+    reg = load_registry()
+    grouped = _families(["E16", "E01", "E17"], reg)
+    assert grouped == [
+        ("family_heterogeneous", ["E16", "E17"]),
+        ("family_pure_homog", ["E01"]),
+    ]
