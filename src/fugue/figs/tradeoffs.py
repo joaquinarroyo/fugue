@@ -404,11 +404,12 @@ def plot_vram_law(
     has_both = "compiled" in sub.columns and sub["compiled"].nunique() > 1
     for exc, grp in sub.groupby("executor"):
         colour = EXECUTOR_COLORS.get(exc, "#999999")
-        # The factor inside the panel, as a fill and not a second figure: the
-        # exponents differ between the two configurations —compiling steepens
-        # every strategy's dependence on K— so drawing one panel per
-        # configuration hides the comparison the pair exists to make, and
-        # pooling them into one fit hides the difference itself.
+        # The factor is drawn but not fitted apart. Split by configuration the
+        # two exponents differ by less than their combined standard error in
+        # every strategy and every metric —0.18 +- 0.29 on the widest of them—
+        # so two fits report a difference the data does not carry. Pooled, the
+        # fit has thirty points instead of fifteen and the estimate is tighter;
+        # the fill still says which configuration a point came from.
         for compiled, part in grp.groupby("compiled") if has_both else [(False, grp)]:
             ax.scatter(
                 part["k_drawn"],
@@ -423,25 +424,23 @@ def plot_vram_law(
         # Two distinct job counts at least: with one, the log-x values are
         # identical, the fit is rank-deficient and numpy still returns a
         # finite slope — which would go into the key as a measured exponent.
-        exponents = []
-        for compiled, part in grp.groupby("compiled") if has_both else [(False, grp)]:
-            if len(part) < 3 or part["k"].nunique() < 2:
-                continue
-            slope, intercept = np.polyfit(np.log(part["k"]), np.log(part[col]), 1)
+        # One fit over both configurations. Split by it, the two exponents
+        # differ by less than their combined standard error in every strategy
+        # and every metric — 0.18 +- 0.29 on the widest — so two fits would
+        # report a difference the data does not carry. Pooled, the fit has
+        # thirty points instead of fifteen; the fill still says which
+        # configuration each point came from.
+        if len(grp) >= 3 and grp["k"].nunique() >= 2:
+            slope, intercept = np.polyfit(np.log(grp["k"]), np.log(grp[col]), 1)
             ax.plot(
                 ks,
                 np.exp(intercept) * ks**slope,
                 color=colour,
                 lw=1.4,
                 alpha=0.75,
-                ls="--" if compiled else "-",
                 zorder=2,
             )
-            exponents.append(slope)
-        if exponents:
-            label = (
-                f"{label}  (" + " / ".join(f"$K^{{{e:.2f}}}$" for e in exponents) + ")"
-            )
+            label = f"{label}  ($K^{{{slope:.2f}}}$)"
         keys.append(
             plt.Line2D(
                 [0],
