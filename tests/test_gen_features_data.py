@@ -26,6 +26,7 @@ from fugue.figs.gen_features import (
     Ladder,
     Layout,
     _build_agg,
+    _exp_cells,
     _families,
     _get_metric,
     _get_throughput,
@@ -85,10 +86,11 @@ def test_only_rows_with_features_are_swept_rows() -> None:
 def test_any_swept_experiment_counts_no_matter_its_id() -> None:
     """Being swept is what makes an experiment part of the figure, not being
     one of six hardcoded ids: somebody else's sweep of their own experiment
-    used to draw nothing and say nothing."""
+    used to draw nothing and say nothing. E02 here is an ``mp`` row, which
+    carries a signature in this frame and still is not this sweep."""
     df = _rows(exp_id=["E42", "E42", "E01", "E02"], features=["vf:0,s:0,fl:0"] * 4)
     out = load_sweep(DECL, df)
-    assert set(out["exp_id"]) == {"E42", "E01", "E02"}
+    assert set(out["exp_id"]) == {"E42", "E01"}
 
 
 def test_a_production_run_is_not_a_sweep() -> None:
@@ -480,3 +482,44 @@ def test_a_family_is_one_group_however_the_list_is_ordered() -> None:
         ("family_heterogeneous", ["E16", "E17"]),
         ("family_pure_homog", ["E01"]),
     ]
+
+
+# ── Rows belong to the executor that declared the sweep ──────────────────────
+
+
+def test_another_executors_runs_are_not_averaged_in() -> None:
+    """A signature is not enough on its own: two executors that share a feature
+    key write the same string, and their runs would land in one cell."""
+    df = _rows(
+        exp_id=["E16"] * 4,
+        executor=["unified_model", "unified_model", "impostor", "impostor"],
+        features=["vf:0,s:0,fl:0", "vf:1,s:0,fl:0"] * 2,
+    )
+    out = load_sweep(DECL, df)
+    assert set(out["executor"]) == {"unified_model"}
+    agg = _build_agg(out)
+    assert _get_throughput(agg, DECL, "E16", 0) == pytest.approx(100.0)
+
+
+def test_a_sweep_of_somebody_elses_executor_is_not_this_one() -> None:
+    """Only the impostor ran the first rung, so nothing here was swept."""
+    df = _rows(
+        exp_id=["E16"] * 4,
+        executor=["impostor"] * 4,
+        features=["vf:0,s:0,fl:0"] * 4,
+    )
+    assert sweep_experiments(DECL, df) == []
+
+
+def test_results_without_an_executor_column_exclude_nobody() -> None:
+    df = _rows(features=["vf:0,s:0,fl:0"] * 4).drop(columns=["executor"])
+    assert sweep_experiments(DECL, df) == ["E16", "E01", "E02"]
+
+
+# ── An experiment the registry does not know ─────────────────────────────────
+
+
+def test_an_unregistered_experiment_keeps_the_placeholder() -> None:
+    """Three blank cells in a six-column row read as a rendering fault; the
+    code this replaces printed ``---``."""
+    assert _exp_cells({}, "E99", "") == ("---", "---", "---", "---")
