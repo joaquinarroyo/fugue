@@ -274,6 +274,10 @@ _PREAMBLE = r"""\documentclass[11pt]{article}
 \usepackage[export]{adjustbox}
 \usepackage{tikz}
 
+% The range that follows a median in the integral table. The document defines
+% its own; this is here so the standalone preview of that table compiles too.
+\providecommand{\rg}[2]{{\scriptsize[#1--#2]}}
+
 % Tree connector macros — small TikZ snippets that stack vertically across
 % adjacent tabular rows to form a directory-style tree. Each macro renders a
 % fixed-size box whose origin sits on the text baseline, so the right-side
