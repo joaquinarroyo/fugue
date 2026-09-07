@@ -395,16 +395,30 @@ def _table_base(
         return
     reg = load_registry()
     gpu_name = extract_gpu_name(groups)
-    emit_table(
-        out_dir,
-        "table_base",
-        gen_base_merged_tex(
-            agg, reg, parallel=parallel, out_format="tex", gpu_name=gpu_name
-        ),
-        gen_base_merged_tex(
-            agg, reg, parallel=parallel, out_format="pdf", gpu_name=gpu_name
-        ),
-    )
+    # One table per workload type. Eleven experiments of eight rows each is a
+    # table that runs onto a second page and is cramped on both, and the axis
+    # to cut it along is the one the chapter already groups on.
+    types = [
+        w
+        for w in workload_slugs()
+        if any(reg.get(e, {}).get("type") == w for e in agg["exp_id"].unique())
+    ]
+    for w in types:
+        emit_table(
+            out_dir,
+            f"table_base_{w}",
+            gen_base_merged_tex(
+                agg, reg, parallel=parallel, gpu_name=gpu_name, workload=w
+            ),
+            gen_base_merged_tex(
+                agg,
+                reg,
+                parallel=parallel,
+                out_format="pdf",
+                gpu_name=gpu_name,
+                workload=w,
+            ),
+        )
 
 
 def _table_hpo(

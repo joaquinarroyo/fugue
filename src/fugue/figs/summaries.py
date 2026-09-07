@@ -203,31 +203,22 @@ def gen_summary_tex(
     types = [w for w in workload_slugs() if w in set(per.workload)]
     execs = [e for e in per.executor.unique()]
 
-    ncols = 1 + 2 * (1 + len(types))
     # The abbreviations the merged tables use in their Tipo column, not the
-    # facet titles: eight columns of "Búsqueda de hiperparámetros" is a table
+    # facet titles: "Búsqueda de hiperparámetros" as a column head is a table
     # nobody can set on a page.
     heads = [tt("col_all")] + [TYPE_NAMES.get(w, w) for w in types]
     body = [
         r"\begingroup",
         r"\small",
         r"\renewcommand{\arraystretch}{1.15}",
-        r"\setlength{\tabcolsep}{4pt}",
-        # Centred by adjustbox, like the merged tables: a fragment that
-        # centres itself lands the same way wherever it is \input, instead of
-        # depending on the enclosing table environment carrying a \centering.
+        r"\setlength{\tabcolsep}{6pt}",
         r"\begin{adjustbox}{center}",
-        r"\begin{tabular}{@{} l " + "r" * (2 * (1 + len(types))) + r" @{}}",
+        r"\begin{tabular}{@{} l c " + "r" * (1 + len(types)) + r" @{}}",
         r"\toprule",
-        "& "
-        + rf"\multicolumn{{{1 + len(types)}}}{{c}}{{\textbf{{{tt('header_no_compile')}}}}}"
-        + " & "
-        + rf"\multicolumn{{{1 + len(types)}}}{{c}}{{\textbf{{{tt('header_with_compile')}}}}}"
-        + r" \\",
-        rf"\cmidrule(lr){{2-{1 + len(types) + 1}}}"
-        rf"\cmidrule(lr){{{len(types) + 3}-{ncols}}}",
-        rf"\textbf{{{tt('col_executor')}}} & "
-        + " & ".join(rf"\textbf{{{h}}}" for h in heads * 2)
+        " & ".join(
+            [rf"\textbf{{{tt('col_executor')}}}", rf"\textbf{{{tt('col_compile')}}}"]
+            + [rf"\textbf{{{h}}}" for h in heads]
+        )
         + r" \\",
         r"\midrule",
     ]
@@ -244,22 +235,30 @@ def gen_summary_tex(
         for c in (False, True)
         for w in [None, *types]
     }
+    # The best of each column over every row, not within a compile block: the
+    # factor is a row here, the way it is a row in the merged tables and a
+    # shade in the figures, so the column is one comparison and has one winner.
     winner = {}
-    for c in (False, True):
-        for w in [None, *types]:
-            vals = {e: grid[(e, c, w)] for e in execs if not np.isnan(grid[(e, c, w)])}
-            if vals:
-                pick = min if metric.lower_is_better else max
-                winner[(c, w)] = pick(vals, key=lambda e: vals[e])
+    for w in [None, *types]:
+        vals = {
+            (ex, c): grid[(ex, c, w)]
+            for ex in execs
+            for c in (False, True)
+            if not np.isnan(grid[(ex, c, w)])
+        }
+        if vals:
+            pick = min if metric.lower_is_better else max
+            winner[w] = pick(vals, key=lambda k: vals[k])
 
     for ex in execs:
-        row = [EXECUTOR_LABELS.get(ex, ex)]
         for c in (False, True):
-            for w in [None, *types]:
-                row.append(
-                    _fmt(grid[(ex, c, w)], metric, best=winner.get((c, w)) == ex)
-                )
-        body.append(" & ".join(row) + r" \\")
+            label = EXECUTOR_LABELS.get(ex, ex) if not c else ""
+            mark = tt("compile_short_yes") if c else tt("compile_short_no")
+            row = [label, mark] + [
+                _fmt(grid[(ex, c, w)], metric, best=winner.get(w) == (ex, c))
+                for w in [None, *types]
+            ]
+            body.append(" & ".join(row) + r" \\")
 
     body += [
         r"\bottomrule",
