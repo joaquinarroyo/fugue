@@ -31,6 +31,7 @@ from fugue.figs.gen_tables import (
     TYPE_NAMES,
     _make_standalone,
     emit_table,
+    get_k,
     load_registry,
 )
 from fugue.figs.i18n import tt
@@ -430,9 +431,125 @@ def generate(out_dir: Path, groups: pd.DataFrame, individual: pd.DataFrame) -> N
             gen_summary_tex(groups, individual, metric),
             gen_summary_tex(groups, individual, metric, out_format="pdf"),
         )
+    pruning = gen_pruning_cost_tex(groups, individual)
+    if pruning:
+        emit_table(
+            out_dir,
+            "table_pruning_cost",
+            pruning,
+            gen_pruning_cost_tex(groups, individual, out_format="pdf"),
+        )
     emit_table(
         out_dir,
         "table_integral",
         gen_integral_tex(groups, individual),
         gen_integral_tex(groups, individual, out_format="pdf"),
+    )
+
+
+#: The scheduler every other one is measured against: it trains every trial to
+#: the end, so it is the only row whose accuracy is an absolute the others can
+#: be a delta from.
+_PRUNING_REFERENCE = "fifo"
+
+#: Column heads for the schedulers, short enough for a numeric column.
+_SCHEDULER_HEADS = {
+    "fifo": "FIFO",
+    "asha": "ASHA",
+    "hyperband": "HyperBand",
+    "median": "Median",
+}
+
+
+def gen_pruning_cost_tex(
+    groups: pd.DataFrame,
+    individual: pd.DataFrame,
+    *,
+    out_format: str = "tex",
+) -> str:
+    """What pruning costs in quality, compared inside Ray.
+
+    The comparison the invariance section cannot make: it requires equal work,
+    and a scheduler that prunes did less of it on purpose. Held inside one
+    executor, everything else is fixed and the difference is the pruning.
+
+    The metric is the best configuration found, which is the result somebody
+    running a search cares about — not the mean over the trials, which a
+    scheduler improves by abandoning the bad ones.
+    """
+    per = cells(groups, individual)
+    ray = per[(per.executor == "ray") & (~per.compile.astype(bool))].copy()
+    if ray.empty or "d_acc" not in ray.columns:
+        return ""
+    ray["scheduler"] = ray.series.str.split(":").str[-1]
+
+    # Absolute accuracy, not the delta against seq that `cells` carries: this
+    # table is read inside Ray and its reference is FIFO.
+    acc = (
+        individual.merge(
+            groups[["group_id", "scheduler"]].drop_duplicates(),
+            on="group_id",
+            how="left",
+            suffixes=("", "_g"),
+        )
+        if "scheduler" not in individual.columns
+        else individual
+    )
+    acc = acc[(acc.executor == "ray") & (~acc.compile.astype(bool))]
+    # The best of each run, averaged over runs — not the best over all runs
+    # pooled. A search reports the configuration it found, and repeating the
+    # search three times gives three answers whose mean is the expected one;
+    # the pooled maximum reports the luckiest of the three.
+    per_run = acc.groupby(["exp_id", "scheduler", "group_id"])["final_val_acc"].max()
+    best = per_run.groupby(level=["exp_id", "scheduler"]).mean() * 100.0
+
+    exps = sorted({e for e, _s in best.index})
+    scheds = [_PRUNING_REFERENCE] + sorted(
+        {s for _e, s in best.index} - {_PRUNING_REFERENCE}
+    )
+    reg = load_registry()
+
+    body = [
+        r"\begingroup",
+        r"\small",
+        r"\renewcommand{\arraystretch}{1.15}",
+        r"\begin{adjustbox}{center}",
+        r"\begin{tabular}{@{} l " + "r" * len(scheds) + r" @{}}",
+        r"\toprule",
+        " & ".join(
+            [rf"\textbf{{{tt('col_exp')}}}"]
+            + [rf"\textbf{{{_SCHEDULER_HEADS.get(s, s.upper())}}}" for s in scheds]
+        )
+        + r" \\",
+        r"\midrule",
+    ]
+    for e in exps:
+        k = get_k(reg.get(e, {}))
+        row = [rf"{e} ($K={k}$)"]
+        ref = best.get((e, _PRUNING_REFERENCE), float("nan"))
+        for s in scheds:
+            v = best.get((e, s), float("nan"))
+            if np.isnan(v):
+                row.append("---")
+            elif s == _PRUNING_REFERENCE:
+                row.append(f"{v:.1f}")
+            else:
+                d = v - ref
+                row.append(f"${d:+.1f}$" if not np.isnan(d) else "---")
+        body.append(" & ".join(row) + r" \\")
+
+    body += [
+        r"\bottomrule",
+        r"\end{tabular}",
+        r"\end{adjustbox}",
+        r"",
+        r"\vspace{6pt}",
+        r"\noindent{\scriptsize" "\n" + tt("legend_pruning") + "\n}",
+        r"\endgroup",
+    ]
+    fragment = "\n".join(body)
+    if out_format == "tex":
+        return fragment
+    return _make_standalone(
+        fragment, tt("caption_pruning"), "tab:pruning-cost", "200mm", "70mm"
     )
