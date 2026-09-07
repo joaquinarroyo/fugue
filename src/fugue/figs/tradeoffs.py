@@ -136,6 +136,9 @@ def build_long(ctx: Context, compile_: bool) -> pd.DataFrame:
     # column because a law is read on the axis it is stated on: "grows as
     # K^0.61" is a sentence about speedup, not about 1/speedup.
     df["s_rel"] = 1.0 / df["t_rel"]
+    # Efficiency rather than consumption, so that the law reads the way its two
+    # siblings do: more is better, and the exponent is what K buys.
+    df["f_rel"] = 1.0 / df["e_rel"]
     # How many jobs the group had, as the runs recorded it. The registry says
     # what the experiment is *today*: editing a committee size would relabel
     # the x axis of a law fitted over runs that never used that size. The
@@ -673,6 +676,16 @@ def generate(ctx: Context) -> None:
                 ylabel_key="time_law_ylabel",
                 fname="tradeoff_time_law.png",
                 law_key="time_law",
+            )
+            plot_vram_law(
+                both,
+                ctx.out_dir,
+                gpu_name,
+                scale_df=both,
+                col="f_rel",
+                ylabel_key="energy_law_ylabel",
+                fname="tradeoff_energy_law.png",
+                law_key="energy_law",
             )
         plot_profile(df, out_dir, gpu_name, scale_df=both)
 
