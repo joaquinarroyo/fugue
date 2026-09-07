@@ -698,8 +698,8 @@ def gen_base_merged_tex(
             f"\\textbf{{{tt('col_exp')}}} & \\textbf{{{tt('col_model')}}} & "
             f"\\textbf{{{tt('col_dataset')}}} & \\textbf{{{tt('col_type')}}} & "
             f"\\textbf{{{tt('col_n')}}} & \\textbf{{{tt('col_executor')}}} & "
-            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}} & \\textbf{{Spd}} & "
-            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}} & \\textbf{{Spd}} \\\\"
+            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}}\\,{tt('unit_eff')} & \\textbf{{Spd}} & "
+            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}}\\,{tt('unit_eff')} & \\textbf{{Spd}} \\\\"
         ),
         r"\midrule",
     ]
@@ -846,8 +846,8 @@ def gen_hpo_merged_tex(
             f"\\textbf{{{tt('col_exp')}}} & \\textbf{{{tt('col_model')}}} & "
             f"\\textbf{{{tt('col_dataset')}}} & \\textbf{{{tt('col_n')}}} & "
             f"\\textbf{{{tt('col_executor')}}} & "
-            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}} & \\textbf{{Spd}} & "
-            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}} & \\textbf{{Spd}} \\\\"
+            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}}\\,{tt('unit_eff')} & \\textbf{{Spd}} & "
+            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}}\\,{tt('unit_eff')} & \\textbf{{Spd}} \\\\"
         ),
         r"\midrule",
     ]
