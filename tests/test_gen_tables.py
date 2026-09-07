@@ -443,12 +443,43 @@ def test_the_base_table_survives_a_multi_model_experiment() -> None:
     assert "Multi-modelo" in tex
 
 
-def test_an_untranslated_size_heading_does_not_reach_the_document() -> None:
+def test_an_untranslated_row_group_heading_does_not_reach_the_document() -> None:
+    """The rows group by workload type; a raw registry slug is not a heading.
+
+    It used to group by size class and this asserted the size names. The
+    slug it would leak now carries an underscore, so the failure is not
+    cosmetic — ``multi_model`` outside math mode fails the build.
+    """
     tex = gt.gen_base_merged_tex(
         _multi_model_agg(), _MULTI_REG, parallel=[("mp", "MPS")]
     )
+    assert r"\textit{\small multi_model}" not in tex
     assert r"\textit{\small mixed}" not in tex
-    assert "Modelos mixtos" in tex
+
+
+def _headings(tex: str) -> list[str]:
+    return re.findall(
+        r"\\multicolumn\{\d+\}\{@\{\}l\}\{\\textit\{\\small ([^}]+)\}\}", tex
+    )
+
+
+def test_one_workload_type_needs_no_row_group_heading() -> None:
+    """A heading over every row of the table names the table, not a group."""
+    tex = gt.gen_base_merged_tex(_agg_for_table(), REG, parallel=[("mp", "MPS")])
+    assert _headings(tex) == []
+
+
+def test_the_row_groups_are_the_workload_types() -> None:
+    agg = pd.concat([_agg_for_table(), _agg_for_table().assign(exp_id="E07")])
+    reg = {**REG, "E07": {**REG["E01"], "type": "cv", "folds": 3}}
+    tex = gt.gen_base_merged_tex(agg, reg, parallel=[("mp", "MPS")])
+    groups = _headings(tex)
+    assert len(groups) == 2, f"expected one heading per type, got {groups}"
+    assert not {
+        "Modelos peque\\~{n}os",
+        "Modelos medianos",
+        "Modelos grandes",
+    } & set(groups), f"a size class is still grouping the rows: {groups}"
 
 
 def test_the_best_cell_is_not_highlighted_when_there_is_no_speedup() -> None:

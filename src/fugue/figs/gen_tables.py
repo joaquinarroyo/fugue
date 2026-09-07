@@ -86,6 +86,29 @@ def _baseline_row() -> tuple[str, str]:
 SIZE_ORDER = ("small", "medium", "large", "mixed")
 
 
+def group_by_workload(reg: dict, exps: list[str]) -> dict[str, list[str]]:
+    """``{workload type: [exp_id, ...]}``, in the order the workloads register.
+
+    The axis the tables group by, matching the one the figures are cut along.
+    They used to group by size class, which was the axis of a chapter section
+    that no longer exists: with the analysis organised by what the workload
+    lets a group share, a size heading in the middle of a table is a second
+    organising idea that nothing downstream uses. The size itself stays, as a
+    column — it is a property of the experiment, and losing it would cost the
+    reader something the grouping never gave them anyway.
+    """
+    from fugue.core.workloads import workload_slugs
+
+    grouped: dict[str, list[str]] = {}
+    for exp_id in sorted(exps):
+        grouped.setdefault(reg.get(exp_id, {}).get("type") or "other", []).append(
+            exp_id
+        )
+    order = [w for w in workload_slugs() if w in grouped]
+    order += sorted(set(grouped) - set(order))
+    return {w: grouped[w] for w in order}
+
+
 def group_by_size(reg: dict, exps: list[str]) -> dict[str, list[str]]:
     """``{size: [exp_id, ...]}`` for the experiments given, in SIZE_ORDER."""
     grouped: dict[str, list[str]] = {}
@@ -159,6 +182,23 @@ def exp_cells(cfg: dict) -> tuple[str, str, str]:
         DATASET_NAMES.get(dataset, _tex(dataset)),
         tipo_cell,
     )
+
+
+def _workload_label(slug: str) -> str:
+    """Row-group header for one workload type, spelled out.
+
+    From the plot strings, where the facet titles already live: the tables and
+    the figures name the same three groups, and two spellings of "validación
+    cruzada" is one more than the document needs.
+    """
+    from fugue.figs.i18n import pt
+
+    return pt(f"workload_{slug}", default=_tex(slug))
+
+
+#: Size class as a table cell, which is where it goes now that it no longer
+#: groups the rows. Abbreviated to the width of the column it replaces.
+SIZE_CELLS = {"small": "Peq.", "medium": "Med.", "large": "Gr.", "mixed": "Mix."}
 
 
 def _size_labels(
@@ -709,7 +749,7 @@ def gen_base_merged_tex(
         parallel = _base_parallel()
 
     all_execs: list[tuple[str, str]] = [_baseline_row()] + list(parallel)
-    n_info = 5  # Exp, Modelo, Dataset, Tipo, N
+    n_info = 5  # Exp, Modelo, Dataset, Tam, N
     n_label = 1  # Executor
     n_data = 8  # T,U,Ef,Spd × 2 compile variants
     ncols = n_info + n_label + n_data  # 14
@@ -750,7 +790,7 @@ def gen_base_merged_tex(
         *_compile_spanner(n_info + n_label, n_data // 2, ncols),
         (
             f"\\textbf{{{tt('col_exp')}}} & \\textbf{{{tt('col_model')}}} & "
-            f"\\textbf{{{tt('col_dataset')}}} & \\textbf{{{tt('col_type')}}} & "
+            f"\\textbf{{{tt('col_dataset')}}} & \\textbf{{{tt('col_size')}}} & "
             f"\\textbf{{{tt('col_n')}}} & \\textbf{{{tt('col_executor')}}} & "
             f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}}\\,{tt('unit_eff')} & \\textbf{{Spd}} & "
             f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}}\\,{tt('unit_eff')} & \\textbf{{Spd}} \\\\"
@@ -758,22 +798,27 @@ def gen_base_merged_tex(
         r"\midrule",
     ]
 
-    grouped = group_by_size(reg, sorted(set(agg["exp_id"])))
-    size_labels = _size_labels(grouped, gpu_name, reg)
+    grouped = group_by_workload(reg, sorted(set(agg["exp_id"])))
     size_keys = list(grouped)
 
     for size_idx, size in enumerate(size_keys):
         exps = grouped[size]
-        body.append(
-            f"\\multicolumn{{{ncols}}}{{@{{}}l}}"
-            r"{\textit{\small " + size_labels.get(size, _tex(size)) + r"}} \\"
-        )
-        body.append(r"\addlinespace[2pt]")
+        # A group of one is not a grouping: with a single workload type the
+        # heading would name the whole table.
+        if len(size_keys) > 1:
+            body.append(
+                f"\\multicolumn{{{ncols}}}{{@{{}}l}}"
+                r"{\textit{\small " + _workload_label(size) + r"}} \\"
+            )
+            body.append(r"\addlinespace[2pt]")
 
         alt = False
         for i, exp_id in enumerate(exps):
             cfg = reg.get(exp_id, {})
-            model, dataset, tipo = exp_cells(cfg)
+            model, dataset, _tipo = exp_cells(cfg)
+            # The type is the row group now; the column it used to fill
+            # carries the size class, which nothing else reports.
+            tam = SIZE_CELLS.get(cfg.get("size") or "", "---")
             K = get_k(cfg)
 
             # Pull T/U for every (executor, compile) cell.
@@ -804,7 +849,7 @@ def gen_base_merged_tex(
             row_prefix = ""
             for j, (key, name) in enumerate(all_execs):
                 info = (
-                    [exp_id, model, dataset, tipo, str(K)]
+                    [exp_id, model, dataset, tam, str(K)]
                     if j == 0
                     else ["", "", "", "", ""]
                 )
@@ -868,7 +913,7 @@ def gen_hpo_merged_tex(
     all_rows: list[tuple[str, str]] = [_baseline_row()] + [
         (key, _hpo_row_label(key, name)) for key, name in hpo_series
     ]
-    n_info = 4  # Exp, Modelo, Dataset, N
+    n_info = 5  # Exp, Modelo, Dataset, Tam, N
     n_label = 1  # Executor
     n_data = 8  # T,U,Ef,Spd × 2 compile variants
     ncols = n_info + n_label + n_data  # 13
@@ -897,12 +942,13 @@ def gen_hpo_merged_tex(
         # `adjustbox`'s `center` is what makes it so.
         r"\setlength{\tabcolsep}{4.0pt}",
         r"\begin{adjustbox}{center}",
-        r"\begin{tabular}{@{} l l l c l r r r r r r r r @{}}",
+        r"\begin{tabular}{@{} l l l c c l r r r r r r r r @{}}",
         r"\toprule",
         *_compile_spanner(n_info + n_label, n_data // 2, ncols),
         (
             f"\\textbf{{{tt('col_exp')}}} & \\textbf{{{tt('col_model')}}} & "
-            f"\\textbf{{{tt('col_dataset')}}} & \\textbf{{{tt('col_n')}}} & "
+            f"\\textbf{{{tt('col_dataset')}}} & \\textbf{{{tt('col_size')}}} & "
+            f"\\textbf{{{tt('col_n')}}} & "
             f"\\textbf{{{tt('col_executor')}}} & "
             f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}}\\,{tt('unit_eff')} & \\textbf{{Spd}} & "
             f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}}\\,{tt('unit_eff')} & \\textbf{{Spd}} \\\\"
@@ -910,21 +956,22 @@ def gen_hpo_merged_tex(
         r"\midrule",
     ]
 
-    size_to_exps = group_by_size(reg, sorted(set(agg["exp_id"])))
-    size_labels = _size_labels(size_to_exps, gpu_name, reg)
+    size_to_exps = group_by_workload(reg, sorted(set(agg["exp_id"])))
     size_keys = list(size_to_exps)
     for size_idx, size in enumerate(size_keys):
         exps = size_to_exps[size]
-        body.append(
-            f"\\multicolumn{{{ncols}}}{{@{{}}l}}"
-            r"{\textit{\small " + size_labels.get(size, _tex(size)) + r"}} \\"
-        )
-        body.append(r"\addlinespace[2pt]")
+        if len(size_keys) > 1:
+            body.append(
+                f"\\multicolumn{{{ncols}}}{{@{{}}l}}"
+                r"{\textit{\small " + _workload_label(size) + r"}} \\"
+            )
+            body.append(r"\addlinespace[2pt]")
 
         alt = False
         for i, exp_id in enumerate(exps):
             cfg = reg.get(exp_id, {})
             model, dataset, _tipo = exp_cells(cfg)
+            tam = SIZE_CELLS.get(cfg.get("size") or "", "---")
             K = get_k(cfg)
 
             T_data: dict[str, dict[bool, float]] = {}
@@ -949,7 +996,11 @@ def gen_hpo_merged_tex(
 
             row_prefix = ""
             for j, (key, name) in enumerate(all_rows):
-                info = [exp_id, model, dataset, str(K)] if j == 0 else ["", "", "", ""]
+                info = (
+                    [exp_id, model, dataset, tam, str(K)]
+                    if j == 0
+                    else ["", "", "", "", ""]
+                )
                 exec_label, cells = _exec_row_cells(
                     key,
                     name,
