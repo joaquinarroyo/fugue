@@ -22,7 +22,7 @@ import math
 import re
 import shutil
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from pathlib import Path
 
@@ -194,6 +194,18 @@ BASE_PARALLEL: list[tuple[str, str]] = [
     (spec.slug, spec.label) for spec in executor_specs() if not spec.baseline
 ]
 
+
+def _base_parallel() -> list[tuple[str, str]]:
+    """:data:`BASE_PARALLEL` with the labels resolved for the current language.
+
+    The registry label is English, because the registry is core code, and this
+    module is imported before ``set_lang`` runs — so the constant can only ever
+    hold the one spelling. Resolved per call it follows the language, the same
+    way :class:`plotter._ExecutorLabels` does for every other call site.
+    """
+    return [(slug, EXECUTOR_LABELS.get(slug, label)) for slug, label in BASE_PARALLEL]
+
+
 # An executor that schedules trials contributes one series per scheduler; every
 # other parallel executor contributes one. The series key doubles as an i18n
 # lookup (``series_<key>``), so it is the slug: a translation table keyed by
@@ -235,7 +247,12 @@ def _hpo_row_label(key: str, display: str) -> str:
     if key in _SCHEDULER_SERIES:
         owner = HPO_SERIES_EXECUTOR.get(key, key)
         return f"{EXECUTOR_LABELS.get(owner, owner)} ({display})"
-    return display
+    # Not *display*: that is the registry label, captured at import and
+    # therefore always English. The row is an executor, so its slug is the key
+    # and the translation is one lookup away — and the table of a thesis in
+    # Spanish was printing "Unified Model" in the column that every other row
+    # had translated.
+    return EXECUTOR_LABELS.get(key, display)
 
 
 # ── LaTeX preamble (standalone PDF mode) ──────────────────────────────────────
@@ -548,19 +565,31 @@ def _exec_row_cells(
     T_data: dict[str, dict[bool, float]],
     U_data: dict[str, dict[bool, float]],
     E_data: dict[str, dict[bool, float]],
-    T_seq: dict[bool, float],
-    best_per_compile: dict[bool, str | None],
-    best_keys: set[str | None],
+    T_seq: float,
+    best_cell: tuple[str, bool] | None,
 ) -> tuple[str, list[str]]:
     """One executor's row: its label, then time/util/speedup for each compile axis.
 
     Shared by both merged tables. They differ in which series they list and how
     many identity columns come first, not in how a row is measured — and while
     this was written out twice, every change to it had to be made twice too.
+
+    Every speedup divides by the same *T_seq*, the sequential run that did not
+    compile, which is the denominator the figures take their multiples against.
+    Matched per column instead, the two halves of the table answer different
+    questions and stop being comparable side by side: where compiling costs the
+    baseline more than it costs the strategy, the strategy reads as a win even
+    though its own time grew. E07 was the case that showed it — 1.63x in the
+    compiled column, 0.81x against the run that did not compile.
+
+    One highlight per experiment, for the same reason. With a single
+    denominator the cells sit on one scale, so exactly one of them is fastest;
+    one per column would again be ranking within halves that are not alike.
     """
+    best_key = best_cell[0] if best_cell else None
     exec_label = (
         r"\textbf{" + name + r"}"
-        if (key in best_keys and key != baseline_slug())
+        if (key == best_key and key != baseline_slug())
         else name
     )
     cells: list[str] = []
@@ -568,12 +597,19 @@ def _exec_row_cells(
         T = T_data[key][c]
         U = U_data[key][c]
         E = E_data[key][c]
+        spd = T_seq / T if (T > 0 and not math.isnan(T_seq)) else float("nan")
         if key == baseline_slug():
-            cells += [fmt_T(T), fmt_util(U), fmt_eff(E), "---"]
+            # The uncompiled baseline is the denominator, so its own speedup is
+            # 1 by construction and reads as noise. The compiled one is not: it
+            # is what explains a strategy losing ground when it compiles.
+            cells += [
+                fmt_T(T),
+                fmt_util(U),
+                fmt_eff(E),
+                fmt_spd(spd) if c else "---",
+            ]
             continue
-        Ts = T_seq[c]
-        spd = Ts / T if (T > 0 and not math.isnan(Ts)) else float("nan")
-        if best_per_compile[c] != key:
+        if best_cell != (key, c):
             cells += [fmt_T(T), fmt_util(U), fmt_eff(E), fmt_spd(spd)]
             continue
         # Without a baseline there is no speedup to be best at, and a
@@ -591,7 +627,12 @@ def _exec_row_cells(
     return exec_label, cells
 
 
-def _best_of(times: dict[str, float]) -> str | None:
+def _best_of[K](times: Mapping[K, float]) -> K | None:
+    """The key of the smallest time, or None when every one of them is NaN.
+
+    Keyed by executor slug where a table ranks one compile configuration, and
+    by ``(slug, compiled)`` in the merged ones, which rank across both.
+    """
     valid = {k: v for k, v in times.items() if not math.isnan(v)}
     return min(valid, key=lambda k: valid[k]) if valid else None
 
@@ -660,7 +701,7 @@ def gen_base_merged_tex(
     VRAM a size class costs per job. Absent, the size headers carry no figure.
     """
     if parallel is None:
-        parallel = BASE_PARALLEL
+        parallel = _base_parallel()
 
     all_execs: list[tuple[str, str]] = [_baseline_row()] + list(parallel)
     n_info = 5  # Exp, Modelo, Dataset, Tipo, N
@@ -688,9 +729,12 @@ def gen_base_merged_tex(
         # block by 40 pt, which LaTeX reports and prints anyway. The gutter is
         # what gives: the type stays at the size the rest of the document reads.
         # 2.5 pt left it 1.8 pt over — measured on the thesis, where the text
-        # block is narrower than this preview's; 2.3 pt clears it with about
-        # three points to spare, which is a digit of room in a numeric column.
-        r"\setlength{\tabcolsep}{2.3pt}",
+        # block is narrower than this preview's; 2.3 pt cleared it back when the
+        # executor column held the registry's English labels. Translated it does
+        # not: "Modelo Unificado" is three characters wider than "Unified
+        # Model", and 2.3 pt went 33.7 pt over. Swept on the thesis again, 1.2 pt
+        # still leaves 5 pt and 1.0 pt clears both merged tables.
+        r"\setlength{\tabcolsep}{1.0pt}",
         r"\begin{tabular}{@{} l l l c c l r r r r r r r r @{}}",
         r"\toprule",
         *_compile_spanner(n_info + n_label, n_data // 2, ncols),
@@ -735,17 +779,17 @@ def gen_base_merged_tex(
                     c: get(exp_id, key, c, "samples_per_j") for c in (False, True)
                 }
 
-            # Seq baseline for each compile axis (fall back nocompile→compile).
-            T_seq = {c: T_data[baseline_slug()][c] for c in (False, True)}
-            if math.isnan(T_seq[True]):
-                T_seq[True] = T_seq[False]
+            # The one denominator for the whole row block: the seq run that did
+            # not compile (fall back compile→nocompile when it is missing).
+            T_seq = T_data[baseline_slug()][False]
+            if math.isnan(T_seq):
+                T_seq = T_data[baseline_slug()][True]
 
-            # Best parallel executor per compile axis (drives green highlight).
-            best_per_compile: dict[bool, str | None] = {
-                c: _best_of({k: T_data[k][c] for k, _ in parallel})
-                for c in (False, True)
-            }
-            best_keys = {best_per_compile[False], best_per_compile[True]} - {None}
+            # Best parallel cell of the experiment — one, across both compile
+            # axes, now that they share a denominator (drives green highlight).
+            best_cell = _best_of(
+                {(k, c): T_data[k][c] for k, _ in parallel for c in (False, True)}
+            )
 
             row_prefix = ""
             for j, (key, name) in enumerate(all_execs):
@@ -761,8 +805,7 @@ def gen_base_merged_tex(
                     U_data,
                     E_data,
                     T_seq,
-                    best_per_compile,
-                    best_keys,
+                    best_cell,
                 )
 
                 line = " & ".join(info + [exec_label] + cells) + r" \\"
@@ -838,7 +881,9 @@ def gen_hpo_merged_tex(
         # Thirteen columns at 4 pt of gutter each side overflow the text
         # block by 40 pt, which LaTeX reports and prints anyway. The gutter is
         # what gives: the type stays at the size the rest of the document reads.
-        r"\setlength{\tabcolsep}{2.5pt}",
+        # Same gutter as the base table, and for the same reason: translating
+        # the executor column put this one 5.1 pt over at 2.5 pt.
+        r"\setlength{\tabcolsep}{1.0pt}",
         r"\begin{tabular}{@{} l l l c l r r r r r r r r @{}}",
         r"\toprule",
         *_compile_spanner(n_info + n_label, n_data // 2, ncols),
@@ -881,15 +926,13 @@ def gen_hpo_merged_tex(
                     c: get(exp_id, key, c, "samples_per_j") for c in (False, True)
                 }
 
-            T_seq = {c: T_data[baseline_slug()][c] for c in (False, True)}
-            if math.isnan(T_seq[True]):
-                T_seq[True] = T_seq[False]
+            T_seq = T_data[baseline_slug()][False]
+            if math.isnan(T_seq):
+                T_seq = T_data[baseline_slug()][True]
 
-            best_per_compile: dict[bool, str | None] = {
-                c: _best_of({k: T_data[k][c] for k, _ in hpo_series})
-                for c in (False, True)
-            }
-            best_keys = {best_per_compile[False], best_per_compile[True]} - {None}
+            best_cell = _best_of(
+                {(k, c): T_data[k][c] for k, _ in hpo_series for c in (False, True)}
+            )
 
             row_prefix = ""
             for j, (key, name) in enumerate(all_rows):
@@ -901,8 +944,7 @@ def gen_hpo_merged_tex(
                     U_data,
                     E_data,
                     T_seq,
-                    best_per_compile,
-                    best_keys,
+                    best_cell,
                 )
 
                 line = " & ".join(info + [exec_label] + cells) + r" \\"
