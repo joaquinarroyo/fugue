@@ -271,6 +271,7 @@ _PREAMBLE = r"""\documentclass[11pt]{article}
 \usepackage{amsmath}
 \usepackage{makecell}
 \usepackage[table]{xcolor}
+\usepackage[export]{adjustbox}
 \usepackage{tikz}
 
 % Tree connector macros — small TikZ snippets that stack vertically across
@@ -725,16 +726,21 @@ def gen_base_merged_tex(
         r"\begingroup",
         r"\scriptsize",
         r"\renewcommand{\arraystretch}{1.15}",
-        # Fourteen columns at 4 pt of gutter each side overflow the text
-        # block by 40 pt, which LaTeX reports and prints anyway. The gutter is
-        # what gives: the type stays at the size the rest of the document reads.
-        # 2.5 pt left it 1.8 pt over — measured on the thesis, where the text
-        # block is narrower than this preview's; 2.3 pt cleared it back when the
-        # executor column held the registry's English labels. Translated it does
-        # not: "Modelo Unificado" is three characters wider than "Unified
-        # Model", and 2.3 pt went 33.7 pt over. Swept on the thesis again, 1.2 pt
-        # still leaves 5 pt and 1.0 pt clears both merged tables.
-        r"\setlength{\tabcolsep}{1.0pt}",
+        # Fourteen columns of numbers want gutter, and the text block does not
+        # have it: at 4 pt a side the table runs 40 pt past the margin, which
+        # LaTeX reports and prints anyway. What gives is neither the type — it
+        # stays at the size the rest of the document reads — nor the margin,
+        # which the table is allowed to enter as long as it does so on purpose
+        # and centred. `adjustbox`'s `center` is what makes that deliberate: it
+        # centres content wider than the line without the overfull box that
+        # \makebox or a raw \hspace* leaves behind.
+        #
+        # 2.55 pt puts the table 40 pt over the block, so it bleeds ~0.7 cm into
+        # each 2.5 cm margin and keeps a gutter close to the 2.3 pt this used to
+        # have. Measured on the thesis, whose text block is narrower than this
+        # preview's; the sweep runs about 26 pt of width per point of gutter.
+        r"\setlength{\tabcolsep}{2.55pt}",
+        r"\begin{adjustbox}{center}",
         r"\begin{tabular}{@{} l l l c c l r r r r r r r r @{}}",
         r"\toprule",
         *_compile_spanner(n_info + n_label, n_data // 2, ncols),
@@ -821,6 +827,7 @@ def gen_base_merged_tex(
     body += [
         r"\bottomrule",
         r"\end{tabular}",
+        r"\end{adjustbox}",
         r"",
         r"\vspace{6pt}",
         (r"\noindent{\scriptsize" "\n" + _legend_block() + "\n" r"}"),
@@ -878,12 +885,14 @@ def gen_hpo_merged_tex(
         r"\begingroup",
         r"\scriptsize",
         r"\renewcommand{\arraystretch}{1.15}",
-        # Thirteen columns at 4 pt of gutter each side overflow the text
-        # block by 40 pt, which LaTeX reports and prints anyway. The gutter is
-        # what gives: the type stays at the size the rest of the document reads.
-        # Same gutter as the base table, and for the same reason: translating
-        # the executor column put this one 5.1 pt over at 2.5 pt.
-        r"\setlength{\tabcolsep}{1.0pt}",
+        # Thirteen columns, one fewer than the base table, so the same gutter
+        # would leave this one visibly narrower on the page beside it. The two
+        # are read as a pair and are matched on width, not on gutter: 4.0 pt
+        # here lands within a point of the base table's 40 pt of bleed. See
+        # that table for why entering the margin is deliberate and why
+        # `adjustbox`'s `center` is what makes it so.
+        r"\setlength{\tabcolsep}{4.0pt}",
+        r"\begin{adjustbox}{center}",
         r"\begin{tabular}{@{} l l l c l r r r r r r r r @{}}",
         r"\toprule",
         *_compile_spanner(n_info + n_label, n_data // 2, ncols),
@@ -974,6 +983,7 @@ def gen_hpo_merged_tex(
     body += [
         r"\bottomrule",
         r"\end{tabular}",
+        r"\end{adjustbox}",
         r"",
         r"\vspace{6pt}",
         (r"\noindent{\scriptsize" "\n" + "\n".join(legend_lines) + "\n" r"}"),
