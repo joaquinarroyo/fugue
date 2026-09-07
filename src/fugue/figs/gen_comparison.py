@@ -24,7 +24,7 @@ import numpy as np
 import pandas as pd
 
 from fugue.core.executors import executor_slugs
-from fugue.core.workloads import scheduled_modes, unscheduled_modes
+from fugue.core.workloads import scheduled_modes, unscheduled_modes, workload_slugs
 from fugue.figs.comparisons import Context
 from fugue.figs.gen_tables import (
     BASE_PARALLEL,
@@ -73,8 +73,12 @@ class Spec:
     #: With the compile factor inside the panel the series count doubles, and
     #: four schedulers times two configurations does not fit in a key.
     one_scheduler: bool
-    #: Draw one figure per size class instead of one for the whole comparison.
-    facet_by_size: bool
+    #: What the comparison draws one figure per, instead of one for the whole
+    #: of it: ``"size"`` for the size class, ``"type"`` for the workload type,
+    #: ``None`` for a single figure. The cut exists because eleven experiments
+    #: of eight bars each leave an eighth of an inch per bar; which axis it
+    #: cuts along is the analytical choice on top of that.
+    facet: str | None
     #: Emits the merged LaTeX table, or does nothing when there is no data.
     table: Callable[[Path, pd.DataFrame, pd.DataFrame, list[str]], None]
     #: What to say when the results contain nothing this comparison covers.
@@ -228,22 +232,37 @@ def _facets(
     worse table. Four experiments per figure is what fits, wrapped two to a
     row.
 
-    The cut is the size class, which is the same one the scatters facet by and
-    the one the chapter's guidance is written in. Cutting E01–E11 in half by
-    number would fit just as well and mean nothing.
+    Which axis it cuts along is a separate question, and the answer differs by
+    what the comparison is for. ``"size"`` puts the three size classes in three
+    figures and leaves the scheduled runs to a comparison of their own, which
+    is how the tables are grouped. ``"type"`` cuts by workload instead and so
+    holds every experiment: the mechanisms the chapter explains are properties
+    of the workload — an ensemble shares one DataLoader across its jobs, a
+    cross-validation cannot because each fold has its own partition, and a
+    sweep fragments the buckets because the batch size is one of the axes
+    swept. Cutting E01–E11 in half by number would fit just as well and mean
+    nothing.
     """
-    whole: list[tuple[str, str | None, list[str]]] = [("", None, experiments)]
-    if not spec.facet_by_size:
-        return whole
+    from fugue.figs.i18n import pt
 
-    labels = _size_labels(gdf, gpu_name)
-    sizes = _exp_size_map()
-    out: list[tuple[str, str | None, list[str]]] = []
-    for size in SIZE_ORDER:
-        here = [e for e in experiments if sizes.get(e) == size]
-        if here:
-            out.append((f"_{size}", labels.get(size, size), here))
-    return out or whole
+    whole: list[tuple[str, str | None, list[str]]] = [("", None, experiments)]
+    if spec.facet == "size":
+        labels = _size_labels(gdf, gpu_name)
+        sizes = _exp_size_map()
+        out: list[tuple[str, str | None, list[str]]] = []
+        for size in SIZE_ORDER:
+            here = [e for e in experiments if sizes.get(e) == size]
+            if here:
+                out.append((f"_{size}", labels.get(size, size), here))
+        return out or whole
+    if spec.facet == "type":
+        out = []
+        for mode in workload_slugs():
+            here = [e for e in experiments_for_modes(gdf, (mode,)) if e in experiments]
+            if here:
+                out.append((f"_{mode}", pt(f"workload_{mode}", default=mode), here))
+        return out or whole
+    return whole
 
 
 def _one_scheduler(gdf: pd.DataFrame) -> pd.DataFrame:
@@ -289,7 +308,11 @@ def _draw_scatters(
         executors,
         out_dir,
         gpu_name=extract_gpu_name(gdf),
-        facet=spec.facet_by_size,
+        # The scatters only know how to cut by size class. A comparison that
+        # cuts its bars by workload draws them whole instead, which is what a
+        # scatter is for anyway: one point per run, and enough of them that the
+        # relation is the thing being read rather than any single point.
+        facet=spec.facet == "size",
     )
 
 
@@ -399,7 +422,7 @@ BASE = Spec(
     slug="base",
     modes=unscheduled_modes(),
     one_scheduler=False,
-    facet_by_size=True,
+    facet="size",
     table=_table_base,
     empty_note="No ensemble/CV/multi-model runs in the results — skipping.",
 )
@@ -408,9 +431,33 @@ HPO = Spec(
     slug="hpo",
     modes=scheduled_modes(),
     one_scheduler=True,
-    facet_by_size=False,
+    facet=None,
     table=_table_hpo,
     empty_note="No HPO runs in the results — skipping.",
+)
+
+
+def _no_table(
+    out_dir: Path, groups: pd.DataFrame, individual: pd.DataFrame, executors: list[str]
+) -> None:
+    """The figures of this comparison have no table of their own.
+
+    The merged tables stay grouped by size class, where the grouping costs
+    nothing and matches how the chapter's guidance is written; only the figures
+    move to the workload axis.
+    """
+
+
+WORKLOAD = Spec(
+    slug="workload",
+    modes=tuple(workload_slugs()),
+    # Every facet draws the same three series. Ray schedules only in the sweep
+    # facet, and left uncollapsed it would carry four series there and one
+    # everywhere else — the same strategy drawn two ways inside one comparison.
+    one_scheduler=True,
+    facet="type",
+    table=_no_table,
+    empty_note="No runs in the results — skipping.",
 )
 
 
@@ -420,6 +467,10 @@ def generate_base(ctx: Context) -> None:
 
 def generate_hpo(ctx: Context) -> None:
     generate(ctx, HPO)
+
+
+def generate_workload(ctx: Context) -> None:
+    generate(ctx, WORKLOAD)
 
 
 def _rows_for(groups: pd.DataFrame, modes: tuple[str, ...]) -> pd.Series:
@@ -432,3 +483,7 @@ def rows_base(groups: pd.DataFrame) -> pd.Series:
 
 def rows_hpo(groups: pd.DataFrame) -> pd.Series:
     return _rows_for(groups, scheduled_modes())
+
+
+def rows_workload(groups: pd.DataFrame) -> pd.Series:
+    return _rows_for(groups, tuple(workload_slugs()))
