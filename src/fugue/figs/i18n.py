@@ -69,7 +69,12 @@ _TABLE: dict[str, dict[str, str]] = {
         "legend_t": r"\quad\textbf{Tiempo}\,(s): tiempo total del grupo.",
         "legend_u": r"\quad\textbf{$U$}\,(\%): utilizaci\'{o}n media del dispositivo GPU.",
         "legend_eff": r"\quad\textbf{Ef.}: eficiencia energ\'{e}tica del grupo, muestras procesadas sobre energ\'{i}a consumida.",
-        "legend_spd": r"\quad\textbf{Spd}\,$=T_{\text{base}}/T_{\text{ejec}}$.",
+        "legend_spd": r"\quad\textbf{Spd}\,$=T_{\text{base}}/T_{\text{ejec}}$, donde"
+        r" $T_{\text{base}}$ es el \emph{baseline} secuencial \textbf{sin} compilar"
+        r" en las dos mitades de la tabla, de modo que ambas se leen en la misma"
+        r" escala y un n\'{u}mero mayor siempre es menos tiempo."
+        r"\quad La celda resaltada es la de menor tiempo del experimento ---una"
+        r" sola, sobre las dos configuraciones.",
         "legend_vram": r"\quad\textbf{VRAM}\,(GB): pico de memoria de v\'{i}deo del grupo.",
         "legend_n_hpo": r"\textbf{$N$}: n\'{u}mero de \emph{trials} HPO.",
         # Series notes (HPO legend)
@@ -137,7 +142,12 @@ _TABLE: dict[str, dict[str, str]] = {
         "legend_t": r"\quad\textbf{Time}\,(s): total wall-clock time.",
         "legend_u": r"\quad\textbf{$U$}\,(\%): mean GPU utilization.",
         "legend_eff": r"\quad\textbf{Eff.}: the group's energy efficiency, samples processed over energy consumed.",
-        "legend_spd": r"\quad\textbf{Spd}\,$=T_{\text{base}}/T_{\text{exec}}$.",
+        "legend_spd": r"\quad\textbf{Spd}\,$=T_{\text{base}}/T_{\text{exec}}$, where"
+        r" $T_{\text{base}}$ is the sequential baseline that did \textbf{not}"
+        r" compile, in both halves of the table, so the two read on one scale and"
+        r" a larger number always means less time."
+        r"\quad The highlighted cell is the experiment's fastest ---one only,"
+        r" across both configurations.",
         "legend_vram": r"\quad\textbf{VRAM}\,(GB): peak video memory for the group.",
         "legend_n_hpo": r"\textbf{$N$}: number of HPO trials.",
         # Series notes (HPO legend)
