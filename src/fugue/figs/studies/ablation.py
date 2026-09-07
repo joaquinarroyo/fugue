@@ -153,15 +153,35 @@ def _ablation_rungs() -> list:
 #: way the executor says what colour it is.
 ABLATION_CONFIG_LABELS = [rung.name for rung in _ablation_rungs()]
 
-# Semantic colours per branch, light to dark: the trunk in greys, what streams
-# adds in greens, what compiling adds in oranges. A tuple per branch rather than
-# one colour per rung, so which shade a rung gets follows from where it sits in
-# its branch instead of from a list somebody has to keep aligned.
+# Semantic colours per branch, light to dark: a rung's shade follows from where
+# it sits in its branch, so the terminal is the dark end of its own hue in every
+# figure that draws this tree.
+#
+# Blue and green, and specifically the ones figure 4.1 of the thesis already
+# uses for its own two-way split: ``blue!20``/``blue!55`` and
+# ``green!22``/``green!50!black``. The document's TikZ figures are drawn in that
+# washed blue/orange/green grammar, and a pair invented outside it reads as a
+# different document. The washes are far enough from the saturated executor
+# palette (``core/executors/registry.py``) that neither says "MPS" or "unified
+# model" the way the old saturated green and orange did.
+#
+# The thesis mirrors these values in ``paper/preamble.tex`` (``\definecolor``
+# ``branchstreams`` and friends) so the TikZ tree beside this figure encodes the
+# same branch with the same colour. Changing one without the other is what put
+# the two figures out of step in the first place.
 _BRANCH_PALETTE: dict[str, tuple[str, ...]] = {
     "trunk": ("#AAAAAA", "#555555"),
-    "streams": ("#2CA02C", "#1A7A1A"),
-    "compile": ("#FF7F0E", "#D62728"),
+    "streams": ("#7373FF", "#0000BF"),  # blue!55, blue!75!black
+    "compile": ("#008000", "#004D00"),  # green!50!black, green!30!black
 }
+
+#: The trunk, and each branch's base and terminal shade, by the names the
+#: line plot uses. Read off ``_BRANCH_PALETTE`` rather than repeated: the two
+#: used to be separate literals and drifted -- the bar chart compiled in
+#: ``#FF7F0E`` while the line plot compiled in ``#D6601D``.
+_COLOR_TRUNK = _BRANCH_PALETTE["trunk"][1]
+_COLOR_STREAMS, _COLOR_STREAMS_TERM = _BRANCH_PALETTE["streams"]
+_COLOR_COMPILE, _COLOR_COMPILE_TERM = _BRANCH_PALETTE["compile"]
 
 #: Distance between two branches, in bar widths. Wide enough to read as a gap.
 _BRANCH_GAP = 1.1
@@ -248,17 +268,6 @@ def exp_description(exp_id: str, reg: dict | None = None) -> str:
     cfg = (reg if reg is not None else load_registry()).get(exp_id, {})
     kind = TYPE_NAMES.get(cfg.get("type", ""), cfg.get("type", "?"))
     return rf"{kind}\,(K={get_k(cfg)})"
-
-
-# Line colors for speedup plot (one per experiment)
-_EXP_COLORS: dict[str, str] = {
-    "E16": "#4C72B0",
-    "E17": "#C44E52",
-    "E15": "#8172B2",
-    "E12": "#937860",
-    "E06": "#55A868",
-    "E01": "#DD8452",
-}
 
 
 # ── Data loading ──────────────────────────────────────────────────────────────
@@ -537,10 +546,6 @@ _ROW_UPPER = -6
 _ROW_LOWER = -16
 _ROW_SINGLE = -11
 
-_COLOR_TRUNK = "#555555"
-_COLOR_STREAMS = "#2CA02C"
-_COLOR_COMPILE = "#D6601D"
-
 
 def _plot_speedup(
     agg: pd.DataFrame,
@@ -551,16 +556,21 @@ def _plot_speedup(
     """One subplot per experiment showing the bifurcated speedup ladder.
 
     Topology per subplot:
-        Baseline ─ Vmap ─┬─ Streams ─ C+FL     (streams branch, green)
-                         └─ Compile ─ D+FL       (compile branch, orange)
+        Baseline ─ Vmap ─┬─ Streams ─ C+FL     (streams branch, blue)
+                         └─ Compile ─ D+FL       (compile branch, green)
+
+    A terminal keeps its branch's hue and takes its dark shade, which is how the
+    TikZ tree facing this figure in the thesis marks the same node. The two used
+    to disagree: there the terminal kept the branch colour and thickened its
+    border, here it changed colour outright.
 
     X positions: 0=Baseline, 1=Vmap, 2=step (C and D), 3=terminal (C+FL and D+FL).
     """
     fig, axes_flat, _ = _ablation_grid(exps, height_per_row=13 / 3)
 
     x_baseline, x_vmap, x_step, x_terminal = 0, 1, 2, 3
-    _COLOR_CFL = "#1A7A1A"  # darker green for C+FL
-    _COLOR_DFL = "#D62728"  # red-orange for D+FL
+    _COLOR_CFL = _COLOR_STREAMS_TERM
+    _COLOR_DFL = _COLOR_COMPILE_TERM
 
     for ax, exp_id in zip(axes_flat, exps):
         vals = [_get_throughput(agg, exp_id, i) for i in range(len(ABLATION_CONFIGS))]
