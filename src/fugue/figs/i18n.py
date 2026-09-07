@@ -44,13 +44,15 @@ _TABLE: dict[str, dict[str, str]] = {
         "col_dataset": "Dataset",
         "col_type": "Tipo",
         "col_size": "Tam.",
-        "col_compile": "Comp.",
-        "compile_short_no": "no",
-        "compile_short_yes": r"s\'{\i}",
+        "col_compile": "Compilado",
+        "compile_no_mark": r"$\times$",
+        "compile_yes_mark": r"$\checkmark$",
         "col_n": "$N$",
         "col_executor": "Ejecutor",
         "col_time": "Tiempo",
         "col_eff": "Ef.",
+        "col_thr": "Thr.",
+        "unit_thr": r"(m/s)",
         # The unit rides in the header, next to the column it qualifies, the way
         # ``Tiempo\,(s)`` does. Samples over joules, not joules: the column is a
         # rate, and ``(J)`` would name the denominator as if it were the value.
@@ -80,7 +82,8 @@ _TABLE: dict[str, dict[str, str]] = {
         r"\quad La celda resaltada es la de menor tiempo del experimento ---una"
         r" sola, sobre las dos configuraciones.",
         "legend_vram": r"\quad\textbf{VRAM}\,(GB): pico de memoria de v\'{i}deo del grupo.",
-        "legend_n_hpo": r"\textbf{$N$}: n\'{u}mero de \emph{trials} HPO.",
+        "legend_n_hpo": r"\textbf{$N$}: n\'{u}mero de \emph{trials} HPO."
+        r"\quad\textbf{Thr.}: \emph{throughput} del grupo, en miles de muestras por segundo. S\'{o}lo esta tabla lo lleva: es la \'{u}nica donde las estrategias no procesan la misma cantidad de trabajo, porque un planificador que poda entrena menos \emph{trials}.",
         # Series notes (HPO legend)
         "series_mp": r"\quad\textbf{MPS}: procesos paralelos con servicio CUDA MPS activo, \emph{scheduler} na\"{i}ve.",
         "series_fifo": r"\quad\textbf{FIFO}: Ray \emph{First In First Out}.",
@@ -178,13 +181,15 @@ _TABLE: dict[str, dict[str, str]] = {
         "col_dataset": "Dataset",
         "col_type": "Type",
         "col_size": "Size",
-        "col_compile": "Comp.",
-        "compile_short_no": "no",
-        "compile_short_yes": "yes",
+        "col_compile": "Compiled",
+        "compile_no_mark": r"$\times$",
+        "compile_yes_mark": r"$\checkmark$",
         "col_n": "$N$",
         "col_executor": "Executor",
         "col_time": "Time",
         "col_eff": "Eff.",
+        "col_thr": "Thr.",
+        "unit_thr": r"(s/s)",
         "unit_eff": r"(s/J)",
         # Compile labels
         "compile_yes": "with model compilation",

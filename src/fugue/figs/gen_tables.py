@@ -317,6 +317,8 @@ _PREAMBLE = r"""\documentclass[11pt]{article}
 % The range that follows a median in the integral table. The document defines
 % its own; this is here so the standalone preview of that table compiles too.
 \providecommand{\rg}[2]{{\scriptsize[#1--#2]}}
+% \checkmark comes from amssymb; the document gets it from newtxmath.
+\usepackage{amssymb}
 
 % Tree connector macros — small TikZ snippets that stack vertically across
 % adjacent tabular rows to form a directory-style tree. Each macro renders a
@@ -434,6 +436,20 @@ def fmt_eff(val: float) -> str:
     return f"{val:.0f}" if val >= 100 else f"{val:.1f}"
 
 
+def fmt_thr(val: float) -> str:
+    """Samples per second, in thousands.
+
+    Only the HPO table carries it, because only there do the strategies
+    process different amounts of work: a scheduler that prunes trains fewer
+    samples, so the time it saves is not comparable and the rate is. In the
+    other eleven experiments every strategy runs the same samples and the rate
+    is the reciprocal of the time.
+    """
+    if math.isnan(val):
+        return "---"
+    return f"{val / 1e3:.1f}k"
+
+
 def fmt_vram(val_mb: float) -> str:
     if math.isnan(val_mb):
         return "---"
@@ -538,6 +554,11 @@ def load_base(
     # What the efficiency figure draws, in the units the figure gave up when it
     # went relative: the table is where the magnitude lives now.
     agg["samples_per_j"] = _samples_per_joule(agg)
+    # Recomputed from the totals rather than averaged: a mean of per-run rates
+    # is not the rate of the group, and this table is the one place where the
+    # amount of work differs between rows.
+    if {"total_samples", "T_group"} <= set(agg.columns):
+        agg["throughput_group"] = agg["total_samples"] / agg["T_group"]
     seq_util = _seq_util_from_individual(individual)
     if not seq_util.empty:
         agg = agg.merge(
@@ -590,6 +611,11 @@ def load_hpo(
     # What the efficiency figure draws, in the units the figure gave up when it
     # went relative: the table is where the magnitude lives now.
     agg["samples_per_j"] = _samples_per_joule(agg)
+    # Recomputed from the totals rather than averaged: a mean of per-run rates
+    # is not the rate of the group, and this table is the one place where the
+    # amount of work differs between rows.
+    if {"total_samples", "T_group"} <= set(agg.columns):
+        agg["throughput_group"] = agg["total_samples"] / agg["T_group"]
     seq_util = _seq_util_from_individual(individual)
     if not seq_util.empty:
         agg = agg.merge(
@@ -612,7 +638,8 @@ def _exec_rows(
     E_data: dict[str, dict[bool, float]],
     T_seq: float,
     best_cell: tuple[str, bool] | None,
-) -> list[tuple[str, list[str]]]:
+    X_data: dict[str, dict[bool, float]] | None = None,
+) -> list[tuple[str, str, list[str]]]:
     """One executor's two rows: its label, then time/util/speedup for each compile axis.
 
     Two rows, one per compile configuration, where this used to return one row
@@ -639,13 +666,9 @@ def _exec_rows(
     one per column would again be ranking within halves that are not alike.
     """
     best_key = best_cell[0] if best_cell else None
-    exec_label = (
-        r"\textbf{" + name + r"}"
-        if (key == best_key and key != baseline_slug())
-        else name
-    )
+    exec_label = name
     cells: list[str] = []
-    rows: list[tuple[str, list[str]]] = []
+    rows: list[tuple[str, str, list[str]]] = []
     for c in (False, True):
         T = T_data[key][c]
         U = U_data[key][c]
@@ -657,13 +680,22 @@ def _exec_rows(
             # 1 by construction and reads as noise. The compiled one is not: it
             # is what explains a strategy losing ground when it compiles.
             cells = [fmt_T(T), fmt_util(U), fmt_eff(E), fmt_spd(spd) if c else "---"]
+            if X_data is not None:
+                cells.insert(1, fmt_thr(X_data[key][c]))
         elif best_cell != (key, c):
             cells = [fmt_T(T), fmt_util(U), fmt_eff(E), fmt_spd(spd)]
+            if X_data is not None:
+                cells.insert(1, fmt_thr(X_data[key][c]))
         else:
             # Without a baseline there is no speedup to be best at, and a
             # highlighted "---" reads as a result.
             cells = [
                 r"\cellcolor{best}" + _cell(fmt_T(T), bold=True),
+                *(
+                    [r"\cellcolor{best}" + _cell(fmt_thr(X_data[key][c]), bold=True)]
+                    if X_data is not None
+                    else []
+                ),
                 r"\cellcolor{best}" + _cell(fmt_util(U), bold=True),
                 r"\cellcolor{best}" + _cell(fmt_eff(E), bold=True)
                 if not math.isnan(E)
@@ -672,11 +704,16 @@ def _exec_rows(
                 if not math.isnan(spd)
                 else fmt_spd(spd),
             ]
-        # The compiled row names itself as what it is, a modifier of the row
-        # above, instead of answering a yes/no column. The indent does the
-        # grouping that the repeated executor name would have done.
-        name_cell = exec_label if not c else r"\quad{\small +\,\texttt{compile}}"
-        rows.append((name_cell, cells))
+        # The executor is named on both of its rows, not only the first: the
+        # highlight covers the name and the mark as well as the numbers, and a
+        # green block with an empty name cell reads as a stray.
+        mark = tt("compile_yes_mark") if c else tt("compile_no_mark")
+        highlight = best_cell == (key, c)
+        name_cell = _cell(exec_label, bold=key == best_key)
+        if highlight:
+            name_cell = r"\cellcolor{best}" + _cell(exec_label, bold=True)
+            mark = r"\cellcolor{best}" + _cell(mark, bold=True)
+        rows.append((name_cell, mark, cells))
     return rows
 
 
@@ -768,9 +805,9 @@ def gen_base_merged_tex(
 
     all_execs: list[tuple[str, str]] = [_baseline_row()] + list(parallel)
     n_info = 5  # Exp, Modelo, Dataset, Tam, N
-    n_label = 1  # Executor
+    n_label = 2  # Executor, Compilado
     n_data = 4  # Tiempo, U, Ef, Spd
-    ncols = n_info + n_label + n_data  # 10
+    ncols = n_info + n_label + n_data  # 11
 
     def get(exp_id: str, executor: str, compile_: bool, col: str) -> float:
         r = agg[
@@ -793,12 +830,13 @@ def gen_base_merged_tex(
         # fits, so it goes back up; `adjustbox` still centres whatever is left.
         r"\setlength{\tabcolsep}{5pt}",
         r"\begin{adjustbox}{center}",
-        r"\begin{tabular}{@{} l l l c c l r r r r @{}}",
+        r"\begin{tabular}{@{} l l l c c l c r r r r @{}}",
         r"\toprule",
         (
             f"\\textbf{{{tt('col_exp')}}} & \\textbf{{{tt('col_model')}}} & "
             f"\\textbf{{{tt('col_dataset')}}} & \\textbf{{{tt('col_size')}}} & "
             f"\\textbf{{{tt('col_n')}}} & \\textbf{{{tt('col_executor')}}} & "
+            f"\\textbf{{{tt('col_compile')}}} & "
             f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}}\\,{tt('unit_eff')} & \\textbf{{Spd}} \\\\"
         ),
         r"\midrule",
@@ -854,7 +892,7 @@ def gen_base_merged_tex(
 
             first = True
             for key, name in all_execs:
-                for exec_label, cells in _exec_rows(
+                for exec_label, mark, cells in _exec_rows(
                     key, name, T_data, U_data, E_data, T_seq, best_cell
                 ):
                     info = (
@@ -863,7 +901,7 @@ def gen_base_merged_tex(
                         else ["", "", "", "", ""]
                     )
                     first = False
-                    body.append(" & ".join(info + [exec_label] + cells) + r" \\")
+                    body.append(" & ".join(info + [exec_label, mark] + cells) + r" \\")
 
             if i < len(exps) - 1:
                 body.append(r"\addlinespace[2pt]")
@@ -913,9 +951,9 @@ def gen_hpo_merged_tex(
         (key, _hpo_row_label(key, name)) for key, name in hpo_series
     ]
     n_info = 5  # Exp, Modelo, Dataset, Tam, N
-    n_label = 1  # Executor
-    n_data = 4  # Tiempo, U, Ef, Spd
-    ncols = n_info + n_label + n_data  # 10
+    n_label = 2  # Executor, Compilado
+    n_data = 5  # Tiempo, Thr, U, Ef, Spd
+    ncols = n_info + n_label + n_data  # 12
 
     def get(exp_id: str, series: str, compile_: bool, col: str) -> float:
         r = agg[
@@ -936,14 +974,14 @@ def gen_hpo_merged_tex(
         # Same gutter as the base table, which it now matches column for column.
         r"\setlength{\tabcolsep}{5pt}",
         r"\begin{adjustbox}{center}",
-        r"\begin{tabular}{@{} l l l c c l r r r r @{}}",
+        r"\begin{tabular}{@{} l l l c c l c r r r r r @{}}",
         r"\toprule",
         (
             f"\\textbf{{{tt('col_exp')}}} & \\textbf{{{tt('col_model')}}} & "
             f"\\textbf{{{tt('col_dataset')}}} & \\textbf{{{tt('col_size')}}} & "
             f"\\textbf{{{tt('col_n')}}} & "
             f"\\textbf{{{tt('col_executor')}}} & "
-            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}}\\,{tt('unit_eff')} & \\textbf{{Spd}} \\\\"
+            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{{tt('col_thr')}}}\\,{tt('unit_thr')} & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}}\\,{tt('unit_eff')} & \\textbf{{Spd}} \\\\"
         ),
         r"\midrule",
     ]
@@ -969,6 +1007,7 @@ def gen_hpo_merged_tex(
             T_data: dict[str, dict[bool, float]] = {}
             U_data: dict[str, dict[bool, float]] = {}
             E_data: dict[str, dict[bool, float]] = {}
+            X_data: dict[str, dict[bool, float]] = {}
             for key, _ in all_rows:
                 T_data[key] = {c: get(exp_id, key, c, "T_group") for c in (False, True)}
                 U_data[key] = {
@@ -976,6 +1015,9 @@ def gen_hpo_merged_tex(
                 }
                 E_data[key] = {
                     c: get(exp_id, key, c, "samples_per_j") for c in (False, True)
+                }
+                X_data[key] = {
+                    c: get(exp_id, key, c, "throughput_group") for c in (False, True)
                 }
 
             T_seq = T_data[baseline_slug()][False]
@@ -988,8 +1030,8 @@ def gen_hpo_merged_tex(
 
             first = True
             for key, name in all_rows:
-                for exec_label, cells in _exec_rows(
-                    key, name, T_data, U_data, E_data, T_seq, best_cell
+                for exec_label, mark, cells in _exec_rows(
+                    key, name, T_data, U_data, E_data, T_seq, best_cell, X_data
                 ):
                     info = (
                         [exp_id, model, dataset, tam, str(K)]
@@ -997,7 +1039,7 @@ def gen_hpo_merged_tex(
                         else ["", "", "", "", ""]
                     )
                     first = False
-                    body.append(" & ".join(info + [exec_label] + cells) + r" \\")
+                    body.append(" & ".join(info + [exec_label, mark] + cells) + r" \\")
 
             if i < len(exps) - 1:
                 body.append(r"\addlinespace[2pt]")
