@@ -132,6 +132,10 @@ def build_long(ctx: Context, compile_: bool) -> pd.DataFrame:
     # Average power: the factor by which energy and time differ. Everything
     # this pair of figures says that the time figures do not is in here.
     df["p_rel"] = df["e_rel"] / df["t_rel"]
+    # The speedup is the reciprocal of the relative time, carried as its own
+    # column because a law is read on the axis it is stated on: "grows as
+    # K^0.61" is a sentence about speedup, not about 1/speedup.
+    df["s_rel"] = 1.0 / df["t_rel"]
     # How many jobs the group had, as the runs recorded it. The registry says
     # what the experiment is *today*: editing a committee size would relabel
     # the x axis of a law fitted over runs that never used that size. The
@@ -312,8 +316,17 @@ def plot_vram_law(
     gpu_name: str | None,
     *,
     scale_df: pd.DataFrame | None = None,
+    col: str = "v_rel",
+    ylabel_key: str = "vram_law_ylabel",
+    fname: str = "tradeoff_vram_law.png",
 ) -> None:
-    """What each strategy pays in memory as the number of jobs grows.
+    """What each strategy pays, or gains, as the number of jobs grows.
+
+    Drawn for memory and for speed, because the two exponents are the result
+    read together: a strategy that buys time as K^a while paying memory as K^b
+    is described by the pair, and one of them alone says nothing about the
+    trade. The two reference lines mean the same thing on both axes — ``y = K``
+    is proportional to the group size and ``y = 1`` is indifferent to it.
 
     The two reference lines are the ends of the range a strategy can land in:
     ``y = K`` is every job paying for its own copy, ``y = 1`` is a group that
@@ -322,9 +335,9 @@ def plot_vram_law(
     produce.
     """
     plt = _plt()
-    sub = df[(df["k"] > 0) & df["v_rel"].notna()]
+    sub = df[(df["k"] > 0) & df[col].notna()]
     if sub.empty:
-        print("  Skipping VRAM law: no job counts in the registry")
+        print(f"  Skipping {fname}: no job counts in the registry")
         return
     # Same reason as the power plane: a pair taller than this cannot share a
     # page with text, and LaTeX answers by emptying the page before it.
@@ -354,10 +367,10 @@ def plot_vram_law(
     sub = sub.copy()
     sub["k_drawn"] = sub["k"].astype(float)
     for _k, column in sub.groupby("k"):
-        order = column.sort_values("v_rel").index
+        order = column.sort_values(col).index
         stacked, previous = [], None
         for i in order:
-            here = np.log(sub.loc[i, "v_rel"])
+            here = np.log(sub.loc[i, col])
             if previous is not None and here - previous > COLLISION_GAP:
                 _spread(sub, stacked)
                 stacked = []
@@ -376,7 +389,7 @@ def plot_vram_law(
     # `build_long` has already dropped it.
     named = pd.concat(
         [
-            column.loc[sorted({column["v_rel"].idxmin(), column["v_rel"].idxmax()})]
+            column.loc[sorted({column[col].idxmin(), column[col].idxmax()})]
             for _k, column in sub.groupby("k")
             if len(column) > 1
         ]
@@ -387,7 +400,7 @@ def plot_vram_law(
         colour = EXECUTOR_COLORS.get(exc, "#999999")
         ax.scatter(
             grp["k_drawn"],
-            grp["v_rel"],
+            grp[col],
             color=colour,
             s=SUMMARY_SIZE,
             edgecolors="white",
@@ -399,7 +412,7 @@ def plot_vram_law(
         # identical, the fit is rank-deficient and numpy still returns a
         # finite slope — which would go into the key as a measured exponent.
         if len(grp) >= 3 and grp["k"].nunique() >= 2:
-            slope, intercept = np.polyfit(np.log(grp["k"]), np.log(grp["v_rel"]), 1)
+            slope, intercept = np.polyfit(np.log(grp["k"]), np.log(grp[col]), 1)
             fitted = np.exp(intercept) * ks**slope
             ax.plot(ks, fitted, color=colour, lw=1.4, alpha=0.75, zorder=2)
             label = f"{label}  ($K^{{{slope:.2f}}}$)"
@@ -418,7 +431,7 @@ def plot_vram_law(
 
     ax.scatter(
         named["k_drawn"],
-        named["v_rel"],
+        named[col],
         c=[EXECUTOR_COLORS.get(e, "#999999") for e in named["executor"]],
         edgecolors="#2b2b2b",
         s=SUMMARY_SIZE,
@@ -426,7 +439,7 @@ def plot_vram_law(
         zorder=4,
     )
     labels = [
-        point_label(ax, r.k_drawn, r.v_rel, r.exp_id, muted=False)
+        point_label(ax, r.k_drawn, getattr(r, col), r.exp_id, muted=False)
         for r in named.itertuples()
     ]
 
@@ -437,11 +450,11 @@ def plot_vram_law(
     extent = (
         sub
         if scale_df is None
-        else scale_df[(scale_df["k"] > 0) & scale_df["v_rel"].notna()]
+        else scale_df[(scale_df["k"] > 0) & scale_df[col].notna()]
     )
     if extent.empty:
         extent = sub
-    ax.set_ylim(float(extent["v_rel"].min()) * 0.85, float(extent["v_rel"].max()) * 1.2)
+    ax.set_ylim(float(extent[col].min()) * 0.85, float(extent[col].max()) * 1.2)
     ax.set_xscale("log")
     # White at the right edge. Without it the last column's name runs into the
     # frame, and a figure that ends flush against its own border reads as
@@ -450,7 +463,7 @@ def plot_vram_law(
     ax.set_xticks(sorted(extent["k"].unique()))
     ax.set_xticklabels([f"{int(k)}" for k in sorted(extent["k"].unique())])
     ax.xaxis.set_minor_formatter(plt.NullFormatter())
-    log_ratio_axis(ax, "y", extent["v_rel"])
+    log_ratio_axis(ax, "y", extent[col])
 
     # The references close the key, after the strategies whose exponents they
     # bound, and carry that exponent in the same notation the fits use.
@@ -474,17 +487,17 @@ def plot_vram_law(
             ax,
             labels,
             named["k_drawn"].values,
-            named["v_rel"].values,
+            named[col].values,
             max_move=3,
             leader=False,
         )
         fit_labels(ax, labels)
 
     ax.set_xlabel(pt("vram_law_xlabel"), fontsize=8.5, labelpad=6)
-    ax.set_ylabel(pt("vram_law_ylabel"), fontsize=8.5, labelpad=6)
+    ax.set_ylabel(pt(ylabel_key), fontsize=8.5, labelpad=6)
     style_axes(ax)
     keys_above(ax, keys)
-    _save(fig, out_dir, "tradeoff_vram_law.png", gpu_name=gpu_name)
+    _save(fig, out_dir, fname, gpu_name=gpu_name)
 
 
 # ── 3. On how many workloads, not by how much on average ─────────────────────
@@ -517,12 +530,44 @@ def plot_profile(
 
     So the pair stays, sized over both slices through *scale_df* — the reader
     is comparing panels, and they have to be the same panel twice.
+
+    Each panel is also emitted on its own. The pair reads a trade-off, which is
+    a claim about two dimensions and belongs where the document crosses them;
+    a chapter that takes one dimension per section needs the time panel in the
+    section about time and the memory panel in the one about memory, and a
+    figure carrying both lands one of them under a heading that is not
+    discussing it.
     """
+    for panel in (None, "t_rel", "v_rel"):
+        _profile_figure(df, out_dir, gpu_name, scale_df=scale_df, only=panel)
+
+
+def _profile_figure(
+    df: pd.DataFrame,
+    out_dir: Path,
+    gpu_name: str | None,
+    *,
+    scale_df: pd.DataFrame | None = None,
+    only: str | None = None,
+) -> None:
+    """The profile as one figure: both panels, or the single one *only* names."""
     plt = _plt()
-    panels = (("t_rel", pt("profile_time")), ("v_rel", pt("profile_vram")))
-    fig, axes = plt.subplots(
-        1, 2, figsize=(FIG_WIDTH_IN, FIG_HEIGHT_IN), layout="constrained"
+    panels: tuple[tuple[str, str], ...] = (
+        ("t_rel", pt("profile_time")),
+        ("v_rel", pt("profile_vram")),
     )
+    if only:
+        panels = tuple(p for p in panels if p[0] == only)
+    suffix = {"t_rel": "_time", "v_rel": "_vram"}.get(only or "", "")
+    width = FIG_WIDTH_IN if len(panels) > 1 else FIG_WIDTH_IN / 2
+    fig, axes = plt.subplots(
+        1,
+        len(panels),
+        figsize=(width, FIG_HEIGHT_IN),
+        layout="constrained",
+        squeeze=False,
+    )
+    axes = axes[0]
 
     # One denominator for every curve: the experiments the slice covers. A
     # curve normalised by its own count would read as "share of the campaign"
@@ -561,7 +606,7 @@ def plot_profile(
         style_axes(ax)
     axes[0].set_ylabel(pt("profile_ylabel"), fontsize=8.5, labelpad=6)
     keys_above(axes[0], _exec_keys(df))
-    _save(fig, out_dir, "tradeoff_profile.png", gpu_name=gpu_name)
+    _save(fig, out_dir, f"tradeoff_profile{suffix}.png", gpu_name=gpu_name)
 
 
 def generate(ctx: Context) -> None:
@@ -591,6 +636,15 @@ def generate(ctx: Context) -> None:
         out_dir.mkdir(parents=True, exist_ok=True)
         plot_power_time(df, out_dir, gpu_name, scale_df=both)
         plot_vram_law(df, out_dir, gpu_name, scale_df=both)
+        plot_vram_law(
+            df,
+            out_dir,
+            gpu_name,
+            scale_df=both,
+            col="s_rel",
+            ylabel_key="time_law_ylabel",
+            fname="tradeoff_time_law.png",
+        )
         plot_profile(df, out_dir, gpu_name, scale_df=both)
 
 

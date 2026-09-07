@@ -604,7 +604,7 @@ def load_hpo(
 # ── Shared helpers ────────────────────────────────────────────────────────────
 
 
-def _exec_row_cells(
+def _exec_rows(
     key: str,
     name: str,
     T_data: dict[str, dict[bool, float]],
@@ -612,8 +612,15 @@ def _exec_row_cells(
     E_data: dict[str, dict[bool, float]],
     T_seq: float,
     best_cell: tuple[str, bool] | None,
-) -> tuple[str, list[str]]:
-    """One executor's row: its label, then time/util/speedup for each compile axis.
+) -> list[tuple[str, str, list[str]]]:
+    """One executor's two rows: its label, then time/util/speedup for each compile axis.
+
+    Two rows, one per compile configuration, where this used to return one row
+    of two blocks. The figures put the factor inside the panel and the tables
+    split it into halves, which is one factor drawn two opposite ways in the
+    same chapter; the halves also invited reading across them, and they are the
+    two things this table is least able to compare — the reader has to hold a
+    row and find its twin eight columns away.
 
     Shared by both merged tables. They differ in which series they list and how
     many identity columns come first, not in how a row is measured — and while
@@ -638,38 +645,35 @@ def _exec_row_cells(
         else name
     )
     cells: list[str] = []
+    rows: list[tuple[str, str, list[str]]] = []
     for c in (False, True):
         T = T_data[key][c]
         U = U_data[key][c]
         E = E_data[key][c]
         spd = T_seq / T if (T > 0 and not math.isnan(T_seq)) else float("nan")
+        mark = tt("compile_short_yes") if c else tt("compile_short_no")
         if key == baseline_slug():
             # The uncompiled baseline is the denominator, so its own speedup is
             # 1 by construction and reads as noise. The compiled one is not: it
             # is what explains a strategy losing ground when it compiles.
-            cells += [
-                fmt_T(T),
-                fmt_util(U),
-                fmt_eff(E),
-                fmt_spd(spd) if c else "---",
+            cells = [fmt_T(T), fmt_util(U), fmt_eff(E), fmt_spd(spd) if c else "---"]
+        elif best_cell != (key, c):
+            cells = [fmt_T(T), fmt_util(U), fmt_eff(E), fmt_spd(spd)]
+        else:
+            # Without a baseline there is no speedup to be best at, and a
+            # highlighted "---" reads as a result.
+            cells = [
+                r"\cellcolor{best}" + _cell(fmt_T(T), bold=True),
+                r"\cellcolor{best}" + _cell(fmt_util(U), bold=True),
+                r"\cellcolor{best}" + _cell(fmt_eff(E), bold=True)
+                if not math.isnan(E)
+                else fmt_eff(E),
+                r"\cellcolor{best}" + _cell(fmt_spd(spd), bold=True)
+                if not math.isnan(spd)
+                else fmt_spd(spd),
             ]
-            continue
-        if best_cell != (key, c):
-            cells += [fmt_T(T), fmt_util(U), fmt_eff(E), fmt_spd(spd)]
-            continue
-        # Without a baseline there is no speedup to be best at, and a
-        # highlighted "---" reads as a result.
-        cells += [
-            r"\cellcolor{best}" + _cell(fmt_T(T), bold=True),
-            r"\cellcolor{best}" + _cell(fmt_util(U), bold=True),
-            r"\cellcolor{best}" + _cell(fmt_eff(E), bold=True)
-            if not math.isnan(E)
-            else fmt_eff(E),
-            r"\cellcolor{best}" + _cell(fmt_spd(spd), bold=True)
-            if not math.isnan(spd)
-            else fmt_spd(spd),
-        ]
-    return exec_label, cells
+        rows.append((exec_label if not c else "", mark, cells))
+    return rows
 
 
 def _best_of[K](times: Mapping[K, float]) -> K | None:
@@ -750,9 +754,9 @@ def gen_base_merged_tex(
 
     all_execs: list[tuple[str, str]] = [_baseline_row()] + list(parallel)
     n_info = 5  # Exp, Modelo, Dataset, Tam, N
-    n_label = 1  # Executor
-    n_data = 8  # T,U,Ef,Spd × 2 compile variants
-    ncols = n_info + n_label + n_data  # 14
+    n_label = 2  # Executor, Compile
+    n_data = 4  # Tiempo, U, Ef, Spd
+    ncols = n_info + n_label + n_data  # 11
 
     def get(exp_id: str, executor: str, compile_: bool, col: str) -> float:
         r = agg[
@@ -770,29 +774,18 @@ def gen_base_merged_tex(
         r"\begingroup",
         r"\scriptsize",
         r"\renewcommand{\arraystretch}{1.15}",
-        # Fourteen columns of numbers want gutter, and the text block does not
-        # have it: at 4 pt a side the table runs 40 pt past the margin, which
-        # LaTeX reports and prints anyway. What gives is neither the type — it
-        # stays at the size the rest of the document reads — nor the margin,
-        # which the table is allowed to enter as long as it does so on purpose
-        # and centred. `adjustbox`'s `center` is what makes that deliberate: it
-        # centres content wider than the line without the overfull box that
-        # \makebox or a raw \hspace* leaves behind.
-        #
-        # 2.55 pt puts the table 40 pt over the block, so it bleeds ~0.7 cm into
-        # each 2.5 cm margin and keeps a gutter close to the 2.3 pt this used to
-        # have. Measured on the thesis, whose text block is narrower than this
-        # preview's; the sweep runs about 26 pt of width per point of gutter.
-        r"\setlength{\tabcolsep}{2.55pt}",
+        # Eleven columns now that the compile factor is a row and not a second
+        # block of eight. The gutter that a squeezed fourteen could not afford
+        # fits, so it goes back up; `adjustbox` still centres whatever is left.
+        r"\setlength{\tabcolsep}{5pt}",
         r"\begin{adjustbox}{center}",
-        r"\begin{tabular}{@{} l l l c c l r r r r r r r r @{}}",
+        r"\begin{tabular}{@{} l l l c c l c r r r r @{}}",
         r"\toprule",
-        *_compile_spanner(n_info + n_label, n_data // 2, ncols),
         (
             f"\\textbf{{{tt('col_exp')}}} & \\textbf{{{tt('col_model')}}} & "
             f"\\textbf{{{tt('col_dataset')}}} & \\textbf{{{tt('col_size')}}} & "
             f"\\textbf{{{tt('col_n')}}} & \\textbf{{{tt('col_executor')}}} & "
-            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}}\\,{tt('unit_eff')} & \\textbf{{Spd}} & "
+            f"\\textbf{{{tt('col_compile')}}} & "
             f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}}\\,{tt('unit_eff')} & \\textbf{{Spd}} \\\\"
         ),
         r"\midrule",
@@ -846,25 +839,18 @@ def gen_base_merged_tex(
                 {(k, c): T_data[k][c] for k, _ in parallel for c in (False, True)}
             )
 
-            row_prefix = ""
-            for j, (key, name) in enumerate(all_execs):
-                info = (
-                    [exp_id, model, dataset, tam, str(K)]
-                    if j == 0
-                    else ["", "", "", "", ""]
-                )
-                exec_label, cells = _exec_row_cells(
-                    key,
-                    name,
-                    T_data,
-                    U_data,
-                    E_data,
-                    T_seq,
-                    best_cell,
-                )
-
-                line = " & ".join(info + [exec_label] + cells) + r" \\"
-                body.append((row_prefix + line) if row_prefix else line)
+            first = True
+            for key, name in all_execs:
+                for exec_label, mark, cells in _exec_rows(
+                    key, name, T_data, U_data, E_data, T_seq, best_cell
+                ):
+                    info = (
+                        [exp_id, model, dataset, tam, str(K)]
+                        if first
+                        else ["", "", "", "", ""]
+                    )
+                    first = False
+                    body.append(" & ".join(info + [exec_label, mark] + cells) + r" \\")
 
             if i < len(exps) - 1:
                 body.append(r"\addlinespace[2pt]")
@@ -914,9 +900,9 @@ def gen_hpo_merged_tex(
         (key, _hpo_row_label(key, name)) for key, name in hpo_series
     ]
     n_info = 5  # Exp, Modelo, Dataset, Tam, N
-    n_label = 1  # Executor
-    n_data = 8  # T,U,Ef,Spd × 2 compile variants
-    ncols = n_info + n_label + n_data  # 13
+    n_label = 2  # Executor, Compile
+    n_data = 4  # Tiempo, U, Ef, Spd
+    ncols = n_info + n_label + n_data  # 11
 
     def get(exp_id: str, series: str, compile_: bool, col: str) -> float:
         r = agg[
@@ -934,23 +920,17 @@ def gen_hpo_merged_tex(
         r"\begingroup",
         r"\scriptsize",
         r"\renewcommand{\arraystretch}{1.15}",
-        # Thirteen columns, one fewer than the base table, so the same gutter
-        # would leave this one visibly narrower on the page beside it. The two
-        # are read as a pair and are matched on width, not on gutter: 4.0 pt
-        # here lands within a point of the base table's 40 pt of bleed. See
-        # that table for why entering the margin is deliberate and why
-        # `adjustbox`'s `center` is what makes it so.
-        r"\setlength{\tabcolsep}{4.0pt}",
+        # Same gutter as the base table, which it now matches column for column.
+        r"\setlength{\tabcolsep}{5pt}",
         r"\begin{adjustbox}{center}",
-        r"\begin{tabular}{@{} l l l c c l r r r r r r r r @{}}",
+        r"\begin{tabular}{@{} l l l c c l c r r r r @{}}",
         r"\toprule",
-        *_compile_spanner(n_info + n_label, n_data // 2, ncols),
         (
             f"\\textbf{{{tt('col_exp')}}} & \\textbf{{{tt('col_model')}}} & "
             f"\\textbf{{{tt('col_dataset')}}} & \\textbf{{{tt('col_size')}}} & "
             f"\\textbf{{{tt('col_n')}}} & "
             f"\\textbf{{{tt('col_executor')}}} & "
-            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}}\\,{tt('unit_eff')} & \\textbf{{Spd}} & "
+            f"\\textbf{{{tt('col_compile')}}} & "
             f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}}\\,{tt('unit_eff')} & \\textbf{{Spd}} \\\\"
         ),
         r"\midrule",
@@ -994,25 +974,18 @@ def gen_hpo_merged_tex(
                 {(k, c): T_data[k][c] for k, _ in hpo_series for c in (False, True)}
             )
 
-            row_prefix = ""
-            for j, (key, name) in enumerate(all_rows):
-                info = (
-                    [exp_id, model, dataset, tam, str(K)]
-                    if j == 0
-                    else ["", "", "", "", ""]
-                )
-                exec_label, cells = _exec_row_cells(
-                    key,
-                    name,
-                    T_data,
-                    U_data,
-                    E_data,
-                    T_seq,
-                    best_cell,
-                )
-
-                line = " & ".join(info + [exec_label] + cells) + r" \\"
-                body.append((row_prefix + line) if row_prefix else line)
+            first = True
+            for key, name in all_rows:
+                for exec_label, mark, cells in _exec_rows(
+                    key, name, T_data, U_data, E_data, T_seq, best_cell
+                ):
+                    info = (
+                        [exp_id, model, dataset, tam, str(K)]
+                        if first
+                        else ["", "", "", "", ""]
+                    )
+                    first = False
+                    body.append(" & ".join(info + [exec_label, mark] + cells) + r" \\")
 
             if i < len(exps) - 1:
                 body.append(r"\addlinespace[2pt]")

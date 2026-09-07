@@ -338,26 +338,23 @@ def _both_tables() -> list[str]:
 
 
 @pytest.mark.parametrize("tex", _both_tables())
-def test_the_compile_rules_cover_every_column_of_their_block(tex: str) -> None:
-    """Each ``sin/con torch.compile`` rule ends where its block of metrics ends.
+def test_the_compile_factor_is_a_column_and_not_a_block(tex: str) -> None:
+    """The factor rides in a column, the way the figures put it in the panel.
 
-    The efficiency column went into both blocks while the spanner still said
-    three columns wide, so each block's ``Spd`` printed past the rule that was
-    supposed to name it.
+    It used to split the table into a sin/con pair of four-metric blocks, with
+    a spanner and two cmidrules over them. That is the same factor drawn two
+    opposite ways in one chapter, and the two halves invited a comparison the
+    table could not support: a row and its twin eight columns away.
     """
     preamble = re.search(r"\\begin\{tabular\}\{@\{\}([^}]*)@\{\}\}", tex)
     assert preamble, "no tabular preamble to read the column count from"
-    ncols = len(preamble.group(1).split())
-    rules = [
-        (int(a), int(b)) for a, b in re.findall(r"\\cmidrule\(lr\)\{(\d+)-(\d+)\}", tex)
-    ]
-    spans = [int(n) for n in re.findall(r"\\multicolumn\{(\d+)\}\{c\}", tex)]
 
-    assert len(rules) == 2
-    (first_a, first_b), (second_a, second_b) = rules
-    assert second_a == first_b + 1  # the blocks are adjacent
-    assert second_b == ncols  # and the second one reaches the last column
-    assert spans == [first_b - first_a + 1, second_b - second_a + 1]
+    assert not re.search(r"\\cmidrule", tex), "the compile spanner is still there"
+    assert r"\textbf{Comp.}" in tex, "the compile column is missing"
+
+    # Two rows per executor, and the second one repeats no identity cell.
+    rows = [r for r in tex.splitlines() if r.startswith((" & ", "E01", "E12"))]
+    assert len(rows) >= 4, rows
 
 
 def test_table_output_has_no_unbalanced_braces() -> None:

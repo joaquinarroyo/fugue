@@ -44,6 +44,9 @@ _TABLE: dict[str, dict[str, str]] = {
         "col_dataset": "Dataset",
         "col_type": "Tipo",
         "col_size": "Tam.",
+        "col_compile": "Comp.",
+        "compile_short_no": "no",
+        "compile_short_yes": r"s\'{\i}",
         "col_n": "$N$",
         "col_executor": "Ejecutor",
         "col_time": "Tiempo",
@@ -72,7 +75,7 @@ _TABLE: dict[str, dict[str, str]] = {
         "legend_eff": r"\quad\textbf{Ef.}: eficiencia energ\'{e}tica del grupo, muestras procesadas sobre energ\'{i}a consumida.",
         "legend_spd": r"\quad\textbf{Spd}\,$=T_{\text{base}}/T_{\text{ejec}}$, donde"
         r" $T_{\text{base}}$ es el \emph{baseline} secuencial \textbf{sin} compilar"
-        r" en las dos mitades de la tabla, de modo que ambas se leen en la misma"
+        r" en las dos filas de cada ejecutor, de modo que ambas se leen en la misma"
         r" escala y un n\'{u}mero mayor siempre es menos tiempo."
         r"\quad La celda resaltada es la de menor tiempo del experimento ---una"
         r" sola, sobre las dos configuraciones.",
@@ -119,16 +122,25 @@ _TABLE: dict[str, dict[str, str]] = {
         r" mediana sobre los quince experimentos y sobre cada tipo de carga.",
         "legend_summary_speedup": r"Media geom\'{e}trica del \emph{speedup} contra"
         r" el \emph{baseline} secuencial \textbf{sin} compilar. Mayor es mejor;"
-        r" en negrita el mejor de cada columna.",
+        r" resaltado el mejor de cada columna.",
         "legend_summary_energy": r"Media geom\'{e}trica de la energ\'{i}a consumida"
         r" sobre la del \emph{baseline} secuencial \textbf{sin} compilar."
-        r" \textbf{Menor es mejor}; en negrita el mejor de cada columna.",
+        r" \textbf{Menor es mejor}; resaltado el mejor de cada columna.",
         "legend_summary_vram": r"Media geom\'{e}trica del pico de VRAM sobre el del"
         r" \emph{baseline} secuencial \textbf{sin} compilar. \textbf{Menor es"
-        r" mejor}; en negrita el mejor de cada columna.",
+        r" mejor}; resaltado el mejor de cada columna.",
         "legend_summary_util": r"Mediana de la utilizaci\'{o}n media del"
-        r" dispositivo. No ordena por rendimiento; en negrita la mayor de cada"
+        r" dispositivo. No ordena por rendimiento; resaltada la mayor de cada"
         r" columna.",
+        # Pruning-cost table
+        "caption_pruning": r"Costo en calidad de podar, comparado entre los"
+        r" planificadores de Ray: \emph{accuracy} de la mejor"
+        r" configuraci\'{o}n hallada.",
+        "legend_pruning": r"Absoluta (\%) para FIFO, y en puntos porcentuales"
+        r" contra FIFO para el resto. Es una comparaci\'{o}n interna a Ray, la"
+        r" \'{u}nica donde todo lo dem\'{a}s queda fijo, y por eso no entra en el"
+        r" an\'{a}lisis de invariancia, que exige igual trabajo. Sin"
+        r" \texttt{torch.compile}.",
         # Integral (synthesis) table
         "col_integral_energy": "Energ.",
         "integral_row_mp": "MPS",
@@ -166,6 +178,9 @@ _TABLE: dict[str, dict[str, str]] = {
         "col_dataset": "Dataset",
         "col_type": "Type",
         "col_size": "Size",
+        "col_compile": "Comp.",
+        "compile_short_no": "no",
+        "compile_short_yes": "yes",
         "col_n": "$N$",
         "col_executor": "Executor",
         "col_time": "Time",
@@ -191,8 +206,8 @@ _TABLE: dict[str, dict[str, str]] = {
         "legend_eff": r"\quad\textbf{Eff.}: the group's energy efficiency, samples processed over energy consumed.",
         "legend_spd": r"\quad\textbf{Spd}\,$=T_{\text{base}}/T_{\text{exec}}$, where"
         r" $T_{\text{base}}$ is the sequential baseline that did \textbf{not}"
-        r" compile, in both halves of the table, so the two read on one scale and"
-        r" a larger number always means less time."
+        r" compile, in both rows of each executor, so the two read on one scale"
+        r" and a larger number always means less time."
         r"\quad The highlighted cell is the experiment's fastest ---one only,"
         r" across both configurations.",
         "legend_vram": r"\quad\textbf{VRAM}\,(GB): peak video memory for the group.",
@@ -236,15 +251,23 @@ _TABLE: dict[str, dict[str, str]] = {
         r" the fifteen experiments and over each workload type.",
         "legend_summary_speedup": r"Geometric mean of the speedup against the"
         r" sequential baseline that did \textbf{not} compile. Higher is better;"
-        r" the best of each column in bold.",
+        r" the best of each column highlighted.",
         "legend_summary_energy": r"Geometric mean of the energy consumed over that"
         r" of the sequential baseline that did \textbf{not} compile."
-        r" \textbf{Lower is better}; the best of each column in bold.",
+        r" \textbf{Lower is better}; the best of each column highlighted.",
         "legend_summary_vram": r"Geometric mean of the peak VRAM over that of the"
         r" sequential baseline that did \textbf{not} compile. \textbf{Lower is"
-        r" better}; the best of each column in bold.",
+        r" better}; the best of each column highlighted.",
         "legend_summary_util": r"Median of the mean device utilisation. It does"
-        r" not rank performance; the highest of each column in bold.",
+        r" not rank performance; the highest of each column highlighted.",
+        # Pruning-cost table
+        "caption_pruning": r"What pruning costs in quality, compared across"
+        r" Ray's schedulers: accuracy of the best configuration found.",
+        "legend_pruning": r"Absolute (\%) for FIFO, and in percentage points"
+        r" against FIFO for the rest. It is a comparison held inside Ray, the"
+        r" only one where everything else is fixed, and so it does not enter"
+        r" the invariance analysis, which requires equal work. Without"
+        r" \texttt{torch.compile}.",
         # Integral (synthesis) table
         "col_integral_energy": "Energy",
         "integral_row_mp": "MPS",
@@ -314,6 +337,7 @@ _PLOT: dict[str, dict[str, str]] = {
         "tradeoff_iso": "energía {level}",
         "vram_law_xlabel": "Jobs del grupo (K)",
         "vram_law_ylabel": "Pico de VRAM, relativo al Baseline",
+        "time_law_ylabel": "Speedup, relativo al Baseline",
         "vram_law_upper": "cada job paga su memoria entera",
         "vram_law_lower": "memoria de un solo job",
         "profile_time": "Tiempo, relativo al Baseline",
@@ -389,6 +413,7 @@ _PLOT: dict[str, dict[str, str]] = {
         "tradeoff_iso": "energy {level}",
         "vram_law_xlabel": "Jobs in the group (K)",
         "vram_law_ylabel": "Peak VRAM, relative to the Baseline",
+        "time_law_ylabel": "Speedup, relative to the Baseline",
         "vram_law_upper": "every job pays its own memory",
         "vram_law_lower": "the memory of a single job",
         "profile_time": "Time, relative to the Baseline",
