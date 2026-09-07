@@ -27,9 +27,9 @@ from fugue.core.executors import executor_slugs
 from fugue.core.workloads import scheduled_modes, unscheduled_modes, workload_slugs
 from fugue.figs.comparisons import Context
 from fugue.figs.gen_tables import (
-    BASE_PARALLEL,
     HPO_SERIES,
     HPO_SERIES_EXECUTOR,
+    _base_parallel,
     emit_table,
     gen_base_merged_tex,
     gen_hpo_merged_tex,
@@ -372,11 +372,24 @@ def generate(ctx: Context, spec: Spec) -> None:
 # ── The two that ship ────────────────────────────────────────────────────────
 
 
+def parallel_for_table(executors: list[str]) -> list[tuple[str, str]]:
+    """The base table's parallel rows, restricted to *executors*, labelled.
+
+    Through :func:`~fugue.figs.gen_tables._base_parallel` and never through
+    ``BASE_PARALLEL``: the constant holds the registry's English labels, fixed
+    when the module was imported and therefore before ``set_lang`` ran. Reading
+    it here is what put "Unified Model" back into a table that the other entry
+    point had already translated — the same bug, found twice, on the two paths
+    that build this list.
+    """
+    return [(k, n) for k, n in _base_parallel() if k in executors]
+
+
 def _table_base(
     out_dir: Path, groups: pd.DataFrame, individual: pd.DataFrame, executors: list[str]
 ) -> None:
     agg = load_base(groups, individual)
-    parallel = [(k, n) for k, n in BASE_PARALLEL if k in executors]
+    parallel = parallel_for_table(executors)
     if not parallel or agg.empty:
         print("  No base data for table — skipping.")
         return
