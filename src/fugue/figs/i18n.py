@@ -47,6 +47,10 @@ _TABLE: dict[str, dict[str, str]] = {
         "col_executor": "Ejecutor",
         "col_time": "Tiempo",
         "col_eff": "Ef.",
+        # The unit rides in the header, next to the column it qualifies, the way
+        # ``Tiempo\,(s)`` does. Samples over joules, not joules: the column is a
+        # rate, and ``(J)`` would name the denominator as if it were the value.
+        "unit_eff": r"(m/J)",
         # Compile labels
         "compile_yes": r"con compilaci\'{o}n de modelos",
         "compile_no": r"sin compilaci\'{o}n de modelos",
@@ -64,7 +68,7 @@ _TABLE: dict[str, dict[str, str]] = {
         "legend_n": r"\textbf{$N$}: n\'{u}mero de \emph{jobs} del grupo.",
         "legend_t": r"\quad\textbf{Tiempo}\,(s): tiempo total del grupo.",
         "legend_u": r"\quad\textbf{$U$}\,(\%): utilizaci\'{o}n media del dispositivo GPU.",
-        "legend_eff": r"\quad\textbf{Ef.}: eficiencia energ\'{e}tica del grupo, en muestras por joule.",
+        "legend_eff": r"\quad\textbf{Ef.}: eficiencia energ\'{e}tica del grupo, muestras procesadas sobre energ\'{i}a consumida.",
         "legend_spd": r"\quad\textbf{Spd}\,$=T_{\text{base}}/T_{\text{ejec}}$.",
         "legend_vram": r"\quad\textbf{VRAM}\,(GB): pico de memoria de v\'{i}deo del grupo.",
         "legend_n_hpo": r"\textbf{$N$}: n\'{u}mero de \emph{trials} HPO.",
@@ -114,6 +118,7 @@ _TABLE: dict[str, dict[str, str]] = {
         "col_executor": "Executor",
         "col_time": "Time",
         "col_eff": "Eff.",
+        "unit_eff": r"(s/J)",
         # Compile labels
         "compile_yes": "with model compilation",
         "compile_no": "without model compilation",
@@ -131,7 +136,7 @@ _TABLE: dict[str, dict[str, str]] = {
         "legend_n": r"\textbf{$N$}: number of \emph{jobs} in the group.",
         "legend_t": r"\quad\textbf{Time}\,(s): total wall-clock time.",
         "legend_u": r"\quad\textbf{$U$}\,(\%): mean GPU utilization.",
-        "legend_eff": r"\quad\textbf{Eff.}: the group's energy efficiency, in samples per joule.",
+        "legend_eff": r"\quad\textbf{Eff.}: the group's energy efficiency, samples processed over energy consumed.",
         "legend_spd": r"\quad\textbf{Spd}\,$=T_{\text{base}}/T_{\text{exec}}$.",
         "legend_vram": r"\quad\textbf{VRAM}\,(GB): peak video memory for the group.",
         "legend_n_hpo": r"\textbf{$N$}: number of HPO trials.",
