@@ -212,6 +212,10 @@ def gen_summary_tex(
         r"\small",
         r"\renewcommand{\arraystretch}{1.15}",
         r"\setlength{\tabcolsep}{4pt}",
+        # Centred by adjustbox, like the merged tables: a fragment that
+        # centres itself lands the same way wherever it is \input, instead of
+        # depending on the enclosing table environment carrying a \centering.
+        r"\begin{adjustbox}{center}",
         r"\begin{tabular}{@{} l " + "r" * (2 * (1 + len(types))) + r" @{}}",
         r"\toprule",
         "& "
@@ -259,6 +263,7 @@ def gen_summary_tex(
     body += [
         r"\bottomrule",
         r"\end{tabular}",
+        r"\end{adjustbox}",
         r"",
         r"\vspace{6pt}",
         r"\noindent{\scriptsize" "\n" + tt(f"legend_summary_{metric.slug}") + "\n}",
@@ -342,6 +347,7 @@ def gen_integral_tex(
         r"\small",
         r"\renewcommand{\arraystretch}{1.2}",
         r"\setlength{\tabcolsep}{4pt}",
+        r"\begin{adjustbox}{center}",
         r"\begin{tabular}{@{} l r r r r r @{}}",
         r"\toprule",
         " & ".join(
@@ -396,6 +402,7 @@ def gen_integral_tex(
     body += [
         r"\bottomrule",
         r"\end{tabular}",
+        r"\end{adjustbox}",
         r"",
         r"\vspace{6pt}",
         r"\noindent{\scriptsize" "\n" + tt("legend_integral") + "\n}",
