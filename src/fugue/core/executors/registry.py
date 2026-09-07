@@ -28,7 +28,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from fugue.core.executors.features import FeatureSet
+from fugue.core.executors.features import FeatureSet, Sweep
 from fugue.helpers.targets import resolve
 
 if TYPE_CHECKING:
@@ -261,14 +261,27 @@ def feature_specs() -> list[ExecutorSpec]:
     return [spec for spec in _REGISTRY.values() if spec.has_features]
 
 
+def declared_sweeps(
+    specs: list[ExecutorSpec] | None = None,
+) -> list[tuple[ExecutorSpec, Sweep]]:
+    """Every sweep the registered executors declare, with the one that owns it.
+
+    The owner is half the answer: ``fugue plots`` draws a figure per sweep and
+    has to name the executor the ladder belongs to, and three callers had each
+    written this walk out — one to list the names for ``--sweep``, one to
+    register the comparisons, one to resolve a name back to its declaration.
+    """
+    declared = []
+    for spec in feature_specs() if specs is None else specs:
+        features = spec.features()
+        declared += [(spec, sweep) for sweep in (features.sweeps if features else ())]
+    return declared
+
+
 def sweep_names() -> list[str]:
     """Every sweep any registered executor declares, deduplicated in order."""
     names: list[str] = []
-    for spec in feature_specs():
-        fs = spec.features()
-        if fs is None:
-            continue
-        names += [s.name for s in fs.sweeps if s.name not in names]
+    names += [s.name for _, s in declared_sweeps() if s.name not in names]
     return names
 
 

@@ -41,24 +41,25 @@ import pandas as pd
 from matplotlib import patheffects
 from matplotlib.ticker import FuncFormatter, MaxNLocator
 
-from fugue.core.executors import feature_specs
-from fugue.core.executors.features import FeatureSet, Rung, Sweep
+from fugue.core.executors import declared_sweeps
+from fugue.core.executors.features import Rung, Sweep
+from fugue.core.workloads import scheduled_modes, workload_slugs
 from fugue.figs.gen_tables import (
     DATASET_NAMES,
     MODEL_NAMES,
     SIZE_ORDER,
+    _exec_names_phrase,
     _make_standalone,
     _tex,
     emit_table,
     exp_cells,
+    fmt_eff,
+    fmt_spd,
+    fmt_T,
+    fmt_util,
+    fmt_vram,
     get_k,
     load_registry,
-)
-from fugue.figs.gen_tables import (
-    fmt_eff as _fmt_eff,
-)
-from fugue.figs.gen_tables import (
-    fmt_vram as _fmt_vram,
 )
 from fugue.figs.i18n import pt, tt
 from fugue.figs.plotter import (
@@ -70,6 +71,7 @@ from fugue.figs.plotter import (
     filter_by_gpu,
     fit_bar_labels,
     fit_labels,
+    has_feature_signature,
     style_axes,
     tick_number,
 )
@@ -91,6 +93,11 @@ class Ladder:
     sweep: Sweep
     #: Index of each rung's parent; ``None`` for a root.
     parent: tuple[int | None, ...]
+    #: The first rung with more than one child, where the ladder divides;
+    #: ``None`` for a ladder that never does. Found once here rather than
+    #: rescanned on every ``branch()``, which is asked for every bar, every
+    #: line and every label.
+    fork: int | None
 
     @property
     def rungs(self) -> tuple[Rung, ...]:
@@ -116,7 +123,8 @@ class Ladder:
                 ):
                     best = j
             parent.append(best)
-        return cls(sweep, tuple(parent))
+        forks = (k for k in range(len(rungs)) if sum(p == k for p in parent) > 1)
+        return cls(sweep, tuple(parent), next(forks, None))
 
     def children(self, i: int | None) -> list[int]:
         return [k for k, p in enumerate(self.parent) if p == i]
@@ -147,22 +155,19 @@ class Ladder:
         make — the last place in the drawing that knew which features the
         unified model has.
         """
-        fork = next(
-            (k for k in range(len(self.rungs)) if len(self.children(k)) > 1), None
-        )
-        if fork is None:
+        if self.fork is None:
             return 0
         path = self.path(i)
-        if fork not in path or path[-1] == fork:
+        if self.fork not in path or path[-1] == self.fork:
             return 0
-        return 1 + self.children(fork).index(path[path.index(fork) + 1])
+        return 1 + self.children(self.fork).index(path[path.index(self.fork) + 1])
 
-    def head(self, branch: int) -> int:
-        """The first rung of a branch, which is what gives it its colour."""
-        return next(i for i in range(len(self.rungs)) if self.branch(i) == branch)
-
-    def at_depth(self, depth: int) -> list[int]:
-        return [i for i in range(len(self.rungs)) if self.depth(i) == depth]
+    def by_depth(self) -> dict[int, list[int]]:
+        """The rungs at each depth, which is where the x axis puts them."""
+        grouped: dict[int, list[int]] = {}
+        for i in range(len(self.rungs)):
+            grouped.setdefault(self.depth(i), []).append(i)
+        return dict(sorted(grouped.items()))
 
 
 # Semantic colours per branch, light to dark: a rung's shade follows from where
@@ -196,27 +201,31 @@ def _shades(branch: int) -> tuple[str, ...]:
 
 
 def _ramp(shades: tuple[str, ...], count: int) -> list[str]:
-    """``count`` steps from the pale end of a hue to its dark one.
+    """``count`` steps between the two ends of a hue, pale to dark.
 
-    Two rungs get the two declared shades and nothing is mixed, which is the
-    branch length this campaign has. A longer branch used to clamp to the last
-    shade, so its third rung onwards were painted the same dark end and
-    nothing on the figure told a terminal from its parent.
+    Two rungs get the declared pair and nothing is mixed, which is the branch
+    length this campaign has and the pair the thesis preamble mirrors. A
+    longer branch used to clamp to the last shade, so its third rung onwards
+    were painted the same dark end and nothing on the figure told a terminal
+    from its parent.
+
+    Not ``plotter.shades_of``, which is the same idea from a single seed
+    colour: it clamps lightness to a readable band and so cannot land on the
+    two ``\\definecolor`` values this palette has to reproduce.
     """
-    ends = [tuple(int(shade[k : k + 2], 16) for k in (1, 3, 5)) for shade in shades]
     if count <= 1:
         return [shades[0]]
-    steps = []
-    for k in range(count):
-        weight = k / (count - 1)
-        steps.append(
-            "#"
-            + "".join(
-                f"{round(first + (last - first) * weight):02X}"
-                for first, last in zip(ends[0], ends[-1])
-            )
+    first, last = (
+        tuple(int(shade[k : k + 2], 16) for k in (1, 3, 5))
+        for shade in (shades[0], shades[-1])
+    )
+    return [
+        "#"
+        + "".join(
+            f"{round(a + (b - a) * k / (count - 1)):02X}" for a, b in zip(first, last)
         )
-    return steps
+        for k in range(count)
+    ]
 
 
 #: Distance between two branches, in bar widths. Wide enough to read as a gap.
@@ -238,7 +247,13 @@ class Layout:
     """
 
     positions: np.ndarray
+    #: What each rung's bar is filled with.
     colours: tuple[str, ...]
+    #: What the speedup figure draws each rung in: its bar's shade, except on
+    #: the trunk, which takes its dark end at every step. The trunk's pale end
+    #: is a grey sized to be the first of two bars, and a line drawn in it
+    #: disappears into the grid.
+    line_colours: tuple[str, ...]
     separators: tuple[float, ...]
 
     @classmethod
@@ -270,17 +285,11 @@ class Layout:
             (starts[later] + starts[earlier] + _BAR_STEP * (counts[earlier] - 1)) / 2
             for earlier, later in zip(order, order[1:])
         )
-        return cls(np.array(positions), tuple(colours), separators)
-
-    def line_colour(self, ladder: Ladder, i: int) -> str:
-        """What the speedup figure draws rung ``i`` in.
-
-        Its own bar's shade, except on the trunk, which takes its dark end:
-        the trunk's pale end is a grey sized to be the first of two bars, and
-        a line drawn in it disappears into the grid.
-        """
-        branch = ladder.branch(i)
-        return _shades(0)[-1] if branch == 0 else self.colours[i]
+        lines = tuple(
+            _shades(0)[-1] if branch == 0 else colour
+            for branch, colour in zip(branches, colours)
+        )
+        return cls(np.array(positions), tuple(colours), lines, separators)
 
 
 @dataclass(frozen=True)
@@ -293,7 +302,6 @@ class Declaration:
     """
 
     executor: str
-    features: FeatureSet
     ladder: Ladder
     layout: Layout
     #: ``(compile, features signature)`` per rung, asked of the executor that
@@ -304,26 +312,24 @@ class Declaration:
 
     @classmethod
     def of(cls, sweep: str) -> Declaration:
-        for spec in feature_specs():
+        for spec, declared in declared_sweeps():
+            if declared.name != sweep:
+                continue
             features = spec.features()
-            for declared in features.sweeps if features is not None else ():
-                if declared.name != sweep:
-                    continue
-                assert features is not None
-                ladder = Ladder.of(declared)
-                return cls(
-                    executor=spec.slug,
-                    features=features,
-                    ladder=ladder,
-                    layout=Layout.of(ladder),
-                    configs=tuple(
-                        (
-                            rung.compile,
-                            features.signature(features.values_for(rung.enabled)),
-                        )
-                        for rung in declared.rungs
-                    ),
-                )
+            assert features is not None  # declared_sweeps only yields from one
+            ladder = Ladder.of(declared)
+            return cls(
+                executor=spec.slug,
+                ladder=ladder,
+                layout=Layout.of(ladder),
+                configs=tuple(
+                    (
+                        rung.compile,
+                        features.signature(features.values_for(rung.enabled)),
+                    )
+                    for rung in declared.rungs
+                ),
+            )
         raise ValueError(f"no registered executor declares a sweep named {sweep!r}")
 
     @property
@@ -373,12 +379,6 @@ def tree_prefix(ladder: Ladder, i: int) -> str:
 #: be two lists of the six ids this study was built around — one for the panel
 #: rows, one for the table's sub-headings — so a seventh experiment was drawn
 #: without a family and printed under "other".
-_FAMILY_OF_TYPE = {
-    "multi_model": "family_heterogeneous",
-    "hpo": "family_struct_homog",
-    "ensemble": "family_pure_homog",
-    "cv": "family_pure_homog",
-}
 _FAMILY_ORDER = (
     "family_heterogeneous",
     "family_struct_homog",
@@ -390,16 +390,19 @@ _FAMILY_ORDER = (
 def family_of(cfg: dict) -> str:
     """Which family an experiment belongs to, read off its definition.
 
-    Several (model, dataset) pairs is heterogeneous however the workload
-    stores them — that is the test, rather than the ``multi_model`` slug, so
-    somebody else's heterogeneous workload lands in the right row without
-    being named here. The rest goes by type: a sweep of hyperparameters shares
-    the architecture but not the shape of every job, and a committee or a set
-    of folds shares both.
+    Every question is put to the workload registry rather than to a list of
+    slugs, which is what it is there for: several (model, dataset) pairs is
+    heterogeneous however the workload stores them, and jobs that are trials
+    of one search share the architecture but not the shape of every job. A
+    committee or a set of folds shares both. Naming the four built-in types
+    here is how a workload from a plugin used to land under "other".
     """
+    kind = cfg.get("type", "")
+    if kind not in workload_slugs():
+        return "family_other"
     if len(model_dataset_pairs(cfg)) > 1:
         return "family_heterogeneous"
-    return _FAMILY_OF_TYPE.get(cfg.get("type", ""), "family_other")
+    return "family_struct_homog" if kind in scheduled_modes() else "family_pure_homog"
 
 
 def _order_key(exp_id: str, reg: dict) -> tuple[int, int, str]:
@@ -419,7 +422,13 @@ def _order_key(exp_id: str, reg: dict) -> tuple[int, int, str]:
 
 
 def _strip_legacy_tokens(features: pd.Series) -> pd.Series:
-    """Drop the ``,br:0`` / ``,br:1`` token old rows carry (batch_rr, removed)."""
+    """Drop the ``,br:0`` / ``,br:1`` token old rows carry (batch_rr, removed).
+
+    Deliberately local rather than a repair in ``plotter.load_data``: this is
+    the one report that matches whole signatures against a declaration, and
+    every other reader groups on the raw column, where a legacy row and its
+    modern twin are two configurations on purpose.
+    """
     return features.fillna("").astype(str).str.replace(r",br:[01]", "", regex=True)
 
 
@@ -488,11 +497,7 @@ def load_sweep(
     that is stripped here so the declared signatures match both old and new
     rows uniformly.
     """
-    has_signature = (
-        groups_df["features"].notna() & (groups_df["features"].astype(str) != "")
-        if "features" in groups_df.columns
-        else pd.Series(False, index=groups_df.index)
-    )
+    has_signature = has_feature_signature(groups_df)
     if experiments is None:
         experiments = sweep_experiments(decl, groups_df)
     mask = has_signature & groups_df["exp_id"].isin(experiments)
@@ -508,32 +513,40 @@ def load_sweep(
 
 # ── Lookup helpers ────────────────────────────────────────────────────────────
 
+#: One cell of the sweep: what (experiment, rung) measured, by column.
+Cells = dict[tuple[str, bool, str], dict[str, float]]
+
 
 def _get_metric(
-    agg: pd.DataFrame,
+    agg: Cells,
     decl: Declaration,
     exp_id: str,
     config_idx: int,
     col: str,
 ) -> float:
-    """Return the mean of `col` for (exp_id, config_idx); NaN if not found."""
+    """Return `col` for (exp_id, config_idx); NaN if that cell never ran.
+
+    Indexed by the key ``_build_agg`` groups on, so a cell is a lookup rather
+    than three boolean masks over the whole frame: this is asked once per
+    (experiment, rung, column) and the table alone asks it two hundred times.
+    """
     compile_, features = decl.configs[config_idx]
-    r = agg[
-        (agg["exp_id"] == exp_id)
-        & (agg["compile"] == compile_)
-        & (agg["features"] == features)
-    ]
-    if r.empty:
-        return float("nan")
-    return float(r[col].mean())
+    row = agg.get((exp_id, compile_, features))
+    value = float("nan") if row is None else row.get(col, float("nan"))
+    return float(value)
 
 
-def _get_throughput(agg: pd.DataFrame, decl: Declaration, exp_id: str, i: int) -> float:
+def _get_throughput(agg: Cells, decl: Declaration, exp_id: str, i: int) -> float:
     return _get_metric(agg, decl, exp_id, i, "throughput_group")
 
 
-def _build_agg(df: pd.DataFrame) -> pd.DataFrame:
-    """Aggregate multiple runs of the same (exp_id, compile, features)."""
+def _build_agg(df: pd.DataFrame) -> Cells:
+    """One cell per (exp_id, compile, features), averaging repeated runs.
+
+    Returned as a mapping rather than a frame: every reader of it wants one
+    cell at a time, and ``compile`` is normalised to ``bool`` here so a column
+    that came back from CSV as an object does not miss its own key.
+    """
     cols = ["throughput_group", "T_group", "gpu_util_mean"]
     if "vram_peak_mb" in df.columns:
         cols.append("vram_peak_mb")
@@ -541,13 +554,15 @@ def _build_agg(df: pd.DataFrame) -> pd.DataFrame:
     # survive the groupby. Averaging the ratio per run instead would weight a
     # short run the same as a long one within the same cell.
     cols += [c for c in ("total_samples", "energy_group") if c in df.columns]
-    return df.groupby(["exp_id", "compile", "features"])[cols].mean().reset_index()
+    grouped = df.groupby(["exp_id", "compile", "features"])[cols].mean()
+    return {
+        (str(exp), bool(compiled), str(features)): dict(row)
+        for (exp, compiled, features), row in grouped.iterrows()
+    }
 
 
-def _get_eff(agg: pd.DataFrame, decl: Declaration, exp_id: str, i: int) -> float:
+def _get_eff(agg: Cells, decl: Declaration, exp_id: str, i: int) -> float:
     """Samples per joule for one cell; NaN where either term is missing."""
-    if "total_samples" not in agg or "energy_group" not in agg:
-        return float("nan")
     samples = _get_metric(agg, decl, exp_id, i, "total_samples")
     energy = _get_metric(agg, decl, exp_id, i, "energy_group")
     if math.isnan(samples) or math.isnan(energy) or energy <= 0:
@@ -608,17 +623,18 @@ def gen_sweep_plots(
     agg_df: pd.DataFrame,
     out_dir: Path,
     gpu_name: str | None = None,
-    _agg: pd.DataFrame | None = None,
+    _agg: Cells | None = None,
     experiments: list[str] | None = None,
+    reg: dict | None = None,
 ) -> None:
     """Generate <sweep>_throughput.png and <sweep>_speedup.png into out_dir."""
     out_dir.mkdir(parents=True, exist_ok=True)
     agg = _agg if _agg is not None else _build_agg(agg_df)
-    exps = experiments or sweep_experiments(decl, agg_df)
+    reg = load_registry() if reg is None else reg
+    exps = experiments or sweep_experiments(decl, agg_df, reg)
     if not exps:
         print("  No swept rows — skipping plots.")
         return
-    reg = load_registry()
     _plot_throughput(decl, agg, out_dir, exps, reg, gpu_name=gpu_name)
     _plot_speedup(decl, agg, out_dir, exps, gpu_name=gpu_name)
 
@@ -692,7 +708,7 @@ def _grid(exps: list[str], height_per_row: float) -> tuple:
 
 def _plot_throughput(
     decl: Declaration,
-    agg: pd.DataFrame,
+    agg: Cells,
     out_dir: Path,
     exps: list[str],
     reg: dict,
@@ -803,10 +819,12 @@ def _plot_throughput(
 _LABEL_HALO = [patheffects.withStroke(linewidth=2.6, foreground="white")]
 
 #: The two rows the fork's labels sit on, and where a lone trunk label goes:
-#: between them, so no row reads as more important than the other.
+#: between them, so no row reads as more important than the other — derived,
+#: because moving one row and leaving the single label behind is not a
+#: decision anybody would make on purpose.
 _ROW_UPPER = -6
 _ROW_LOWER = -16
-_ROW_SINGLE = -11
+_ROW_SINGLE = (_ROW_UPPER + _ROW_LOWER) // 2
 
 
 def _chains(ladder: Ladder) -> list[tuple[int, ...]]:
@@ -818,24 +836,21 @@ def _chains(ladder: Ladder) -> list[tuple[int, ...]]:
     does not, so the fork would read as two lines meeting rather than one
     turning.
     """
-    chains: list[tuple[int, ...]] = []
-    seen: set[tuple[int, ...]] = set()
+    chains: dict[tuple[int, ...], None] = {}  # a set that keeps its order
     for leaf in ladder.leaves():
         path = ladder.path(leaf)
         if len(path) < 2:
+            # A root with no children: one point, no edge to hang it off.
+            chains[(leaf,)] = None
             continue
         run, branch = [path[0]], ladder.branch(path[1])
         for parent, child in zip(path, path[1:]):
             if ladder.branch(child) != branch:
-                if tuple(run) not in seen:
-                    seen.add(tuple(run))
-                    chains.append(tuple(run))
+                chains[tuple(run)] = None
                 run, branch = [parent], ladder.branch(child)
             run.append(child)
-        if tuple(run) not in seen:
-            seen.add(tuple(run))
-            chains.append(tuple(run))
-    return chains
+        chains[tuple(run)] = None
+    return list(chains)
 
 
 def _label_rows(count: int) -> list[int]:
@@ -853,7 +868,7 @@ def _label_rows(count: int) -> list[int]:
 
 def _plot_speedup(
     decl: Declaration,
-    agg: pd.DataFrame,
+    agg: Cells,
     out_dir: Path,
     exps: list[str],
     gpu_name: str | None = None,
@@ -869,13 +884,12 @@ def _plot_speedup(
     The x of a rung is its depth, so the fork's two rungs land on one tick and
     the ladder is as wide as it is deep.
     """
-    ladder = decl.ladder
+    ladder, colours = decl.ladder, decl.layout.line_colours
     fig, axes_flat = _grid(exps, height_per_row=13 / 3)
+    # The tree is the same on every panel; only the numbers change.
+    by_depth = ladder.by_depth()
     depths = [ladder.depth(i) for i in range(len(decl.rungs))]
     chains = _chains(ladder)
-    # A sweep of one rung has no edge to hang a marker off.
-    joined = {i for chain in chains for i in chain}
-    lonely = [i for i in range(len(decl.rungs)) if i not in joined]
 
     for ax, exp_id in zip(axes_flat, exps):
         vals = [_get_throughput(agg, decl, exp_id, i) for i in range(len(decl.rungs))]
@@ -893,22 +907,16 @@ def _plot_speedup(
         # One line per run of same-branch edges, so the trunk is drawn once
         # however many leaves hang off it, and in its own colour.
         for chain in chains:
-            branch = ladder.branch(chain[1])
+            # The chain's colour is the branch's, which is the colour of
+            # the rung it is entered at — its second node, since a run
+            # starts at the parent it hangs off.
             ax.plot(
                 [depths[i] for i in chain],
                 [spd[i] for i in chain],
-                color=decl.layout.line_colour(ladder, ladder.head(branch)),
+                color=colours[chain[1] if len(chain) > 1 else chain[0]],
                 marker="o",
                 markersize=4.5,
                 linewidth=1.4,
-            )
-        for lone in lonely:
-            ax.plot(
-                [depths[lone]],
-                [spd[lone]],
-                color=decl.layout.line_colour(ladder, lone),
-                marker="o",
-                markersize=4.5,
             )
 
         # Where a value sits relative to its own line. Beside it — which is
@@ -917,8 +925,8 @@ def _plot_speedup(
         # is no horizontal offset that clears both. Off the line instead: the
         # branches alternate above and below, the trunk writes above, and the
         # halo carries whichever still has to cross something.
-        for depth in sorted(set(depths)):
-            for i in ladder.at_depth(depth):
+        for depth, rungs in by_depth.items():
+            for i in rungs:
                 if math.isnan(spd[i]):
                     continue
                 branch = ladder.branch(i)
@@ -931,7 +939,7 @@ def _plot_speedup(
                     ha="center",
                     va="baseline" if above else "top",
                     fontsize=6.5,
-                    color=decl.layout.line_colour(ladder, i),
+                    color=colours[i],
                     path_effects=_LABEL_HALO,
                 )
 
@@ -939,11 +947,10 @@ def _plot_speedup(
         # same rows. Two of them used to be real xticklabels and the rest
         # hand-placed annotations, which is why the trunk read smaller and sat
         # higher than the branches: nothing was choosing that, matplotlib was.
-        ax.set_xticks(sorted(set(depths)))
+        ax.set_xticks(list(by_depth))
         ax.set_xticklabels([])
-        for depth in sorted(set(depths)):
-            at_depth = ladder.at_depth(depth)
-            for rung, offset in zip(at_depth, _label_rows(len(at_depth))):
+        for depth, rungs in by_depth.items():
+            for rung, offset in zip(rungs, _label_rows(len(rungs))):
                 ax.annotate(
                     decl.labels[rung],
                     xy=(depth, 0),
@@ -953,7 +960,7 @@ def _plot_speedup(
                     ha="center",
                     va="top",
                     fontsize=7,
-                    color=decl.layout.line_colour(ladder, rung),
+                    color=colours[rung],
                 )
 
         ax.set_xlim(-0.3, max(depths) + 0.3)
@@ -995,24 +1002,6 @@ def _plot_speedup(
 
 
 # ── Table ─────────────────────────────────────────────────────────────────────
-
-
-def _fmt_spd(val: float) -> str:
-    if math.isnan(val):
-        return "---"
-    return f"{val:.2f}$\\times$"
-
-
-def _fmt_t(val: float) -> str:
-    if math.isnan(val):
-        return "---"
-    return f"{val:.0f}" if val >= 100 else f"{val:.1f}"
-
-
-def _fmt_u(val: float) -> str:
-    if math.isnan(val):
-        return "---"
-    return f"{val:.1f}"
 
 
 #: Footnote markers, in the order they are handed out.
@@ -1089,10 +1078,7 @@ def _caption(decl: Declaration, groups: list[tuple[str, list[str]]]) -> str:
     three families that a second campaign would not have.
     """
     named = [f"{tt(key).lower()} ({', '.join(exps)})" for key, exps in groups]
-    if len(named) > 1:
-        joined = f"{', '.join(named[:-1])} {tt('and_connector')} {named[-1]}"
-    else:
-        joined = named[0] if named else ""
+    joined = _exec_names_phrase(named) if named else ""
     return tt("caption_sweep").format(
         # Escaped: the label falls back to the one the executor registered and
         # then to its slug, and a slug in this project carries an underscore.
@@ -1105,11 +1091,12 @@ def _caption(decl: Declaration, groups: list[tuple[str, list[str]]]) -> str:
 def gen_sweep_table(
     decl: Declaration,
     agg_df: pd.DataFrame,
-    out_format: str = "tex",
-    _agg: pd.DataFrame | None = None,
+    _agg: Cells | None = None,
     experiments: list[str] | None = None,
-) -> str:
-    """Generate the LaTeX table (rows = experiments + config sub-rows).
+    reg: dict | None = None,
+) -> tuple[str, list[tuple[str, list[str]]]]:
+    """The LaTeX fragment (rows = experiments + config sub-rows), and the
+    families it grouped them into, which is what the caption names.
 
     Columns: Exp. | Model | Dataset | N | Type | Configuration | T(s) | U(%) |
     Eff.(samples/J) | VRAM | Spd.
@@ -1121,7 +1108,7 @@ def gen_sweep_table(
     Best per experiment = config with lowest T_group.
     """
     agg = _agg if _agg is not None else _build_agg(agg_df)
-    reg = load_registry()
+    reg = load_registry() if reg is None else reg
     exps = experiments or sweep_experiments(decl, agg_df, reg)
     labels = decl.labels
 
@@ -1183,12 +1170,12 @@ def gen_sweep_table(
                     else float("nan")
                 )
                 is_best = best_cfg.get(exp) == cfg_idx
-                t_str = _fmt_t(t_val)
-                u_str = _fmt_u(u_val)
+                t_str = fmt_T(t_val)
+                u_str = fmt_util(u_val)
                 vram_val = _get_metric(agg, decl, exp, cfg_idx, "vram_peak_mb")
-                vram_str = _fmt_vram(vram_val)
-                eff_str = _fmt_eff(_get_eff(agg, decl, exp, cfg_idx))
-                spd_str = _fmt_spd(spd)
+                vram_str = fmt_vram(vram_val)
+                eff_str = fmt_eff(_get_eff(agg, decl, exp, cfg_idx))
+                spd_str = fmt_spd(spd)
                 if is_best:
                     t_str, u_str, eff_str, vram_str, spd_str = (
                         r"\cellcolor{best}\textbf{" + c + "}"
@@ -1241,18 +1228,7 @@ def gen_sweep_table(
         + r"}",
         r"\endgroup",
     ]
-    fragment = "\n".join(body)
-
-    if out_format == "tex":
-        return fragment
-
-    return _make_standalone(
-        fragment,
-        _caption(decl, groups),
-        f"tab:{decl.name}",
-        "250mm",
-        "160mm",
-    )
+    return "\n".join(body), groups
 
 
 # ── Public API ────────────────────────────────────────────────────────────────
@@ -1292,7 +1268,8 @@ def generate(
         print(f"  [{sweep}] No swept data found{gpu_info} — skipping.")
         return
 
-    exps = sweep_experiments(decl, df)
+    reg = load_registry()
+    exps = sweep_experiments(decl, df, reg)
     gpu_label = extract_gpu_name(df)
     plot_dir = out_dir / sweep
     gpu_info = f" ({gpu_label})" if gpu_label else ""
@@ -1300,12 +1277,24 @@ def generate(
     print(f"  [{sweep}] plots + table_{sweep}{gpu_info}")
     print(f"  Experiments : {exps}")
     agg = _build_agg(df)
-    gen_sweep_plots(decl, df, plot_dir, gpu_name=gpu_label, _agg=agg, experiments=exps)
+    gen_sweep_plots(
+        decl, df, plot_dir, gpu_name=gpu_label, _agg=agg, experiments=exps, reg=reg
+    )
+    # Built once: the standalone preview is the same fragment with a caption
+    # around it, and rendering the body twice to get one of each was the
+    # whole table's worth of lookups repeated.
+    fragment, groups = gen_sweep_table(decl, df, _agg=agg, experiments=exps, reg=reg)
     emit_table(
         out_dir,
         f"table_{sweep}",
-        gen_sweep_table(decl, df, out_format="tex", _agg=agg, experiments=exps),
-        gen_sweep_table(decl, df, out_format="pdf", _agg=agg, experiments=exps),
+        fragment,
+        _make_standalone(
+            fragment,
+            _caption(decl, groups),
+            f"tab:{decl.name}",
+            "250mm",
+            "160mm",
+        ),
     )
     print()
 
@@ -1320,13 +1309,8 @@ def rows(groups_raw: pd.DataFrame, sweep: str) -> pd.Series:
     also ran under the other executors, often on another card, and counting
     those picks the wrong GPU and then filters the whole figure away.
     """
-    if "features" not in groups_raw.columns:
-        return pd.Series(False, index=groups_raw.index)
-    has_signature = groups_raw["features"].notna() & (
-        groups_raw["features"].astype(str).str.strip() != ""
-    )
     swept = sweep_experiments(Declaration.of(sweep), groups_raw)
-    return groups_raw["exp_id"].isin(swept) & has_signature
+    return groups_raw["exp_id"].isin(swept) & has_feature_signature(groups_raw)
 
 
 def generate_comparison(ctx, sweep: str) -> None:

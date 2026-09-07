@@ -27,9 +27,6 @@ from fugue.figs.gen_features import (
     Layout,
     _build_agg,
     _families,
-    _fmt_spd,
-    _fmt_t,
-    _fmt_u,
     _get_metric,
     _get_throughput,
     _marker,
@@ -196,8 +193,9 @@ def test_repeated_runs_of_a_config_are_averaged() -> None:
     )
     agg = _build_agg(df)
     assert len(agg) == 1
-    assert agg.iloc[0]["throughput_group"] == pytest.approx(200.0)
-    assert agg.iloc[0]["vram_peak_mb"] == pytest.approx(1500.0)
+    cell = agg[("E16", False, "vf:1,s:0,fl:0")]
+    assert cell["throughput_group"] == pytest.approx(200.0)
+    assert cell["vram_peak_mb"] == pytest.approx(1500.0)
 
 
 def test_lookup_matches_the_exact_config_of_the_ladder() -> None:
@@ -230,22 +228,6 @@ def test_compile_and_streams_are_mutually_exclusive_in_the_ladder() -> None:
     for compile_, features in DECL.configs:
         if compile_:
             assert "s:0" in features
-
-
-# ── Formatters ───────────────────────────────────────────────────────────────
-
-
-def test_formatters_render_nan_as_a_dash() -> None:
-    nan = float("nan")
-    assert _fmt_spd(nan) == "---"
-    assert _fmt_t(nan) == "---"
-    assert _fmt_u(nan) == "---"
-
-
-def test_formatters_render_values() -> None:
-    assert "1.50" in _fmt_spd(1.5)
-    assert _fmt_t(12.34) != "---"
-    assert _fmt_u(55.5) != "---"
 
 
 # ── What the figures call the rungs ──────────────────────────────────────────
@@ -294,7 +276,7 @@ def test_the_branches_are_numbered_off_the_fork() -> None:
     """Trunk, streams, compile — without asking what a stream is."""
     ladder = Ladder.of(ABLATION)
     assert [ladder.branch(i) for i in range(6)] == [0, 0, 1, 1, 2, 2]
-    assert [ladder.head(b) for b in (0, 1, 2)] == [0, 2, 4]
+    assert ladder.fork == 1
 
 
 def test_the_connectors_are_the_ones_the_table_printed() -> None:
@@ -384,11 +366,11 @@ def test_the_ladder_lays_itself_out_from_the_branches() -> None:
 def test_the_trunk_is_drawn_in_its_dark_end() -> None:
     """Its pale end is sized to be the first of two bars; as a line it
     disappears into the grid. Every other rung keeps its own bar's shade."""
-    ladder, layout = DECL.ladder, DECL.layout
-    assert layout.line_colour(ladder, 0) == layout.colours[1]
-    assert layout.line_colour(ladder, 1) == layout.colours[1]
+    layout = DECL.layout
+    assert layout.line_colours[0] == layout.colours[1]
+    assert layout.line_colours[1] == layout.colours[1]
     for i in (2, 3, 4, 5):
-        assert layout.line_colour(ladder, i) == layout.colours[i]
+        assert layout.line_colours[i] == layout.colours[i]
 
 
 # ── The footnotes ────────────────────────────────────────────────────────────
