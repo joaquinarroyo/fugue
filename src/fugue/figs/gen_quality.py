@@ -24,12 +24,19 @@ numbers cannot be read:
   Drawn, that is a row of invisible bars; the numbers are printed to stdout and
   belong in a sentence.
 
-Outputs in out_dir/:
-  quality_accuracy.png  -- Δ accuracy vs. sequential, over the baseline's band
-  quality_loss.png      -- the same for loss, as a relative change. Loss is
-                           more sensitive than accuracy -- it marks 7 cells
-                           against 5 -- because it moves without a prediction
-                           having to cross to the other side.
+Outputs in out_dir/, one pair per torch.compile setting -- the numerics differ
+between them, so the invariance has to be shown for each rather than assumed to
+carry. The pairs share y limits, because the document stacks them:
+
+  quality_accuracy.png          -- Δ accuracy vs. sequential, over the
+                                   baseline's band, uncompiled
+  quality_loss.png              -- the same for loss, as a relative change.
+                                   Loss is more sensitive than accuracy -- it
+                                   marks 7 cells against 5 -- because it moves
+                                   without a prediction having to cross to the
+                                   other side.
+  quality_accuracy_compile.png  -- the accuracy panel on the compiled cut
+  quality_loss_compile.png      -- the loss panel on the compiled cut
 
 Called by ``fugue plots``; not a command of its own:
     fugue plots --comparison quality
@@ -234,11 +241,34 @@ def _draw(ax: plt.Axes, table: pd.DataFrame) -> None:
     ax.grid(axis="y", alpha=0.3, zorder=0)
 
 
+def _span(tables: list[pd.DataFrame]) -> tuple[float, float] | None:
+    """Y limits wide enough for every table, or None if there is nothing to draw.
+
+    The compiled and uncompiled cuts are drawn as two figures the document
+    stacks, so they are sized on the union of their points: read one above the
+    other on separate scales, a taller bar in the lower panel would look like a
+    larger deviation when it is a smaller one.
+    """
+    vals = [
+        v
+        for t in tables
+        if not t.empty and "vals" in t.columns
+        for row in t["vals"]
+        for v in row
+    ]
+    if not vals:
+        return None
+    lo, hi = min(vals), max(vals)
+    pad = 0.12 * (hi - lo) if hi > lo else 1.0
+    return lo - pad, hi + pad
+
+
 def _figure(
     table: pd.DataFrame,
     ylabel: str,
     out_dir: Path,
     fname: str,
+    ylim: tuple[float, float] | None = None,
 ) -> None:
     """Single panel: classification only.
 
@@ -256,6 +286,8 @@ def _figure(
         return
     fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, FIG_HEIGHT_IN), layout="constrained")
     _draw(ax, table)
+    if ylim is not None:
+        ax.set_ylim(*ylim)
     ax.set_ylabel(ylabel)
     ax.set_xlabel(pt("quality_xlabel"))
     style_axes(ax, grid="y")
@@ -272,9 +304,6 @@ def generate(
     print(f"\n{'=' * 60}")
     print(f"  [quality] invariancia de accuracy y loss ({gpu_filter})")
     df, _ = keep_fullest_features(filter_by_gpu(groups_raw, gpu_filter))
-    # torch.compile changes the numerics slightly; keeping one setting makes
-    # the comparison about the strategy and nothing else.
-    df = df[df["compile"] == False]  # noqa: E712
     # A pruning scheduler stops trials early, so its run did less work than
     # the executors it would be compared against. It trades accuracy for time
     # on purpose; that belongs with the HPO timing results, not in a figure
@@ -282,33 +311,52 @@ def generate(
     # prune is the executor's own declaration, not "ray" and "fifo" spelled
     # out here.
     df = df[~df["scheduler"].isin(pruning_schedulers())]
-    scores = collect(df, individual_raw)
 
     regression = regression_experiments()
-    clf = scores[~scores.exp_id.isin(regression)]
-
-    # Reported in the text rather than plotted: with a bit-reproducible
-    # baseline these are a row of invisible marks.
-    reg = deltas(scores[scores.exp_id.isin(regression)], "acc", relative=False)
-    for r in reg.itertuples():
-        print(
-            f"    [regression] {r.exp_id} {r.executor:10s} "
-            f"Δ R² = {mean(r.vals):+.3f} pp"
-        )
-
     out_dir.mkdir(parents=True, exist_ok=True)
-    _figure(
-        deltas(clf, "acc", relative=False),
-        pt("quality_acc_ylabel"),
-        out_dir,
-        "quality_accuracy.png",
-    )
-    _figure(
-        deltas(clf, "loss", relative=True),
-        pt("quality_loss_ylabel"),
-        out_dir,
-        "quality_loss.png",
-    )
+
+    # torch.compile changes the numerics -- CUDA Graph capture, and in the
+    # unified model the ambient streams are dropped -- so the conclusion does
+    # not carry from one cut to the other on its own. Both are drawn, one cut
+    # per figure, and the reader is told which is which. Compile is not folded
+    # into the panel as a series the way the timing figures do it: that would
+    # be six bars per experiment over thirteen experiments, and this panel
+    # already stopped being readable at 108 marks.
+    cuts = [
+        (False, ""),
+        (True, "_compile"),
+    ]
+    tables: dict[tuple[bool, str], pd.DataFrame] = {}
+    for compiled, _suffix in cuts:
+        sub = df[df["compile"] == compiled]
+        scores = collect(sub, individual_raw)
+        clf = scores[~scores.exp_id.isin(regression)]
+        tables[(compiled, "acc")] = deltas(clf, "acc", relative=False)
+        tables[(compiled, "loss")] = deltas(clf, "loss", relative=True)
+
+        if not compiled:
+            # Reported in the text rather than plotted: with a bit-reproducible
+            # baseline these are a row of invisible marks.
+            reg = deltas(scores[scores.exp_id.isin(regression)], "acc", relative=False)
+            for r in reg.itertuples():
+                print(
+                    f"    [regression] {r.exp_id} {r.executor:10s} "
+                    f"Δ R² = {mean(r.vals):+.3f} pp"
+                )
+
+    for metric, ylabel_key, stem in (
+        ("acc", "quality_acc_ylabel", "quality_accuracy"),
+        ("loss", "quality_loss_ylabel", "quality_loss"),
+    ):
+        span = _span([tables[(c, metric)] for c, _ in cuts])
+        for compiled, suffix in cuts:
+            _figure(
+                tables[(compiled, metric)],
+                pt(ylabel_key),
+                out_dir,
+                f"{stem}{suffix}.png",
+                ylim=span,
+            )
 
 
 def generate_comparison(ctx) -> None:
