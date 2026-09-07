@@ -101,6 +101,33 @@ _TABLE: dict[str, dict[str, str]] = {
         "ablation_struct_homog": "Homogéneos estructurales",
         "ablation_pure_homog": "Homogéneos puros",
         "ablation_other": "Otros",
+        # Aggregate tables, one per dimension. The workload names themselves
+        # are plot strings (``pt``), because the facet titles need them too and
+        # one spelling is enough.
+        "col_all": "Todos",
+        "caption_summary_speedup": r"\emph{Speedup} agregado por estrategia:"
+        r" media geom\'{e}trica sobre los quince experimentos y sobre cada tipo"
+        r" de carga.",
+        "caption_summary_energy": r"Energ\'{i}a consumida por estrategia, relativa"
+        r" al \emph{baseline} secuencial sin compilar: media geom\'{e}trica sobre"
+        r" los quince experimentos y sobre cada tipo de carga.",
+        "caption_summary_vram": r"Pico de VRAM por estrategia, relativo al"
+        r" \emph{baseline} secuencial sin compilar: media geom\'{e}trica sobre los"
+        r" quince experimentos y sobre cada tipo de carga.",
+        "caption_summary_util": r"Utilizaci\'{o}n media de GPU por estrategia:"
+        r" mediana sobre los quince experimentos y sobre cada tipo de carga.",
+        "legend_summary_speedup": r"Media geom\'{e}trica del \emph{speedup} contra"
+        r" el \emph{baseline} secuencial \textbf{sin} compilar. Mayor es mejor;"
+        r" en negrita el mejor de cada columna.",
+        "legend_summary_energy": r"Media geom\'{e}trica de la energ\'{i}a consumida"
+        r" sobre la del \emph{baseline} secuencial \textbf{sin} compilar."
+        r" \textbf{Menor es mejor}; en negrita el mejor de cada columna.",
+        "legend_summary_vram": r"Media geom\'{e}trica del pico de VRAM sobre el del"
+        r" \emph{baseline} secuencial \textbf{sin} compilar. \textbf{Menor es"
+        r" mejor}; en negrita el mejor de cada columna.",
+        "legend_summary_util": r"Mediana de la utilizaci\'{o}n media del"
+        r" dispositivo. No ordena por rendimiento; en negrita la mayor de cada"
+        r" columna.",
     },
     "en": {
         "babel_lang": "english",
@@ -174,6 +201,30 @@ _TABLE: dict[str, dict[str, str]] = {
         "ablation_struct_homog": "Structurally homogeneous",
         "ablation_pure_homog": "Purely homogeneous",
         "ablation_other": "Other",
+        # Aggregate tables, one per dimension. The workload names themselves
+        # are plot strings (``pt``).
+        "col_all": "All",
+        "caption_summary_speedup": r"Aggregate speedup per strategy: geometric"
+        r" mean over the fifteen experiments and over each workload type.",
+        "caption_summary_energy": r"Energy consumed per strategy, relative to the"
+        r" sequential baseline that did not compile: geometric mean over the"
+        r" fifteen experiments and over each workload type.",
+        "caption_summary_vram": r"Peak VRAM per strategy, relative to the"
+        r" sequential baseline that did not compile: geometric mean over the"
+        r" fifteen experiments and over each workload type.",
+        "caption_summary_util": r"Mean GPU utilisation per strategy: median over"
+        r" the fifteen experiments and over each workload type.",
+        "legend_summary_speedup": r"Geometric mean of the speedup against the"
+        r" sequential baseline that did \textbf{not} compile. Higher is better;"
+        r" the best of each column in bold.",
+        "legend_summary_energy": r"Geometric mean of the energy consumed over that"
+        r" of the sequential baseline that did \textbf{not} compile."
+        r" \textbf{Lower is better}; the best of each column in bold.",
+        "legend_summary_vram": r"Geometric mean of the peak VRAM over that of the"
+        r" sequential baseline that did \textbf{not} compile. \textbf{Lower is"
+        r" better}; the best of each column in bold.",
+        "legend_summary_util": r"Median of the mean device utilisation. It does"
+        r" not rank performance; the highest of each column in bold.",
     },
 }
 
