@@ -43,6 +43,9 @@ from fugue.figs.gen_tables import (
     load_registry,
 )
 from fugue.figs.gen_tables import (
+    fmt_eff as _fmt_eff,
+)
+from fugue.figs.gen_tables import (
     fmt_vram as _fmt_vram,
 )
 from fugue.figs.i18n import pt, tt
@@ -320,7 +323,22 @@ def _build_agg(df: pd.DataFrame) -> pd.DataFrame:
     cols = ["throughput_group", "T_group", "gpu_util_mean"]
     if "vram_peak_mb" in df.columns:
         cols.append("vram_peak_mb")
+    # Energy efficiency is a ratio of two aggregated columns, so both have to
+    # survive the groupby. Averaging the ratio per run instead would weight a
+    # short run the same as a long one within the same cell.
+    cols += [c for c in ("total_samples", "energy_group") if c in df.columns]
     return df.groupby(["exp_id", "compile", "features"])[cols].mean().reset_index()
+
+
+def _get_eff(agg: pd.DataFrame, exp_id: str, config_idx: int) -> float:
+    """Samples per joule for one ablation cell; NaN where either term is missing."""
+    if "total_samples" not in agg or "energy_group" not in agg:
+        return float("nan")
+    samples = _get_metric(agg, exp_id, config_idx, "total_samples")
+    energy = _get_metric(agg, exp_id, config_idx, "energy_group")
+    if math.isnan(samples) or math.isnan(energy) or energy <= 0:
+        return float("nan")
+    return samples / energy
 
 
 # ── Plots ─────────────────────────────────────────────────────────────────────
@@ -844,7 +862,13 @@ def gen_ablation_table(
 ) -> str:
     """Generate LaTeX ablation table (rows = experiments + config sub-rows).
 
-    Columns: Exp. | Model | Dataset | N | Configuration | T(s) | U(%) | Spd
+    Columns: Exp. | Model | Dataset | N | Type | Configuration | T(s) | U(%) |
+    Eff.(samples/J) | VRAM | Spd.
+
+    The shading marks the row that won on speedup, and it covers the whole
+    line: the other columns are that row's, not separate winners. It is the
+    rule the base and HPO tables already follow, where the fastest executor's
+    time, utilization, efficiency and speedup are shaded together.
     Multi-model experiments (E16/E17) use \\makecell to list all models/datasets.
     Best per experiment = config with lowest T_group.
     """
@@ -885,19 +909,23 @@ def gen_ablation_table(
         r"\hspace{2.0em}\tcorner ",
     ]
 
-    ncols = 10  # Exp + Modelo + Dataset + N + Tipo + Config + T + U + VRAM + Spd
+    # Exp + Modelo + Dataset + N + Tipo + Config + T + U + Ef + VRAM + Spd.
+    # Ef. sits beside the time it is traded against: this is the only table in
+    # the document where the energy cost of each extension can be read off.
+    ncols = 11
     body: list[str] = [
         r"\begingroup",
         r"\scriptsize",
         r"\renewcommand{\arraystretch}{1.15}",
-        r"\setlength{\tabcolsep}{4pt}",
-        r"\begin{tabular}{@{} l l l c l l r r c r @{}}",
+        r"\setlength{\tabcolsep}{3pt}",
+        r"\begin{tabular}{@{} l l l c l l r r r c r @{}}",
         r"\toprule",
         (
             f"\\textbf{{{tt('col_exp')}}} & \\textbf{{{tt('col_model')}}} &"
             f" \\textbf{{{tt('col_dataset')}}} & \\textbf{{{tt('col_n')}}} &"
             f" \\textbf{{{tt('col_type')}}} & \\textbf{{{tt('col_config')}}} &"
             f" \\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}}"
+            f" & \\textbf{{{tt('col_eff')}}}\\,{tt('unit_eff')}"
             f" & \\textbf{{VRAM}} & \\textbf{{Spd}} \\\\"
         ),
         r"\midrule",
@@ -927,22 +955,26 @@ def gen_ablation_table(
                 u_str = _fmt_u(u_val)
                 vram_val = _get_metric(agg, exp, cfg_idx, "vram_peak_mb")
                 vram_str = _fmt_vram(vram_val)
+                eff_str = _fmt_eff(_get_eff(agg, exp, cfg_idx))
                 spd_str = _fmt_spd(spd)
                 if is_best:
-                    t_str = r"\cellcolor{best}\textbf{" + t_str + "}"
-                    u_str = r"\cellcolor{best}\textbf{" + u_str + "}"
-                    spd_str = r"\cellcolor{best}\textbf{" + spd_str + "}"
+                    t_str, u_str, eff_str, vram_str, spd_str = (
+                        r"\cellcolor{best}\textbf{" + c + "}"
+                        for c in (t_str, u_str, eff_str, vram_str, spd_str)
+                    )
                 cfg_cell = tree_prefix[cfg_idx] + cfg_label.replace("_", r"\_")
                 # Exp/Modelo/Dataset/N/Tipo only on first sub-row (Baseline)
                 if cfg_idx == 0:
                     row = (
                         f"{exp} & {modelo_cell} & {dataset_cell} & {n_str} & {tipo_cell}"
-                        f" & {cfg_cell} & {t_str} & {u_str} & {vram_str} & {spd_str} \\\\"
+                        f" & {cfg_cell} & {t_str} & {u_str} & {eff_str}"
+                        f" & {vram_str} & {spd_str} \\\\"
                     )
                 else:
                     row = (
                         f" & & & & & {cfg_cell}"
-                        f" & {t_str} & {u_str} & {vram_str} & {spd_str} \\\\"
+                        f" & {t_str} & {u_str} & {eff_str}"
+                        f" & {vram_str} & {spd_str} \\\\"
                     )
                 body.append(row)
 
@@ -963,6 +995,8 @@ def gen_ablation_table(
         + tt("legend_t")
         + "\n"
         + tt("legend_u")
+        + "\n"
+        + tt("legend_eff")
         + "\n"
         + tt("legend_vram")
         + "\n"
