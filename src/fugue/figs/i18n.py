@@ -208,6 +208,13 @@ _PLOT: dict[str, dict[str, str]] = {
         "size_small": "Modelos pequeños",
         "size_medium": "Modelos medianos",
         "size_large": "Modelos grandes",
+        # Workload types, as a figure's facet title. The abbreviations the
+        # tables use for the same values live in gen_tables.TYPE_NAMES: a
+        # column header has three characters and a title has a line.
+        "workload_ensemble": "Ensamble",
+        "workload_cv": "Validación cruzada",
+        "workload_hpo": "Búsqueda de hiperparámetros",
+        "workload_multi_model": "Multi-modelo",
         # What the marks mean — on the figure, not only in the caption
         # Executor labels. The registry holds the English name, since it is
         # core code and core code is English; the figures of a thesis in
@@ -280,6 +287,12 @@ _PLOT: dict[str, dict[str, str]] = {
         "size_small": "Small models",
         "size_medium": "Medium models",
         "size_large": "Large models",
+        # Workload types, as a figure's facet title. The abbreviations the
+        # tables use for the same values live in gen_tables.TYPE_NAMES.
+        "workload_ensemble": "Ensemble",
+        "workload_cv": "Cross-validation",
+        "workload_hpo": "Hyperparameter search",
+        "workload_multi_model": "Multi-model",
         # What the marks mean — on the figure, not only in the caption
         "exec_unified_model": "Unified Model",
         # Trade-off figures
