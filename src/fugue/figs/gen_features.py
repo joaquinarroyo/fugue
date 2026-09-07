@@ -37,7 +37,6 @@ from pathlib import Path
 from typing import Any
 
 import matplotlib.pyplot as plt
-import numpy as np
 import pandas as pd
 from matplotlib import patheffects
 from matplotlib.ticker import FuncFormatter, MaxNLocator
@@ -191,9 +190,15 @@ class Ladder:
 # same branch with the same colour. Changing one without the other is what put
 # the two figures out of step in the first place.
 _TRUNK_SHADES: tuple[str, ...] = ("#AAAAAA", "#555555")
+# The first two are the pair the document mirrors; a ladder with more
+# branches than the thesis draws gets hues that are only this figure's, kept
+# clear of the executor palette the same way. Past the fourth they wrap, and
+# two branches share a hue — visible, but the positions still separate them.
 _BRANCH_SHADES: tuple[tuple[str, ...], ...] = (
     ("#7373FF", "#0000BF"),  # blue!55, blue!75!black
     ("#008000", "#004D00"),  # green!50!black, green!30!black
+    ("#B07AA1", "#6B4166"),  # mauve
+    ("#5FA8A0", "#2E5F59"),  # teal
 )
 
 
@@ -250,7 +255,7 @@ class Layout:
     each gap.
     """
 
-    positions: np.ndarray
+    positions: tuple[float, ...]
     #: What each rung's bar is filled with.
     colours: tuple[str, ...]
     #: What the speedup figure draws each rung in: its bar's shade, except on
@@ -293,7 +298,7 @@ class Layout:
             _shades(0)[-1] if branch == 0 else colour
             for branch, colour in zip(branches, colours)
         )
-        return cls(np.array(positions), tuple(colours), lines, separators)
+        return cls(tuple(positions), tuple(colours), lines, separators)
 
 
 @dataclass(frozen=True)
@@ -308,6 +313,9 @@ class Declaration:
     executor: str
     ladder: Ladder
     layout: Layout
+    #: The feature keys this executor declares, which is what tells a token
+    #: of a removed feature from one of a feature it still has.
+    keys: tuple[str, ...]
     #: ``(compile, features signature)`` per rung, asked of the executor that
     #: runs it rather than transcribed. These strings are what the CSV is
     #: filtered by, so a copy that drifts empties every figure below without
@@ -317,15 +325,15 @@ class Declaration:
     @classmethod
     def of(cls, sweep: str) -> Declaration:
         for spec, declared in declared_sweeps():
-            if declared.name != sweep:
-                continue
             features = spec.features()
-            assert features is not None  # declared_sweeps only yields from one
+            if declared.name != sweep or features is None:
+                continue
             ladder = Ladder.of(declared)
             return cls(
                 executor=spec.slug,
                 ladder=ladder,
                 layout=Layout.of(ladder),
+                keys=tuple(f.key for f in features.features),
                 configs=tuple(
                     (
                         rung.compile,
@@ -425,15 +433,29 @@ def _order_key(exp_id: str, reg: dict) -> tuple[int, int, str]:
     )
 
 
-def _strip_legacy_tokens(features: pd.Series) -> pd.Series:
-    """Drop the ``,br:0`` / ``,br:1`` token old rows carry (batch_rr, removed).
+def _strip_undeclared(features: pd.Series, keys: tuple[str, ...]) -> pd.Series:
+    """Drop the tokens of features the declaration no longer has.
+
+    A signature is one token per declared feature, so a token keyed on
+    anything else is what a removed flag left behind — ``br:0`` here, from
+    the unified model's ``batch_rr``. Written as "keep what is declared"
+    rather than as that one token: this figure is drawn for whoever declares
+    a ladder now, and an executor whose own feature happened to be keyed
+    ``br`` would have had it stripped out of its own rows and matched
+    nothing at all.
 
     Deliberately local rather than a repair in ``plotter.load_data``: this is
     the one report that matches whole signatures against a declaration, and
     every other reader groups on the raw column, where a legacy row and its
     modern twin are two configurations on purpose.
     """
-    return features.fillna("").astype(str).str.replace(r",br:[01]", "", regex=True)
+
+    def declared_only(signature: str) -> str:
+        return ",".join(
+            token for token in signature.split(",") if token.split(":")[0] in keys
+        )
+
+    return features.fillna("").astype(str).map(declared_only)
 
 
 def _by_the_declaring_executor(decl: Declaration, groups: pd.DataFrame) -> Any:
@@ -471,7 +493,7 @@ def sweep_experiments(
     # Read off the columns rather than out of a copy of the frame: this is
     # asked of the unfiltered results three times per render.
     swept = groups_df[
-        (_strip_legacy_tokens(groups_df["features"]) == baseline_features)
+        (_strip_undeclared(groups_df["features"], decl.keys) == baseline_features)
         & (groups_df["compile"].astype(bool) == compiled_baseline)
         & _by_the_declaring_executor(decl, groups_df)
     ]
@@ -488,12 +510,9 @@ def _families(exps: list[str], reg: dict) -> list[tuple[str, list[str]]]:
     from its caller too, and grouping by adjacency printed one sub-heading
     twice for a list that happened to interleave.
     """
-    grouped = []
-    for family in _FAMILY_ORDER:
-        members = [exp for exp in exps if family_of(reg.get(exp, {})) == family]
-        if members:
-            grouped.append((family, members))
-    return grouped
+    of = {exp: family_of(reg.get(exp, {})) for exp in exps}
+    grouped = [(f, [e for e in exps if of[e] == f]) for f in _FAMILY_ORDER]
+    return [(family, members) for family, members in grouped if members]
 
 
 # ── Data loading ──────────────────────────────────────────────────────────────
@@ -525,7 +544,7 @@ def load_sweep(
     df = groups_df[mask].copy()
 
     if "features" in df.columns:
-        df["features"] = _strip_legacy_tokens(df["features"])
+        df["features"] = _strip_undeclared(df["features"], decl.keys)
 
     df = filter_by_gpu(df, gpu_filter)
 
@@ -776,7 +795,7 @@ def _plot_throughput(
         # where the branch order puts it, and a sweep that declares its
         # branches interleaved has its widest bar somewhere in the middle of
         # the list. Framing on the ends dropped whole branches off the panel.
-        ax.set_xlim(positions.min() - 0.55, positions.max() + 0.55)
+        ax.set_xlim(min(positions) - 0.55, max(positions) + 0.55)
         if top > 0:
             # Room for the label over the tallest bar.
             ax.set_ylim(0, top * 1.18)
@@ -870,6 +889,29 @@ def _label_rows(count: int) -> list[int]:
     return [_ROW_UPPER + step * k for k in range(count)]
 
 
+#: Where a value sits relative to its own marker. Above on a lone rung;
+#: alternating above and below where a depth carries several, one slot each,
+#: because the branches run within a few percent of each other on most
+#: experiments and two numbers on one side of one x land on top of each
+#: other. The offsets used to be chosen by branch number, which gave every
+#: odd branch the same slot.
+_VALUE_ALONE = 8
+_VALUE_ABOVE = 7
+_VALUE_BELOW = -8
+_VALUE_STEP = 9
+
+
+def _value_rows(count: int) -> list[int]:
+    """The vertical offset of each value printed at one x position."""
+    if count == 1:
+        return [_VALUE_ALONE]
+    rows = []
+    for k in range(count):
+        away = _VALUE_STEP * (k // 2)
+        rows.append(_VALUE_ABOVE + away if k % 2 == 0 else _VALUE_BELOW - away)
+    return rows
+
+
 def _plot_speedup(
     decl: Declaration,
     agg: Cells,
@@ -930,18 +972,16 @@ def _plot_speedup(
         # branches alternate above and below, the trunk writes above, and the
         # halo carries whichever still has to cross something.
         for depth, rungs in by_depth.items():
-            for i in rungs:
+            for i, offset in zip(rungs, _value_rows(len(rungs))):
                 if math.isnan(spd[i]):
                     continue
-                branch = ladder.branch(i)
-                above = branch == 0 or branch % 2 == 1
                 ax.annotate(
                     f"{spd[i]:.2f}×",
                     (depth, spd[i]),
-                    xytext=(0, 8 if branch == 0 else (7 if above else -8)),
+                    xytext=(0, offset),
                     textcoords="offset points",
                     ha="center",
-                    va="baseline" if above else "top",
+                    va="baseline" if offset > 0 else "top",
                     fontsize=6.5,
                     color=colours[i],
                     path_effects=_LABEL_HALO,
@@ -1074,7 +1114,7 @@ def _spd_legend(decl: Declaration) -> str:
     Substituted by hand rather than with ``format``: the string is LaTeX
     and every other brace in it is the document's, not a placeholder.
     """
-    return tt("legend_spd_base").replace("{rung}", decl.labels[0])
+    return tt("legend_spd_base").replace("{rung}", _tex(decl.labels[0]))
 
 
 def _caption(decl: Declaration, groups: list[tuple[str, list[str]]]) -> str:
@@ -1183,9 +1223,7 @@ def gen_sweep_table(
                         r"\cellcolor{best}\textbf{" + c + "}"
                         for c in (t_str, u_str, eff_str, vram_str, spd_str)
                     )
-                cfg_cell = tree_prefix(decl.ladder, cfg_idx) + cfg_label.replace(
-                    "_", r"\_"
-                )
+                cfg_cell = tree_prefix(decl.ladder, cfg_idx) + _tex(cfg_label)
                 # Exp/Model/Dataset/N/Type only on the first sub-row
                 if cfg_idx == 0:
                     row = (
@@ -1272,6 +1310,13 @@ def generate(
 
     reg = load_registry()
     exps = sweep_experiments(decl, df, reg)
+    if not exps:
+        # Rows of the sweep, but not its first rung: the GPU filter kept the
+        # card the extensions ran on and dropped the one the baseline did.
+        # There is nothing to measure against, and a table of no experiments
+        # still compiles — into a header and a caption naming none.
+        print(f"  [{sweep}] No first rung under this filter — skipping.")
+        return
     gpu_label = extract_gpu_name(df)
     plot_dir = out_dir / sweep
     gpu_info = f" ({gpu_label})" if gpu_label else ""

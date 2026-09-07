@@ -92,7 +92,8 @@ FUGUE_PLUGINS=tests/smoke_plugin.py fugue run \
     --model smoke_net --dataset smoke_clf --k 4 --epochs 1 \
     --exec seq mp ray unified_model --no-save-results
 
-# Render figures + tables from whatever the CSVs contain (base + HPO by default)
+# Render figures + tables from whatever the CSVs contain: every comparison
+# whose rows are present, one per declared feature sweep included
 fugue plots
 fugue plots --lang en   # English labels (default: es)
 
@@ -176,7 +177,7 @@ profiling/sim_layouts.py       # `fugue simulate`: runs the real estimator over 
 
 figs/plotter.py              # Plot functions — reads master CSVs
 figs/gen_tables.py           # LaTeX table generators (dynamic columns)
-figs/comparisons.py          # What `fugue plots` can draw: each declares its rows, its flags and whether `all` includes it
+figs/comparisons.py          # What `fugue plots` can draw: each declares its rows and its flags, and one is registered per declared sweep
 figs/gen_comparison.py       # The generic comparison: executors over a set of runs, with and without compile
 figs/interaction.py          # `--comparison interaction`: the compile effect against how long there is to amortise it, and each strategy's break-even
 figs/gen_quality.py          # Accuracy/loss parity, drawn when the results carry it
