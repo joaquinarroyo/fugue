@@ -43,6 +43,9 @@ from fugue.figs.gen_tables import (
     load_registry,
 )
 from fugue.figs.gen_tables import (
+    fmt_eff as _fmt_eff,
+)
+from fugue.figs.gen_tables import (
     fmt_vram as _fmt_vram,
 )
 from fugue.figs.i18n import pt, tt
@@ -150,15 +153,35 @@ def _ablation_rungs() -> list:
 #: way the executor says what colour it is.
 ABLATION_CONFIG_LABELS = [rung.name for rung in _ablation_rungs()]
 
-# Semantic colours per branch, light to dark: the trunk in greys, what streams
-# adds in greens, what compiling adds in oranges. A tuple per branch rather than
-# one colour per rung, so which shade a rung gets follows from where it sits in
-# its branch instead of from a list somebody has to keep aligned.
+# Semantic colours per branch, light to dark: a rung's shade follows from where
+# it sits in its branch, so the terminal is the dark end of its own hue in every
+# figure that draws this tree.
+#
+# Blue and green, and specifically the ones figure 4.1 of the thesis already
+# uses for its own two-way split: ``blue!20``/``blue!55`` and
+# ``green!22``/``green!50!black``. The document's TikZ figures are drawn in that
+# washed blue/orange/green grammar, and a pair invented outside it reads as a
+# different document. The washes are far enough from the saturated executor
+# palette (``core/executors/registry.py``) that neither says "MPS" or "unified
+# model" the way the old saturated green and orange did.
+#
+# The thesis mirrors these values in ``paper/preamble.tex`` (``\definecolor``
+# ``branchstreams`` and friends) so the TikZ tree beside this figure encodes the
+# same branch with the same colour. Changing one without the other is what put
+# the two figures out of step in the first place.
 _BRANCH_PALETTE: dict[str, tuple[str, ...]] = {
     "trunk": ("#AAAAAA", "#555555"),
-    "streams": ("#2CA02C", "#1A7A1A"),
-    "compile": ("#FF7F0E", "#D62728"),
+    "streams": ("#7373FF", "#0000BF"),  # blue!55, blue!75!black
+    "compile": ("#008000", "#004D00"),  # green!50!black, green!30!black
 }
+
+#: The trunk, and each branch's base and terminal shade, by the names the
+#: line plot uses. Read off ``_BRANCH_PALETTE`` rather than repeated: the two
+#: used to be separate literals and drifted -- the bar chart compiled in
+#: ``#FF7F0E`` while the line plot compiled in ``#D6601D``.
+_COLOR_TRUNK = _BRANCH_PALETTE["trunk"][1]
+_COLOR_STREAMS, _COLOR_STREAMS_TERM = _BRANCH_PALETTE["streams"]
+_COLOR_COMPILE, _COLOR_COMPILE_TERM = _BRANCH_PALETTE["compile"]
 
 #: Distance between two branches, in bar widths. Wide enough to read as a gap.
 _BRANCH_GAP = 1.1
@@ -247,17 +270,6 @@ def exp_description(exp_id: str, reg: dict | None = None) -> str:
     return rf"{kind}\,(K={get_k(cfg)})"
 
 
-# Line colors for speedup plot (one per experiment)
-_EXP_COLORS: dict[str, str] = {
-    "E16": "#4C72B0",
-    "E17": "#C44E52",
-    "E15": "#8172B2",
-    "E12": "#937860",
-    "E06": "#55A868",
-    "E01": "#DD8452",
-}
-
-
 # ── Data loading ──────────────────────────────────────────────────────────────
 
 
@@ -320,7 +332,22 @@ def _build_agg(df: pd.DataFrame) -> pd.DataFrame:
     cols = ["throughput_group", "T_group", "gpu_util_mean"]
     if "vram_peak_mb" in df.columns:
         cols.append("vram_peak_mb")
+    # Energy efficiency is a ratio of two aggregated columns, so both have to
+    # survive the groupby. Averaging the ratio per run instead would weight a
+    # short run the same as a long one within the same cell.
+    cols += [c for c in ("total_samples", "energy_group") if c in df.columns]
     return df.groupby(["exp_id", "compile", "features"])[cols].mean().reset_index()
+
+
+def _get_eff(agg: pd.DataFrame, exp_id: str, config_idx: int) -> float:
+    """Samples per joule for one ablation cell; NaN where either term is missing."""
+    if "total_samples" not in agg or "energy_group" not in agg:
+        return float("nan")
+    samples = _get_metric(agg, exp_id, config_idx, "total_samples")
+    energy = _get_metric(agg, exp_id, config_idx, "energy_group")
+    if math.isnan(samples) or math.isnan(energy) or energy <= 0:
+        return float("nan")
+    return samples / energy
 
 
 # ── Plots ─────────────────────────────────────────────────────────────────────
@@ -519,10 +546,6 @@ _ROW_UPPER = -6
 _ROW_LOWER = -16
 _ROW_SINGLE = -11
 
-_COLOR_TRUNK = "#555555"
-_COLOR_STREAMS = "#2CA02C"
-_COLOR_COMPILE = "#D6601D"
-
 
 def _plot_speedup(
     agg: pd.DataFrame,
@@ -533,16 +556,21 @@ def _plot_speedup(
     """One subplot per experiment showing the bifurcated speedup ladder.
 
     Topology per subplot:
-        Baseline ─ Vmap ─┬─ Streams ─ C+FL     (streams branch, green)
-                         └─ Compile ─ D+FL       (compile branch, orange)
+        Baseline ─ Vmap ─┬─ Streams ─ C+FL     (streams branch, blue)
+                         └─ Compile ─ D+FL       (compile branch, green)
+
+    A terminal keeps its branch's hue and takes its dark shade, which is how the
+    TikZ tree facing this figure in the thesis marks the same node. The two used
+    to disagree: there the terminal kept the branch colour and thickened its
+    border, here it changed colour outright.
 
     X positions: 0=Baseline, 1=Vmap, 2=step (C and D), 3=terminal (C+FL and D+FL).
     """
     fig, axes_flat, _ = _ablation_grid(exps, height_per_row=13 / 3)
 
     x_baseline, x_vmap, x_step, x_terminal = 0, 1, 2, 3
-    _COLOR_CFL = "#1A7A1A"  # darker green for C+FL
-    _COLOR_DFL = "#D62728"  # red-orange for D+FL
+    _COLOR_CFL = _COLOR_STREAMS_TERM
+    _COLOR_DFL = _COLOR_COMPILE_TERM
 
     for ax, exp_id in zip(axes_flat, exps):
         vals = [_get_throughput(agg, exp_id, i) for i in range(len(ABLATION_CONFIGS))]
@@ -844,7 +872,13 @@ def gen_ablation_table(
 ) -> str:
     """Generate LaTeX ablation table (rows = experiments + config sub-rows).
 
-    Columns: Exp. | Model | Dataset | N | Configuration | T(s) | U(%) | Spd
+    Columns: Exp. | Model | Dataset | N | Type | Configuration | T(s) | U(%) |
+    Eff.(samples/J) | VRAM | Spd.
+
+    The shading marks the row that won on speedup, and it covers the whole
+    line: the other columns are that row's, not separate winners. It is the
+    rule the base and HPO tables already follow, where the fastest executor's
+    time, utilization, efficiency and speedup are shaded together.
     Multi-model experiments (E16/E17) use \\makecell to list all models/datasets.
     Best per experiment = config with lowest T_group.
     """
@@ -885,19 +919,23 @@ def gen_ablation_table(
         r"\hspace{2.0em}\tcorner ",
     ]
 
-    ncols = 10  # Exp + Modelo + Dataset + N + Tipo + Config + T + U + VRAM + Spd
+    # Exp + Modelo + Dataset + N + Tipo + Config + T + U + Ef + VRAM + Spd.
+    # Ef. sits beside the time it is traded against: this is the only table in
+    # the document where the energy cost of each extension can be read off.
+    ncols = 11
     body: list[str] = [
         r"\begingroup",
         r"\scriptsize",
         r"\renewcommand{\arraystretch}{1.15}",
-        r"\setlength{\tabcolsep}{4pt}",
-        r"\begin{tabular}{@{} l l l c l l r r c r @{}}",
+        r"\setlength{\tabcolsep}{3pt}",
+        r"\begin{tabular}{@{} l l l c l l r r r c r @{}}",
         r"\toprule",
         (
             f"\\textbf{{{tt('col_exp')}}} & \\textbf{{{tt('col_model')}}} &"
             f" \\textbf{{{tt('col_dataset')}}} & \\textbf{{{tt('col_n')}}} &"
             f" \\textbf{{{tt('col_type')}}} & \\textbf{{{tt('col_config')}}} &"
             f" \\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}}"
+            f" & \\textbf{{{tt('col_eff')}}}\\,{tt('unit_eff')}"
             f" & \\textbf{{VRAM}} & \\textbf{{Spd}} \\\\"
         ),
         r"\midrule",
@@ -927,22 +965,26 @@ def gen_ablation_table(
                 u_str = _fmt_u(u_val)
                 vram_val = _get_metric(agg, exp, cfg_idx, "vram_peak_mb")
                 vram_str = _fmt_vram(vram_val)
+                eff_str = _fmt_eff(_get_eff(agg, exp, cfg_idx))
                 spd_str = _fmt_spd(spd)
                 if is_best:
-                    t_str = r"\cellcolor{best}\textbf{" + t_str + "}"
-                    u_str = r"\cellcolor{best}\textbf{" + u_str + "}"
-                    spd_str = r"\cellcolor{best}\textbf{" + spd_str + "}"
+                    t_str, u_str, eff_str, vram_str, spd_str = (
+                        r"\cellcolor{best}\textbf{" + c + "}"
+                        for c in (t_str, u_str, eff_str, vram_str, spd_str)
+                    )
                 cfg_cell = tree_prefix[cfg_idx] + cfg_label.replace("_", r"\_")
                 # Exp/Modelo/Dataset/N/Tipo only on first sub-row (Baseline)
                 if cfg_idx == 0:
                     row = (
                         f"{exp} & {modelo_cell} & {dataset_cell} & {n_str} & {tipo_cell}"
-                        f" & {cfg_cell} & {t_str} & {u_str} & {vram_str} & {spd_str} \\\\"
+                        f" & {cfg_cell} & {t_str} & {u_str} & {eff_str}"
+                        f" & {vram_str} & {spd_str} \\\\"
                     )
                 else:
                     row = (
                         f" & & & & & {cfg_cell}"
-                        f" & {t_str} & {u_str} & {vram_str} & {spd_str} \\\\"
+                        f" & {t_str} & {u_str} & {eff_str}"
+                        f" & {vram_str} & {spd_str} \\\\"
                     )
                 body.append(row)
 
@@ -963,6 +1005,8 @@ def gen_ablation_table(
         + tt("legend_t")
         + "\n"
         + tt("legend_u")
+        + "\n"
+        + tt("legend_eff")
         + "\n"
         + tt("legend_vram")
         + "\n"
