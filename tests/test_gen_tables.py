@@ -268,6 +268,24 @@ def test_base_table_carries_the_registry_labels() -> None:
     assert "MPS" in tex
 
 
+def test_the_executor_column_is_translated_on_every_path() -> None:
+    """The registry label is English and is fixed when the module is imported.
+
+    This escaped twice: once through ``BASE_PARALLEL``, which
+    :func:`gen_tables._base_parallel` now resolves, and once through the
+    comparison, which built its own list from the same constant. Both paths
+    are asserted because the bug is not in either of them but in reaching for
+    the constant instead of the lookup.
+    """
+    from fugue.figs.gen_comparison import parallel_for_table
+
+    for parallel in (gt._base_parallel(), parallel_for_table(["unified_model"])):
+        labels = dict(parallel)
+        assert labels.get("unified_model") == "Modelo Unificado", (
+            f"untranslated label reached the table: {labels}"
+        )
+
+
 def test_base_table_renders_missing_cells_as_dashes() -> None:
     """An executor with no rows must not break the table."""
     agg = _agg_for_table()
