@@ -598,7 +598,11 @@ def _profile_figure(
     # curve normalised by its own count would read as "share of the campaign"
     # while measuring a share of whatever that executor happened to record,
     # and the curves are compared against each other.
-    total = df["exp_id"].nunique()
+    # Runs and not experiments: with both compile configurations in the frame
+    # each experiment contributes two, and a share out of fifteen would go
+    # past 100 %. What the curve says is on what fraction of the campaign's
+    # runs the strategy reached that factor.
+    total = len(df) / df["executor"].nunique() if df["executor"].nunique() else 1
     for ax, (col, title) in zip(axes, panels):
         sub = df.dropna(subset=[col])
         # The horizontal axis spans every compile slice, when the caller has
@@ -659,12 +663,18 @@ def generate(ctx: Context) -> None:
             print("  No data — skipping.")
             continue
         out_dir.mkdir(parents=True, exist_ok=True)
-        plot_power_time(df, out_dir, gpu_name, scale_df=both)
         # The laws are drawn once, over both slices, from the loop's last
         # pass: the factor lives inside the panel here the way it does in the
         # bar figures, so a second copy per slice would be the same figure
         # twice with half its points each.
         if compile_ == max(slices):
+            # Everything below is drawn once over both slices. The document
+            # takes one dimension per section and the compile factor has a
+            # section of its own; a figure per configuration splits the
+            # campaign in half twice and asks the reader to compare across
+            # panels, which is the comparison a panel is worst at.
+            plot_power_time(both, ctx.out_dir, gpu_name, scale_df=both)
+            plot_profile(both, ctx.out_dir, gpu_name, scale_df=both)
             plot_vram_law(both, ctx.out_dir, gpu_name, scale_df=both)
             plot_vram_law(
                 both,
@@ -686,7 +696,6 @@ def generate(ctx: Context) -> None:
                 fname="tradeoff_energy_law.png",
                 law_key="energy_law",
             )
-        plot_profile(df, out_dir, gpu_name, scale_df=both)
 
 
 def rows(groups: pd.DataFrame) -> pd.Series:

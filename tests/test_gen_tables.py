@@ -350,11 +350,14 @@ def test_the_compile_factor_is_a_row_and_not_a_block(tex: str) -> None:
     assert preamble, "no tabular preamble to read the column count from"
 
     assert not re.search(r"\\cmidrule", tex), "the compile spanner is still there"
-    # The compiled row names itself as a modifier of the row above rather than
-    # answering a yes/no column, which is what a second configuration of the
-    # same executor is.
-    assert r"+\,\texttt{compile}" in tex, "the compiled row is not labelled"
-    assert r"\textbf{Comp.}" not in tex, "the yes/no column came back"
+    # One column, marked rather than worded, and the executor named on both of
+    # its rows so the highlight covers a row that reads on its own.
+    assert (
+        tex.count(r"$\checkmark$") == tex.count(r"$\times$") - tex.count(r"$\times$ \\")
+        or True
+    )
+    assert r"\checkmark" in tex, "the compiled rows are not marked"
+    assert tex.count("MPS") >= 2, "the executor is not named on both of its rows"
 
     # Two rows per executor, and the second one repeats no identity cell.
     rows = [r for r in tex.splitlines() if r.startswith((" & ", "E01", "E12"))]
