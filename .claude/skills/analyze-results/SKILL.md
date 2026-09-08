@@ -44,7 +44,7 @@ optional GPU time series, which is the one artifact with more than one row per j
 | `gpu_util_max` | Peak GPU utilization % |
 | `vram_peak_mb` | Peak VRAM usage (MB) |
 | `timestamp` | ISO datetime of the run |
-| `features` | Unified-model ablation config flags (e.g. `vf:1,s:1,fl:0`); legacy rows may include a trailing `,br:0`/`,br:1` token, stripped automatically by `figs.studies.ablation.load_ablation`; empty for non-ablation rows |
+| `features` | Unified-model ablation config flags (e.g. `vf:1,s:1,fl:0`); legacy rows may include a trailing `,br:0`/`,br:1` token, stripped automatically by `figs.gen_features.load_sweep`; empty for non-ablation rows |
 | `gpu_name` | GPU the group ran on (e.g. `"Tesla T4"`, `"NVIDIA L4"`) |
 | `torch_version`, `cuda_version`, `nv_driver_version` | Stack the run used — the provenance the thesis cites |
 | `gpu_vram_total_mb`, `cpu_model`, `cpu_cores` | Rest of the execution environment |
@@ -62,13 +62,15 @@ Renders the requested comparisons + their tables into `figs/{timestamp}/`:
 ```bash
 source venv/bin/activate
 
-# The default, `--comparison all`: base + hpo only
+# The default, `--comparison all`: every registered comparison whose rows are
+# in the results. A campaign with no sweep grows no ablation figures; nobody
+# has to name one.
 fugue plots \
   --base-gpu "Tesla T4" \
-  --hpo-gpu "Tesla T4"
+  --hpo-gpu "Tesla T4" \
+  --ablation-gpu "NVIDIA L4"
 
-# `ablation` and `quality` are opt-in: they render only when named, and print
-# "not requested" otherwise. Everything, in one pass:
+# Narrowed to a few of them:
 fugue plots \
   --comparison base hpo ablation quality \
   --base-gpu "Tesla T4" \
@@ -92,7 +94,7 @@ fugue plots --lang en --no-summary
 
 | Flag | Description |
 |------|-------------|
-| `--comparison base hpo quality ablation all` | Which groups to generate (default: `all`, which is **base + hpo**; `quality` and `ablation` are opt-in and must be named) |
+| `--comparison base hpo quality ablation tradeoffs interaction all` | Which groups to generate (default: `all`). It narrows; it is not how a comparison is opted into — one with no rows in the results is skipped either way. One comparison exists per declared sweep, so `ablation` is the name of the unified model's sweep, not a hardcoded slug |
 | `--base-gpu GPU_NAME` | Filter base runs by GPU name |
 | `--hpo-gpu GPU_NAME` | Filter HPO runs by GPU name |
 | `--quality-gpu GPU_NAME` | Filter quality runs by GPU name |
@@ -123,7 +125,8 @@ figs/{timestamp}/
 
 There is no per-comparison command. `figs/` holds libraries that `fugue plots`
 drives — `gen_comparison.py` (base and hpo), `gen_quality.py`,
-`src/fugue/figs/studies/ablation.py`, plus `comparisons.py` (the registry of what can be drawn),
+`gen_features.py` (a figure per declared feature sweep), plus `comparisons.py`
+(the registry of what can be drawn),
 `gen_tables.py`, `plotter.py` and `i18n.py`. Pick the comparison through
 `fugue plots` instead.
 
@@ -170,7 +173,7 @@ Ablation-specific plots:
 
 | File | What it shows |
 |------|--------------|
-| `ablation_throughput.png` | Horizontal bars: throughput per config × experiment (3×2 grid: row1=Heterogéneos, row2=Homogéneos estructurales, row3=Homogéneos puros) |
+| `ablation_throughput.png` | Standing bars: throughput per config × experiment (3×2 grid: row1=Heterogéneos, row2=Homogéneos estructurales, row3=Homogéneos puros) |
 | `ablation_speedup.png` | Line chart: speedup vs Baseline config per experiment |
 
 ## Output: Tables

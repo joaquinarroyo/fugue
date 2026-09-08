@@ -92,7 +92,8 @@ FUGUE_PLUGINS=tests/smoke_plugin.py fugue run \
     --model smoke_net --dataset smoke_clf --k 4 --epochs 1 \
     --exec seq mp ray unified_model --no-save-results
 
-# Render figures + tables from whatever the CSVs contain (base + HPO by default)
+# Render figures + tables from whatever the CSVs contain: every comparison
+# whose rows are present, one per declared feature sweep included
 fugue plots
 fugue plots --lang en   # English labels (default: es)
 
@@ -176,11 +177,11 @@ profiling/sim_layouts.py       # `fugue simulate`: runs the real estimator over 
 
 figs/plotter.py              # Plot functions — reads master CSVs
 figs/gen_tables.py           # LaTeX table generators (dynamic columns)
-figs/comparisons.py          # What `fugue plots` can draw: each declares its rows, its flags and whether `all` includes it
+figs/comparisons.py          # What `fugue plots` can draw: each declares its rows and its flags, and one is registered per declared sweep
 figs/gen_comparison.py       # The generic comparison: executors over a set of runs, with and without compile
 figs/interaction.py          # `--comparison interaction`: the compile effect against how long there is to amortise it, and each strategy's break-even
-figs/gen_quality.py          # Accuracy/loss parity (opt-in: --comparison quality)
-figs/studies/ablation.py     # A study, not general reporting: one executor's feature ladder (opt-in: --comparison ablation)
+figs/gen_quality.py          # Accuracy/loss parity, drawn when the results carry it
+figs/gen_features.py         # A figure per declared feature sweep: the ladder read as the tree it is, one comparison per sweep
 figs/gen_all_plots.py        # Master script: walks the registry → figs/{timestamp}/{comparison}/
 figs/i18n.py                 # String registry: pt(key) for plots, tt(key) for LaTeX; set_lang("es"|"en")
 figs/sizes.py                # What a size class costs per job, read from ram_profiles.json instead of written into the labels

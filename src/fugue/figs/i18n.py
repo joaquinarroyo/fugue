@@ -90,22 +90,27 @@ _TABLE: dict[str, dict[str, str]] = {
         "series_hyperband": r"\quad\textbf{HB}: Hyperband.",
         # Conjunction used in caption phrases ("MPS y Ray")
         "and_connector": "y",
-        # Ablation table strings
+        # Feature-sweep table strings. The caption is a template: the executor
+        # that declares the sweep, how many experiments were swept, and the
+        # families that turned up, rather than six ids and three families that
+        # a second campaign would not have.
         "col_config": "Configuración",
-        "col_branch": "Rama",
-        "branch_trunk": "Tronco",
-        "branch_streams": "Streams",
-        "branch_compile": "Compile",
-        "caption_ablation": r"Estudio de ablaci\'on de extensiones del Modelo Unificado en seis experimentos,"
-        r" agrupados en heterog\'eneos (E16--E17), homog\'eneos estructurales"
-        r" (E15, E12) y homog\'eneos puros (E06, E01)."
+        "caption_sweep": r"Barrido de configuraciones del {executor} en {n} experimentos,"
+        r" agrupados en {groups}."
         r" Cada nodo del \'arbol activa su extensi\'on sobre las del nodo padre"
         r" (configuraciones incrementales).",
-        "legend_spd_base": r"\quad\textbf{Spd}\,$=T_{\text{Baseline}}/T_{\text{config}}$: \emph{speedup} relativo al tiempo de la configuraci\'on \emph{Baseline}.",
-        "ablation_heterogeneous": "Heterogéneos",
-        "ablation_struct_homog": "Homogéneos estructurales",
-        "ablation_pure_homog": "Homogéneos puros",
-        "ablation_other": "Otros",
+        # ``{rung}`` is substituted textually (see ``gen_features._spd_legend``):
+        # every other brace here is LaTeX's, so ``format`` cannot be used. It
+        # names the rung the speedup is measured against, which is the sweep's
+        # first one and not the word "Baseline".
+        "legend_spd_base": r"\quad\textbf{Spd}\,$=T_{\text{{rung}}}/T_{\text{config}}$: \emph{speedup} relativo al tiempo de la configuraci\'on \emph{{rung}}.",
+        # What an experiment's jobs have in common, which is the axis the
+        # sweep figures group by. Derived from the workload, not from a list
+        # of ids, so they are not the ablation's strings any more.
+        "family_heterogeneous": "Heterogéneos",
+        "family_struct_homog": "Homogéneos estructurales",
+        "family_pure_homog": "Homogéneos puros",
+        "family_other": "Otros",
         # Aggregate tables, one per dimension. The workload names themselves
         # are plot strings (``pt``), because the facet titles need them too and
         # one spelling is enough.
@@ -223,22 +228,17 @@ _TABLE: dict[str, dict[str, str]] = {
         "series_hyperband": r"\quad\textbf{HB}: Hyperband.",
         # Conjunction used in caption phrases ("MPS and Ray")
         "and_connector": "and",
-        # Ablation table strings
+        # Feature-sweep table strings
         "col_config": "Configuration",
-        "col_branch": "Branch",
-        "branch_trunk": "Trunk",
-        "branch_streams": "Streams",
-        "branch_compile": "Compile",
-        "caption_ablation": r"Unified model extension ablation study across six experiments,"
-        r" grouped into heterogeneous (E16--E17), structurally homogeneous"
-        r" (E15, E12) and purely homogeneous (E06, E01)."
+        "caption_sweep": r"Configuration sweep of the {executor} across {n} experiments,"
+        r" grouped into {groups}."
         r" Each tree node activates its extension on top of the parent's"
         r" (incremental configurations).",
-        "legend_spd_base": r"\quad\textbf{Spd}\,$=T_{\text{Baseline}}/T_{\text{config}}$: speedup relative to the Baseline configuration wall-clock time.",
-        "ablation_heterogeneous": "Heterogeneous",
-        "ablation_struct_homog": "Structurally homogeneous",
-        "ablation_pure_homog": "Purely homogeneous",
-        "ablation_other": "Other",
+        "legend_spd_base": r"\quad\textbf{Spd}\,$=T_{\text{{rung}}}/T_{\text{config}}$: speedup relative to the {rung} configuration wall-clock time.",
+        "family_heterogeneous": "Heterogeneous",
+        "family_struct_homog": "Structurally homogeneous",
+        "family_pure_homog": "Purely homogeneous",
+        "family_other": "Other",
         # Aggregate tables, one per dimension. The workload names themselves
         # are plot strings (``pt``).
         "col_all": "All",
@@ -385,17 +385,17 @@ _PLOT: dict[str, dict[str, str]] = {
         "evram_xlabel": "Pico de VRAM, relativo al Baseline",
         "evram_ylabel": "Energía consumida, relativa al Baseline",
         "evram_baseline": "Baseline",
-        # Ablation plots
-        "ablation_throughput_ylabel": "Rendimiento (muestras/s)",
-        "ablation_speedup_ylabel": "Speedup (vs. Baseline del Modelo Unificado)",
-        "ablation_xlabel": "Configuraci\u00f3n",
-        "ablation_heterogeneous": "Heterog\u00e9neos",
-        "ablation_struct_homog": "Homog\u00e9neos estructurales",
-        "ablation_pure_homog": "Homog\u00e9neos puros",
-        "ablation_other": "Otros",
-        "branch_trunk": "Tronco",
-        "branch_streams": "Rama: Streams",
-        "branch_compile": "Rama: Compile",
+        # Feature-sweep plots, keyed on no sweep in particular: whoever
+        # declares a ladder is drawn with these. The speedup is a template
+        # because what it is measured against is the sweep's first rung, of
+        # the executor that declared it, and the key it replaces spelled
+        # "Baseline del Modelo Unificado" into the string.
+        "sweep_throughput_ylabel": "Rendimiento (muestras/s)",
+        "sweep_speedup_ylabel": "Speedup (vs. {rung} del {executor})",
+        "family_heterogeneous": "Heterog\u00e9neos",
+        "family_struct_homog": "Homog\u00e9neos estructurales",
+        "family_pure_homog": "Homog\u00e9neos puros",
+        "family_other": "Otros",
         # GPU footer label
     },
     "en": {
@@ -466,17 +466,13 @@ _PLOT: dict[str, dict[str, str]] = {
         "evram_xlabel": "Peak VRAM, relative to the Baseline",
         "evram_ylabel": "Energy consumed, relative to the Baseline",
         "evram_baseline": "Baseline",
-        # Ablation plots
-        "ablation_throughput_ylabel": "Throughput (samples/s)",
-        "ablation_speedup_ylabel": "Speedup (vs. Unified Model Baseline)",
-        "ablation_xlabel": "Configuration",
-        "ablation_heterogeneous": "Heterogeneous",
-        "ablation_struct_homog": "Structurally homogeneous",
-        "ablation_pure_homog": "Purely homogeneous",
-        "ablation_other": "Other",
-        "branch_trunk": "Trunk",
-        "branch_streams": "Branch: Streams",
-        "branch_compile": "Branch: Compile",
+        # Feature-sweep plots
+        "sweep_throughput_ylabel": "Throughput (samples/s)",
+        "sweep_speedup_ylabel": "Speedup (vs. {executor} {rung})",
+        "family_heterogeneous": "Heterogeneous",
+        "family_struct_homog": "Structurally homogeneous",
+        "family_pure_homog": "Purely homogeneous",
+        "family_other": "Other",
         # GPU footer label
     },
 }
