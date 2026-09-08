@@ -47,8 +47,8 @@ _TABLE: dict[str, dict[str, str]] = {
         "col_compile": "Compilado",
         "compile_no_mark": r"$\times$",
         "compile_yes_mark": r"$\checkmark$",
-        "col_n": "$N$",
-        "col_executor": "Ejecutor",
+        "col_n": "$K$",
+        "col_executor": "Estrategia",
         "col_time": "Tiempo",
         "col_eff": "Ef.",
         "col_thr": "Thr.",
@@ -71,7 +71,7 @@ _TABLE: dict[str, dict[str, str]] = {
         r" en experimentos HPO, con y sin \texttt{{torch.compile}}.{ray_note}",
         "caption_ray_note": "\n  En Ray se distingue por \\emph{trial scheduler}.",
         # Legend lines
-        "legend_n": r"\textbf{$N$}: n\'{u}mero de \emph{jobs} del grupo.",
+        "legend_n": r"\textbf{$K$}: n\'{u}mero de \emph{jobs} del grupo.",
         "legend_t": r"\quad\textbf{Tiempo}\,(s): del grupo completo.",
         "legend_u": r"\quad\textbf{$U$}\,(\%): utilizaci\'{o}n media del dispositivo.",
         "legend_eff": r"\quad\textbf{Ef.}\,(m/J): muestras procesadas sobre energ\'{i}a consumida.",
@@ -80,7 +80,7 @@ _TABLE: dict[str, dict[str, str]] = {
         r" modo que un n\'{u}mero mayor siempre es menos tiempo."
         r"\quad Resaltada, la de menor tiempo del experimento.",
         "legend_vram": r"\quad\textbf{VRAM}\,(GB): pico de memoria de v\'{i}deo del grupo.",
-        "legend_n_hpo": r"\textbf{$N$}: n\'{u}mero de \emph{trials} HPO."
+        "legend_n_hpo": r"\textbf{$K$}: n\'{u}mero de \emph{trials} HPO."
         r"\quad\textbf{Thr.}\,(m/s): miles de muestras por segundo.",
         # Series notes (HPO legend)
         "series_mp": r"\quad\textbf{MPS}: \emph{scheduler} na\"{i}ve.",
@@ -152,7 +152,7 @@ _TABLE: dict[str, dict[str, str]] = {
         "integral_row_mp": "MPS",
         "integral_row_ray_fifo": "Ray (FIFO)",
         "integral_row_ray_best": "Ray (mejor plan.)",
-        "integral_row_unified_model": "Modelo Unif.",
+        "integral_row_unified_model": "Modelo Unificado",
         "caption_integral": r"S\'{i}ntesis por estrategia sobre E01--E15, en las"
         r" dos configuraciones de compilaci\'{o}n.",
         "legend_integral": r"Cada celda es la \textbf{mediana} y, entre"
@@ -187,7 +187,7 @@ _TABLE: dict[str, dict[str, str]] = {
         "col_compile": "Compiled",
         "compile_no_mark": r"$\times$",
         "compile_yes_mark": r"$\checkmark$",
-        "col_n": "$N$",
+        "col_n": "$K$",
         "col_executor": "Executor",
         "col_time": "Time",
         "col_eff": "Eff.",
@@ -208,7 +208,7 @@ _TABLE: dict[str, dict[str, str]] = {
         r" in HPO experiments, with and without \texttt{{torch.compile}}.{ray_note}",
         "caption_ray_note": "\n  Ray results are broken down by \\emph{trial scheduler}.",
         # Legend lines
-        "legend_n": r"\textbf{$N$}: number of \emph{jobs} in the group.",
+        "legend_n": r"\textbf{$K$}: number of \emph{jobs} in the group.",
         "legend_t": r"\quad\textbf{Time}\,(s): total wall-clock time.",
         "legend_u": r"\quad\textbf{$U$}\,(\%): mean GPU utilization.",
         "legend_eff": r"\quad\textbf{Eff.}: the group's energy efficiency, samples processed over energy consumed.",
@@ -219,7 +219,7 @@ _TABLE: dict[str, dict[str, str]] = {
         r"\quad The highlighted cell is the experiment's fastest ---one only,"
         r" across both configurations.",
         "legend_vram": r"\quad\textbf{VRAM}\,(GB): peak video memory for the group.",
-        "legend_n_hpo": r"\textbf{$N$}: number of HPO trials.",
+        "legend_n_hpo": r"\textbf{$K$}: number of HPO trials.",
         # Series notes (HPO legend)
         "series_mp": r"\quad\textbf{MPS}: parallel processes with CUDA MPS service active, na\"{i}ve scheduler.",
         "series_fifo": r"\quad\textbf{FIFO}: Ray \emph{First In First Out}.",
