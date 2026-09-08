@@ -26,28 +26,83 @@ gcloud billing budgets create \
   --threshold-rule=percent=0.9
 ```
 
+## 0.5. `gcloud` en macOS
+
+En la caja de desarrollo `gcloud` corre bajo el Python del sistema, y con 3.9
+**falla en silencio**: imprime el warning de versión, devuelve salida vacía y
+código 0. Parece que no hay cuentas ni proyecto configurado cuando sí los hay.
+Antes de creer cualquier respuesta de `gcloud`, apuntarlo a un intérprete 3.10+:
+
+```bash
+export CLOUDSDK_PYTHON=$(pyenv prefix 3.12.3)/bin/python3
+```
+
 ## 1. Conseguir la GPU
 
 Las T4 sufren stockout global seguido; la vez anterior hubo que barrer las 51
-zonas con T4 hasta encontrar capacidad. La consecuencia práctica importa más que
-el dato: **una vez que la instancia arranca, pararla es un riesgo** — puede no
-haber capacidad al re-encenderla. Presupuestar el cómputo de corrido.
+zonas con T4 hasta encontrar capacidad, y la siguiente también: 19 zonas
+agotadas antes de que `europe-central2-c` aceptara. **El barrido no es el plan
+B, es el plan.** La consecuencia práctica importa más que el dato: **una vez que
+la instancia arranca, pararla es un riesgo** — puede no haber capacidad al
+re-encenderla. Presupuestar el cómputo de corrido.
+
+Cuota: por defecto son **1 T4 por región y `GPUS_ALL_REGIONS=1`**, o sea una
+sola GPU en toda la cuenta. Alcanza para una campaña, pero no se pueden solapar
+dos instancias.
+
+```bash
+gcloud compute accelerator-types list --filter="name=nvidia-tesla-t4" \
+  --format="value(zone)" | sort > /tmp/t4_zones
+
+for Z in $(cat /tmp/t4_zones); do
+  OUT=$(gcloud compute instances create "$NAME" --zone="$Z" \
+      --machine-type=n1-standard-8 \
+      --accelerator=type=nvidia-tesla-t4,count=1 \
+      --maintenance-policy=TERMINATE \
+      --image-family=ubuntu-2204-lts --image-project=ubuntu-os-cloud \
+      --boot-disk-size=100GB --boot-disk-type=pd-balanced 2>&1)
+  [ $? -eq 0 ] && { echo "creada en $Z"; break; }
+  echo "$Z agotada"
+done
+```
+
+**No canalizar el `create` a `tail` dentro del `if`**: el código de salida de un
+pipeline es el del último comando, así que el `if` da verdadero siempre y el
+barrido «encuentra» capacidad en la primera zona que falló. Capturar la salida
+en una variable y mirar `$?`.
 
 Perfil que funcionó: `n1-standard-8` + 1× Tesla T4, Ubuntu 22.04, disco 100 GB,
 STANDARD (no spot), ~USD 0.73/hr.
+
+**La plataforma de CPU la asigna GCP según disponibilidad, y queda registrada
+en los datos**: `cpu_model` es una columna de `master_groups.csv`. La instancia
+T4 de agosto cayó en un Xeon a 2.00 GHz; la de septiembre, en Broadwell a
+2.20 GHz. Si las filas nuevas tienen que ser comparables con las viejas, fijarla
+con `--min-cpu-platform "Intel Skylake"` al crear —a costa de más stockout— o
+verificar por medición que la diferencia no mueve los tiempos.
 
 Para reproducir los workloads del paper UnifiedNN hace falta L4: E17 pica ~14 GB
 de VRAM. E16 entra en T4 (pico 1.3 GB).
 
 ## 2. Driver NVIDIA
 
-La imagen de Ubuntu 22.04 **viene sin driver**. Al instalar `cuda-drivers` el
-build de DKMS falla hasta instalar **gcc-12**: el kernel `6.8.0-1064-gcp` se
-compiló con gcc-12 y la imagen trae gcc-11.
+La imagen de Ubuntu 22.04 **viene sin driver**, y tampoco trae el repositorio
+CUDA de NVIDIA: `apt-cache policy cuda-drivers` no devuelve nada y el `install`
+muere con «Unable to locate package». Hay que agregar el keyring primero — este
+paso faltaba acá y costó una vuelta.
+
+Además, el build de DKMS falla hasta instalar **gcc-12**: los kernels `-gcp`
+(`6.8.0-1064`, `6.8.0-1066`) se compilaron con gcc-12 y la imagen trae gcc-11.
 
 ```bash
 sudo apt-get install -y gcc-12
+
+wget https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/cuda-keyring_1.1-1_all.deb
+sudo dpkg -i cuda-keyring_1.1-1_all.deb
+sudo apt-get update
+
 sudo apt-get install -y cuda-drivers      # -> driver 610.57.04 / CUDA 13.3
+sudo reboot                               # el módulo no carga hasta reiniciar
 ```
 
 Los drivers ≥580 renombraron el campo de `nvidia-smi` a `CUDA UMD Version:`.
