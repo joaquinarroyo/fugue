@@ -19,9 +19,10 @@ fugue plots --lang en   # English labels (default: es)
 
 Output lands in `figs/<timestamp>/`, one subdirectory per comparison rendered.
 
-By default that is the two generic ones — non-HPO and HPO — over whatever
-experiments the CSVs contain. `ablation` and `quality` answer questions specific
-to this thesis and only run when named: `fugue plots --comparison ablation`.
+By default that is every registered comparison whose rows are in the results,
+over whatever experiments the CSVs contain: a campaign with no sweep grows no
+ablation figures and one with no scheduled workloads grows no HPO ones. There is
+one comparison per feature sweep any executor declares, named after the sweep.
 
 ---
 
@@ -50,7 +51,7 @@ fugue plots --comparison base hpo
 | Flag | Effect |
 |---|---|
 | `--lang es\|en` | Output language for all labels, titles, axis names (default: `es`) |
-| `--comparison NAME…` | Which comparisons to render: `base`, `hpo`, `all` (= base + hpo), plus the opt-in `ablation` and `quality` |
+| `--comparison NAME…` | Which comparisons to render: `base`, `hpo`, `quality`, `interaction`, `tradeoffs`, one per declared sweep (`ablation`), or `all` (the default). It narrows what is drawn; one without rows is skipped either way |
 | `--experiments E01 E02` | Restrict every comparison to these experiments (default: all present in the data) |
 | `--base-executors seq mp ray unified_model` | Override which executors appear in `base` (default: all registered) |
 | `--hpo-executors seq mp ray unified_model` | Same for `hpo`. `quality` and `ablation` have no executor flag — their series are not executors |

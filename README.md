@@ -343,13 +343,16 @@ lets you pick executors, experiments and grouping by hand.
 fugue plots                                    # everything there is
 fugue plots --comparison base --lang en
 fugue plots --experiments E01 E02 E03          # only these
-fugue plots --comparison ablation              # extension study (opt-in)
-fugue plots --comparison quality               # accuracy parity (opt-in)
+fugue plots --comparison ablation              # the unified model's sweep
+fugue plots --comparison quality               # accuracy parity
 ```
 
-The last two answer questions specific to this thesis — how much each Unified
-Model extension contributes, and whether accuracy holds — so they have to be
-asked for by name: they are not in the default render.
+The last two answer questions specific to this campaign — how much each Unified
+Model extension contributes, and whether accuracy holds — but they are not
+opted into: like every comparison, they are drawn when the results have rows
+for them and skipped when they do not. `ablation` is the name of the sweep the
+unified model declares; an executor that declares another gets its own figure
+under its own name.
 
 ## Experiments
 

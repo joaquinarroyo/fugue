@@ -99,8 +99,8 @@ FIG_HEIGHT_IN = 3.3
 #   key above, and the value is read off the vertical axis.
 #
 # That is `_bar_plot` — every metric, a group of bars per experiment —
-# `figs/gen_quality.py` and the ablation ladder in
-# `figs/studies/ablation.py`, which was the last one lying down: its six
+# `figs/gen_quality.py` and the feature ladder in
+# `figs/gen_features.py`, which was the last one lying down: its
 # configurations are named under their own bars, tilted, which costs less than
 # the second orientation cost the reader.
 #
@@ -256,6 +256,23 @@ def _fullest(signatures: list[str], keys: list[str]) -> str:
     return max(signatures, key=lambda sig: _feature_rank(sig, keys))
 
 
+def has_feature_signature(groups: pd.DataFrame) -> pd.Series:
+    """Which rows were run by an executor that declares features.
+
+    "The row carries a signature" was written out in three places. Empty is
+    the test, not blank: a cell of spaces is a malformed signature, and the
+    reader that drops all but the fullest configuration has to compare it
+    and discard it rather than read it as a run that declares no features
+    and keep it beside the one it duplicates.
+
+    Results with no ``features`` column at all are somebody else's campaign,
+    and the answer there is no row rather than a KeyError.
+    """
+    if "features" not in groups.columns:
+        return pd.Series(False, index=groups.index)
+    return groups["features"].notna() & (groups["features"].astype(str) != "")
+
+
 def keep_fullest_features(
     groups: pd.DataFrame, individual: pd.DataFrame | None = None
 ) -> tuple[pd.DataFrame, pd.DataFrame | None]:
@@ -277,12 +294,12 @@ def keep_fullest_features(
     so the answer does not depend on how the strings happened to sort.
 
     Rows without a signature — every executor that declares no features — pass
-    through untouched. The ablation is the one report that wants the other
-    configurations, and it is the one that does not call this.
+    through untouched. The sweep figures are the one report that wants the
+    other configurations, and they are the ones that do not call this.
     """
     if "features" not in groups.columns:
         return groups, individual
-    signed = groups["features"].notna() & (groups["features"].astype(str) != "")
+    signed = has_feature_signature(groups)
     if not signed.any():
         return groups, individual
 
