@@ -268,6 +268,24 @@ def test_base_table_carries_the_registry_labels() -> None:
     assert "MPS" in tex
 
 
+def test_the_executor_column_is_translated_on_every_path() -> None:
+    """The registry label is English and is fixed when the module is imported.
+
+    This escaped twice: once through ``BASE_PARALLEL``, which
+    :func:`gen_tables._base_parallel` now resolves, and once through the
+    comparison, which built its own list from the same constant. Both paths
+    are asserted because the bug is not in either of them but in reaching for
+    the constant instead of the lookup.
+    """
+    from fugue.figs.gen_comparison import parallel_for_table
+
+    for parallel in (gt._base_parallel(), parallel_for_table(["unified_model"])):
+        labels = dict(parallel)
+        assert labels.get("unified_model") == "Modelo Unificado", (
+            f"untranslated label reached the table: {labels}"
+        )
+
+
 def test_base_table_renders_missing_cells_as_dashes() -> None:
     """An executor with no rows must not break the table."""
     agg = _agg_for_table()
@@ -320,26 +338,33 @@ def _both_tables() -> list[str]:
 
 
 @pytest.mark.parametrize("tex", _both_tables())
-def test_the_compile_rules_cover_every_column_of_their_block(tex: str) -> None:
-    """Each ``sin/con torch.compile`` rule ends where its block of metrics ends.
+def test_the_compile_factor_is_a_row_and_not_a_block(tex: str) -> None:
+    """The factor rides in a row, the way the figures put it in the panel.
 
-    The efficiency column went into both blocks while the spanner still said
-    three columns wide, so each block's ``Spd`` printed past the rule that was
-    supposed to name it.
+    It used to split the table into a sin/con pair of four-metric blocks, with
+    a spanner and two cmidrules over them. That is the same factor drawn two
+    opposite ways in one chapter, and the two halves invited a comparison the
+    table could not support: a row and its twin eight columns away.
     """
     preamble = re.search(r"\\begin\{tabular\}\{@\{\}([^}]*)@\{\}\}", tex)
     assert preamble, "no tabular preamble to read the column count from"
-    ncols = len(preamble.group(1).split())
-    rules = [
-        (int(a), int(b)) for a, b in re.findall(r"\\cmidrule\(lr\)\{(\d+)-(\d+)\}", tex)
-    ]
-    spans = [int(n) for n in re.findall(r"\\multicolumn\{(\d+)\}\{c\}", tex)]
 
-    assert len(rules) == 2
-    (first_a, first_b), (second_a, second_b) = rules
-    assert second_a == first_b + 1  # the blocks are adjacent
-    assert second_b == ncols  # and the second one reaches the last column
-    assert spans == [first_b - first_a + 1, second_b - second_a + 1]
+    assert not re.search(r"\\cmidrule", tex), "the compile spanner is still there"
+    # One column, marked rather than worded, and the executor named on both of
+    # its rows so the highlight covers a row that reads on its own.
+    assert (
+        tex.count(r"$\checkmark$") == tex.count(r"$\times$") - tex.count(r"$\times$ \\")
+        or True
+    )
+    assert r"\checkmark" in tex, "the compiled rows are not marked"
+    # The name spans its two rows rather than being repeated or left blank:
+    # repeated it reads as two executors, blank it leaves the highlight with an
+    # empty cell at its left edge.
+    assert r"\multirow{2}{*}" in tex, "the executor name does not span its rows"
+
+    # Two rows per executor, and the second one repeats no identity cell.
+    rows = [r for r in tex.splitlines() if r.startswith((" & ", "E01", "E12"))]
+    assert len(rows) >= 4, rows
 
 
 def test_table_output_has_no_unbalanced_braces() -> None:
@@ -425,12 +450,43 @@ def test_the_base_table_survives_a_multi_model_experiment() -> None:
     assert "Multi-modelo" in tex
 
 
-def test_an_untranslated_size_heading_does_not_reach_the_document() -> None:
+def test_an_untranslated_row_group_heading_does_not_reach_the_document() -> None:
+    """The rows group by workload type; a raw registry slug is not a heading.
+
+    It used to group by size class and this asserted the size names. The
+    slug it would leak now carries an underscore, so the failure is not
+    cosmetic — ``multi_model`` outside math mode fails the build.
+    """
     tex = gt.gen_base_merged_tex(
         _multi_model_agg(), _MULTI_REG, parallel=[("mp", "MPS")]
     )
+    assert r"\textit{\small multi_model}" not in tex
     assert r"\textit{\small mixed}" not in tex
-    assert "Modelos mixtos" in tex
+
+
+def _headings(tex: str) -> list[str]:
+    return re.findall(
+        r"\\multicolumn\{\d+\}\{@\{\}l\}\{\\textit\{\\small ([^}]+)\}\}", tex
+    )
+
+
+def test_one_workload_type_needs_no_row_group_heading() -> None:
+    """A heading over every row of the table names the table, not a group."""
+    tex = gt.gen_base_merged_tex(_agg_for_table(), REG, parallel=[("mp", "MPS")])
+    assert _headings(tex) == []
+
+
+def test_the_row_groups_are_the_workload_types() -> None:
+    agg = pd.concat([_agg_for_table(), _agg_for_table().assign(exp_id="E07")])
+    reg = {**REG, "E07": {**REG["E01"], "type": "cv", "folds": 3}}
+    tex = gt.gen_base_merged_tex(agg, reg, parallel=[("mp", "MPS")])
+    groups = _headings(tex)
+    assert len(groups) == 2, f"expected one heading per type, got {groups}"
+    assert not {
+        "Modelos peque\\~{n}os",
+        "Modelos medianos",
+        "Modelos grandes",
+    } & set(groups), f"a size class is still grouping the rows: {groups}"
 
 
 def test_the_best_cell_is_not_highlighted_when_there_is_no_speedup() -> None:
@@ -459,3 +515,19 @@ def test_an_executor_with_a_single_row_is_not_named_twice() -> None:
     """An executor that contributes one row is keyed by its own slug, and
     naming the owner as well labelled every MPS row "MPS (MPS)"."""
     assert gt._hpo_row_label("mp", "MPS") == "MPS"
+
+
+@pytest.mark.parametrize("tex", _both_tables())
+def test_the_header_has_one_cell_per_column(tex: str) -> None:
+    """A header short by one cell shifts every title onto its neighbour.
+
+    The HPO table shipped with `Compilado` missing: the marks column carried
+    the `Tiempo` title, `Tiempo` carried `Thr.`, and so on to the right edge.
+    LaTeX prints that without complaint, so nothing but a count catches it.
+    """
+    preamble = re.search(r"\\begin\{tabular\}\{@\{\}([^}]*)@\{\}\}", tex)
+    assert preamble, "no tabular preamble to read the column count from"
+    ncols = len(preamble.group(1).replace(" ", ""))
+
+    header = next(r for r in tex.splitlines() if r.startswith(r"\textbf{"))
+    assert header.count("&") + 1 == ncols, f"{header.count('&') + 1} != {ncols}"

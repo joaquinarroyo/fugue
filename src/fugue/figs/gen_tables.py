@@ -22,7 +22,7 @@ import math
 import re
 import shutil
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from pathlib import Path
 
@@ -84,6 +84,29 @@ def _baseline_row() -> tuple[str, str]:
 # adds is silently missing from the table, and one that is removed leaves a
 # KeyError behind.
 SIZE_ORDER = ("small", "medium", "large", "mixed")
+
+
+def group_by_workload(reg: dict, exps: list[str]) -> dict[str, list[str]]:
+    """``{workload type: [exp_id, ...]}``, in the order the workloads register.
+
+    The axis the tables group by, matching the one the figures are cut along.
+    They used to group by size class, which was the axis of a chapter section
+    that no longer exists: with the analysis organised by what the workload
+    lets a group share, a size heading in the middle of a table is a second
+    organising idea that nothing downstream uses. The size itself stays, as a
+    column — it is a property of the experiment, and losing it would cost the
+    reader something the grouping never gave them anyway.
+    """
+    from fugue.core.workloads import workload_slugs
+
+    grouped: dict[str, list[str]] = {}
+    for exp_id in sorted(exps):
+        grouped.setdefault(reg.get(exp_id, {}).get("type") or "other", []).append(
+            exp_id
+        )
+    order = [w for w in workload_slugs() if w in grouped]
+    order += sorted(set(grouped) - set(order))
+    return {w: grouped[w] for w in order}
 
 
 def group_by_size(reg: dict, exps: list[str]) -> dict[str, list[str]]:
@@ -161,6 +184,23 @@ def exp_cells(cfg: dict) -> tuple[str, str, str]:
     )
 
 
+def _workload_label(slug: str) -> str:
+    """Row-group header for one workload type, spelled out.
+
+    From the plot strings, where the facet titles already live: the tables and
+    the figures name the same three groups, and two spellings of "validación
+    cruzada" is one more than the document needs.
+    """
+    from fugue.figs.i18n import pt
+
+    return pt(f"workload_{slug}", default=_tex(slug))
+
+
+#: Size class as a table cell, which is where it goes now that it no longer
+#: groups the rows. Abbreviated to the width of the column it replaces.
+SIZE_CELLS = {"small": "Peq.", "medium": "Med.", "large": "Gr.", "mixed": "Mix."}
+
+
 def _size_labels(
     grouped: dict[str, list[str]], gpu_name: str | None, reg: dict
 ) -> dict[str, str]:
@@ -193,6 +233,18 @@ def _size_labels(
 BASE_PARALLEL: list[tuple[str, str]] = [
     (spec.slug, spec.label) for spec in executor_specs() if not spec.baseline
 ]
+
+
+def _base_parallel() -> list[tuple[str, str]]:
+    """:data:`BASE_PARALLEL` with the labels resolved for the current language.
+
+    The registry label is English, because the registry is core code, and this
+    module is imported before ``set_lang`` runs — so the constant can only ever
+    hold the one spelling. Resolved per call it follows the language, the same
+    way :class:`plotter._ExecutorLabels` does for every other call site.
+    """
+    return [(slug, EXECUTOR_LABELS.get(slug, label)) for slug, label in BASE_PARALLEL]
+
 
 # An executor that schedules trials contributes one series per scheduler; every
 # other parallel executor contributes one. The series key doubles as an i18n
@@ -235,7 +287,12 @@ def _hpo_row_label(key: str, display: str) -> str:
     if key in _SCHEDULER_SERIES:
         owner = HPO_SERIES_EXECUTOR.get(key, key)
         return f"{EXECUTOR_LABELS.get(owner, owner)} ({display})"
-    return display
+    # Not *display*: that is the registry label, captured at import and
+    # therefore always English. The row is an executor, so its slug is the key
+    # and the translation is one lookup away — and the table of a thesis in
+    # Spanish was printing "Unified Model" in the column that every other row
+    # had translated.
+    return EXECUTOR_LABELS.get(key, display)
 
 
 # ── LaTeX preamble (standalone PDF mode) ──────────────────────────────────────
@@ -254,7 +311,14 @@ _PREAMBLE = r"""\documentclass[11pt]{article}
 \usepackage{amsmath}
 \usepackage{makecell}
 \usepackage[table]{xcolor}
+\usepackage[export]{adjustbox}
 \usepackage{tikz}
+
+% The range that follows a median in the integral table. The document defines
+% its own; this is here so the standalone preview of that table compiles too.
+\providecommand{\rg}[2]{{\scriptsize[#1--#2]}}
+% \checkmark comes from amssymb; the document gets it from newtxmath.
+\usepackage{amssymb}
 
 % Tree connector macros — small TikZ snippets that stack vertically across
 % adjacent tabular rows to form a directory-style tree. Each macro renders a
@@ -372,6 +436,20 @@ def fmt_eff(val: float) -> str:
     return f"{val:.0f}" if val >= 100 else f"{val:.1f}"
 
 
+def fmt_thr(val: float) -> str:
+    """Samples per second, in thousands.
+
+    Only the HPO table carries it, because only there do the strategies
+    process different amounts of work: a scheduler that prunes trains fewer
+    samples, so the time it saves is not comparable and the rate is. In the
+    other eleven experiments every strategy runs the same samples and the rate
+    is the reciprocal of the time.
+    """
+    if math.isnan(val):
+        return "---"
+    return f"{val / 1e3:.1f}k"
+
+
 def fmt_vram(val_mb: float) -> str:
     if math.isnan(val_mb):
         return "---"
@@ -476,6 +554,11 @@ def load_base(
     # What the efficiency figure draws, in the units the figure gave up when it
     # went relative: the table is where the magnitude lives now.
     agg["samples_per_j"] = _samples_per_joule(agg)
+    # Recomputed from the totals rather than averaged: a mean of per-run rates
+    # is not the rate of the group, and this table is the one place where the
+    # amount of work differs between rows.
+    if {"total_samples", "T_group"} <= set(agg.columns):
+        agg["throughput_group"] = agg["total_samples"] / agg["T_group"]
     seq_util = _seq_util_from_individual(individual)
     if not seq_util.empty:
         agg = agg.merge(
@@ -528,6 +611,11 @@ def load_hpo(
     # What the efficiency figure draws, in the units the figure gave up when it
     # went relative: the table is where the magnitude lives now.
     agg["samples_per_j"] = _samples_per_joule(agg)
+    # Recomputed from the totals rather than averaged: a mean of per-run rates
+    # is not the rate of the group, and this table is the one place where the
+    # amount of work differs between rows.
+    if {"total_samples", "T_group"} <= set(agg.columns):
+        agg["throughput_group"] = agg["total_samples"] / agg["T_group"]
     seq_util = _seq_util_from_individual(individual)
     if not seq_util.empty:
         agg = agg.merge(
@@ -542,56 +630,102 @@ def load_hpo(
 # ── Shared helpers ────────────────────────────────────────────────────────────
 
 
-def _exec_row_cells(
+def _exec_rows(
     key: str,
     name: str,
     T_data: dict[str, dict[bool, float]],
     U_data: dict[str, dict[bool, float]],
     E_data: dict[str, dict[bool, float]],
-    T_seq: dict[bool, float],
-    best_per_compile: dict[bool, str | None],
-    best_keys: set[str | None],
-) -> tuple[str, list[str]]:
-    """One executor's row: its label, then time/util/speedup for each compile axis.
+    T_seq: float,
+    best_cell: tuple[str, bool] | None,
+    X_data: dict[str, dict[bool, float]] | None = None,
+) -> list[tuple[str, str, list[str]]]:
+    """One executor's two rows: its label, then time/util/speedup for each compile axis.
+
+    Two rows, one per compile configuration, where this used to return one row
+    of two blocks. The figures put the factor inside the panel and the tables
+    split it into halves, which is one factor drawn two opposite ways in the
+    same chapter; the halves also invited reading across them, and they are the
+    two things this table is least able to compare — the reader has to hold a
+    row and find its twin eight columns away.
 
     Shared by both merged tables. They differ in which series they list and how
     many identity columns come first, not in how a row is measured — and while
     this was written out twice, every change to it had to be made twice too.
+
+    Every speedup divides by the same *T_seq*, the sequential run that did not
+    compile, which is the denominator the figures take their multiples against.
+    Matched per column instead, the two halves of the table answer different
+    questions and stop being comparable side by side: where compiling costs the
+    baseline more than it costs the strategy, the strategy reads as a win even
+    though its own time grew. E07 was the case that showed it — 1.63x in the
+    compiled column, 0.81x against the run that did not compile.
+
+    One highlight per experiment, for the same reason. With a single
+    denominator the cells sit on one scale, so exactly one of them is fastest;
+    one per column would again be ranking within halves that are not alike.
     """
-    exec_label = (
-        r"\textbf{" + name + r"}"
-        if (key in best_keys and key != baseline_slug())
-        else name
-    )
+    best_key = best_cell[0] if best_cell else None
+    exec_label = name
     cells: list[str] = []
+    rows: list[tuple[str, str, list[str]]] = []
     for c in (False, True):
         T = T_data[key][c]
         U = U_data[key][c]
         E = E_data[key][c]
+        spd = T_seq / T if (T > 0 and not math.isnan(T_seq)) else float("nan")
+
         if key == baseline_slug():
-            cells += [fmt_T(T), fmt_util(U), fmt_eff(E), "---"]
-            continue
-        Ts = T_seq[c]
-        spd = Ts / T if (T > 0 and not math.isnan(Ts)) else float("nan")
-        if best_per_compile[c] != key:
-            cells += [fmt_T(T), fmt_util(U), fmt_eff(E), fmt_spd(spd)]
-            continue
-        # Without a baseline there is no speedup to be best at, and a
-        # highlighted "---" reads as a result.
-        cells += [
-            r"\cellcolor{best}" + _cell(fmt_T(T), bold=True),
-            r"\cellcolor{best}" + _cell(fmt_util(U), bold=True),
-            r"\cellcolor{best}" + _cell(fmt_eff(E), bold=True)
-            if not math.isnan(E)
-            else fmt_eff(E),
-            r"\cellcolor{best}" + _cell(fmt_spd(spd), bold=True)
-            if not math.isnan(spd)
-            else fmt_spd(spd),
-        ]
-    return exec_label, cells
+            # The uncompiled baseline is the denominator, so its own speedup is
+            # 1 by construction and reads as noise. The compiled one is not: it
+            # is what explains a strategy losing ground when it compiles.
+            cells = [fmt_T(T), fmt_util(U), fmt_eff(E), fmt_spd(spd) if c else "---"]
+            if X_data is not None:
+                cells.insert(1, fmt_thr(X_data[key][c]))
+        elif best_cell != (key, c):
+            cells = [fmt_T(T), fmt_util(U), fmt_eff(E), fmt_spd(spd)]
+            if X_data is not None:
+                cells.insert(1, fmt_thr(X_data[key][c]))
+        else:
+            # Without a baseline there is no speedup to be best at, and a
+            # highlighted "---" reads as a result.
+            cells = [
+                r"\cellcolor{best}" + _cell(fmt_T(T), bold=True),
+                *(
+                    [r"\cellcolor{best}" + _cell(fmt_thr(X_data[key][c]), bold=True)]
+                    if X_data is not None
+                    else []
+                ),
+                r"\cellcolor{best}" + _cell(fmt_util(U), bold=True),
+                r"\cellcolor{best}" + _cell(fmt_eff(E), bold=True)
+                if not math.isnan(E)
+                else fmt_eff(E),
+                r"\cellcolor{best}" + _cell(fmt_spd(spd), bold=True)
+                if not math.isnan(spd)
+                else fmt_spd(spd),
+            ]
+        # The name spans its two rows instead of being repeated or left blank.
+        # Repeated it reads as two executors; blank it leaves the highlight
+        # with an empty cell at its left edge, which reads as a stray block.
+        mark = tt("compile_yes_mark") if c else tt("compile_no_mark")
+        highlight = best_cell == (key, c)
+        name_cell = (
+            rf"\multirow{{2}}{{*}}{{{_cell(exec_label, bold=key == best_key)}}}"
+            if not c
+            else ""
+        )
+        if highlight:
+            mark = r"\cellcolor{best}" + _cell(mark, bold=True)
+        rows.append((name_cell, mark, cells))
+    return rows
 
 
-def _best_of(times: dict[str, float]) -> str | None:
+def _best_of[K](times: Mapping[K, float]) -> K | None:
+    """The key of the smallest time, or None when every one of them is NaN.
+
+    Keyed by executor slug where a table ranks one compile configuration, and
+    by ``(slug, compiled)`` in the merged ones, which rank across both.
+    """
     valid = {k: v for k, v in times.items() if not math.isnan(v)}
     return min(valid, key=lambda k: valid[k]) if valid else None
 
@@ -650,8 +784,14 @@ def gen_base_merged_tex(
     parallel: list[tuple[str, str]] | None = None,
     out_format: str = "tex",
     gpu_name: str | None = None,
+    workload: str | None = None,
 ) -> str:
-    """Merged base table: one row per executor, sin/con torch.compile blocks.
+    """Merged base table: two rows per executor, one per compile configuration.
+
+    *workload* restricts it to one type. Eleven experiments of eight rows is
+    eighty-eight, which runs onto a second page and reads cramped on both;
+    split by the axis the chapter groups on, each table is one workload and
+    fits where it is discussed.
 
     *parallel*: parallel executors to include below seq; defaults to ``BASE_PARALLEL``.
     *out_format*: ``"tex"`` returns a tabular-only fragment for ``\\input{}``;
@@ -660,13 +800,17 @@ def gen_base_merged_tex(
     VRAM a size class costs per job. Absent, the size headers carry no figure.
     """
     if parallel is None:
-        parallel = BASE_PARALLEL
+        parallel = _base_parallel()
+    if workload is not None:
+        reg_all = load_registry()
+        keep = {e for e in agg["exp_id"] if reg_all.get(e, {}).get("type") == workload}
+        agg = agg[agg["exp_id"].isin(keep)]
 
     all_execs: list[tuple[str, str]] = [_baseline_row()] + list(parallel)
-    n_info = 5  # Exp, Modelo, Dataset, Tipo, N
-    n_label = 1  # Executor
-    n_data = 8  # T,U,Ef,Spd × 2 compile variants
-    ncols = n_info + n_label + n_data  # 14
+    n_info = 5  # Exp, Modelo, Dataset, Tam, N
+    n_label = 2  # Executor, Compilado
+    n_data = 4  # Tiempo, U, Ef, Spd
+    ncols = n_info + n_label + n_data  # 11
 
     def get(exp_id: str, executor: str, compile_: bool, col: str) -> float:
         r = agg[
@@ -684,42 +828,44 @@ def gen_base_merged_tex(
         r"\begingroup",
         r"\scriptsize",
         r"\renewcommand{\arraystretch}{1.15}",
-        # Fourteen columns at 4 pt of gutter each side overflow the text
-        # block by 40 pt, which LaTeX reports and prints anyway. The gutter is
-        # what gives: the type stays at the size the rest of the document reads.
-        # 2.5 pt left it 1.8 pt over — measured on the thesis, where the text
-        # block is narrower than this preview's; 2.3 pt clears it with about
-        # three points to spare, which is a digit of room in a numeric column.
-        r"\setlength{\tabcolsep}{2.3pt}",
-        r"\begin{tabular}{@{} l l l c c l r r r r r r r r @{}}",
+        # Eleven columns now that the compile factor is a row and not a second
+        # block of eight. The gutter that a squeezed fourteen could not afford
+        # fits, so it goes back up; `adjustbox` still centres whatever is left.
+        r"\setlength{\tabcolsep}{5pt}",
+        r"\begin{adjustbox}{center}",
+        r"\begin{tabular}{@{} l l l c c l c r r r r @{}}",
         r"\toprule",
-        *_compile_spanner(n_info + n_label, n_data // 2, ncols),
         (
             f"\\textbf{{{tt('col_exp')}}} & \\textbf{{{tt('col_model')}}} & "
-            f"\\textbf{{{tt('col_dataset')}}} & \\textbf{{{tt('col_type')}}} & "
+            f"\\textbf{{{tt('col_dataset')}}} & \\textbf{{{tt('col_size')}}} & "
             f"\\textbf{{{tt('col_n')}}} & \\textbf{{{tt('col_executor')}}} & "
-            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}}\\,{tt('unit_eff')} & \\textbf{{Spd}} & "
+            f"\\textbf{{{tt('col_compile')}}} & "
             f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}}\\,{tt('unit_eff')} & \\textbf{{Spd}} \\\\"
         ),
         r"\midrule",
     ]
 
-    grouped = group_by_size(reg, sorted(set(agg["exp_id"])))
-    size_labels = _size_labels(grouped, gpu_name, reg)
+    grouped = group_by_workload(reg, sorted(set(agg["exp_id"])))
     size_keys = list(grouped)
 
     for size_idx, size in enumerate(size_keys):
         exps = grouped[size]
-        body.append(
-            f"\\multicolumn{{{ncols}}}{{@{{}}l}}"
-            r"{\textit{\small " + size_labels.get(size, _tex(size)) + r"}} \\"
-        )
-        body.append(r"\addlinespace[2pt]")
+        # A group of one is not a grouping: with a single workload type the
+        # heading would name the whole table.
+        if len(size_keys) > 1:
+            body.append(
+                f"\\multicolumn{{{ncols}}}{{@{{}}l}}"
+                r"{\textit{\small " + _workload_label(size) + r"}} \\"
+            )
+            body.append(r"\addlinespace[2pt]")
 
         alt = False
         for i, exp_id in enumerate(exps):
             cfg = reg.get(exp_id, {})
-            model, dataset, tipo = exp_cells(cfg)
+            model, dataset, _tipo = exp_cells(cfg)
+            # The type is the row group now; the column it used to fill
+            # carries the size class, which nothing else reports.
+            tam = SIZE_CELLS.get(cfg.get("size") or "", "---")
             K = get_k(cfg)
 
             # Pull T/U for every (executor, compile) cell.
@@ -735,38 +881,30 @@ def gen_base_merged_tex(
                     c: get(exp_id, key, c, "samples_per_j") for c in (False, True)
                 }
 
-            # Seq baseline for each compile axis (fall back nocompile→compile).
-            T_seq = {c: T_data[baseline_slug()][c] for c in (False, True)}
-            if math.isnan(T_seq[True]):
-                T_seq[True] = T_seq[False]
+            # The one denominator for the whole row block: the seq run that did
+            # not compile (fall back compile→nocompile when it is missing).
+            T_seq = T_data[baseline_slug()][False]
+            if math.isnan(T_seq):
+                T_seq = T_data[baseline_slug()][True]
 
-            # Best parallel executor per compile axis (drives green highlight).
-            best_per_compile: dict[bool, str | None] = {
-                c: _best_of({k: T_data[k][c] for k, _ in parallel})
-                for c in (False, True)
-            }
-            best_keys = {best_per_compile[False], best_per_compile[True]} - {None}
+            # Best parallel cell of the experiment — one, across both compile
+            # axes, now that they share a denominator (drives green highlight).
+            best_cell = _best_of(
+                {(k, c): T_data[k][c] for k, _ in parallel for c in (False, True)}
+            )
 
-            row_prefix = ""
-            for j, (key, name) in enumerate(all_execs):
-                info = (
-                    [exp_id, model, dataset, tipo, str(K)]
-                    if j == 0
-                    else ["", "", "", "", ""]
-                )
-                exec_label, cells = _exec_row_cells(
-                    key,
-                    name,
-                    T_data,
-                    U_data,
-                    E_data,
-                    T_seq,
-                    best_per_compile,
-                    best_keys,
-                )
-
-                line = " & ".join(info + [exec_label] + cells) + r" \\"
-                body.append((row_prefix + line) if row_prefix else line)
+            first = True
+            for key, name in all_execs:
+                for exec_label, mark, cells in _exec_rows(
+                    key, name, T_data, U_data, E_data, T_seq, best_cell
+                ):
+                    info = (
+                        [exp_id, model, dataset, tam, str(K)]
+                        if first
+                        else ["", "", "", "", ""]
+                    )
+                    first = False
+                    body.append(" & ".join(info + [exec_label, mark] + cells) + r" \\")
 
             if i < len(exps) - 1:
                 body.append(r"\addlinespace[2pt]")
@@ -778,6 +916,7 @@ def gen_base_merged_tex(
     body += [
         r"\bottomrule",
         r"\end{tabular}",
+        r"\end{adjustbox}",
         r"",
         r"\vspace{6pt}",
         (r"\noindent{\scriptsize" "\n" + _legend_block() + "\n" r"}"),
@@ -802,6 +941,7 @@ def gen_hpo_merged_tex(
     hpo_series: list[tuple[str, str]] | None = None,
     out_format: str = "tex",
     gpu_name: str | None = None,
+    experiments: list[str] | None = None,
 ) -> str:
     """Merged HPO table: one row per series, sin/con torch.compile blocks.
 
@@ -811,13 +951,16 @@ def gen_hpo_merged_tex(
     if hpo_series is None:
         hpo_series = HPO_SERIES
 
+    if experiments is not None:
+        agg = agg[agg["exp_id"].isin(experiments)]
+
     all_rows: list[tuple[str, str]] = [_baseline_row()] + [
         (key, _hpo_row_label(key, name)) for key, name in hpo_series
     ]
-    n_info = 4  # Exp, Modelo, Dataset, N
-    n_label = 1  # Executor
-    n_data = 8  # T,U,Ef,Spd × 2 compile variants
-    ncols = n_info + n_label + n_data  # 13
+    n_info = 5  # Exp, Modelo, Dataset, Tam, N
+    n_label = 2  # Executor, Compilado
+    n_data = 5  # Tiempo, Thr, U, Ef, Spd
+    ncols = n_info + n_label + n_data  # 12
 
     def get(exp_id: str, series: str, compile_: bool, col: str) -> float:
         r = agg[
@@ -835,43 +978,44 @@ def gen_hpo_merged_tex(
         r"\begingroup",
         r"\scriptsize",
         r"\renewcommand{\arraystretch}{1.15}",
-        # Thirteen columns at 4 pt of gutter each side overflow the text
-        # block by 40 pt, which LaTeX reports and prints anyway. The gutter is
-        # what gives: the type stays at the size the rest of the document reads.
-        r"\setlength{\tabcolsep}{2.5pt}",
-        r"\begin{tabular}{@{} l l l c l r r r r r r r r @{}}",
+        # Same gutter as the base table, which it now matches column for column.
+        r"\setlength{\tabcolsep}{5pt}",
+        r"\begin{adjustbox}{center}",
+        r"\begin{tabular}{@{} l l l c c l c r r r r r @{}}",
         r"\toprule",
-        *_compile_spanner(n_info + n_label, n_data // 2, ncols),
         (
             f"\\textbf{{{tt('col_exp')}}} & \\textbf{{{tt('col_model')}}} & "
-            f"\\textbf{{{tt('col_dataset')}}} & \\textbf{{{tt('col_n')}}} & "
+            f"\\textbf{{{tt('col_dataset')}}} & \\textbf{{{tt('col_size')}}} & "
+            f"\\textbf{{{tt('col_n')}}} & "
             f"\\textbf{{{tt('col_executor')}}} & "
-            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}}\\,{tt('unit_eff')} & \\textbf{{Spd}} & "
-            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}}\\,{tt('unit_eff')} & \\textbf{{Spd}} \\\\"
+            f"\\textbf{{{tt('col_compile')}}} & "
+            f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{{tt('col_thr')}}}\\,{tt('unit_thr')} & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}}\\,{tt('unit_eff')} & \\textbf{{Spd}} \\\\"
         ),
         r"\midrule",
     ]
 
-    size_to_exps = group_by_size(reg, sorted(set(agg["exp_id"])))
-    size_labels = _size_labels(size_to_exps, gpu_name, reg)
+    size_to_exps = group_by_workload(reg, sorted(set(agg["exp_id"])))
     size_keys = list(size_to_exps)
     for size_idx, size in enumerate(size_keys):
         exps = size_to_exps[size]
-        body.append(
-            f"\\multicolumn{{{ncols}}}{{@{{}}l}}"
-            r"{\textit{\small " + size_labels.get(size, _tex(size)) + r"}} \\"
-        )
-        body.append(r"\addlinespace[2pt]")
+        if len(size_keys) > 1:
+            body.append(
+                f"\\multicolumn{{{ncols}}}{{@{{}}l}}"
+                r"{\textit{\small " + _workload_label(size) + r"}} \\"
+            )
+            body.append(r"\addlinespace[2pt]")
 
         alt = False
         for i, exp_id in enumerate(exps):
             cfg = reg.get(exp_id, {})
             model, dataset, _tipo = exp_cells(cfg)
+            tam = SIZE_CELLS.get(cfg.get("size") or "", "---")
             K = get_k(cfg)
 
             T_data: dict[str, dict[bool, float]] = {}
             U_data: dict[str, dict[bool, float]] = {}
             E_data: dict[str, dict[bool, float]] = {}
+            X_data: dict[str, dict[bool, float]] = {}
             for key, _ in all_rows:
                 T_data[key] = {c: get(exp_id, key, c, "T_group") for c in (False, True)}
                 U_data[key] = {
@@ -880,33 +1024,30 @@ def gen_hpo_merged_tex(
                 E_data[key] = {
                     c: get(exp_id, key, c, "samples_per_j") for c in (False, True)
                 }
+                X_data[key] = {
+                    c: get(exp_id, key, c, "throughput_group") for c in (False, True)
+                }
 
-            T_seq = {c: T_data[baseline_slug()][c] for c in (False, True)}
-            if math.isnan(T_seq[True]):
-                T_seq[True] = T_seq[False]
+            T_seq = T_data[baseline_slug()][False]
+            if math.isnan(T_seq):
+                T_seq = T_data[baseline_slug()][True]
 
-            best_per_compile: dict[bool, str | None] = {
-                c: _best_of({k: T_data[k][c] for k, _ in hpo_series})
-                for c in (False, True)
-            }
-            best_keys = {best_per_compile[False], best_per_compile[True]} - {None}
+            best_cell = _best_of(
+                {(k, c): T_data[k][c] for k, _ in hpo_series for c in (False, True)}
+            )
 
-            row_prefix = ""
-            for j, (key, name) in enumerate(all_rows):
-                info = [exp_id, model, dataset, str(K)] if j == 0 else ["", "", "", ""]
-                exec_label, cells = _exec_row_cells(
-                    key,
-                    name,
-                    T_data,
-                    U_data,
-                    E_data,
-                    T_seq,
-                    best_per_compile,
-                    best_keys,
-                )
-
-                line = " & ".join(info + [exec_label] + cells) + r" \\"
-                body.append((row_prefix + line) if row_prefix else line)
+            first = True
+            for key, name in all_rows:
+                for exec_label, mark, cells in _exec_rows(
+                    key, name, T_data, U_data, E_data, T_seq, best_cell, X_data
+                ):
+                    info = (
+                        [exp_id, model, dataset, tam, str(K)]
+                        if first
+                        else ["", "", "", "", ""]
+                    )
+                    first = False
+                    body.append(" & ".join(info + [exec_label, mark] + cells) + r" \\")
 
             if i < len(exps) - 1:
                 body.append(r"\addlinespace[2pt]")
@@ -920,18 +1061,21 @@ def gen_hpo_merged_tex(
     # registry, so the ones with a written note are whatever i18n holds a
     # ``series_<key>`` for — a plugin's executor contributes a row and no note
     # rather than a KeyError.
-    series_notes = [tt(f"series_{k}") for k, _ in hpo_series if has_tt(f"series_{k}")]
+    # No per-series note. What MPS is, and what each of Ray's schedulers does,
+    # is the chapter's business and the chapter says it; a table legend that
+    # repeats it is a second, shorter, worse copy — and this legend competes
+    # with fifty-six rows for the page.
     legend_lines = [
         tt("legend_n_hpo"),
         tt("legend_t"),
         tt("legend_u"),
         tt("legend_eff"),
         tt("legend_spd"),
-        *series_notes,
     ]
     body += [
         r"\bottomrule",
         r"\end{tabular}",
+        r"\end{adjustbox}",
         r"",
         r"\vspace{6pt}",
         (r"\noindent{\scriptsize" "\n" + "\n".join(legend_lines) + "\n" r"}"),
