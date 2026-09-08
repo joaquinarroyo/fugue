@@ -357,7 +357,10 @@ def test_the_compile_factor_is_a_row_and_not_a_block(tex: str) -> None:
         or True
     )
     assert r"\checkmark" in tex, "the compiled rows are not marked"
-    assert tex.count("MPS") >= 2, "the executor is not named on both of its rows"
+    # The name spans its two rows rather than being repeated or left blank:
+    # repeated it reads as two executors, blank it leaves the highlight with an
+    # empty cell at its left edge.
+    assert r"\multirow{2}{*}" in tex, "the executor name does not span its rows"
 
     # Two rows per executor, and the second one repeats no identity cell.
     rows = [r for r in tex.splitlines() if r.startswith((" & ", "E01", "E12"))]
