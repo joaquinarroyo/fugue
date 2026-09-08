@@ -928,6 +928,9 @@ def gen_ablation_table(
         r"\scriptsize",
         r"\renewcommand{\arraystretch}{1.15}",
         r"\setlength{\tabcolsep}{3pt}",
+        # Centred like every other generated table: a fragment that centres
+        # itself lands the same way wherever it is input.
+        r"\begin{adjustbox}{center}",
         r"\begin{tabular}{@{} l l l c l l r r r c r @{}}",
         r"\toprule",
         (
@@ -998,6 +1001,7 @@ def gen_ablation_table(
     body += [
         r"\bottomrule",
         r"\end{tabular}",
+        r"\end{adjustbox}",
         r"",
         r"\vspace{6pt}",
         r"\noindent{\scriptsize"

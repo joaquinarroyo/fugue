@@ -704,14 +704,17 @@ def _exec_rows(
                 if not math.isnan(spd)
                 else fmt_spd(spd),
             ]
-        # The executor is named on both of its rows, not only the first: the
-        # highlight covers the name and the mark as well as the numbers, and a
-        # green block with an empty name cell reads as a stray.
+        # The name spans its two rows instead of being repeated or left blank.
+        # Repeated it reads as two executors; blank it leaves the highlight
+        # with an empty cell at its left edge, which reads as a stray block.
         mark = tt("compile_yes_mark") if c else tt("compile_no_mark")
         highlight = best_cell == (key, c)
-        name_cell = _cell(exec_label, bold=key == best_key)
+        name_cell = (
+            rf"\multirow{{2}}{{*}}{{{_cell(exec_label, bold=key == best_key)}}}"
+            if not c
+            else ""
+        )
         if highlight:
-            name_cell = r"\cellcolor{best}" + _cell(exec_label, bold=True)
             mark = r"\cellcolor{best}" + _cell(mark, bold=True)
         rows.append((name_cell, mark, cells))
     return rows
@@ -938,6 +941,7 @@ def gen_hpo_merged_tex(
     hpo_series: list[tuple[str, str]] | None = None,
     out_format: str = "tex",
     gpu_name: str | None = None,
+    experiments: list[str] | None = None,
 ) -> str:
     """Merged HPO table: one row per series, sin/con torch.compile blocks.
 
@@ -946,6 +950,9 @@ def gen_hpo_merged_tex(
     """
     if hpo_series is None:
         hpo_series = HPO_SERIES
+
+    if experiments is not None:
+        agg = agg[agg["exp_id"].isin(experiments)]
 
     all_rows: list[tuple[str, str]] = [_baseline_row()] + [
         (key, _hpo_row_label(key, name)) for key, name in hpo_series

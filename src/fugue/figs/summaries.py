@@ -222,10 +222,11 @@ def gen_summary_tex(
         r"\renewcommand{\arraystretch}{1.15}",
         r"\setlength{\tabcolsep}{6pt}",
         r"\begin{adjustbox}{center}",
-        r"\begin{tabular}{@{} l " + "r" * (1 + len(types)) + r" @{}}",
+        r"\begin{tabular}{@{} l c " + "r" * (1 + len(types)) + r" @{}}",
         r"\toprule",
         " & ".join(
-            [rf"\textbf{{{tt('col_executor')}}}"] + [rf"\textbf{{{h}}}" for h in heads]
+            [rf"\textbf{{{tt('col_executor')}}}", rf"\textbf{{{tt('col_compile')}}}"]
+            + [rf"\textbf{{{h}}}" for h in heads]
         )
         + r" \\",
         r"\midrule",
@@ -260,12 +261,10 @@ def gen_summary_tex(
 
     for ex in execs:
         for c in (False, True):
-            label = (
-                EXECUTOR_LABELS.get(ex, ex)
-                if not c
-                else r"\quad{\small +\,\texttt{compile}}"
-            )
-            row = [label] + [
+            name = EXECUTOR_LABELS.get(ex, ex)
+            label = rf"\multirow{{2}}{{*}}{{{name}}}" if not c else ""
+            mark = tt("compile_yes_mark") if c else tt("compile_no_mark")
+            row = [label, mark] + [
                 _fmt(grid[(ex, c, w)], metric, best=winner.get(w) == (ex, c))
                 for w in [None, *types]
             ]
@@ -359,12 +358,13 @@ def gen_integral_tex(
         r"\renewcommand{\arraystretch}{1.2}",
         r"\setlength{\tabcolsep}{4pt}",
         r"\begin{adjustbox}{center}",
-        r"\begin{tabular}{@{} l r r r r r @{}}",
+        r"\begin{tabular}{@{} l c r r r r r @{}}",
         r"\toprule",
         " & ".join(
             rf"\textbf{{{h}}}"
             for h in (
                 tt("col_executor"),
+                tt("col_compile"),
                 "Spd",
                 tt("col_integral_energy"),
                 "VRAM",
@@ -373,7 +373,7 @@ def gen_integral_tex(
             )
         )
         + r" \\",
-        r"& \small(rel.) & \small(rel.) & \small(rel.) & \small(\%) & \small(pp) \\",
+        r"& & \small(rel.) & \small(rel.) & \small(rel.) & \small(\%) & \small(pp) \\",
         r"\midrule",
     ]
 
@@ -405,16 +405,14 @@ def gen_integral_tex(
             sub = subs.get((row, compiled))
             if sub is None:
                 continue
-            label = (
-                tt(f"integral_row_{row.replace(':', '_')}")
-                if not compiled
-                else r"\quad{\small +\,\texttt{compile}}"
-            )
+            name = tt(f"integral_row_{row.replace(':', '_')}")
+            label = rf"\multirow{{2}}{{*}}{{{name}}}" if not compiled else ""
+            mark = tt("compile_yes_mark") if compiled else tt("compile_no_mark")
             cells_out = [
                 cell(sub, col, ratio, rng, bold=best_of.get(col) == (row, compiled))
                 for col, ratio, rng in _INTEGRAL_COLS
             ]
-            body.append(" & ".join([label, *cells_out]) + r" \\")
+            body.append(" & ".join([label, mark, *cells_out]) + r" \\")
         body.append(r"\addlinespace[2pt]")
 
     body += [
