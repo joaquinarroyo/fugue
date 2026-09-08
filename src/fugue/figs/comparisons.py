@@ -131,6 +131,15 @@ register_comparison(
 
 register_comparison(
     Comparison(
+        slug="workload",
+        help="executors on every run, one figure per workload type",
+        target="fugue.figs.gen_comparison:generate_workload",
+        rows_target="fugue.figs.gen_comparison:rows_workload",
+    )
+)
+
+register_comparison(
+    Comparison(
         slug="interaction",
         help="what compiling did to each strategy, as one ratio per experiment",
         target="fugue.figs.interaction:generate",
