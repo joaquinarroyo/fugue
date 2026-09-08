@@ -515,3 +515,19 @@ def test_an_executor_with_a_single_row_is_not_named_twice() -> None:
     """An executor that contributes one row is keyed by its own slug, and
     naming the owner as well labelled every MPS row "MPS (MPS)"."""
     assert gt._hpo_row_label("mp", "MPS") == "MPS"
+
+
+@pytest.mark.parametrize("tex", _both_tables())
+def test_the_header_has_one_cell_per_column(tex: str) -> None:
+    """A header short by one cell shifts every title onto its neighbour.
+
+    The HPO table shipped with `Compilado` missing: the marks column carried
+    the `Tiempo` title, `Tiempo` carried `Thr.`, and so on to the right edge.
+    LaTeX prints that without complaint, so nothing but a count catches it.
+    """
+    preamble = re.search(r"\\begin\{tabular\}\{@\{\}([^}]*)@\{\}\}", tex)
+    assert preamble, "no tabular preamble to read the column count from"
+    ncols = len(preamble.group(1).replace(" ", ""))
+
+    header = next(r for r in tex.splitlines() if r.startswith(r"\textbf{"))
+    assert header.count("&") + 1 == ncols, f"{header.count('&') + 1} != {ncols}"

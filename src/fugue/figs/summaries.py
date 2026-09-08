@@ -347,7 +347,7 @@ def gen_integral_tex(
         fmt = (lambda x: f"{x:.2f}") if ratio else (lambda x: f"{x:.1f}")
         mid = fmt(float(v.median()))
         if bold:
-            mid = rf"\textbf{{{mid}}}"
+            mid = r"\cellcolor{best}" + rf"\textbf{{{mid}}}"
         if not with_range:
             return mid
         return rf"{mid} \rg{{{fmt(float(v.min()))}}}{{{fmt(float(v.max()))}}}"
