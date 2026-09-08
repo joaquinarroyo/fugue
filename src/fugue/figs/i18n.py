@@ -72,23 +72,21 @@ _TABLE: dict[str, dict[str, str]] = {
         "caption_ray_note": "\n  En Ray se distingue por \\emph{trial scheduler}.",
         # Legend lines
         "legend_n": r"\textbf{$N$}: n\'{u}mero de \emph{jobs} del grupo.",
-        "legend_t": r"\quad\textbf{Tiempo}\,(s): tiempo total del grupo.",
-        "legend_u": r"\quad\textbf{$U$}\,(\%): utilizaci\'{o}n media del dispositivo GPU.",
-        "legend_eff": r"\quad\textbf{Ef.}: eficiencia energ\'{e}tica del grupo, muestras procesadas sobre energ\'{i}a consumida.",
-        "legend_spd": r"\quad\textbf{Spd}\,$=T_{\text{base}}/T_{\text{ejec}}$, donde"
-        r" $T_{\text{base}}$ es el \emph{baseline} secuencial \textbf{sin} compilar"
-        r" en las dos filas de cada ejecutor, de modo que ambas se leen en la misma"
-        r" escala y un n\'{u}mero mayor siempre es menos tiempo."
-        r"\quad La celda resaltada es la de menor tiempo del experimento ---una"
-        r" sola, sobre las dos configuraciones.",
+        "legend_t": r"\quad\textbf{Tiempo}\,(s): del grupo completo.",
+        "legend_u": r"\quad\textbf{$U$}\,(\%): utilizaci\'{o}n media del dispositivo.",
+        "legend_eff": r"\quad\textbf{Ef.}\,(m/J): muestras procesadas sobre energ\'{i}a consumida.",
+        "legend_spd": r"\quad\textbf{Spd}\,$=T_{\text{base}}/T_{\text{ejec}}$, con"
+        r" $T_{\text{base}}$ el secuencial \textbf{sin} compilar en las dos filas, de"
+        r" modo que un n\'{u}mero mayor siempre es menos tiempo."
+        r"\quad Resaltada, la de menor tiempo del experimento.",
         "legend_vram": r"\quad\textbf{VRAM}\,(GB): pico de memoria de v\'{i}deo del grupo.",
         "legend_n_hpo": r"\textbf{$N$}: n\'{u}mero de \emph{trials} HPO."
-        r"\quad\textbf{Thr.}: \emph{throughput} del grupo, en miles de muestras por segundo. S\'{o}lo esta tabla lo lleva: es la \'{u}nica donde las estrategias no procesan la misma cantidad de trabajo, porque un planificador que poda entrena menos \emph{trials}.",
+        r"\quad\textbf{Thr.}\,(m/s): miles de muestras por segundo.",
         # Series notes (HPO legend)
-        "series_mp": r"\quad\textbf{MPS}: procesos paralelos con servicio CUDA MPS activo, \emph{scheduler} na\"{i}ve.",
-        "series_fifo": r"\quad\textbf{FIFO}: Ray \emph{First In First Out}.",
+        "series_mp": r"\quad\textbf{MPS}: \emph{scheduler} na\"{i}ve.",
+        "series_fifo": r"\quad\textbf{FIFO}: \emph{First In First Out}, sin poda.",
         "series_asha": r"\quad\textbf{ASHA}: \emph{Asynchronous Successive Halving}.",
-        "series_median": r"\quad\textbf{Median}: parada por mediana de curvas.",
+        "series_median": r"\quad\textbf{Median}: parada por mediana.",
         "series_hyperband": r"\quad\textbf{HB}: Hyperband.",
         # Conjunction used in caption phrases ("MPS y Ray")
         "and_connector": "y",
@@ -352,7 +350,7 @@ _PLOT: dict[str, dict[str, str]] = {
         "time_law_lower": "no escala con el grupo",
         "profile_time": "Tiempo, relativo al Baseline",
         "profile_vram": "Pico de VRAM, relativo al Baseline",
-        "profile_ylabel": "Experimentos que alcanzan ese factor",
+        "profile_ylabel": "Corridas que alcanzan el factor",
         # Shared axis
         "xlabel_experiment": "Experimento",
         # Wall-clock
@@ -433,7 +431,7 @@ _PLOT: dict[str, dict[str, str]] = {
         "time_law_lower": "does not scale with the group",
         "profile_time": "Time, relative to the Baseline",
         "profile_vram": "Peak VRAM, relative to the Baseline",
-        "profile_ylabel": "Experiments reaching that factor",
+        "profile_ylabel": "Runs reaching the factor",
         # Shared axis
         "xlabel_experiment": "Experiment",
         # Wall-clock

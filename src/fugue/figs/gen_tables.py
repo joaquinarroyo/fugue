@@ -988,6 +988,7 @@ def gen_hpo_merged_tex(
             f"\\textbf{{{tt('col_dataset')}}} & \\textbf{{{tt('col_size')}}} & "
             f"\\textbf{{{tt('col_n')}}} & "
             f"\\textbf{{{tt('col_executor')}}} & "
+            f"\\textbf{{{tt('col_compile')}}} & "
             f"\\textbf{{{tt('col_time')}}}\\,(s) & \\textbf{{{tt('col_thr')}}}\\,{tt('unit_thr')} & \\textbf{{$U$\\,(\\%)}} & \\textbf{{{tt('col_eff')}}}\\,{tt('unit_eff')} & \\textbf{{Spd}} \\\\"
         ),
         r"\midrule",
@@ -1060,14 +1061,16 @@ def gen_hpo_merged_tex(
     # registry, so the ones with a written note are whatever i18n holds a
     # ``series_<key>`` for — a plugin's executor contributes a row and no note
     # rather than a KeyError.
-    series_notes = [tt(f"series_{k}") for k, _ in hpo_series if has_tt(f"series_{k}")]
+    # No per-series note. What MPS is, and what each of Ray's schedulers does,
+    # is the chapter's business and the chapter says it; a table legend that
+    # repeats it is a second, shorter, worse copy — and this legend competes
+    # with fifty-six rows for the page.
     legend_lines = [
         tt("legend_n_hpo"),
         tt("legend_t"),
         tt("legend_u"),
         tt("legend_eff"),
         tt("legend_spd"),
-        *series_notes,
     ]
     body += [
         r"\bottomrule",

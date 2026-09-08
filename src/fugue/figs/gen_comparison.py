@@ -33,7 +33,6 @@ from fugue.figs.gen_tables import (
     emit_table,
     gen_base_merged_tex,
     gen_hpo_merged_tex,
-    get_k,
     load_base,
     load_hpo,
     load_registry,
@@ -434,32 +433,14 @@ def _table_hpo(
         return
     reg = load_registry()
     gpu_name = extract_gpu_name(groups)
-    # Seven series times two configurations times four experiments fills a page
-    # exactly, legend included, which leaves the last line against the margin.
-    # Split by the size of the search space, which is the distinction the
-    # pruning analysis makes: where the space is small, discarding early
-    # discards the configuration that would have won.
-    exps = sorted(agg["exp_id"].unique())
-    small = [e for e in exps if get_k(reg.get(e, {})) <= 6]
-    large = [e for e in exps if e not in small]
-    for stem, subset in (("table_hpo_small", small), ("table_hpo_large", large)):
-        if not subset:
-            continue
-        emit_table(
-            out_dir,
-            stem,
-            gen_hpo_merged_tex(
-                agg, reg, hpo_series=series, gpu_name=gpu_name, experiments=subset
-            ),
-            gen_hpo_merged_tex(
-                agg,
-                reg,
-                hpo_series=series,
-                out_format="pdf",
-                gpu_name=gpu_name,
-                experiments=subset,
-            ),
-        )
+    emit_table(
+        out_dir,
+        "table_hpo",
+        gen_hpo_merged_tex(agg, reg, hpo_series=series, gpu_name=gpu_name),
+        gen_hpo_merged_tex(
+            agg, reg, hpo_series=series, out_format="pdf", gpu_name=gpu_name
+        ),
+    )
 
 
 BASE = Spec(

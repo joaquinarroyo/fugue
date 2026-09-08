@@ -590,7 +590,7 @@ def _profile_figure(
     size = (
         (FIG_WIDTH_IN, FIG_HEIGHT_IN)
         if len(panels) > 1
-        else (FIG_WIDTH_IN * 0.62, FIG_HEIGHT_IN * 0.62)
+        else (FIG_WIDTH_IN * 0.78, FIG_HEIGHT_IN * 0.78)
     )
     fig, axes = plt.subplots(
         1,
