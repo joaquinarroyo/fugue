@@ -59,8 +59,11 @@ class Metric:
     #: True when the number is a ratio against the baseline, and therefore
     #: reduces with the geometric mean and reads "lower is better" inverted.
     ratio: bool
-    #: True when a smaller number is the better one.
-    lower_is_better: bool
+    #: True when a smaller number is the better one, False when a larger one
+    #: is, and None when neither: a dimension that does not rank strategies
+    #: has no winner to highlight, and highlighting one anyway contradicts the
+    #: legend right under it.
+    lower_is_better: bool | None
 
     def reduce(self, v: pd.Series) -> float:
         return geomean(v) if self.ratio else median(v)
@@ -70,7 +73,7 @@ METRICS: tuple[Metric, ...] = (
     Metric("speedup", "r_time", ratio=True, lower_is_better=False),
     Metric("energy", "r_energy", ratio=True, lower_is_better=True),
     Metric("vram", "r_vram", ratio=True, lower_is_better=True),
-    Metric("util", "gpu_util_mean", ratio=False, lower_is_better=False),
+    Metric("util", "gpu_util_mean", ratio=False, lower_is_better=None),
 )
 
 
@@ -247,8 +250,8 @@ def gen_summary_tex(
     # The best of each column over every row, not within a compile block: the
     # factor is a row here, the way it is a row in the merged tables and a
     # shade in the figures, so the column is one comparison and has one winner.
-    winner = {}
-    for w in [None, *types]:
+    winner: dict[str | None, tuple[str, bool]] = {}
+    for w in [None, *types] if metric.lower_is_better is not None else []:
         vals = {
             (ex, c): grid[(ex, c, w)]
             for ex in execs
