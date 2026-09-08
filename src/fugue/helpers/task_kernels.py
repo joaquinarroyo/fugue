@@ -118,14 +118,15 @@ def _evaluate_language_modeling(
 
 
 def _clf_unfused(yp, Y, epoch_mask):
+    # The shared-target case used to return before reaching the mask, so a
+    # sub-model that had finished its epochs kept contributing to the loss on
+    # exactly the path an ensemble takes. The fused kernel and the language one
+    # always applied it; these two did not, which is two of six.
     K = yp.shape[0]
     total = yp.new_zeros(())
-    if Y.dim() == 1:  # ensemble path: one target for every sub-model
-        for i in range(K):
-            total = total + F.cross_entropy(yp[i], Y)
-        return total
+    shared = Y.dim() == 1  # ensemble path: one target for every sub-model
     for i in range(K):
-        li = F.cross_entropy(yp[i], Y[i])
+        li = F.cross_entropy(yp[i], Y if shared else Y[i])
         if epoch_mask is not None:
             li = li * epoch_mask[i]
         total = total + li
@@ -185,14 +186,13 @@ def _clf_evaluate(multi, loader, device) -> list[dict[str, float]]:
 
 
 def _reg_unfused(yp, Y, epoch_mask):
+    # Same defect as ``_clf_unfused``: the shared-target branch skipped the
+    # mask.
     K = yp.shape[0]
     total = yp.new_zeros(())
-    if Y.dim() == 1:
-        for i in range(K):
-            total = total + F.mse_loss(yp[i], Y)
-        return total
+    shared = Y.dim() == 1
     for i in range(K):
-        li = F.mse_loss(yp[i], Y[i])
+        li = F.mse_loss(yp[i], Y if shared else Y[i])
         if epoch_mask is not None:
             li = li * epoch_mask[i]
         total = total + li

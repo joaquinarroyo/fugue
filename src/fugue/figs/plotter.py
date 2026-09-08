@@ -48,6 +48,7 @@ from fugue.core.executors import (
     baseline_slug,
     executor_colors,
     executor_labels,
+    executor_markers,
     executor_slugs,
     group_metric_slugs,
     scheduled_slugs,
@@ -133,6 +134,7 @@ NOTE_COLOR = "#a0a0a0"
 # executor registered by a plugin draws itself without editing this file. The
 # import is cheap on purpose: core.executors.registry pulls no torch.
 EXECUTOR_COLORS = executor_colors()
+EXECUTOR_MARKERS = executor_markers()
 _REGISTRY_LABELS = executor_labels()
 
 
@@ -2271,6 +2273,7 @@ def faceted_scatter(
 
         for exc, grp in sub.groupby("executor"):
             colour = EXECUTOR_COLORS.get(exc, "#999999")
+            shape = EXECUTOR_MARKERS.get(exc, "o")
             # The distribution, and then the summary on top of it — the
             # checklist asks for both, and a mean marker alone hides exactly
             # the spread the reader needs to judge it by.
@@ -2278,6 +2281,7 @@ def faceted_scatter(
                 grp["x"],
                 grp["y"],
                 color=colour,
+                marker=shape,
                 s=POINT_SIZE,
                 alpha=POINT_ALPHA,
                 linewidths=0,
@@ -2287,7 +2291,7 @@ def faceted_scatter(
                 geometric_mean(grp["x"]) if x_is_ratio else float(grp["x"].mean()),
                 geometric_mean(grp["y"]),
                 color=colour,
-                marker="o",
+                marker=shape,
                 s=SUMMARY_SIZE,
                 edgecolors="white",
                 linewidths=1.1,
@@ -2311,18 +2315,22 @@ def faceted_scatter(
             # crowded ones, which had made the mark say two things at once —
             # "this is named" and "this one was ambiguous" — and left the
             # isolated names looking like a different convention.
-            ax.scatter(
-                named["x"],
-                named["y"],
-                c=[EXECUTOR_COLORS.get(e, "#999999") for e in named["executor"]],
-                edgecolors="#2b2b2b",
-                s=POINT_SIZE,
-                linewidths=0.6,
-                # Over everything, summary included. The two ends are the
-                # point of the panel; a summary is derived from them and can
-                # afford to be the thing that gets covered.
-                zorder=6,
-            )
+            # Grouped, because ``scatter`` takes a list of colours but one
+            # marker, and a named point has to keep the shape of its series.
+            for exc, part in named.groupby("executor"):
+                ax.scatter(
+                    part["x"],
+                    part["y"],
+                    color=EXECUTOR_COLORS.get(exc, "#999999"),
+                    edgecolors="#2b2b2b",
+                    marker=EXECUTOR_MARKERS.get(exc, "o"),
+                    s=POINT_SIZE,
+                    linewidths=0.6,
+                    # Over everything, summary included. The two ends are the
+                    # point of the panel; a summary is derived from them and can
+                    # afford to be the thing that gets covered.
+                    zorder=6,
+                )
             texts = [
                 point_label(ax, r.x, r.y, r.exp_id, muted=False)
                 for r in named.itertuples()
@@ -2362,7 +2370,7 @@ def faceted_scatter(
             plt.Line2D(
                 [0],
                 [0],
-                marker="o",
+                marker=EXECUTOR_MARKERS.get(e, "o"),
                 linestyle="none",
                 markerfacecolor=EXECUTOR_COLORS.get(e, "#999"),
                 markeredgecolor="white",
