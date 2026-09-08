@@ -136,8 +136,8 @@ _TABLE: dict[str, dict[str, str]] = {
         r" \emph{baseline} secuencial \textbf{sin} compilar. \textbf{Menor es"
         r" mejor}; resaltado el mejor de cada columna.",
         "legend_summary_util": r"Mediana de la utilizaci\'{o}n media del"
-        r" dispositivo. No ordena por rendimiento; resaltada la mayor de cada"
-        r" columna.",
+        r" dispositivo. Sin resaltado: la utilizaci\'{o}n no ordena"
+        r" estrategias, de modo que ninguna columna tiene una mejor.",
         # Pruning-cost table
         "caption_pruning": r"Costo en calidad de podar, comparado entre los"
         r" planificadores de Ray: \emph{accuracy} de la mejor"
@@ -261,8 +261,9 @@ _TABLE: dict[str, dict[str, str]] = {
         "legend_summary_vram": r"Geometric mean of the peak VRAM over that of the"
         r" sequential baseline that did \textbf{not} compile. \textbf{Lower is"
         r" better}; the best of each column highlighted.",
-        "legend_summary_util": r"Median of the mean device utilisation. It does"
-        r" not rank performance; the highest of each column highlighted.",
+        "legend_summary_util": r"Median of the mean device utilisation. Nothing"
+        r" is highlighted: utilisation does not rank strategies, so no column"
+        r" has a best.",
         # Pruning-cost table
         "caption_pruning": r"What pruning costs in quality, compared across"
         r" Ray's schedulers: accuracy of the best configuration found.",
