@@ -48,6 +48,7 @@ from fugue.figs.gen_tables import (
     DATASET_NAMES,
     MODEL_NAMES,
     SIZE_ORDER,
+    TYPE_NAMES,
     _exec_names_phrase,
     _make_standalone,
     _tex,
@@ -675,6 +676,31 @@ def _row_centres(fig, axes_flat: list) -> tuple[float, ...]:
     return tuple((box.y0 + box.y1) / 2 for box in boxes)
 
 
+# Hand-written subtitles for the six experiments this sweep was built around:
+# they say what makes each one interesting ("HPO bs variable"), which no field
+# in the registry records. Anything else swept gets a description derived from
+# its definition — indexing this dict directly meant a KeyError the moment
+# somebody swept an experiment of their own.
+SWEPT_EXP_DESC: dict[str, str] = {
+    "E16": r"Multi-model hetero.\,(K=3)",
+    "E17": r"NLP+CV\,(K=3)",
+    "E15": r"HPO bs\,variable\,(K=9)",
+    "E12": r"HPO bs\,variable\,(K=6)",
+    "E06": r"Ensemble\,(K=15)",
+    "E01": r"Ensemble\,(K=3)",
+}
+
+
+def exp_description(exp_id: str, reg: dict | None = None) -> str:
+    """Subtitle for one experiment: the curated one, or its type and K."""
+    known = SWEPT_EXP_DESC.get(exp_id)
+    if known:
+        return known
+    cfg = (reg if reg is not None else load_registry()).get(exp_id, {})
+    kind = TYPE_NAMES.get(cfg.get("type", ""), cfg.get("type", "?"))
+    return rf"{kind}\,(K={get_k(cfg)})"
+
+
 def _draw_family_labels(fig, y_positions: tuple[float, ...], keys: list[str]) -> None:
     """Name each row's family down the left edge of the grid."""
     # The grid is pushed right first, so the strip the labels are about to be
@@ -805,7 +831,8 @@ def _plot_throughput(
         ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _pos: tick_number(v)))
         ax.yaxis.set_major_locator(MaxNLocator(nbins=3, min_n_ticks=2))
         ax.tick_params(labelsize=7)
-        ax.set_title(exp_id, fontsize=8)
+        desc = exp_description(exp_id).replace(r"\,", " ")
+        ax.set_title(f"{exp_id}: {desc}", fontsize=8)
         style_axes(ax, grid="y")
 
     # The same measurement as every other bar chart: the numbers are set as
@@ -1029,7 +1056,8 @@ def _plot_speedup(
         # purpose and a label hanging off an end must not stretch them.
         fit_labels(ax, [t for t in ax.texts if "×" in t.get_text()], axis="x")
 
-        ax.set_title(exp_id, fontsize=8)
+        desc = exp_description(exp_id).replace(r"\,", " ")
+        ax.set_title(f"{exp_id}: {desc}", fontsize=8)
         style_axes(ax, grid="y")
 
     # One label for the whole grid: repeated per panel, at page width each
@@ -1178,6 +1206,9 @@ def gen_sweep_table(
         r"\scriptsize",
         r"\renewcommand{\arraystretch}{1.15}",
         r"\setlength{\tabcolsep}{3pt}",
+        # Centred like every other generated table: a fragment that centres
+        # itself lands the same way wherever it is input.
+        r"\begin{adjustbox}{center}",
         r"\begin{tabular}{@{} l l l c l l r r r c r @{}}",
         r"\toprule",
         (
@@ -1249,6 +1280,7 @@ def gen_sweep_table(
     body += [
         r"\bottomrule",
         r"\end{tabular}",
+        r"\end{adjustbox}",
         r"",
         r"\vspace{6pt}",
         r"\noindent{\scriptsize"
