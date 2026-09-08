@@ -44,6 +44,11 @@ class ExecutorSpec:
     slug: str
     label: str
     color: str = _UNKNOWN_COLOR
+    #: Matplotlib marker for the scatters. Colour alone identifies a series in
+    #: a bar chart, where the fixed order rescues it, but not in a cloud of
+    #: overlapping points on a page that gets printed and photocopied. Shape
+    #: survives both.
+    marker: str = "o"
     #: ``"module:Class"``, resolved on first use. Empty when a class was given.
     target: str = ""
     cls: type | None = None
@@ -150,6 +155,10 @@ def executor_labels() -> dict[str, str]:
 
 def executor_colors() -> dict[str, str]:
     return {slug: spec.color for slug, spec in _REGISTRY.items()}
+
+
+def executor_markers() -> dict[str, str]:
+    return {slug: spec.marker for slug, spec in _REGISTRY.items()}
 
 
 def slug_for(cls: type) -> str:
@@ -322,12 +331,22 @@ def build_executor(
 # ── Built-ins ────────────────────────────────────────────────────────────────
 # Registered by import path so that reading the table costs nothing. Order
 # matters: it is the order series appear in every figure and table.
+#
+# The four colours are separated by *luminance* and not only by hue, because the
+# document they end up in is printed. Measured on the rendered page, the old
+# palette put Baseline and Ray three per cent of the range apart and MPS and the
+# unified model one per cent: in greyscale they were the same tone, and the
+# scatters — where the series overlap in a cloud and no bar order rescues them —
+# lost exactly the comparison the chapter is about. These sit at roughly 64,
+# 104, 136 and 176 of 255, so the smallest gap between any two is thirty-one
+# points instead of four.
 
 register_spec(
     ExecutorSpec(
         slug="seq",
         label="Baseline",
-        color="#4C72B0",
+        color="#26456E",
+        marker="o",
         target="fugue.core.executors.seq:SequentialExecutor",
         baseline=True,
         group_gpu_metrics=False,
@@ -338,6 +357,7 @@ register_spec(
         slug="mp",
         label="MPS",
         color="#55A868",
+        marker="s",
         target="fugue.core.executors.mps:MPSExecutor",
     )
 )
@@ -345,7 +365,8 @@ register_spec(
     ExecutorSpec(
         slug="ray",
         label="Ray",
-        color="#C44E52",
+        color="#BA4549",
+        marker="^",
         target="fugue.core.executors.ray:RayExecutor",
         supports_scheduler=True,
         records=("scheduler",),
@@ -367,7 +388,8 @@ register_spec(
     ExecutorSpec(
         slug="unified_model",
         label="Unified Model",
-        color="#DD8452",
+        color="#F0A05A",
+        marker="D",
         target="fugue.core.executors.unified:UnifiedModelExecutor",
         features_target="fugue.core.executors.unified_features:FEATURES",
         records=("features",),
