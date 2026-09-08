@@ -361,6 +361,12 @@ class MultiModel(nn.Module):
         # profile flagged. Detect once at construction (Conv2d presence).
         self._has_conv2d = any(isinstance(m, nn.Conv2d) for m in models[0].modules())
 
+        # Set by the bucket when it wraps one of the forwards. The evaluation
+        # fast path reads it to stay off a compiled module; it read it before
+        # anything wrote it, so the guard was dead and the fast path ran on
+        # compiled buckets anyway.
+        self._compiled = False
+
     # ------------------------------------------------------------------
     # K == 1 helpers (original stream-based path)
     # ------------------------------------------------------------------
@@ -998,28 +1004,40 @@ class _BucketState:
 
         # Compile AFTER optimizer is wired: parameters stay valid because
         # ``torch.compile`` only rewrites the dispatch path, not the params.
-        # ``maybe_compile(multi, ...)`` would only compile ``multi.forward``;
-        # the homogeneous trainer calls ``forward_per_sub`` so we compile
-        # that method directly.  The two ``MultiModel`` forwards have
-        # incompatible input shapes ((B, …) vs (K, B, …)) so we cannot
-        # alias one to the other without a dispatch fork.
+        #
+        # The target is the forward *this bucket* will run, asked of the bucket
+        # rather than fixed.  ``MultiModel`` has two, with incompatible input
+        # shapes ((B, …) vs (K, B, …)), and a bucket runs one of them for its
+        # whole life: members that cut the dataset the same way share a loader
+        # and go through ``forward`` — both the lockstep fast path and the
+        # dispatcher's shared-loader branch call it — while members holding
+        # their own partition stack a batch each and go through
+        # ``forward_per_sub``.  Compiling ``forward_per_sub`` unconditionally
+        # left every shared-loader bucket running eager with ``compile=True``
+        # written in its row, and silently: ``torch.compile`` is lazy, so a
+        # method that is never called is never compiled and not even the
+        # warm-up shows up to give it away.
         if ref.compile and device.type == "cuda":
+            target = "forward" if self.shared_loader else "forward_per_sub"
             print(
-                f"  [compile] torch.compile({ref.model}.forward_per_sub, "
+                f"  [compile] torch.compile({ref.model}.{target}, "
                 f"mode=reduce-overhead) [bucket]",
                 flush=True,
             )
             try:
-                multi.forward_per_sub = torch.compile(  # type: ignore[method-assign]
-                    multi.forward_per_sub, mode="reduce-overhead"
+                setattr(
+                    multi,
+                    target,
+                    torch.compile(getattr(multi, target), mode="reduce-overhead"),
                 )
+                multi._compiled = True
                 print(
-                    f"  [compile] ok ({ref.model}.forward_per_sub)",
+                    f"  [compile] ok ({ref.model}.{target})",
                     flush=True,
                 )
             except Exception as exc:
                 print(
-                    f"  [compile] failed ({ref.model}.forward_per_sub): {exc}",
+                    f"  [compile] failed ({ref.model}.{target}): {exc}",
                     flush=True,
                 )
 
