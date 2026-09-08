@@ -584,11 +584,18 @@ def _profile_figure(
     if only:
         panels = tuple(p for p in panels if p[0] == only)
     suffix = {"t_rel": "_time", "v_rel": "_vram"}.get(only or "", "")
-    width = FIG_WIDTH_IN if len(panels) > 1 else FIG_WIDTH_IN / 2
+    # A single panel keeps the pair's proportion instead of half its width at
+    # full height, which comes out nearly square: scaled to the text block a
+    # square figure is half a page tall, and the document places it alone.
+    size = (
+        (FIG_WIDTH_IN, FIG_HEIGHT_IN)
+        if len(panels) > 1
+        else (FIG_WIDTH_IN * 0.62, FIG_HEIGHT_IN * 0.62)
+    )
     fig, axes = plt.subplots(
         1,
         len(panels),
-        figsize=(width, FIG_HEIGHT_IN),
+        figsize=size,
         layout="constrained",
         squeeze=False,
     )
