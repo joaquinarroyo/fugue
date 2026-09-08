@@ -300,6 +300,11 @@ def gen_summary_tex(
 #: would hide that the second number buys its speed by doing less.
 _INTEGRAL_ROWS = ("mp", "ray:fifo", "ray:best", "unified_model")
 
+#: The scheduler an executor runs when nobody asks for one, named here rather
+#: than imported because reading it must not drag torch into the figures. It is
+#: the default of ``RayExecutor`` and the value ``fugue run`` falls back to.
+_DEFAULT_SCHEDULER = "fifo"
+
 #: Columns of the integral table: the metric and how it reduces. Utilisation
 #: carries no range, because a spread over fifteen experiments of a quantity
 #: that does not order the strategies is noise dressed as data.
@@ -313,12 +318,23 @@ _INTEGRAL_COLS = (
 
 
 def _integral_series(per: pd.DataFrame, row: str) -> pd.DataFrame:
-    """The rows of the frame that one integral row summarises."""
+    """The rows of the frame that one integral row summarises.
+
+    A workload that does not sweep configurations never instantiates a trial
+    scheduler, so its rows carry none and ``series`` is the bare executor. Those
+    runs still went in submission order, which is what FIFO names, and matching
+    ``series`` literally left them out: the FIFO row summarised the four
+    hyperparameter searches while every other row summarised all fifteen
+    experiments, and the two were printed side by side as if they were
+    comparable. The median it reported was 1.32 where the fifteen give 1.42.
+    """
     if row == "ray:best":
         ray = per[per.executor == "ray"]
         return _one_scheduler(ray) if not ray.empty else ray
     if ":" in row:
-        return per[per.series == row]
+        executor, scheduler = row.split(":", 1)
+        wanted = [row, executor] if scheduler == _DEFAULT_SCHEDULER else [row]
+        return per[per.series.isin(wanted)]
     return per[per.executor == row]
 
 

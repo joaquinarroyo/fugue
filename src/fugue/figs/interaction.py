@@ -57,6 +57,7 @@ from fugue.figs.comparisons import Context
 from fugue.figs.plotter import (
     EXECUTOR_COLORS,
     EXECUTOR_LABELS,
+    EXECUTOR_MARKERS,
     FIG_HEIGHT_IN,
     FIG_WIDTH_IN,
     SUMMARY_SIZE,
@@ -218,10 +219,12 @@ def draw(
     for fit in drawn:
         sub = effect[effect["executor"] == fit.executor]
         colour = EXECUTOR_COLORS.get(fit.executor, "#999999")
+        shape = EXECUTOR_MARKERS.get(fit.executor, "o")
         ax.scatter(
             sub["length"],
             sub["ratio"],
             color=colour,
+            marker=shape,
             s=SUMMARY_SIZE,
             edgecolors="white",
             linewidths=0.9,
@@ -239,7 +242,7 @@ def draw(
             plt.Line2D(
                 [0],
                 [0],
-                marker="o",
+                marker=shape,
                 linestyle="none",
                 markerfacecolor=colour,
                 markeredgecolor="white",
@@ -256,15 +259,17 @@ def draw(
     named = _worth_naming(effect.assign(y=effect["ratio"]))
     labels = []
     if not named.empty:
-        ax.scatter(
-            named["length"],
-            named["ratio"],
-            c=[EXECUTOR_COLORS.get(e, "#999999") for e in named["executor"]],
-            edgecolors="#2b2b2b",
-            s=SUMMARY_SIZE,
-            linewidths=0.6,
-            zorder=4,
-        )
+        for exc, part in named.groupby("executor"):
+            ax.scatter(
+                part["length"],
+                part["ratio"],
+                color=EXECUTOR_COLORS.get(exc, "#999999"),
+                edgecolors="#2b2b2b",
+                marker=EXECUTOR_MARKERS.get(exc, "o"),
+                s=SUMMARY_SIZE,
+                linewidths=0.6,
+                zorder=4,
+            )
         labels = [
             point_label(ax, r.length, r.ratio, r.exp_id, muted=False)
             for r in named.itertuples()

@@ -41,6 +41,7 @@ from fugue.figs.i18n import pt
 from fugue.figs.plotter import (
     EXECUTOR_COLORS,
     EXECUTOR_LABELS,
+    EXECUTOR_MARKERS,
     FIG_HEIGHT_IN,
     FIG_WIDTH_IN,
     RATIO_TICKS,
@@ -168,7 +169,7 @@ def _exec_keys(df: pd.DataFrame) -> list:
         plt.Line2D(
             [0],
             [0],
-            marker="o",
+            marker=EXECUTOR_MARKERS.get(e, "o"),
             linestyle="none",
             markerfacecolor=EXECUTOR_COLORS.get(e, "#999"),
             markeredgecolor="white",
@@ -404,6 +405,7 @@ def plot_vram_law(
     has_both = "compiled" in sub.columns and sub["compiled"].nunique() > 1
     for exc, grp in sub.groupby("executor"):
         colour = EXECUTOR_COLORS.get(exc, "#999999")
+        shape = EXECUTOR_MARKERS.get(exc, "o")
         # The factor is drawn but not fitted apart. Split by configuration the
         # two exponents differ by less than their combined standard error in
         # every strategy and every metric —0.18 +- 0.29 on the widest of them—
@@ -416,6 +418,7 @@ def plot_vram_law(
                 part[col],
                 color=colour if not compiled else "white",
                 edgecolors=colour if compiled else "white",
+                marker=shape,
                 s=SUMMARY_SIZE,
                 linewidths=1.2 if compiled else 0.9,
                 zorder=3,
@@ -445,7 +448,7 @@ def plot_vram_law(
             plt.Line2D(
                 [0],
                 [0],
-                marker="o",
+                marker=shape,
                 linestyle="none",
                 markerfacecolor=colour,
                 markeredgecolor="white",
@@ -454,15 +457,20 @@ def plot_vram_law(
             )
         )
 
-    ax.scatter(
-        named["k_drawn"],
-        named[col],
-        c=[EXECUTOR_COLORS.get(e, "#999999") for e in named["executor"]],
-        edgecolors="#2b2b2b",
-        s=SUMMARY_SIZE,
-        linewidths=0.6,
-        zorder=4,
-    )
+    # One call per strategy rather than one for all of them: ``scatter`` takes a
+    # list of colours but a single marker, and these points have to carry the
+    # same shape as the cloud they are the extremes of.
+    for exc, part in named.groupby("executor"):
+        ax.scatter(
+            part["k_drawn"],
+            part[col],
+            color=EXECUTOR_COLORS.get(exc, "#999999"),
+            edgecolors="#2b2b2b",
+            marker=EXECUTOR_MARKERS.get(exc, "o"),
+            s=SUMMARY_SIZE,
+            linewidths=0.6,
+            zorder=4,
+        )
     labels = [
         point_label(ax, r.k_drawn, getattr(r, col), r.exp_id, muted=False)
         for r in named.itertuples()
