@@ -209,11 +209,21 @@ def gen_summary_tex(
     *,
     out_format: str = "tex",
 ) -> str:
-    """One dimension aggregated: over everything, and by workload type."""
-    per = _one_scheduler(cells(groups, individual))
+    """One dimension aggregated: over everything, and by workload type.
+
+    Ray appears twice, the way it does in the integral table, and for the same
+    reason: ``_one_scheduler`` picks the fastest scheduler *by time* and the
+    row then reports energy, memory or utilisation, so the criterion that
+    selects the row is not the quantity the row shows. Collapsing to that one
+    series also hides that the pick is a max over four noisy estimates —
+    upward-biased by construction, and in most cells not distinguishable from
+    the runner-up. Under FIFO the row is comparable at equal work; under the
+    fastest scheduler it is the one a user would actually run.
+    """
+    per = cells(groups, individual)
     per = per[per.executor != baseline_slug()]
     types = [w for w in workload_slugs() if w in set(per.workload)]
-    execs = [e for e in per.executor.unique()]
+    rows = [r for r in _INTEGRAL_ROWS if not _integral_series(per, r).empty]
 
     # The abbreviations the merged tables use in their Tipo column, not the
     # facet titles: "Búsqueda de hiperparámetros" as a column head is a table
@@ -235,15 +245,16 @@ def gen_summary_tex(
         r"\midrule",
     ]
 
-    def value(ex: str, compiled: bool, workload: str | None) -> float:
-        sub = per[(per.executor == ex) & (per.compile.astype(bool) == compiled)]
+    def value(row: str, compiled: bool, workload: str | None) -> float:
+        sub = _integral_series(per, row)
+        sub = sub[sub.compile.astype(bool) == compiled]
         if workload:
             sub = sub[sub.workload == workload]
         return metric.reduce(sub[metric.column])
 
     grid = {
         (ex, c, w): value(ex, c, w)
-        for ex in execs
+        for ex in rows
         for c in (False, True)
         for w in [None, *types]
     }
@@ -254,7 +265,7 @@ def gen_summary_tex(
     for w in [None, *types] if metric.lower_is_better is not None else []:
         vals = {
             (ex, c): grid[(ex, c, w)]
-            for ex in execs
+            for ex in rows
             for c in (False, True)
             if not np.isnan(grid[(ex, c, w)])
         }
@@ -262,9 +273,9 @@ def gen_summary_tex(
             pick = min if metric.lower_is_better else max
             winner[w] = pick(vals, key=lambda k: vals[k])
 
-    for ex in execs:
+    for ex in rows:
         for c in (False, True):
-            name = EXECUTOR_LABELS.get(ex, ex)
+            name = tt(f"integral_row_{ex.replace(':', '_')}")
             label = rf"\multirow{{2}}{{*}}{{{name}}}" if not c else ""
             mark = tt("compile_yes_mark") if c else tt("compile_no_mark")
             row = [label, mark] + [
@@ -279,7 +290,14 @@ def gen_summary_tex(
         r"\end{adjustbox}",
         r"",
         r"\vspace{6pt}",
-        r"\noindent{\scriptsize" "\n" + tt(f"legend_summary_{metric.slug}") + "\n}",
+        # The two Ray rows need saying here, not only in the integral table:
+        # a reader who meets this table first would otherwise take the faster
+        # row for "Ray" and never learn it bought its speed by doing less.
+        r"\noindent{\scriptsize" "\n"
+        + tt(f"legend_summary_{metric.slug}")
+        + r"\quad "
+        + tt("legend_ray_rows")
+        + "\n}",
         r"\endgroup",
     ]
     fragment = "\n".join(body)
