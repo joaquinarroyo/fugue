@@ -85,6 +85,7 @@ def _native_bn(
     training: bool,
     momentum: float,
     eps: float,
+    stat_gate: torch.Tensor | float = 1.0,
 ) -> torch.Tensor:
     """BatchNorm forward that keeps fp32 running stats correct under vmap.
 
@@ -96,42 +97,39 @@ def _native_bn(
     uses batch statistics in train mode — but every eval-mode forward then
     normalised with (0, 1) and collapsed to chance accuracy.
 
-    Four branches, none of which lets a *copy* of the buffers reach the
+    Three branches, none of which lets a *copy* of the buffers reach the
     kernel:
 
     * **no running stats** (``track_running_stats=False``) — nothing to
       reconcile, run in the activation dtype.
-    * **dtypes already agree** — the non-AMP path, and the only branch that
-      runs when x is fp32.  The kernel performs its own in-place update
-      exactly as it did before this function existed.
-    * **AMP + train** — call the kernel with ``running_*=None`` so it stays
-      entirely in the activation dtype (no fp32 promotion of the
-      activations), then apply PyTorch's own momentum update by hand to the
-      real fp32 buffers, reconstructing the batch variance from the returned
-      ``save_invstd``.  In-place writes on a vmap-batched buffer propagate to
-      the physical tensor, which is exactly what the kernel relied on before.
-    * **AMP + eval** — the kernel *reads* the fp32 buffers, so the dtype
+    * **train** — call the kernel with ``running_*=None`` so it stays entirely
+      in the activation dtype (no fp32 promotion of the activations), then
+      apply PyTorch's own momentum update by hand to the real fp32 buffers,
+      reconstructing the batch variance from the returned ``save_invstd``.
+      In-place writes on a vmap-batched buffer propagate to the physical
+      tensor, which is exactly what the kernel relied on before.  The output
+      is unaffected — in train mode BN normalises with the batch statistics
+      whether or not the running buffers were passed — so this branch is
+      taken for fp32 too, where there is no dtype clash to fix.  It has to
+      be: the update is the only place ``stat_gate`` can act, and a gate that
+      worked under AMP and silently did nothing without it would be worse
+      than no gate at all.
+    * **eval** — the kernel *reads* the fp32 buffers, so under AMP the dtype
       clash is back and the input has to be promoted.  Not on the hot path
       (the vmap path evaluates through freshly materialised sub-models).
+
+    ``stat_gate`` scales the momentum of that update, and is how a sub-model
+    that has exhausted its epoch budget stops tracking the data while its
+    forward keeps running.  Zero makes the update the identity:
+    ``r*(1-0) + x*0``.  It multiplies inside the explicit update rather than
+    being folded into ``momentum`` by the caller, because the ATen kernel
+    wants a Python float and under vmap the gate is a tensor — one scalar per
+    sub-model.
     """
     if running_mean is None or running_var is None:
         with torch.amp.autocast("cuda", enabled=False):
             out, _, _ = torch.native_batch_norm(
                 x, weight, bias, None, None, training, momentum, eps
-            )
-        return out
-
-    if x.dtype == running_mean.dtype:
-        with torch.amp.autocast("cuda", enabled=False):
-            out, _, _ = torch.native_batch_norm(
-                x,
-                weight,
-                bias,
-                running_mean,
-                running_var,
-                training,
-                momentum,
-                eps,
             )
         return out
 
@@ -155,13 +153,26 @@ def _native_bn(
                 unbiased_var = (
                     save_invstd.detach().float().pow(-2).sub_(eps).mul_(n / (n - 1))
                 )
-                running_mean.mul_(1.0 - momentum).add_(
-                    save_mean.detach().float(), alpha=momentum
-                )
-                running_var.mul_(1.0 - momentum).add_(unbiased_var, alpha=momentum)
+                m = momentum * stat_gate
+                running_mean.mul_(1.0 - m).add_(save_mean.detach().float() * m)
+                running_var.mul_(1.0 - m).add_(unbiased_var * m)
         # No-op when weight/bias were already in the activation dtype (the
         # case under AMP, where MultiModel pre-casts the stacked params).
         return out.to(x.dtype)
+
+    if x.dtype == running_mean.dtype:
+        with torch.amp.autocast("cuda", enabled=False):
+            out, _, _ = torch.native_batch_norm(
+                x,
+                weight,
+                bias,
+                running_mean,
+                running_var,
+                False,
+                momentum,
+                eps,
+            )
+        return out
 
     dt = x.dtype
     with torch.amp.autocast("cuda", enabled=False):
@@ -184,7 +195,23 @@ class _Float32BatchNormMixin(nn.modules.batchnorm._BatchNorm):
     Inherits from ``_BatchNorm`` so mypy sees the attributes; concrete
     subclasses (BatchNorm1d/2d/3d) take precedence in the MRO and provide
     the dim-specific ``_check_input_dim``.
+
+    Carries a ``stat_gate`` buffer, which is what stops a sub-model that has
+    exhausted its epoch budget from going on accumulating statistics.  All K
+    sub-models keep consuming batches — the dispatched shape has to stay
+    constant — and freezing one means masking its loss and zeroing its
+    learning rate.  Neither of those reaches BatchNorm: its buffers are
+    written by the forward, not by the optimizer.
     """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        # Non-persistent: runtime state, not a learned value, and the
+        # state_dict of one of these has to stay loadable into the plain
+        # nn.BatchNorm it replaced (see MultiModel.get_sub_model_state).
+        self.register_buffer(
+            "stat_gate", torch.ones((), dtype=torch.float32), persistent=False
+        )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # `momentum=None` is legal on nn.BatchNorm and means cumulative moving
@@ -206,6 +233,7 @@ class _Float32BatchNormMixin(nn.modules.batchnorm._BatchNorm):
             self.training,
             self.momentum,
             self.eps,
+            self.stat_gate,
         )
 
 
@@ -353,6 +381,21 @@ class MultiModel(nn.Module):
             # level; the Float32* classes disable autocast per-op so norms
             # always receive fp32 weight regardless of outer autocast state.
             self._base = _make_vmap_safe_norms(models[0])
+            # The statistic gates, stacked like every other buffer but kept
+            # in their own list: stack_module_state ran on the caller's
+            # modules and the gate only exists on the swapped norms, and
+            # get_sub_model_state feeds a plain nn.BatchNorm, which would
+            # reject the key.  One scalar per sub-model per norm, named the
+            # way functional_call will look it up.
+            self._vgate_keys: list[str] = []
+            for name, mod in self._base.named_modules():
+                if isinstance(mod, _Float32BatchNormMixin):
+                    key = f"{name}.stat_gate" if name else "stat_gate"
+                    self.register_buffer(
+                        f"_vbuf_{key.replace('.', self._SEP)}",
+                        torch.ones(self._K, dtype=torch.float32),
+                    )
+                    self._vgate_keys.append(key)
             self.use_streams = False  # vmap replaces stream concurrency
             self._use_vmap = True
 
@@ -402,7 +445,7 @@ class MultiModel(nn.Module):
     ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
         params = {k.replace(self._SEP, "."): v for k, v in self._vparams.items()}
         buffers: dict[str, torch.Tensor] = {}
-        for k in self._vbuffers_keys:
+        for k in [*self._vbuffers_keys, *self._vgate_keys]:
             buffers[k] = getattr(self, f"_vbuf_{k.replace('.', self._SEP)}")
         return params, buffers
 
@@ -514,6 +557,30 @@ class MultiModel(nn.Module):
                 outs[i] = m(xs[i])
         self._wait_streams(self._streams, device)
         return self._post(outs)
+
+    def close_stat_gates(self, i: int) -> None:
+        """Stop sub-model ``i`` from tracking normalisation statistics.
+
+        Called when it exhausts its epoch budget.  Its forward keeps running
+        so the dispatched shape stays constant, and the two things that do
+        freeze it — masking its loss, zeroing its lr — leave BatchNorm
+        untouched, because those buffers are written by the forward.  Without
+        this the sub-model goes on absorbing batches it is no longer training
+        on, and is then evaluated with statistics it never trained with.
+
+        Both routes zero the momentum, which makes the update the identity
+        rather than an approximation of it, and differ only in where the zero
+        can live.  On the eager path each sub-model owns its modules, so the
+        attribute is enough.  On the vmap path all K share one template and
+        one ``momentum`` float, so it has to be a per-sub-model buffer.
+        """
+        if self._use_vmap:
+            for k in self._vgate_keys:
+                getattr(self, f"_vbuf_{k.replace('.', self._SEP)}")[i] = 0.0
+            return
+        for mod in self.models[i].modules():
+            if isinstance(mod, nn.modules.batchnorm._BatchNorm):
+                mod.momentum = 0.0
 
     def get_sub_model_state(self, i: int) -> dict[str, torch.Tensor]:
         """Return a state_dict-compatible dict for sub-model ``i`` (vmap path).
@@ -1458,6 +1525,10 @@ def _step_bucket(
     def _finish_sub(i: int) -> None:
         s.finish_times[i] = time.time() - t0
         s.epoch_mask[i] = 0.0
+        # Normalisation statistics are the case neither the mask nor the lr
+        # covers: BatchNorm writes its buffers from the forward, and the
+        # forward is exactly what has to keep running.
+        s.multi.close_stat_gates(i)
         # The mask stops sub-model i contributing to the loss, so its gradient
         # becomes zero. That alone does not hold its weights still: momentum
         # keeps applying a velocity that decays only as momentum**n, Adam keeps
