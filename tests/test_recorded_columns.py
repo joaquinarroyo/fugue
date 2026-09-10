@@ -28,7 +28,7 @@ def test_the_schema_is_the_union_of_what_the_executors_declare() -> None:
 
 
 def test_each_column_is_declared_by_the_executor_that_writes_it() -> None:
-    assert get_executor("ray").records == ("scheduler",)
+    assert get_executor("ray").records == ("scheduler", "head_overhead_mb")
     assert get_executor("unified_model").records == ("features",)
     assert get_executor("seq").records == ()
     assert get_executor("mp").records == ()

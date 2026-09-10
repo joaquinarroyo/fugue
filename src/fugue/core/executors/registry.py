@@ -369,7 +369,7 @@ register_spec(
         marker="^",
         target="fugue.core.executors.ray:RayExecutor",
         supports_scheduler=True,
-        records=("scheduler",),
+        records=("scheduler", "head_overhead_mb"),
         options={
             "scheduler": {
                 "fifo": "FIFO",
