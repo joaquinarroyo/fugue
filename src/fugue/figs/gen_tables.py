@@ -317,6 +317,7 @@ _PREAMBLE = r"""\documentclass[11pt]{article}
 % The range that follows a median in the integral table. The document defines
 % its own; this is here so the standalone preview of that table compiles too.
 \providecommand{\rg}[2]{{\scriptsize[#1--#2]}}
+\providecommand{\sd}[1]{{\scriptsize$\pm$#1}}
 % \checkmark comes from amssymb; the document gets it from newtxmath.
 \usepackage{amssymb}
 
@@ -385,10 +386,20 @@ def _cell(val: str, bold: bool = False) -> str:
     return r"\textbf{" + val + r"}" if bold else val
 
 
-def fmt_T(val: float) -> str:
+def fmt_T(val: float, sd: float = float("nan")) -> str:
+    """Mean wall-clock, with the spread of the runs it averages.
+
+    The chapter orders strategies by these cells, sometimes on margins of a
+    couple of percent, and a mean of three runs printed alone gives a reader no
+    way to tell an ordering from a coin flip. The spread is what says whether
+    the gap above is a result.
+    """
     if math.isnan(val):
         return "---"
-    return f"{val:.0f}" if val >= 100 else f"{val:.1f}"
+    txt = f"{val:.0f}" if val >= 100 else f"{val:.1f}"
+    if math.isnan(sd):
+        return txt
+    return txt + r"\,\sd{" + (f"{sd:.0f}" if val >= 100 else f"{sd:.1f}") + "}"
 
 
 def fmt_util(val: float) -> str:
@@ -544,6 +555,7 @@ def load_base(
         sub.groupby(["exp_id", "executor", "compile"])
         .agg(
             T_group=("T_group", "mean"),
+            T_sd=("T_group", "std"),
             energy_group=("energy_group", "mean"),
             gpu_util_mean=("gpu_util_mean", "mean"),
             vram_peak_mb=("vram_peak_mb", "mean"),
@@ -601,6 +613,7 @@ def load_hpo(
         sub.groupby(["exp_id", "series", "compile"])
         .agg(
             T_group=("T_group", "mean"),
+            T_sd=("T_group", "std"),
             energy_group=("energy_group", "mean"),
             gpu_util_mean=("gpu_util_mean", "mean"),
             vram_peak_mb=("vram_peak_mb", "mean"),
@@ -639,6 +652,7 @@ def _exec_rows(
     T_seq: float,
     best_cell: tuple[str, bool] | None,
     X_data: dict[str, dict[bool, float]] | None = None,
+    S_data: dict[str, dict[bool, float]] | None = None,
 ) -> list[tuple[str, str, list[str]]]:
     """One executor's two rows: its label, then time/util/speedup for each compile axis.
 
@@ -671,6 +685,7 @@ def _exec_rows(
     rows: list[tuple[str, str, list[str]]] = []
     for c in (False, True):
         T = T_data[key][c]
+        S = S_data[key][c] if S_data else float("nan")
         U = U_data[key][c]
         E = E_data[key][c]
         spd = T_seq / T if (T > 0 and not math.isnan(T_seq)) else float("nan")
@@ -679,18 +694,18 @@ def _exec_rows(
             # The uncompiled baseline is the denominator, so its own speedup is
             # 1 by construction and reads as noise. The compiled one is not: it
             # is what explains a strategy losing ground when it compiles.
-            cells = [fmt_T(T), fmt_util(U), fmt_eff(E), fmt_spd(spd) if c else "---"]
+            cells = [fmt_T(T, S), fmt_util(U), fmt_eff(E), fmt_spd(spd) if c else "---"]
             if X_data is not None:
                 cells.insert(1, fmt_thr(X_data[key][c]))
         elif best_cell != (key, c):
-            cells = [fmt_T(T), fmt_util(U), fmt_eff(E), fmt_spd(spd)]
+            cells = [fmt_T(T, S), fmt_util(U), fmt_eff(E), fmt_spd(spd)]
             if X_data is not None:
                 cells.insert(1, fmt_thr(X_data[key][c]))
         else:
             # Without a baseline there is no speedup to be best at, and a
             # highlighted "---" reads as a result.
             cells = [
-                r"\cellcolor{best}" + _cell(fmt_T(T), bold=True),
+                r"\cellcolor{best}" + _cell(fmt_T(T, S), bold=True),
                 *(
                     [r"\cellcolor{best}" + _cell(fmt_thr(X_data[key][c]), bold=True)]
                     if X_data is not None
@@ -870,10 +885,12 @@ def gen_base_merged_tex(
 
             # Pull T/U for every (executor, compile) cell.
             T_data: dict[str, dict[bool, float]] = {}
+            S_data: dict[str, dict[bool, float]] = {}
             U_data: dict[str, dict[bool, float]] = {}
             E_data: dict[str, dict[bool, float]] = {}
             for key, _ in all_execs:
                 T_data[key] = {c: get(exp_id, key, c, "T_group") for c in (False, True)}
+                S_data[key] = {c: get(exp_id, key, c, "T_sd") for c in (False, True)}
                 U_data[key] = {
                     c: get(exp_id, key, c, "gpu_util_mean") for c in (False, True)
                 }
@@ -896,7 +913,7 @@ def gen_base_merged_tex(
             first = True
             for key, name in all_execs:
                 for exec_label, mark, cells in _exec_rows(
-                    key, name, T_data, U_data, E_data, T_seq, best_cell
+                    key, name, T_data, U_data, E_data, T_seq, best_cell, S_data=S_data
                 ):
                     info = (
                         [exp_id, model, dataset, tam, str(K)]
@@ -1013,11 +1030,13 @@ def gen_hpo_merged_tex(
             K = get_k(cfg)
 
             T_data: dict[str, dict[bool, float]] = {}
+            S_data: dict[str, dict[bool, float]] = {}
             U_data: dict[str, dict[bool, float]] = {}
             E_data: dict[str, dict[bool, float]] = {}
             X_data: dict[str, dict[bool, float]] = {}
             for key, _ in all_rows:
                 T_data[key] = {c: get(exp_id, key, c, "T_group") for c in (False, True)}
+                S_data[key] = {c: get(exp_id, key, c, "T_sd") for c in (False, True)}
                 U_data[key] = {
                     c: get(exp_id, key, c, "gpu_util_mean") for c in (False, True)
                 }
@@ -1039,7 +1058,7 @@ def gen_hpo_merged_tex(
             first = True
             for key, name in all_rows:
                 for exec_label, mark, cells in _exec_rows(
-                    key, name, T_data, U_data, E_data, T_seq, best_cell, X_data
+                    key, name, T_data, U_data, E_data, T_seq, best_cell, X_data, S_data
                 ):
                     info = (
                         [exp_id, model, dataset, tam, str(K)]
