@@ -133,6 +133,11 @@ def build_long(ctx: Context, compile_: bool) -> pd.DataFrame:
     # Average power: the factor by which energy and time differ. Everything
     # this pair of figures says that the time figures do not is in here.
     df["p_rel"] = df["e_rel"] / df["t_rel"]
+    # And the same quantity in watts. A relative power of 1.00x reads as
+    # "concurrency does not make the card pull harder", but it reads the same
+    # way when the card is against its own limit and cannot pull harder --
+    # and the document has no absolute figure anywhere to tell the two apart.
+    df["p_abs"] = df["energy_group"] / df["T_group"]
     # The speedup is the reciprocal of the relative time, carried as its own
     # column because a law is read on the axis it is stated on: "grows as
     # K^0.61" is a sentence about speedup, not about 1/speedup.
@@ -289,6 +294,17 @@ def plot_power_time(
         print("  Skipping power plot: no size class to draw")
         return
     _save(fig, out_dir, "tradeoff_power_time.png", gpu_name=gpu_name)
+
+    # The absolute figure the relative one cannot give. Printed rather than
+    # drawn: it is four numbers per size class, and what the text needs from
+    # them is whether the card was near its envelope, not their shape.
+    if "p_abs" in df.columns:
+        print("  [power] potencia media absoluta (W), por clase de tamaño:")
+        for size in sorted(set(df["size"].dropna())):
+            sub = df[df["size"] == size]
+            per_ex = sub.groupby("executor")["p_abs"].mean().sort_values()
+            cells = "  ".join(f"{k}={v:.1f}" for k, v in per_ex.items())
+            print(f"    {size:<8} {cells}   máx={sub['p_abs'].max():.1f}")
 
 
 # ── 2. The memory law ────────────────────────────────────────────────────────
