@@ -35,6 +35,25 @@ def test_fmt_T_switches_precision_at_100(value: float, expected: str) -> None:
     assert gt.fmt_T(value) == expected
 
 
+@pytest.mark.parametrize(
+    ("value", "sd", "expected"),
+    [
+        (207.0, 4.6, r"207\,\sd{5}"),
+        (27.6, 1.24, r"27.6\,\sd{1.2}"),
+        # Rounding the spread to zero would claim no dispersion at all, from a
+        # measurement of three runs; keep a digit instead.
+        (156.0, 0.4, r"156\,\sd{0.4}"),
+        (27.6, 0.03, r"27.6\,\sd{0.03}"),
+        # A spread that really is zero — one repetition — says so.
+        (156.0, 0.0, r"156\,\sd{0}"),
+    ],
+)
+def test_fmt_T_prints_the_spread_beside_the_mean(
+    value: float, sd: float, expected: str
+) -> None:
+    assert gt.fmt_T(value, sd) == expected
+
+
 def test_formatters_render_nan_as_a_dash() -> None:
     nan = float("nan")
     assert gt.fmt_T(nan) == "---"
