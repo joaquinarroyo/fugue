@@ -533,6 +533,12 @@ class RayExecutor(ExecutionStrategy):
                 # Declared in this executor's spec as ``records``; only a run
                 # that schedules trials has one to report.
                 scheduler=self._scheduler if scheduled else None,
+                # The other one is the head's RAM, measured around ray.init()
+                # a few lines up and then used to decide how many trials fit.
+                # It only existed inside this call, so a layout that came out
+                # narrower than expected could not be traced back to the
+                # machine it was planned on. Recorded so it can be.
+                head_overhead_mb=round(_measured_head_mb, 1),
             )
         finally:
             ray.shutdown()

@@ -8,6 +8,7 @@ have surfaced as an error.
 from __future__ import annotations
 
 import csv
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -201,7 +202,16 @@ def test_the_schema_is_read_when_the_row_is_written(monkeypatch) -> None:
 
 def test_the_documented_header_is_still_the_written_one() -> None:
     """`fugue` writes what AGENTS.md says it writes — checked here too because
-    the schema now moves when somebody registers an executor."""
+    the schema now moves when somebody registers an executor.
+
+    The count comes from the document rather than being written out again
+    here: two hand-maintained copies of the same number drift, and the one
+    that is wrong is whichever nobody reads.
+    """
+    documented = re.search(
+        r"\*\*master_groups\.csv\*\* \((\d+)\)", (REPO / "AGENTS.md").read_text()
+    )
+    assert documented, "AGENTS.md does not document master_groups.csv's header"
     proc = subprocess.run(
         [
             sys.executable,
@@ -213,4 +223,4 @@ def test_the_documented_header_is_still_the_written_one() -> None:
         text=True,
     )
     assert proc.returncode == 0, proc.stderr
-    assert int(proc.stdout.strip()) == 27
+    assert int(proc.stdout.strip()) == int(documented.group(1))
