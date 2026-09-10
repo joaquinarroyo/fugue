@@ -189,6 +189,28 @@ def _draw(ax: plt.Axes, table: pd.DataFrame) -> None:
     by = {(r.exp_id, r.executor): r.vals for r in table.itertuples()}
 
     band = [BAND_SIGMAS * stdev(by[(e, baseline_slug())]) for e in exps]
+
+    def _detectable(e: str, ex: str, delta: float) -> bool:
+        """Whether one bar leaves the noise, tested against the right spread.
+
+        The shaded band is the baseline's own scatter, which is what a reader
+        needs to judge magnitude. The *test* needs something else: a difference
+        of two means has the variance of both, so the threshold is
+        ``2·sqrt(sb² + sx²)`` and not ``2·sb``. Using the baseline alone made
+        the criterion too tight and starred cells that a proper interval
+        covers -- in the compiled branch, half of them.
+
+        A baseline that returns the same number on all three runs makes
+        ``sb = 0``. That is not a band of width zero to be compared against, it
+        is an estimate the three runs cannot produce: with no scatter to
+        measure, nothing is distinguishable from it. Those cells go unstarred
+        rather than starring on any deviation at all, which is what a zero
+        threshold did -- one of them for 0.08 points.
+        """
+        sb = stdev(by[(e, baseline_slug())])
+        sx = stdev(by[(e, ex)]) if (e, ex) in by and len(by[(e, ex)]) > 1 else 0.0
+        pooled = (sb**2 + sx**2) ** 0.5
+        return pooled > 0 and abs(delta) > BAND_SIGMAS * pooled
     # Pad both ends by half a step: with ``step="mid"`` the first and last
     # steps start *at* their point, so without this the leftmost and rightmost
     # experiments end up with the band covering only half their slot.
@@ -223,8 +245,8 @@ def _draw(ax: plt.Axes, table: pd.DataFrame) -> None:
         # Star whatever leaves the band: those are the only differences the
         # data can tell apart from noise, so they are the only ones the text
         # has to account for.
-        for xi, v, b in zip(pos, vals, band):
-            if pd.notna(v) and b > 0 and abs(v) > b:
+        for xi, v, e in zip(pos, vals, exps):
+            if pd.notna(v) and _detectable(e, ex, v):
                 ax.annotate(
                     "*",
                     (xi, v),
@@ -343,6 +365,28 @@ def generate(
                     f"    [regression] {r.exp_id} {r.executor:10s} "
                     f"Δ R² = {mean(r.vals):+.3f} pp"
                 )
+
+    # The smallest difference this design could have caught, per cell. The
+    # chapter concludes that concurrency does not degrade quality, and that
+    # conclusion is only as strong as what three runs can resolve: without
+    # this number, "no difference detected" and "no difference" read alike.
+    for compiled, _ in cuts:
+        mdes = []
+        for e in sorted(tables[(compiled, "acc")].exp_id.unique()):
+            sub = tables[(compiled, "acc")]
+            by_e = {r.executor: r.vals for r in sub[sub.exp_id == e].itertuples()}
+            sb = stdev(by_e[baseline_slug()]) if baseline_slug() in by_e else 0.0
+            for ex in COMPARED:
+                if ex in by_e and len(by_e[ex]) > 1:
+                    mdes.append(BAND_SIGMAS * (sb**2 + stdev(by_e[ex]) ** 2) ** 0.5)
+        if mdes:
+            mdes.sort()
+            print(
+                f"    [mde] compile={compiled}: mínima diferencia detectable "
+                f"mediana {mdes[len(mdes) // 2]:.2f} pp, "
+                f"rango [{mdes[0]:.2f}, {mdes[-1]:.2f}] "
+                f"({len(mdes)} celdas)"
+            )
 
     for metric, ylabel_key, stem in (
         ("acc", "quality_acc_ylabel", "quality_accuracy"),
