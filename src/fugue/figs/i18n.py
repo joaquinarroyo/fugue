@@ -138,6 +138,9 @@ _TABLE: dict[str, dict[str, str]] = {
         "legend_summary_util": r"Mediana de la utilizaci\'{o}n media del"
         r" dispositivo. Sin resaltado: la utilizaci\'{o}n no ordena"
         r" estrategias, de modo que ninguna columna tiene una mejor.",
+        "legend_ray_rows": r"Ray aparece dos veces: bajo FIFO, la \'{u}nica fila"
+        r" comparable a igual trabajo, y bajo el planificador m\'{a}s r\'{a}pido"
+        r" de cada experimento, que poda y por lo tanto no lo es.",
         # Pruning-cost table
         "caption_pruning": r"Costo en calidad de podar, comparado entre los"
         r" planificadores de Ray: \emph{accuracy} de la mejor"
@@ -264,6 +267,9 @@ _TABLE: dict[str, dict[str, str]] = {
         "legend_summary_util": r"Median of the mean device utilisation. Nothing"
         r" is highlighted: utilisation does not rank strategies, so no column"
         r" has a best.",
+        "legend_ray_rows": r"Ray appears twice: under FIFO, the only row"
+        r" comparable at equal work, and under each experiment's fastest"
+        r" scheduler, which prunes and therefore is not.",
         # Pruning-cost table
         "caption_pruning": r"What pruning costs in quality, compared across"
         r" Ray's schedulers: accuracy of the best configuration found.",
