@@ -35,7 +35,6 @@ from fugue.figs.gen_tables import (
     load_registry,
 )
 from fugue.figs.i18n import tt
-from fugue.figs.plotter import EXECUTOR_LABELS
 
 
 def geomean(v: pd.Series) -> float:
@@ -293,7 +292,8 @@ def gen_summary_tex(
         # The two Ray rows need saying here, not only in the integral table:
         # a reader who meets this table first would otherwise take the faster
         # row for "Ray" and never learn it bought its speed by doing less.
-        r"\noindent{\scriptsize" "\n"
+        r"\noindent{\scriptsize"
+        "\n"
         + tt(f"legend_summary_{metric.slug}")
         + r"\quad "
         + tt("legend_ray_rows")

@@ -211,6 +211,7 @@ def _draw(ax: plt.Axes, table: pd.DataFrame) -> None:
         sx = stdev(by[(e, ex)]) if (e, ex) in by and len(by[(e, ex)]) > 1 else 0.0
         pooled = (sb**2 + sx**2) ** 0.5
         return pooled > 0 and abs(delta) > BAND_SIGMAS * pooled
+
     # Pad both ends by half a step: with ``step="mid"`` the first and last
     # steps start *at* their point, so without this the leftmost and rightmost
     # experiments end up with the band covering only half their slot.
