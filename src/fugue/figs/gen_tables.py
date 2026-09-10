@@ -393,13 +393,21 @@ def fmt_T(val: float, sd: float = float("nan")) -> str:
     couple of percent, and a mean of three runs printed alone gives a reader no
     way to tell an ordering from a coin flip. The spread is what says whether
     the gap above is a result.
+
+    The spread follows the mean's precision, except where that would round it
+    to zero: a run of 156 s that varied by 0.4 s is a very repeatable run, and
+    printing it as a spread of zero claims something stronger — no dispersion at all —
+    about a measurement of three.
     """
     if math.isnan(val):
         return "---"
     txt = f"{val:.0f}" if val >= 100 else f"{val:.1f}"
     if math.isnan(sd):
         return txt
-    return txt + r"\,\sd{" + (f"{sd:.0f}" if val >= 100 else f"{sd:.1f}") + "}"
+    spread = f"{sd:.0f}" if val >= 100 else f"{sd:.1f}"
+    if float(spread) == 0 and sd > 0:
+        spread = f"{sd:.1f}" if val >= 100 else f"{sd:.2f}"
+    return txt + r"\,\sd{" + spread + "}"
 
 
 def fmt_util(val: float) -> str:
