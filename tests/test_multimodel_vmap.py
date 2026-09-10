@@ -141,3 +141,71 @@ def test_vmap_optimizer_step_changes_params() -> None:
         assert not torch.equal(param.detach(), before[name]), (
             f"_vparams[{name!r}] did not change after optimizer step"
         )
+
+
+def _mlp_bn(in_dim: int = 8, out_dim: int = 4, hidden: int = 16) -> nn.Module:
+    return nn.Sequential(
+        nn.Linear(in_dim, hidden),
+        nn.BatchNorm1d(hidden),
+        nn.ReLU(),
+        nn.Linear(hidden, out_dim),
+    )
+
+
+def test_stacked_batchnorm_statistics_match_a_plain_one() -> None:
+    """The vmap path updates the running statistics by hand instead of letting
+    the kernel do it — that is the only place a per-sub-model gate can act.
+    The hand-written update has to be PyTorch's own, not an approximation of
+    it, so a stacked sub-model and the same net trained alone must agree."""
+    import copy
+
+    torch.manual_seed(0)
+    net = _mlp_bn()
+    alone = copy.deepcopy(net)
+    multi = MultiModel([copy.deepcopy(net), _mlp_bn()], task="classification")
+    assert multi._use_vmap
+
+    multi.train()
+    alone.train()
+    for _ in range(5):
+        batch = torch.randn(16, 8)
+        multi(batch)
+        alone(batch)
+
+    state = multi.get_sub_model_state(0)
+    assert torch.allclose(state["1.running_mean"], alone[1].running_mean, atol=1e-6)
+    assert torch.allclose(state["1.running_var"], alone[1].running_var, atol=1e-5)
+    # The gate is runtime state; it must not leak into a state_dict meant for
+    # the plain nn.BatchNorm the eval pass loads it into.
+    assert not any(k.endswith("stat_gate") for k in state)
+    _mlp_bn().load_state_dict(state)
+
+
+def test_a_finished_sub_model_stops_tracking_statistics() -> None:
+    """A sub-model that exhausts its epoch budget keeps being dispatched — the
+    batched shape has to stay constant — and freezing it means masking its
+    loss and zeroing its lr. Neither reaches BatchNorm, whose buffers are
+    written by the forward. Without the gate it goes on absorbing batches it
+    is no longer training on. Its neighbours must be unaffected."""
+    torch.manual_seed(0)
+    multi = MultiModel([_mlp_bn() for _ in range(3)], task="classification")
+    assert multi._use_vmap
+
+    multi.train()
+    for _ in range(3):
+        multi(torch.randn(16, 8))
+    before = [multi.get_sub_model_state(i)["1.running_mean"].clone() for i in range(3)]
+
+    multi.close_stat_gates(1)
+    # A validation pass in between must not reopen it.
+    multi.eval()
+    multi.train()
+    for _ in range(5):
+        multi(torch.randn(16, 8) * 3 + 5)
+
+    drift = [
+        (multi.get_sub_model_state(i)["1.running_mean"] - before[i]).abs().max()
+        for i in range(3)
+    ]
+    assert drift[1] == 0.0
+    assert drift[0] > 0.1 and drift[2] > 0.1
