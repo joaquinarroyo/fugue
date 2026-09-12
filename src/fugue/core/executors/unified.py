@@ -204,6 +204,11 @@ class _Float32BatchNormMixin(nn.modules.batchnorm._BatchNorm):
     written by the forward, not by the optimizer.
     """
 
+    #: Declared for mypy: ``register_buffer`` leaves the attribute typed as
+    #: ``Tensor | Module``, because that is what ``nn.Module``'s
+    #: ``__getattr__`` can return in general.
+    stat_gate: torch.Tensor
+
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         # Non-persistent: runtime state, not a learned value, and the
