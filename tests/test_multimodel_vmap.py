@@ -173,8 +173,11 @@ def test_stacked_batchnorm_statistics_match_a_plain_one() -> None:
         alone(batch)
 
     state = multi.get_sub_model_state(0)
-    assert torch.allclose(state["1.running_mean"], alone[1].running_mean, atol=1e-6)
-    assert torch.allclose(state["1.running_var"], alone[1].running_var, atol=1e-5)
+    # Through the state_dict rather than the attribute: it is what the eval
+    # pass loads, and it comes back typed as tensors.
+    ref = alone.state_dict()
+    assert torch.allclose(state["1.running_mean"], ref["1.running_mean"], atol=1e-6)
+    assert torch.allclose(state["1.running_var"], ref["1.running_var"], atol=1e-5)
     # The gate is runtime state; it must not leak into a state_dict meant for
     # the plain nn.BatchNorm the eval pass loads it into.
     assert not any(k.endswith("stat_gate") for k in state)
