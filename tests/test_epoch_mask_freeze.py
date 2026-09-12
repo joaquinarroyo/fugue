@@ -177,6 +177,59 @@ def test_freezing_survives_further_gradients() -> None:
     assert torch.equal(param[1], frozen)
 
 
+def _stacked_sgd_with_decay(decay: float) -> tuple[torch.Tensor, StackedSGD]:
+    param = torch.ones(K, 4, requires_grad=True)
+    opt = StackedSGD(
+        [param],
+        lr=torch.full((K,), 0.1),
+        momentum=torch.zeros(K),
+        weight_decay=torch.full((K,), decay),
+    )
+    return param, opt
+
+
+def test_a_zero_gradient_alone_does_not_stop_coupled_weight_decay() -> None:
+    """The one case where the mask does look sufficient, and is not.
+
+    Without momentum a zero gradient leaves SGD's update at zero — but only
+    while ``weight_decay`` is zero as well. Coupled decay enters as
+    ``g <- g + lambda*p`` *before* the momentum recurrence, so a masked member
+    keeps shrinking from ``p`` alone, with no gradient involved. Weight decay
+    is one of the hyperparameters an HPO sweep varies, so a bucket can reach
+    this.
+    """
+    param, opt = _stacked_sgd_with_decay(0.01)
+    param.sum().backward()  # materialise .grad so it can be zeroed
+    opt.zero_grad(set_to_none=False)
+
+    still = param[0].clone()
+    for _ in range(4):
+        opt.step()
+        opt.zero_grad(set_to_none=False)
+
+    assert not torch.allclose(param[0], still), (
+        "coupled decay should still be shrinking the masked member"
+    )
+
+
+def test_freezing_stops_coupled_weight_decay_too() -> None:
+    """And zeroing the member's learning rate does cover it: the decay term is
+    scaled by ``lr`` like every other."""
+    param, opt = _stacked_sgd_with_decay(0.01)
+    param.sum().backward()
+    opt.zero_grad(set_to_none=False)
+
+    opt.freeze_sub(0)
+    frozen = param[0].clone()
+    active = param[1].clone()
+    for _ in range(4):
+        opt.step()
+        opt.zero_grad(set_to_none=False)
+
+    assert torch.equal(param[0], frozen), "the frozen member moved"
+    assert not torch.allclose(param[1], active), "the others must keep decaying"
+
+
 def test_adamw_decoupled_weight_decay_is_stopped_too() -> None:
     """AdamW shrinks weights from p alone, so a member with zero gradients and
     zeroed moments would still decay. The benchmark's adamw entries carry no
