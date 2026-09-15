@@ -105,6 +105,61 @@ def test_sgd_with_momentum_matches() -> None:
         torch.testing.assert_close(stacked[i], ref[i], rtol=1e-5, atol=1e-6)
 
 
+def test_sgd_with_coupled_weight_decay_matches() -> None:
+    """Coupled decay is the case where summing the losses has to be exact.
+
+    SGD folds it into the gradient (``g <- g + lambda*p``), so it rides on the
+    same scaling the fused loss changes. Summing the K losses keeps each
+    member's gradient at the value it would have had alone, and the decay term
+    with it; averaging them would not, which is why the fused loss sums.
+    """
+    lrs = [0.01, 0.05, 0.1]
+    decay = 0.05
+
+    def make_stacked(params, lr_list):
+        return StackedSGD(
+            params,
+            lr=torch.tensor(lr_list),
+            momentum=torch.zeros(K),
+            weight_decay=torch.full((K,), decay),
+        )
+
+    ref, stacked = _reference_and_stacked(
+        lrs,
+        make_stacked,
+        lambda p, lr: torch.optim.SGD([p], lr=lr, weight_decay=decay),
+    )
+    for i in range(K):
+        torch.testing.assert_close(stacked[i], ref[i], rtol=1e-5, atol=1e-6)
+
+
+def test_adam_with_coupled_weight_decay_matches() -> None:
+    """The adaptive counterpart: with ``decoupled=False`` the decay goes
+    through the moment estimates, so the equivalence has to survive the
+    normalisation as well."""
+    lrs = [1e-3, 5e-3, 1e-2]
+    decay = 0.05
+
+    def make_stacked(params, lr_list):
+        return StackedAdam(
+            params,
+            lr=torch.tensor(lr_list),
+            beta1=torch.full((K,), 0.9),
+            beta2=torch.full((K,), 0.999),
+            eps=torch.full((K,), 1e-8),
+            weight_decay=torch.full((K,), decay),
+            decoupled=False,
+        )
+
+    ref, stacked = _reference_and_stacked(
+        lrs,
+        make_stacked,
+        lambda p, lr: torch.optim.Adam([p], lr=lr, weight_decay=decay),
+    )
+    for i in range(K):
+        torch.testing.assert_close(stacked[i], ref[i], rtol=1e-5, atol=1e-6)
+
+
 def test_adam_matches_per_model_optimizers_with_distinct_lrs() -> None:
     lrs = [1e-3, 5e-3, 1e-2]
 
