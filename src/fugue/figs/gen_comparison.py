@@ -83,6 +83,18 @@ class Spec:
     table: Callable[[Path, pd.DataFrame, pd.DataFrame, list[str]], None]
     #: What to say when the results contain nothing this comparison covers.
     empty_note: str
+    #: Whether the *utilisation* scatter cuts into one panel per size class,
+    #: independently of how the bars cut. It used to follow ``facet == "size"``,
+    #: which tied two choices that are not the same one: the bars cut to keep a
+    #: bar readable, the scatter cuts to say which class a point belongs to. A
+    #: comparison can want the second without the first — and the text that
+    #: reads that scatter asks for exactly that, since the class is what the
+    #: cloud does not show. ``None`` keeps the old behaviour.
+    scatter_facet: bool | None = None
+
+    def scatters_by_size(self) -> bool:
+        """Whether the utilisation scatter gets one panel per size class."""
+        return self.facet == "size" if self.scatter_facet is None else self.scatter_facet
 
 
 #: What tells the two halves of the factor apart on a bar figure, and the
@@ -308,11 +320,12 @@ def _draw_scatters(
         executors,
         out_dir,
         gpu_name=extract_gpu_name(gdf),
-        # The scatters only know how to cut by size class. A comparison that
-        # cuts its bars by workload draws them whole instead, which is what a
-        # scatter is for anyway: one point per run, and enough of them that the
-        # relation is the thing being read rather than any single point.
-        facet=spec.facet == "size",
+        # The scatters only know how to cut by size class, and whether the
+        # utilisation one does is the comparison's own call: see
+        # ``Spec.scatter_facet``. The energy/VRAM one keeps following the bars,
+        # because it is read as one cloud and panels would break it.
+        facet=spec.scatters_by_size(),
+        facet_energy=spec.facet == "size",
     )
 
 
@@ -491,6 +504,13 @@ WORKLOAD = Spec(
     facet="type",
     table=_table_summary,
     empty_note="No runs in the results — skipping.",
+    # Bars by workload type, scatters by size class. The utilisation scatter is
+    # read for whether occupancy buys time, and the answer turns on the size
+    # class — in the small models there is headroom to spare and in the large
+    # ones the process-based strategies pile up against saturation. Drawn whole
+    # the cloud cannot say which point is which, and the text had to send the
+    # reader to a table to find out.
+    scatter_facet=True,
 )
 
 
