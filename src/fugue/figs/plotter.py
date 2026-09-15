@@ -2576,6 +2576,7 @@ def run_scatter_plots(
     out_dir: Path,
     gpu_name: str | None = None,
     facet: bool = True,
+    facet_energy: bool | None = None,
 ) -> None:
     """The two scatters, still drawn one compile configuration at a time.
 
@@ -2586,12 +2587,26 @@ def run_scatter_plots(
     each rather than stacking them, so they are each read on their own and
     nothing here has to make two of them agree; :func:`faceted_scatter` takes
     ``limits_from`` for the day that changes.
+
+    The two take their own ``facet`` because they are read for opposite things.
+    The utilisation one is read point by point — whether occupancy bought time,
+    which turns on the size class — so cutting it by class is what makes it
+    answerable. The energy/VRAM one is read as a single cloud, for how wide a
+    band each strategy occupies; cutting it into panels of six, five and four
+    points destroys the band it exists to show. ``facet_energy`` defaults to
+    ``facet``, so a caller that does not care keeps them together.
     """
     plot_scatter_util_vs_time(
         gdf, idf, experiments, executors, out_dir, gpu_name=gpu_name, facet=facet
     )
     plot_energy_vs_vram(
-        gdf, idf, experiments, executors, out_dir, gpu_name=gpu_name, facet=facet
+        gdf,
+        idf,
+        experiments,
+        executors,
+        out_dir,
+        gpu_name=gpu_name,
+        facet=facet if facet_energy is None else facet_energy,
     )
 
 
