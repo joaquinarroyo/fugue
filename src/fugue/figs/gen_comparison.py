@@ -94,7 +94,9 @@ class Spec:
 
     def scatters_by_size(self) -> bool:
         """Whether the utilisation scatter gets one panel per size class."""
-        return self.facet == "size" if self.scatter_facet is None else self.scatter_facet
+        return (
+            self.facet == "size" if self.scatter_facet is None else self.scatter_facet
+        )
 
 
 #: What tells the two halves of the factor apart on a bar figure, and the
