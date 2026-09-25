@@ -358,14 +358,19 @@ def test_the_ladder_lays_itself_out_from_the_branches() -> None:
     assert len(layout.positions) == len(ladder.rungs) == len(layout.colours)
     assert list(layout.positions) == pytest.approx([0.0, 0.7, 1.8, 2.5, 3.6, 4.3])
     assert list(layout.separators) == pytest.approx([1.25, 3.05])
-    # A branch darkens as it goes: no two rungs of one branch share a colour.
-    for branch in (0, 1, 2):
+    # El tronco va de pálido a oscuro porque sus dos peldaños son barras y
+    # hay que distinguirlas. Las dos ramas que la tesina dibuja en TikZ van
+    # planas: allá el terminal dejó de marcarse aparte, y una rampa acá lo
+    # volvía a separar.
+    trunk = [c for i, c in enumerate(layout.colours) if ladder.branch(i) == 0]
+    assert len(set(trunk)) == len(trunk)
+    for branch in (1, 2):
         shades = [
             colour
             for i, colour in enumerate(layout.colours)
             if ladder.branch(i) == branch
         ]
-        assert len(set(shades)) == len(shades)
+        assert len(set(shades)) == 1
 
 
 def test_the_trunk_is_drawn_in_its_dark_end() -> None:
@@ -409,9 +414,10 @@ def test_only_the_experiments_in_the_table_get_a_footnote() -> None:
 # ── Ladders this campaign does not have ──────────────────────────────────────
 
 
-def test_a_branch_of_three_darkens_across_all_three() -> None:
-    """Clamping to the last declared shade painted every rung past the second
-    the same dark end, so nothing told a terminal from its parent."""
+def test_a_branch_of_three_keeps_one_tone() -> None:
+    """Las dos ramas que el documento también dibuja van planas, de largo
+    cualquiera: el TikZ de al lado no marca el terminal y una rampa acá
+    descalzaba las dos figuras."""
     ladder = Ladder.of(
         _sweep(
             Rung("A", False, ()),
@@ -425,20 +431,19 @@ def test_a_branch_of_three_darkens_across_all_three() -> None:
     colours = Layout.of(ladder).colours
     branch = [c for i, c in enumerate(colours) if ladder.branch(i) == 1]
     assert len(branch) == 3
-    assert len(set(branch)) == 3
-    # The ends are still the declared pair; only the middle is mixed.
-    assert (branch[0], branch[-1]) == ("#7373FF", "#0000BF")
+    assert set(branch) == {"#7373FF"}
 
 
-def test_a_branch_of_two_is_the_declared_pair_exactly() -> None:
-    """The ramp must not move the colours the thesis mirrors in its preamble."""
+def test_a_branch_of_two_is_the_declared_tone_exactly() -> None:
+    """Los valores que la tesina espeja en su preámbulo: el tronco con sus dos
+    extremos, y un solo tono por rama."""
     assert DECL.layout.colours == (
         "#AAAAAA",
         "#555555",
         "#7373FF",
-        "#0000BF",
+        "#7373FF",
         "#008000",
-        "#004D00",
+        "#008000",
     )
 
 
