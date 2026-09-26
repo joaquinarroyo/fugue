@@ -1208,7 +1208,6 @@ def gen_sweep_table(
     # Exp + Model + Dataset + N + Type + Config + T + U + Ef + VRAM + Spd.
     # Ef. sits beside the time it is traded against: this is the only table in
     # the document where the energy cost of each extension can be read off.
-    ncols = 11
     body: list[str] = [
         r"\begingroup",
         r"\scriptsize",
@@ -1230,14 +1229,15 @@ def gen_sweep_table(
         r"\midrule",
     ]
 
+    # Las filas van en orden de familia ---heterogéneos primero, después los
+    # que comparten arquitectura pero no forma, después los que comparten las
+    # dos--- pero sin rotularlo: el documento que imprime esta tabla no define
+    # esas tres clases en ningún lado, y un encabezado que nombra una taxonomía
+    # que el lector no tiene deja tres grupos sin explicar. El texto que
+    # acompaña a la tabla ya recorre los experimentos y dice qué aporta cada
+    # uno.
     groups = _families(exps, reg)
-    for g_idx, (group_key, group_exps) in enumerate(groups):
-        body.append(
-            f"\\multicolumn{{{ncols}}}{{@{{}}l}}"
-            r"{\textit{\small " + tt(group_key) + r"}} \\"
-        )
-        body.append(r"\addlinespace[2pt]")
-
+    for g_idx, (_group_key, group_exps) in enumerate(groups):
         for e_idx, exp in enumerate(group_exps):
             marker = marks.get(exp, ("", ""))[0]
             model_cell, dataset_cell, n_str, kind_cell = _exp_cells(reg, exp, marker)
@@ -1278,11 +1278,12 @@ def gen_sweep_table(
                     )
                 body.append(row)
 
-            if e_idx < len(group_exps) - 1:
+            # Un experimento se separa del siguiente con aire, y eso vale
+            # también entre familias: la regla que las dividía era el otro
+            # miembro del encabezado que salió, y sin nombre deja tres bloques
+            # sin explicar en lugar de tres encabezados sin explicar.
+            if not (g_idx == len(groups) - 1 and e_idx == len(group_exps) - 1):
                 body.append(r"\addlinespace[2pt]")
-
-        if g_idx < len(groups) - 1:
-            body.append(r"\midrule")
 
     footnote_lines = "\n".join(detail for _, detail in marks.values())
     body += [
