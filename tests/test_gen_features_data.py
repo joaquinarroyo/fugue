@@ -141,15 +141,18 @@ def test_missing_features_column_yields_nothing() -> None:
 
 # ── The order the experiments are drawn in ───────────────────────────────────
 
-#: What the order used to be: a literal list of six ids that read as
-#: arbitrary. Kept here as the thing the derivation has to reproduce.
-_CURATED_ORDER = ["E16", "E17", "E15", "E12", "E06", "E01"]
+#: El orden que imprime la tabla: por identificador, como las otras cuatro del
+#: documento. Ordenaba por familia y clase de tamaño, y eso se explicaba solo
+#: mientras la tabla rotulaba las familias; sin esos rótulos quedaba una
+#: secuencia sin motivo visible.
+_EXPECTED_ORDER = ["E01", "E06", "E12", "E15", "E16", "E17"]
 
 
-def test_the_derived_order_is_the_curated_one() -> None:
-    """Family, then size class ascending, then id — and that is the list."""
+def test_the_order_is_by_identifier() -> None:
+    """Las familias quedan contiguas igual, de modo que cada fila de la grilla
+    sigue teniendo al lado los dos experimentos que se comparan entre sí."""
     df = _rows(
-        exp_id=_CURATED_ORDER[::-1],
+        exp_id=_EXPECTED_ORDER[::-1],
         executor=["unified_model"] * 6,
         compile=[False] * 6,
         features=["vf:0,s:0,fl:0"] * 6,
@@ -159,7 +162,7 @@ def test_the_derived_order_is_the_curated_one() -> None:
         vram_peak_mb=[1.0] * 6,
         gpu_name=["NVIDIA L4"] * 6,
     )
-    assert sweep_experiments(DECL, df) == _CURATED_ORDER
+    assert sweep_experiments(DECL, df) == _EXPECTED_ORDER
 
 
 def test_the_families_are_what_the_workload_shares() -> None:
@@ -521,7 +524,7 @@ def test_a_sweep_of_somebody_elses_executor_is_not_this_one() -> None:
 
 def test_results_without_an_executor_column_exclude_nobody() -> None:
     df = _rows(features=["vf:0,s:0,fl:0"] * 4).drop(columns=["executor"])
-    assert sweep_experiments(DECL, df) == ["E16", "E01", "E02"]
+    assert sweep_experiments(DECL, df) == ["E01", "E02", "E16"]
 
 
 # ── An experiment the registry does not know ─────────────────────────────────

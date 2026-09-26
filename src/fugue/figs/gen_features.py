@@ -47,7 +47,6 @@ from fugue.core.workloads import scheduled_modes, workload_slugs
 from fugue.figs.gen_tables import (
     DATASET_NAMES,
     MODEL_NAMES,
-    SIZE_ORDER,
     TYPE_NAMES,
     _exec_names_phrase,
     _make_standalone,
@@ -425,20 +424,19 @@ def family_of(cfg: dict) -> str:
     return "family_struct_homog" if kind in scheduled_modes() else "family_pure_homog"
 
 
-def _order_key(exp_id: str, reg: dict) -> tuple[int, int, str]:
-    """Family, then size class ascending, then id.
+def _order_key(exp_id: str, reg: dict) -> str:
+    """El identificador, como en todas las demás tablas del documento.
 
-    Derived, where the order used to be a literal list of six ids that read as
-    arbitrary. On the canonical campaign it reproduces that list exactly.
+    Ordenaba por familia y después por clase de tamaño, y mientras la tabla
+    rotulaba las tres familias el orden se explicaba solo. Sin esos rótulos
+    quedó una secuencia sin motivo visible, y distinta de la de las otras
+    cuatro tablas, que van de menor a mayor por identificador.
+
+    No se pierde el apareamiento: las familias son contiguas también en orden
+    numérico, de modo que cada fila de la grilla sigue teniendo al lado los dos
+    experimentos que se comparan entre sí.
     """
-    cfg = reg.get(exp_id, {})
-    family = family_of(cfg)
-    size = cfg.get("size") or ""
-    return (
-        _FAMILY_ORDER.index(family),
-        SIZE_ORDER.index(size) if size in SIZE_ORDER else len(SIZE_ORDER),
-        exp_id,
-    )
+    return exp_id
 
 
 def _strip_undeclared(features: pd.Series, keys: tuple[str, ...]) -> pd.Series:
@@ -1236,54 +1234,56 @@ def gen_sweep_table(
     # que el lector no tiene deja tres grupos sin explicar. El texto que
     # acompaña a la tabla ya recorre los experimentos y dice qué aporta cada
     # uno.
+    # Las familias se siguen calculando porque el pie de la vista previa las
+    # nombra, pero ya no ordenan ni parten las filas.
     groups = _families(exps, reg)
-    for g_idx, (_group_key, group_exps) in enumerate(groups):
-        for e_idx, exp in enumerate(group_exps):
-            marker = marks.get(exp, ("", ""))[0]
-            model_cell, dataset_cell, n_str, kind_cell = _exp_cells(reg, exp, marker)
-            t_base = get_t(exp, 0)
-            for cfg_idx, cfg_label in enumerate(labels):
-                t_val = get_t(exp, cfg_idx)
-                u_val = get_u(exp, cfg_idx)
-                spd = (
-                    t_base / t_val
-                    if not math.isnan(t_val) and not math.isnan(t_base) and t_val > 0
-                    else float("nan")
-                )
-                is_best = best_cfg.get(exp) == cfg_idx
-                t_str = fmt_T(t_val)
-                u_str = fmt_util(u_val)
-                vram_val = _get_metric(agg, decl, exp, cfg_idx, "vram_peak_mb")
-                vram_str = fmt_vram(vram_val)
-                eff_str = fmt_eff(_get_eff(agg, decl, exp, cfg_idx))
-                spd_str = fmt_spd(spd)
-                if is_best:
-                    t_str, u_str, eff_str, vram_str, spd_str = (
-                        r"\cellcolor{best}\textbf{" + c + "}"
-                        for c in (t_str, u_str, eff_str, vram_str, spd_str)
-                    )
-                cfg_cell = tree_prefix(decl.ladder, cfg_idx) + _tex(cfg_label)
-                # Exp/Model/Dataset/N/Type only on the first sub-row
-                if cfg_idx == 0:
-                    row = (
-                        f"{exp} & {model_cell} & {dataset_cell} & {n_str} & {kind_cell}"
-                        f" & {cfg_cell} & {t_str} & {u_str} & {eff_str}"
-                        f" & {vram_str} & {spd_str} \\\\"
-                    )
-                else:
-                    row = (
-                        f" & & & & & {cfg_cell}"
-                        f" & {t_str} & {u_str} & {eff_str}"
-                        f" & {vram_str} & {spd_str} \\\\"
-                    )
-                body.append(row)
 
-            # Un experimento se separa del siguiente con aire, y eso vale
-            # también entre familias: la regla que las dividía era el otro
-            # miembro del encabezado que salió, y sin nombre deja tres bloques
-            # sin explicar en lugar de tres encabezados sin explicar.
-            if not (g_idx == len(groups) - 1 and e_idx == len(group_exps) - 1):
-                body.append(r"\addlinespace[2pt]")
+    for e_idx, exp in enumerate(exps):
+        marker = marks.get(exp, ("", ""))[0]
+        model_cell, dataset_cell, n_str, kind_cell = _exp_cells(reg, exp, marker)
+        t_base = get_t(exp, 0)
+        for cfg_idx, cfg_label in enumerate(labels):
+            t_val = get_t(exp, cfg_idx)
+            u_val = get_u(exp, cfg_idx)
+            spd = (
+                t_base / t_val
+                if not math.isnan(t_val) and not math.isnan(t_base) and t_val > 0
+                else float("nan")
+            )
+            is_best = best_cfg.get(exp) == cfg_idx
+            t_str = fmt_T(t_val)
+            u_str = fmt_util(u_val)
+            vram_val = _get_metric(agg, decl, exp, cfg_idx, "vram_peak_mb")
+            vram_str = fmt_vram(vram_val)
+            eff_str = fmt_eff(_get_eff(agg, decl, exp, cfg_idx))
+            spd_str = fmt_spd(spd)
+            if is_best:
+                t_str, u_str, eff_str, vram_str, spd_str = (
+                    r"\cellcolor{best}\textbf{" + c + "}"
+                    for c in (t_str, u_str, eff_str, vram_str, spd_str)
+                )
+            cfg_cell = tree_prefix(decl.ladder, cfg_idx) + _tex(cfg_label)
+            # Exp/Model/Dataset/N/Type only on the first sub-row
+            if cfg_idx == 0:
+                row = (
+                    f"{exp} & {model_cell} & {dataset_cell} & {n_str} & {kind_cell}"
+                    f" & {cfg_cell} & {t_str} & {u_str} & {eff_str}"
+                    f" & {vram_str} & {spd_str} \\\\"
+                )
+            else:
+                row = (
+                    f" & & & & & {cfg_cell}"
+                    f" & {t_str} & {u_str} & {eff_str}"
+                    f" & {vram_str} & {spd_str} \\\\"
+                )
+            body.append(row)
+
+        # Un experimento se separa del siguiente con aire y nada más: la regla
+        # que dividía las familias era el otro miembro del encabezado que
+        # salió, y sin nombre deja tres bloques sin explicar en lugar de tres
+        # encabezados sin explicar.
+        if e_idx < len(exps) - 1:
+            body.append(r"\addlinespace[2pt]")
 
     footnote_lines = "\n".join(detail for _, detail in marks.values())
     body += [
