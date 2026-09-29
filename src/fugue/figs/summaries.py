@@ -231,10 +231,16 @@ def gen_summary_tex(
     body = [
         r"\begingroup",
         r"\small",
-        r"\renewcommand{\arraystretch}{1.15}",
-        r"\setlength{\tabcolsep}{6pt}",
+        r"\renewcommand{\arraystretch}{1.2}",
+        # The table fills the 16 cm measure. The slack goes to the first column
+        # -- a tabularx X -- and not to \extracolsep{\fill}: elastic filler
+        # carries no colour, so \cellcolor on the winners came out sliced into
+        # strips with white gaps between them.
+        r"\setlength{\tabcolsep}{14pt}",
         r"\begin{adjustbox}{center}",
-        r"\begin{tabular}{@{} l c " + "r" * (1 + len(types)) + r" @{}}",
+        r"\begin{tabularx}{\linewidth}{@{} >{\raggedright\arraybackslash}X c "
+        + "r" * (1 + len(types))
+        + r" @{}}",
         r"\toprule",
         " & ".join(
             [rf"\textbf{{{tt('col_executor')}}}", rf"\textbf{{{tt('col_compile')}}}"]
@@ -285,7 +291,7 @@ def gen_summary_tex(
 
     body += [
         r"\bottomrule",
-        r"\end{tabular}",
+        r"\end{tabularx}",
         r"\end{adjustbox}",
         r"",
         r"\vspace{6pt}",
@@ -393,9 +399,9 @@ def gen_integral_tex(
         r"\begingroup",
         r"\small",
         r"\renewcommand{\arraystretch}{1.2}",
-        r"\setlength{\tabcolsep}{4pt}",
+        r"\setlength{\tabcolsep}{6pt}",
         r"\begin{adjustbox}{center}",
-        r"\begin{tabular}{@{} l c r r r r r @{}}",
+        r"\begin{tabularx}{\linewidth}{@{} >{\raggedright\arraybackslash}X c r r r r r @{}}",
         r"\toprule",
         " & ".join(
             rf"\textbf{{{h}}}"
@@ -454,7 +460,7 @@ def gen_integral_tex(
 
     body += [
         r"\bottomrule",
-        r"\end{tabular}",
+        r"\end{tabularx}",
         r"\end{adjustbox}",
         r"",
         r"\vspace{6pt}",
@@ -564,9 +570,12 @@ def gen_pruning_cost_tex(
     body = [
         r"\begingroup",
         r"\small",
-        r"\renewcommand{\arraystretch}{1.15}",
+        r"\renewcommand{\arraystretch}{1.2}",
+        r"\setlength{\tabcolsep}{20pt}",
         r"\begin{adjustbox}{center}",
-        r"\begin{tabular}{@{} l " + "r" * len(scheds) + r" @{}}",
+        r"\begin{tabularx}{\linewidth}{@{} >{\raggedright\arraybackslash}X "
+        + "r" * len(scheds)
+        + r" @{}}",
         r"\toprule",
         " & ".join(
             [rf"\textbf{{{tt('col_exp')}}}"]
@@ -592,7 +601,7 @@ def gen_pruning_cost_tex(
 
     body += [
         r"\bottomrule",
-        r"\end{tabular}",
+        r"\end{tabularx}",
         r"\end{adjustbox}",
         r"",
         r"\vspace{6pt}",

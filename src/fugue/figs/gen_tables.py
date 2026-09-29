@@ -307,6 +307,7 @@ _PREAMBLE = r"""\documentclass[11pt]{article}
 \usepackage{booktabs}
 \usepackage{multirow}
 \usepackage{array}
+\usepackage{tabularx}
 \usepackage{caption}
 \usepackage{amsmath}
 \usepackage{makecell}
@@ -850,11 +851,12 @@ def gen_base_merged_tex(
     body: list[str] = [
         r"\begingroup",
         r"\scriptsize",
-        r"\renewcommand{\arraystretch}{1.15}",
+        r"\renewcommand{\arraystretch}{1.2}",
         # Eleven columns now that the compile factor is a row and not a second
-        # block of eight. The gutter that a squeezed fourteen could not afford
-        # fits, so it goes back up; `adjustbox` still centres whatever is left.
-        r"\setlength{\tabcolsep}{5pt}",
+        # block of eight. 5.2 pt of gutter leaves both tables -- ensemble at
+        # 15.6 cm, CV at 15.9 -- just inside the 16 cm measure of the document,
+        # without touching the body size; `adjustbox` centres what is left.
+        r"\setlength{\tabcolsep}{5.2pt}",
         r"\begin{adjustbox}{center}",
         r"\begin{tabular}{@{} l l l c c l c r r r r @{}}",
         r"\toprule",
@@ -1002,9 +1004,11 @@ def gen_hpo_merged_tex(
     body: list[str] = [
         r"\begingroup",
         r"\scriptsize",
-        r"\renewcommand{\arraystretch}{1.15}",
-        # Same gutter as the base table, which it now matches column for column.
-        r"\setlength{\tabcolsep}{5pt}",
+        # Full-page table: forty-eight rows at 1.2 of row spacing ran past the
+        # bottom margin, and twelve columns at 5 pt ran past the 16 cm measure
+        # into both margins. These two values keep it inside on both axes.
+        r"\renewcommand{\arraystretch}{1.1}",
+        r"\setlength{\tabcolsep}{3.2pt}",
         r"\begin{adjustbox}{center}",
         r"\begin{tabular}{@{} l l l c c l c r r r r r @{}}",
         r"\toprule",
