@@ -1209,8 +1209,9 @@ def gen_sweep_table(
     body: list[str] = [
         r"\begingroup",
         r"\scriptsize",
-        r"\renewcommand{\arraystretch}{1.15}",
-        r"\setlength{\tabcolsep}{3pt}",
+        r"\renewcommand{\arraystretch}{1.2}",
+        # 6.2 pt of gutter brings the eleven columns to the 16 cm measure.
+        r"\setlength{\tabcolsep}{6.2pt}",
         # Centred like every other generated table: a fragment that centres
         # itself lands the same way wherever it is input.
         r"\begin{adjustbox}{center}",
