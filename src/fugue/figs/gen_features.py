@@ -47,7 +47,6 @@ from fugue.core.workloads import scheduled_modes, workload_slugs
 from fugue.figs.gen_tables import (
     DATASET_NAMES,
     MODEL_NAMES,
-    SIZE_ORDER,
     TYPE_NAMES,
     _exec_names_phrase,
     _make_standalone,
@@ -174,13 +173,14 @@ class Ladder:
         return dict(sorted(grouped.items()))
 
 
-# Semantic colours per branch, light to dark: a rung's shade follows from where
-# it sits in its branch, so the terminal is the dark end of its own hue in every
-# figure that draws this tree.
+# Semantic colours per branch: one hue per branch, and a rung's shade follows
+# from where it sits in it. The two branches the thesis also draws in TikZ are
+# flat — one tone for the whole branch — so that the two figures separate the
+# branches the same way and neither marks the terminal on its own.
 #
-# Blue and green, and specifically the ones figure 4.1 of the thesis already
-# uses for its own two-way split: ``blue!20``/``blue!55`` and
-# ``green!22``/``green!50!black``. The document's TikZ figures are drawn in that
+# Blue and green, and specifically the ones the thesis already uses for its own
+# two-way split: ``blue!55`` and ``green!50!black``, the colours its branch
+# labels carry. The document's TikZ figures are drawn in that
 # washed blue/orange/green grammar, and a pair invented outside it reads as a
 # different document. The washes are far enough from the saturated executor
 # palette (``core/executors/registry.py``) that neither says "MPS" or "unified
@@ -196,8 +196,14 @@ _TRUNK_SHADES: tuple[str, ...] = ("#AAAAAA", "#555555")
 # clear of the executor palette the same way. Past the fourth they wrap, and
 # two branches share a hue — visible, but the positions still separate them.
 _BRANCH_SHADES: tuple[tuple[str, ...], ...] = (
-    ("#7373FF", "#0000BF"),  # blue!55, blue!75!black
-    ("#008000", "#004D00"),  # green!50!black, green!30!black
+    # Las dos que la tesina dibuja van planas: un solo tono por rama. El
+    # terminal dejó de marcarse aparte en su TikZ —el tono oscuro decía dos
+    # veces lo que el relleno y la posición ya dicen— y una rampa acá volvía a
+    # separarlo, que es lo que descalzaba las dos figuras.
+    ("#7373FF", "#7373FF"),  # blue!55
+    ("#008000", "#008000"),  # green!50!black
+    # Las que no tienen contraparte en el documento conservan la rampa: sin un
+    # TikZ al lado, el degradé es lo único que ordena los peldaños.
     ("#B07AA1", "#6B4166"),  # mauve
     ("#5FA8A0", "#2E5F59"),  # teal
 )
@@ -418,20 +424,19 @@ def family_of(cfg: dict) -> str:
     return "family_struct_homog" if kind in scheduled_modes() else "family_pure_homog"
 
 
-def _order_key(exp_id: str, reg: dict) -> tuple[int, int, str]:
-    """Family, then size class ascending, then id.
+def _order_key(exp_id: str, reg: dict) -> str:
+    """El identificador, como en todas las demás tablas del documento.
 
-    Derived, where the order used to be a literal list of six ids that read as
-    arbitrary. On the canonical campaign it reproduces that list exactly.
+    Ordenaba por familia y después por clase de tamaño, y mientras la tabla
+    rotulaba las tres familias el orden se explicaba solo. Sin esos rótulos
+    quedó una secuencia sin motivo visible, y distinta de la de las otras
+    cuatro tablas, que van de menor a mayor por identificador.
+
+    No se pierde el apareamiento: las familias son contiguas también en orden
+    numérico, de modo que cada fila de la grilla sigue teniendo al lado los dos
+    experimentos que se comparan entre sí.
     """
-    cfg = reg.get(exp_id, {})
-    family = family_of(cfg)
-    size = cfg.get("size") or ""
-    return (
-        _FAMILY_ORDER.index(family),
-        SIZE_ORDER.index(size) if size in SIZE_ORDER else len(SIZE_ORDER),
-        exp_id,
-    )
+    return exp_id
 
 
 def _strip_undeclared(features: pd.Series, keys: tuple[str, ...]) -> pd.Series:
@@ -950,9 +955,10 @@ def _plot_speedup(
 
     Every root-to-leaf path is a line, each edge drawn once in the colour of
     the branch it belongs to — the trunk is shared by every path, and painting
-    it once per leaf drew it in the last leaf's colour. A terminal keeps its
-    branch's hue and takes its dark shade, which is how the TikZ tree facing
-    this figure in the thesis marks the same node.
+    it once per leaf drew it in the last leaf's colour. A terminal carries its
+    branch's colour and nothing more: the TikZ tree facing this figure in the
+    thesis stopped marking it apart, and a darker end here put the two out of
+    step.
 
     The x of a rung is its depth, so the fork's two rungs land on one tick and
     the ladder is as wide as it is deep.
@@ -1200,7 +1206,6 @@ def gen_sweep_table(
     # Exp + Model + Dataset + N + Type + Config + T + U + Ef + VRAM + Spd.
     # Ef. sits beside the time it is traded against: this is the only table in
     # the document where the energy cost of each extension can be read off.
-    ncols = 11
     body: list[str] = [
         r"\begingroup",
         r"\scriptsize",
@@ -1222,59 +1227,63 @@ def gen_sweep_table(
         r"\midrule",
     ]
 
+    # Las filas van en orden de familia ---heterogéneos primero, después los
+    # que comparten arquitectura pero no forma, después los que comparten las
+    # dos--- pero sin rotularlo: el documento que imprime esta tabla no define
+    # esas tres clases en ningún lado, y un encabezado que nombra una taxonomía
+    # que el lector no tiene deja tres grupos sin explicar. El texto que
+    # acompaña a la tabla ya recorre los experimentos y dice qué aporta cada
+    # uno.
+    # Las familias se siguen calculando porque el pie de la vista previa las
+    # nombra, pero ya no ordenan ni parten las filas.
     groups = _families(exps, reg)
-    for g_idx, (group_key, group_exps) in enumerate(groups):
-        body.append(
-            f"\\multicolumn{{{ncols}}}{{@{{}}l}}"
-            r"{\textit{\small " + tt(group_key) + r"}} \\"
-        )
-        body.append(r"\addlinespace[2pt]")
 
-        for e_idx, exp in enumerate(group_exps):
-            marker = marks.get(exp, ("", ""))[0]
-            model_cell, dataset_cell, n_str, kind_cell = _exp_cells(reg, exp, marker)
-            t_base = get_t(exp, 0)
-            for cfg_idx, cfg_label in enumerate(labels):
-                t_val = get_t(exp, cfg_idx)
-                u_val = get_u(exp, cfg_idx)
-                spd = (
-                    t_base / t_val
-                    if not math.isnan(t_val) and not math.isnan(t_base) and t_val > 0
-                    else float("nan")
+    for e_idx, exp in enumerate(exps):
+        marker = marks.get(exp, ("", ""))[0]
+        model_cell, dataset_cell, n_str, kind_cell = _exp_cells(reg, exp, marker)
+        t_base = get_t(exp, 0)
+        for cfg_idx, cfg_label in enumerate(labels):
+            t_val = get_t(exp, cfg_idx)
+            u_val = get_u(exp, cfg_idx)
+            spd = (
+                t_base / t_val
+                if not math.isnan(t_val) and not math.isnan(t_base) and t_val > 0
+                else float("nan")
+            )
+            is_best = best_cfg.get(exp) == cfg_idx
+            t_str = fmt_T(t_val)
+            u_str = fmt_util(u_val)
+            vram_val = _get_metric(agg, decl, exp, cfg_idx, "vram_peak_mb")
+            vram_str = fmt_vram(vram_val)
+            eff_str = fmt_eff(_get_eff(agg, decl, exp, cfg_idx))
+            spd_str = fmt_spd(spd)
+            if is_best:
+                t_str, u_str, eff_str, vram_str, spd_str = (
+                    r"\cellcolor{best}\textbf{" + c + "}"
+                    for c in (t_str, u_str, eff_str, vram_str, spd_str)
                 )
-                is_best = best_cfg.get(exp) == cfg_idx
-                t_str = fmt_T(t_val)
-                u_str = fmt_util(u_val)
-                vram_val = _get_metric(agg, decl, exp, cfg_idx, "vram_peak_mb")
-                vram_str = fmt_vram(vram_val)
-                eff_str = fmt_eff(_get_eff(agg, decl, exp, cfg_idx))
-                spd_str = fmt_spd(spd)
-                if is_best:
-                    t_str, u_str, eff_str, vram_str, spd_str = (
-                        r"\cellcolor{best}\textbf{" + c + "}"
-                        for c in (t_str, u_str, eff_str, vram_str, spd_str)
-                    )
-                cfg_cell = tree_prefix(decl.ladder, cfg_idx) + _tex(cfg_label)
-                # Exp/Model/Dataset/N/Type only on the first sub-row
-                if cfg_idx == 0:
-                    row = (
-                        f"{exp} & {model_cell} & {dataset_cell} & {n_str} & {kind_cell}"
-                        f" & {cfg_cell} & {t_str} & {u_str} & {eff_str}"
-                        f" & {vram_str} & {spd_str} \\\\"
-                    )
-                else:
-                    row = (
-                        f" & & & & & {cfg_cell}"
-                        f" & {t_str} & {u_str} & {eff_str}"
-                        f" & {vram_str} & {spd_str} \\\\"
-                    )
-                body.append(row)
+            cfg_cell = tree_prefix(decl.ladder, cfg_idx) + _tex(cfg_label)
+            # Exp/Model/Dataset/N/Type only on the first sub-row
+            if cfg_idx == 0:
+                row = (
+                    f"{exp} & {model_cell} & {dataset_cell} & {n_str} & {kind_cell}"
+                    f" & {cfg_cell} & {t_str} & {u_str} & {eff_str}"
+                    f" & {vram_str} & {spd_str} \\\\"
+                )
+            else:
+                row = (
+                    f" & & & & & {cfg_cell}"
+                    f" & {t_str} & {u_str} & {eff_str}"
+                    f" & {vram_str} & {spd_str} \\\\"
+                )
+            body.append(row)
 
-            if e_idx < len(group_exps) - 1:
-                body.append(r"\addlinespace[2pt]")
-
-        if g_idx < len(groups) - 1:
-            body.append(r"\midrule")
+        # Un experimento se separa del siguiente con aire y nada más: la regla
+        # que dividía las familias era el otro miembro del encabezado que
+        # salió, y sin nombre deja tres bloques sin explicar en lugar de tres
+        # encabezados sin explicar.
+        if e_idx < len(exps) - 1:
+            body.append(r"\addlinespace[2pt]")
 
     footnote_lines = "\n".join(detail for _, detail in marks.values())
     body += [

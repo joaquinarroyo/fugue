@@ -141,15 +141,18 @@ def test_missing_features_column_yields_nothing() -> None:
 
 # ── The order the experiments are drawn in ───────────────────────────────────
 
-#: What the order used to be: a literal list of six ids that read as
-#: arbitrary. Kept here as the thing the derivation has to reproduce.
-_CURATED_ORDER = ["E16", "E17", "E15", "E12", "E06", "E01"]
+#: El orden que imprime la tabla: por identificador, como las otras cuatro del
+#: documento. Ordenaba por familia y clase de tamaño, y eso se explicaba solo
+#: mientras la tabla rotulaba las familias; sin esos rótulos quedaba una
+#: secuencia sin motivo visible.
+_EXPECTED_ORDER = ["E01", "E06", "E12", "E15", "E16", "E17"]
 
 
-def test_the_derived_order_is_the_curated_one() -> None:
-    """Family, then size class ascending, then id — and that is the list."""
+def test_the_order_is_by_identifier() -> None:
+    """Las familias quedan contiguas igual, de modo que cada fila de la grilla
+    sigue teniendo al lado los dos experimentos que se comparan entre sí."""
     df = _rows(
-        exp_id=_CURATED_ORDER[::-1],
+        exp_id=_EXPECTED_ORDER[::-1],
         executor=["unified_model"] * 6,
         compile=[False] * 6,
         features=["vf:0,s:0,fl:0"] * 6,
@@ -159,7 +162,7 @@ def test_the_derived_order_is_the_curated_one() -> None:
         vram_peak_mb=[1.0] * 6,
         gpu_name=["NVIDIA L4"] * 6,
     )
-    assert sweep_experiments(DECL, df) == _CURATED_ORDER
+    assert sweep_experiments(DECL, df) == _EXPECTED_ORDER
 
 
 def test_the_families_are_what_the_workload_shares() -> None:
@@ -358,14 +361,19 @@ def test_the_ladder_lays_itself_out_from_the_branches() -> None:
     assert len(layout.positions) == len(ladder.rungs) == len(layout.colours)
     assert list(layout.positions) == pytest.approx([0.0, 0.7, 1.8, 2.5, 3.6, 4.3])
     assert list(layout.separators) == pytest.approx([1.25, 3.05])
-    # A branch darkens as it goes: no two rungs of one branch share a colour.
-    for branch in (0, 1, 2):
+    # El tronco va de pálido a oscuro porque sus dos peldaños son barras y
+    # hay que distinguirlas. Las dos ramas que la tesina dibuja en TikZ van
+    # planas: allá el terminal dejó de marcarse aparte, y una rampa acá lo
+    # volvía a separar.
+    trunk = [c for i, c in enumerate(layout.colours) if ladder.branch(i) == 0]
+    assert len(set(trunk)) == len(trunk)
+    for branch in (1, 2):
         shades = [
             colour
             for i, colour in enumerate(layout.colours)
             if ladder.branch(i) == branch
         ]
-        assert len(set(shades)) == len(shades)
+        assert len(set(shades)) == 1
 
 
 def test_the_trunk_is_drawn_in_its_dark_end() -> None:
@@ -409,9 +417,10 @@ def test_only_the_experiments_in_the_table_get_a_footnote() -> None:
 # ── Ladders this campaign does not have ──────────────────────────────────────
 
 
-def test_a_branch_of_three_darkens_across_all_three() -> None:
-    """Clamping to the last declared shade painted every rung past the second
-    the same dark end, so nothing told a terminal from its parent."""
+def test_a_branch_of_three_keeps_one_tone() -> None:
+    """Las dos ramas que el documento también dibuja van planas, de largo
+    cualquiera: el TikZ de al lado no marca el terminal y una rampa acá
+    descalzaba las dos figuras."""
     ladder = Ladder.of(
         _sweep(
             Rung("A", False, ()),
@@ -425,20 +434,19 @@ def test_a_branch_of_three_darkens_across_all_three() -> None:
     colours = Layout.of(ladder).colours
     branch = [c for i, c in enumerate(colours) if ladder.branch(i) == 1]
     assert len(branch) == 3
-    assert len(set(branch)) == 3
-    # The ends are still the declared pair; only the middle is mixed.
-    assert (branch[0], branch[-1]) == ("#7373FF", "#0000BF")
+    assert set(branch) == {"#7373FF"}
 
 
-def test_a_branch_of_two_is_the_declared_pair_exactly() -> None:
-    """The ramp must not move the colours the thesis mirrors in its preamble."""
+def test_a_branch_of_two_is_the_declared_tone_exactly() -> None:
+    """Los valores que la tesina espeja en su preámbulo: el tronco con sus dos
+    extremos, y un solo tono por rama."""
     assert DECL.layout.colours == (
         "#AAAAAA",
         "#555555",
         "#7373FF",
-        "#0000BF",
+        "#7373FF",
         "#008000",
-        "#004D00",
+        "#008000",
     )
 
 
@@ -516,7 +524,7 @@ def test_a_sweep_of_somebody_elses_executor_is_not_this_one() -> None:
 
 def test_results_without_an_executor_column_exclude_nobody() -> None:
     df = _rows(features=["vf:0,s:0,fl:0"] * 4).drop(columns=["executor"])
-    assert sweep_experiments(DECL, df) == ["E16", "E01", "E02"]
+    assert sweep_experiments(DECL, df) == ["E01", "E02", "E16"]
 
 
 # ── An experiment the registry does not know ─────────────────────────────────
