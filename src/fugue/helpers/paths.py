@@ -49,7 +49,6 @@ RUNS_DIR_ENV = "FUGUE_RUNS_DIR"
 REGISTRY_DIR_ENV = "FUGUE_REGISTRY_DIR"
 EXPERIMENTS_DIR_ENV = "FUGUE_EXPERIMENTS_DIR"
 PROFILES_DIR_ENV = "FUGUE_PROFILES_DIR"
-FIGS_DIR_ENV = "FUGUE_FIGS_DIR"
 OFFLINE_ENV = "FUGUE_OFFLINE"
 
 _TRUTHY = {"1", "true", "yes", "on"}
@@ -100,23 +99,12 @@ def runs_dir() -> Path:
     """Run artifacts + master CSV root. Override with ``$FUGUE_RUNS_DIR``.
 
     Installed, this is ``./runs`` in the directory you launched from: results
-    belong to the work you are doing, so two projects keep two sets and
-    ``fugue plots`` in the same directory finds what ``fugue run`` just wrote.
+    belong to the work you are doing, so two projects keep two sets and an
+    analysis run in the same directory finds what ``fugue run`` just wrote.
     """
     if IN_CHECKOUT:
         return _from_env(RUNS_DIR_ENV, REPO_ROOT / "runs")
     return _from_env(RUNS_DIR_ENV, _CWD / "runs")
-
-
-def figs_dir() -> Path:
-    """Root for generated plots and tables. Override with ``$FUGUE_FIGS_DIR``.
-
-    Each render still gets its own timestamped subdirectory underneath. Beside
-    the results it draws from, for the same reason.
-    """
-    if IN_CHECKOUT:
-        return _from_env(FIGS_DIR_ENV, REPO_ROOT / "figs")
-    return _from_env(FIGS_DIR_ENV, _CWD / "figs")
 
 
 def _cache_home() -> Path:

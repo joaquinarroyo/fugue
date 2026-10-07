@@ -13,19 +13,16 @@ def test_defaults_live_under_the_repo() -> None:
     assert paths.data_dir() == paths.REPO_ROOT / "data"
     assert paths.runs_dir() == paths.REPO_ROOT / "runs"
     assert paths.registry_dir() == paths.REPO_ROOT / "registry"
-    assert paths.figs_dir() == paths.REPO_ROOT / "figs"
 
 
-def test_registry_and_figs_dirs_are_overridable(
+def test_the_registry_dir_is_overridable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Both used to be hardcoded, which broke the installed console scripts:
-    renders landed in whatever directory the shell was in, and the registry was
-    read from a CWD-relative path that only exists inside the checkout."""
+    """It used to be hardcoded, which broke the installed console scripts: the
+    registry was read from a CWD-relative path that only exists inside the
+    checkout."""
     monkeypatch.setenv(paths.REGISTRY_DIR_ENV, str(tmp_path / "reg"))
-    monkeypatch.setenv(paths.FIGS_DIR_ENV, str(tmp_path / "out"))
     assert paths.registry_dir() == (tmp_path / "reg").resolve()
-    assert paths.figs_dir() == (tmp_path / "out").resolve()
 
 
 def test_env_overrides_data_and_runs(
@@ -122,28 +119,25 @@ def test_an_installed_package_never_writes_into_site_packages(
     for var in (
         paths.DATA_DIR_ENV,
         paths.RUNS_DIR_ENV,
-        paths.FIGS_DIR_ENV,
         paths.REGISTRY_DIR_ENV,
     ):
         monkeypatch.delenv(var, raising=False)
 
     assert paths.runs_dir() == tmp_path / "work" / "runs"
-    assert paths.figs_dir() == tmp_path / "work" / "figs"
     assert paths.data_dir() == tmp_path / "cache" / "fugue" / "data"
     assert paths.registry_dir() == tmp_path / "share" / "fugue"
 
-    for resolved in (paths.runs_dir(), paths.figs_dir(), paths.data_dir()):
+    for resolved in (paths.runs_dir(), paths.data_dir()):
         assert "site-packages" not in str(resolved)
 
 
 def test_a_checkout_keeps_everything_beside_itself(monkeypatch) -> None:
     """A clone carries its own results, datasets and profiles."""
     monkeypatch.setattr(paths, "IN_CHECKOUT", True)
-    for var in (paths.DATA_DIR_ENV, paths.RUNS_DIR_ENV, paths.FIGS_DIR_ENV):
+    for var in (paths.DATA_DIR_ENV, paths.RUNS_DIR_ENV):
         monkeypatch.delenv(var, raising=False)
     assert paths.runs_dir() == paths.REPO_ROOT / "runs"
     assert paths.data_dir() == paths.REPO_ROOT / "data"
-    assert paths.figs_dir() == paths.REPO_ROOT / "figs"
 
 
 def test_the_working_directory_is_pinned_at_import() -> None:

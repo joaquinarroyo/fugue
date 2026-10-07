@@ -44,7 +44,8 @@ def test_exactly_one_baseline() -> None:
 
 
 def test_only_the_baseline_reports_per_job_gpu_metrics() -> None:
-    assert reg.group_metric_slugs() == {"mp", "ray", "unified_model"}
+    per_group = {s.slug for s in reg.executor_specs() if s.group_gpu_metrics}
+    assert per_group == {"mp", "ray", "unified_model"}
 
 
 def test_capabilities_are_declared_not_guessed() -> None:
@@ -62,14 +63,13 @@ def test_unknown_slug_lists_what_is_registered() -> None:
 def test_registering_a_new_executor_makes_it_visible(scratch_registry) -> None:
     from fugue.core.executors.base import ExecutionStrategy
 
-    @reg.register_executor("toy", label="Toy", color="#123456")
+    @reg.register_executor("toy", label="Toy")
     class ToyExecutor(ExecutionStrategy):
         def execute(self, jobs, gpu_index, seed):  # pragma: no cover
             raise NotImplementedError
 
     assert "toy" in reg.executor_slugs()
-    assert reg.executor_labels()["toy"] == "Toy"
-    assert reg.executor_colors()["toy"] == "#123456"
+    assert reg.get_executor("toy").label == "Toy"
     assert isinstance(reg.build_executor("toy"), ToyExecutor)
 
 
@@ -101,27 +101,6 @@ def test_build_passes_only_what_the_executor_declares(scratch_registry) -> None:
     assert "scheduler" not in seen
     assert "features" not in seen
     assert seen["max_parallel"] == 2
-
-
-# ── Schedulers ───────────────────────────────────────────────────────────────
-
-
-def test_the_pruning_schedulers_are_the_ones_the_executor_declares() -> None:
-    """The quality figures used to spell this as ``executor != "ray" or
-    scheduler == "fifo"``: two literals in a module the executor cannot
-    correct. FIFO trains every trial to the end, so it is not in the set."""
-    pruning = reg.pruning_schedulers()
-    assert pruning == {"asha", "median", "hyperband"}
-    assert "fifo" not in pruning
-    assert pruning <= set(reg.scheduler_choices())
-
-
-def test_an_executor_without_schedulers_declares_no_pruning(
-    scratch_registry,
-) -> None:
-    reg.register_spec(reg.ExecutorSpec(slug="plain", label="Plain", cls=object))
-    assert "plain" not in reg.scheduled_slugs()
-    assert reg.pruning_schedulers() == {"asha", "median", "hyperband"}
 
 
 # ── Workloads ────────────────────────────────────────────────────────────────

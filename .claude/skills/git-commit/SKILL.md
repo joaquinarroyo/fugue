@@ -58,7 +58,7 @@ chore: Add Black; centralize logging; replace prints; unify HPO
    git add core/executors/ray.py helpers/hardware.py
    git commit -m "feat(ray): ..."
 
-   git add runs/ figs/
+   git add runs/
    git commit -m "add(results): ..."
    ```
 3. **Write the message**: short imperative description (<72 chars for the subject). Add a body after a blank line for non-obvious rationale.

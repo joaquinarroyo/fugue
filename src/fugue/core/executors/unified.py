@@ -970,7 +970,7 @@ class _BucketState:
             # drop_last_train: True when the bucket dispatcher / vmap path runs
             # (needed for static shape under vectorised loss / CUDA Graph
             # capture). False for the lockstep fast-path to byte-match the
-            # b0b222d UnifiedTrainerEnsemble baseline reported in figs/.
+            # b0b222d UnifiedTrainerEnsemble baseline the thesis reports.
             tl, vl = TrainingManager.make_dataloaders(
                 tr,
                 va,

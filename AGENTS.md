@@ -16,9 +16,10 @@ accumulated results and writing the thesis document**, not launching new experim
 The document lives in a separate repo (`../thesis`); this one holds only the tool.
 Orient help accordingly:
 
-- **Reach for** the ★ skills in the *Available skills* table below: `analyze-results`,
-  `data-visualization`, `latex-tables`. The ones that work on the document itself
-  (`research`, `pdf-annotations`) moved with it to the `thesis` repo. The generic
+- **Reach for** the ★ skill in the *Available skills* table below: `analyze-results`.
+  The figures and tables the document includes are generated in the `thesis` repo
+  (`gen/`), which reads these CSVs and `registry/ram_profiles.json` and does not
+  import fugue; the skills that work on the document (`research`, `pdf-annotations`, `latex-tables`) live there too. The generic
   scientific-writing toolkit (`scientific-writing`, `peer-review`, `statistical-*`,
   `uncertainty-and-units`, `scientific-visualization`, `experimental-design`) lives at
   user level, not in this repo — it is reusable anywhere and carries no project content.
@@ -56,9 +57,8 @@ pytest tests/                    # unit tests
 pytest tests/ -n auto            # in parallel: much of the suite waits on subprocesses
 pytest tests/ --cov              # + coverage (floor: 40%, see pyproject)
 
-# Compile the thesis (separate repo; tectonic is at /opt/homebrew/bin/tectonic)
-# Figures and tables are generated here into figs/<timestamp>/ and copied BY HAND
-# into the document repo: images to figs/, table_*.tex to paper/src/.
+# Compile the thesis (separate repo; tectonic is at /opt/homebrew/bin/tectonic).
+# Its figures and tables are generated there, from runs/ here: see its AGENTS.md.
 cd ../thesis/paper && tectonic main.tex            # -> ../thesis/paper/main.pdf
 
 # `fugue` is the only entry point (after `pip install -e .`); every runnable
@@ -68,8 +68,6 @@ fugue validate                   # check every experiment resolves, before burni
 fugue profile --filter <m>__<d>  # measure a (model, dataset) RAM/VRAM profile
 fugue simulate --against new.json  # what those profiles would do to the layout
 fugue prefetch                   # download datasets before measuring
-fugue plots                      # all figures + tables
-fugue tables                     # LaTeX tables only
 
 # Run a single experiment (example: E01 with MPS, optional torch.compile)
 fugue run --exp E01 --exec mp --compile
@@ -91,14 +89,6 @@ fugue run --exp all --exec unified_model --sweep ablation --passes 3 --resume
 FUGUE_PLUGINS=tests/smoke_plugin.py fugue run \
     --model smoke_net --dataset smoke_clf --k 4 --epochs 1 \
     --exec seq mp ray unified_model --no-save-results
-
-# Render figures + tables from whatever the CSVs contain: every comparison
-# whose rows are present, one per declared feature sweep included
-fugue plots
-fugue plots --lang en   # English labels (default: es)
-
-# Generate plots only (manual, flexible)
-fugue plotter
 ```
 
 ## Architecture
@@ -168,160 +158,13 @@ helpers/extensions.py        # @register_model / @register_dataset + external pl
 helpers/models.py            # Architectures + their registrations
 helpers/datasets.py          # Dataset loaders + their registrations (offline-aware)
 helpers/paths.py             # data/runs dirs + offline flag, all env-overridable
-helpers/gpu.py               # gpu_key_from_name(): the slug that namespaces ram_profiles.json, torch-free so figs can use it
+helpers/gpu.py               # gpu_key_from_name(): the slug that namespaces ram_profiles.json, torch-free
 helpers/splitting.py         # SplitSpec + make_split()
 helpers/utils.py             # Shared utilities
 
 profiling/profile_resources.py # Empirical VRAM/RAM profiler — writes ram_profiles.json
 profiling/sim_layouts.py       # `fugue simulate`: runs the real estimator over two profile sets and diffs the layouts
-
-figs/plotter.py              # Plot functions — reads master CSVs
-figs/gen_tables.py           # LaTeX table generators (dynamic columns)
-figs/comparisons.py          # What `fugue plots` can draw: each declares its rows and its flags, and one is registered per declared sweep
-figs/gen_comparison.py       # The generic comparison: executors over a set of runs, with and without compile
-figs/interaction.py          # `--comparison interaction`: the compile effect against how long there is to amortise it, and each strategy's break-even
-figs/gen_quality.py          # Accuracy/loss parity, drawn when the results carry it
-figs/gen_features.py         # A figure per declared feature sweep: the ladder read as the tree it is, one comparison per sweep
-figs/gen_all_plots.py        # Master script: walks the registry → figs/{timestamp}/{comparison}/
-figs/i18n.py                 # String registry: pt(key) for plots, tt(key) for LaTeX; set_lang("es"|"en")
-figs/sizes.py                # What a size class costs per job, read from ram_profiles.json instead of written into the labels
-figs/tradeoffs.py            # `--comparison tradeoffs`: power vs time with energy isocurves, the VRAM law in K, and the cumulative profile
 ```
-
-## Figure size
-
-Every figure is drawn at `FIG_WIDTH_IN` (6.3 in), the text width of the
-document that embeds them, so LaTeX includes them at natural size and 8.5 pt
-in the figure is 8.5 pt on the page.
-
-Height is one number too — see *Figure height* below. It used to be a ceiling
-of **2.5 in** for anything the document stacks as a compile/no-compile pair,
-on the grounds that a taller pair cannot share a page with text. Measured on
-the compiled PDF, a pair at 3.3 in each does share one: the pair takes the top
-of the page and five or six lines of text follow it, which is what pages 63,
-68 and 69 look like today. What that ceiling was really protecting against is
-white space, and white space is measured on the PDF rather than predicted from
-the inches. The method — rasterise the PDF, measure the longest run of white
-rows — is written down in the thesis repo, under "Figuras en la página".
-
-## Bar grammar
-
-One rule, and no clause that starts with "unless":
-
-> Bars stand up, on one shared axis. The category goes on the horizontal axis,
-> the series in the key above, and the value is read off the vertical axis.
-
-Every metric is drawn that way — wall-clock, throughput, energy, efficiency,
-VRAM, speedup, utilisation, the quality deltas and the ablation ladder — by
-`_bar_plot` and its wrapper `_metric_figure`. Five of them used to be small
-multiples, a panel per experiment with an axis of its own, which is a second
-chart language for the same data; the ablation used to lie down, which was a
-third.
-
-Two things follow from the shared axis:
-
-- **The axis goes logarithmic when the campaign does not fit on a linear one**
-  (`LOG_SPREAD`, 20x between the largest and smallest bar). Throughput across
-  E01–E11 spans 866x: linear, nine of the eleven experiments are a hairline
-  under E05 and E06. The threshold is asked of the data, so the HPO figures —
-  which span under 15x — stay linear. What log costs is that a bar's *length*
-  stops being its value, since the frame has no zero; what it buys is that the
-  comparison the figure exists for, which strategy wins *this* workload, is
-  visible in every group.
-- **Every bar carries its own value**, abbreviated to three significant
-  figures — `1.67k`, `455k`, `1.2M`. How large it is set is measured, not
-  chosen: `fit_bar_labels` draws the numbers at 7 pt, asks the rendered boxes
-  whether any two overlap, and steps down to 5 pt while they do. Two labels
-  side by side at very different heights do not collide, which on a
-  logarithmic axis is most of them, so the question is the boxes and not the
-  bar pitch.
-- **The groups wrap when the numbers do not fit.** Eleven experiments by four
-  strategies is forty-four labels along 5.8 in, and at any readable size they
-  overlap; the figure is drawn again with the groups over two rows, and again
-  over three, until they fit. The rows share one axis — the scale is what
-  makes them comparable — and the figure is taller by 0.9 in per extra row.
-  That is why `speedup` is one row and `vram_peak` is two: `1.51` is narrower
-  than `3.87k`.
-The rule lives next to the drawing, at the top of `src/fugue/figs/plotter.py`.
-
-## Compilation is a factor, and it is drawn inside the panel
-
-The campaign is **4 executors × 2 compile configurations × 15 experiments**, one
-crossed design and not two studies. The bar figures draw it that way: eight
-series in one panel, each strategy in its colour twice — dark without
-compilation, pale with it (`shades_of`).
-
-They used to be drawn once per configuration into `<slug>_nocompile/` and
-`<slug>_compile/`, and the document stacked the two as (a) and (b). Two things
-were wrong with that. Each panel asked its own numbers for a scale, so the HPO
-speedup pair reached 3.58 in (a) and 2.93 in (b) and two bars of equal height
-were two different numbers — which Wilke, *Fundamentals of Data Visualization*,
-ch. 21, names outright. And even sized alike, the comparison the chapter is
-about happened between two panels. The closest related work does not do it that
-way: HFTA's Fig. 4 facets by workload × GPU and puts precision in the line
-style.
-
-Three things follow, and none of them is optional:
-
-- **The reference is the run that did not compile**, fixed for every ratio on
-  the figure (`MetricInput.reference`). Matched by configuration, both baseline
-  bars are 1 by construction and the factor is the one thing the reference
-  cannot show.
-- **An executor that schedules trials draws one series**, on the scheduler that
-  ran each experiment fastest *without* compilation, kept for both bars
-  (`_best_scheduler(chosen_from=…)`). Four schedulers by two configurations is
-  fourteen key entries; the merged table still reports every one.
-- **`base` is drawn per size class.** Eight bars a group over eleven
-  experiments leaves an eighth of an inch each, under what a value label needs.
-  Four experiments wrapped two to a row is what fits, and the size class is the
-  cut because it is the one the scatters facet by.
-
-The key names the two factors separately — four colours, two shades
-(`crossed_keys`) — because eight compound names take three lines above a 3.3 in
-figure.
-
-What stays a directory per configuration is the two **scatters**: both of their
-axes are already spent on metrics, so a third variable has nowhere to go but a
-second panel. `tradeoffs` is the same case and sizes its pair over both slices
-through `scale_df`.
-
-This is also why the metrics are a table (`METRICS`) of aggregation plus drawing
-options rather than seven functions that do both: the driver hands all of them
-one `MetricInput` instead of calling seven signatures twice each.
-
-## Figure height
-
-`FIG_HEIGHT_IN` (3.3 in) is to the vertical what `FIG_WIDTH_IN` is to the
-horizontal: one number for the whole package. Every figure is drawn at 6.3 x
-3.3 in, so two of them read side by side in the document are two readings of
-the same picture. The scatters were 2.45 and the trade-off panels 2.5 and 3.0,
-and those were the figures that read worst — a group of seven bars in 2.2 in is
-a comb.
-
-That holds for a chart that wraps its groups over two or three rows (see *Bar
-grammar*): it wraps to buy width for the numbers and pays for it in row height,
-not in inches. Growing instead was tried twice and the compiled document
-answered both times — at 4.2 in a compile/no-compile pair stops sharing a page
-with text, which cost two pages and three half-empty ones; at 3.5 in the
-speedup pair cost one more. At the house height nothing moves, because nothing
-is a different size than it was.
-
-The ablation grid is the exception in kind rather than in principle: it is a
-grid of six panels, each row drawn to the house height.
-
-## Key order
-
-Every key reads in the same order, whatever the figure iterated over to build
-it: the reference first, then the strategies in the order the executor
-registry declares them, then what is not a strategy — size classes, the
-reference laws, the isocurves — in the order the figure appended it.
-
-`keys_above()` sorts what it is handed rather than trusting the caller
-(`key_rank`), and the bar drawers order their series by the same rank, so the
-bars and the names of the bars cannot disagree. Before that, the scatters
-sorted their key alphabetically and the trade-offs followed the rows, which
-put *MPS, Ray, Baseline, Modelo Unificado* on one figure and another order on
-the one beside it.
 
 ## Configuration (environment)
 
@@ -335,7 +178,6 @@ runs somewhere other than the original GCP VM without editing code.
 | `FUGUE_REGISTRY_DIR` | `<repo>/registry` | Where what *you* define and measure is stored — starts empty, never searched past |
 | `FUGUE_EXPERIMENTS_DIR` | `$FUGUE_REGISTRY_DIR` | Just `experiments.json`. Set it to define experiments of your own without giving up the measured profiles |
 | `FUGUE_PROFILES_DIR` | `$FUGUE_REGISTRY_DIR` | Just `ram_profiles.json`. The other half of the split: measurements belong to a card, experiments to you |
-| `FUGUE_FIGS_DIR` | `<repo>/figs` | Root for each render's timestamped output directory |
 | `FUGUE_OFFLINE` | unset | Truthy: never download; loaders fail naming the path expected |
 | `FUGUE_PLUGINS` | unset | Comma-separated modules or `.py` files registering extra models/datasets |
 
@@ -371,7 +213,7 @@ checks every experiment's model, dataset and profile without touching the GPU.
 
 - **Language**: English only — code, comments, identifiers, string values, log messages
 - **Formatter / linter**: `ruff` (lint + format, replaces black + isort). Config in `pyproject.toml`.
-- **Type checker**: `mypy` over `src/fugue/helpers/`, `src/fugue/core/`, `figs/`, `src/fugue/profiling/`, `tests/`. Heavy ML deps ignored via overrides.
+- **Type checker**: `mypy` over `src/fugue/helpers/`, `src/fugue/core/`, `src/fugue/profiling/`, `tests/`. Heavy ML deps ignored via overrides.
 - **Type hints**: required on all new functions; use `from __future__ import annotations`
 - **Dataclasses**: `@dataclass(frozen=True)` for value objects (`JobSpec`, `SplitSpec`, `ModelSpec`)
 - **New executors/workloads**: implement the ABC and register it with `@register_executor("slug", …)` / `@register_workload("slug")`. The runner reads them back out of the registry; nothing is edited in `cli.py`.
@@ -409,7 +251,7 @@ One deliberate asymmetry between jobs, and one property that used to be one:
   now, the same way `test_torch_free_paths.py` does for torch, so the tests job
   installs everything and the check survives it.
 
-Path filters skip CI on docs-only changes (`*.md`, `*.pdf`, `*.png`, `*.tex`, `figs/2026-*`, `runs/`).
+Path filters skip CI on docs-only changes (`*.md`, `*.pdf`, `*.png`, `*.tex`, `runs/`).
 Concurrency cancels in-flight runs when a new commit lands on the same ref.
 
 ### What the minutes go to
@@ -520,16 +362,15 @@ column now. Root overridable with `$FUGUE_RUNS_DIR`.
 | `medium` | ResNet18 |
 | `large` | ResNet50 |
 
-What each class costs per job is **not** written here: `src/fugue/figs/sizes.py` reads it
-from `registry/ram_profiles.json` for the card the runs are from, and prints it
-into the legends and the table headers. A figure in this file would be a second
-copy to keep in sync, which is the drift it was written to remove — the column
-that used to be here said `~2 GB` for a class the profiles measure at ~208 MB.
+What each class costs per job is **not** written here: it is measured, in
+`registry/ram_profiles.json` for the card the runs are from. A figure in this
+file would be a second copy to keep in sync — the column that used to be here
+said `~2 GB` for a class the profiles measure at ~208 MB.
 
 ## Commit convention
 
 Conventional Commits — `feat`, `fix`, `refactor`, `add`, `docs`, `test`, `chore`, `perf`.
-`add:` is used for non-code additions (results, plots, papers).
+`add:` is used for non-code additions (results, papers).
 
 **Never add agent trailers to commits** — `Co-Authored-By: Claude`, `Generated
 with …`, session links, or any other agent's equivalent. The message explains
@@ -547,9 +388,7 @@ user level so it is not vendored per project.
 
 | Skill | Triggers on |
 |-------|-------------|
-| `analyze-results` ★ | Reading the master CSVs, generating plots, computing metrics |
-| `data-visualization` ★ | Which comparison to run; regenerating figures via `figs/` |
-| `latex-tables` ★ | Formatting/improving LaTeX tables (booktabs, academic style) |
+| `analyze-results` ★ | Reading the master CSVs, computing metrics |
 | `git-commit` | Committing changes (Conventional Commits) |
 | `update-docs` | Auto-updating AGENTS.md and README before a commit |
 | `python-refactor` | Restructuring code, applying patterns |

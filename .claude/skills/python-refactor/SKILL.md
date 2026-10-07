@@ -92,10 +92,9 @@ def estimate_max_parallel(
 | `src/fugue/helpers/extensions.py` | `@register_model` / `@register_dataset`, external plugin loading |
 | `src/fugue/helpers/models.py` | Architectures and their registrations |
 | `src/fugue/helpers/datasets.py` | Dataset loaders and their registrations |
-| `src/fugue/helpers/paths.py` | data/runs/registry/figs dirs, all env-overridable |
+| `src/fugue/helpers/paths.py` | data/runs/registry dirs, all env-overridable |
 | `src/fugue/helpers/splitting.py` | `SplitSpec`, `make_split()` |
 | `src/fugue/helpers/utils.py` | Seeds, timestamps, `mkdir`, misc |
-| `src/fugue/figs/plotter.py` | All visualization — reads master CSVs |
 | `src/fugue/helpers/experiments.py` | The built-in experiment catalogue (E01–E17) |
 
 **Rule of thumb**: if logic touches GPU hardware → `src/fugue/helpers/hardware.py`; if it transforms training data splits → `src/fugue/helpers/splitting.py`; if it defines what to train → `registry/` or `workloads.py`.
@@ -126,7 +125,7 @@ Keep side-effect-free utilities in `src/fugue/helpers/utils.py`. If a function t
 
 1. Subclass `ExecutionStrategy` in a new module under `src/fugue/core/executors/` (one file per executor)
 2. Implement `execute()` with the standard signature
-3. Declare it in the executor registry with `@register_executor("slug", label=..., color=...)` from `src/fugue/core/executors/registry.py` — slug, label, colour and capabilities. That one declaration feeds the `--exec` choices, the runner, the figure colours and the table legends; there is no second place to edit and no choices list to extend. The slug is also the value written to the `executor` column of the master CSVs, so renaming one orphans every run already recorded under the old name.
+3. Declare it in the executor registry with `@register_executor("slug", label=...)` from `src/fugue/core/executors/registry.py` — slug, label and capabilities. That one declaration feeds the `--exec` choices and the runner; there is no second place to edit and no choices list to extend. The slug is also the value written to the `executor` column of the master CSVs, so renaming one orphans every run already recorded under the old name.
 
 ### Adding a new Workload
 

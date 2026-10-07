@@ -131,7 +131,7 @@ Python 3.12 or 3.13, and ~30 GB of disk. Two supported scenarios, and only two:
 | | What for | What you need |
 | --- | --- | --- |
 | **Linux** (Debian/Ubuntu and others) | Running benchmarks. The only place where the numbers mean anything. | NVIDIA GPU with driver ≥ 550 |
-| **macOS** (Apple Silicon or Intel) | Development: writing code, running the tests, generating figures from already-measured CSVs. | Nothing special |
+| **macOS** (Apple Silicon or Intel) | Development: writing code, running the tests, reading already-measured CSVs. | Nothing special |
 
 **The CUDA Toolkit is not needed**: PyTorch wheels ship their own CUDA runtime.
 `setup.sh` detects the system and resolves both paths — `apt-get` on Linux,
@@ -167,7 +167,7 @@ distributed-computing project. The import name and the CLI are both `fugue`;
 only the install line differs.
 
 That is the way in if you want to *run* fugue — the CLI, the experiment
-registry, figures from CSVs that were already measured. What it does not do is
+registry, the results already measured. What it does not do is
 the thing `setup.sh` exists for: pip takes PyTorch from PyPI, which is the CUDA
 build that wheel happens to target rather than the one matching your driver. On
 a machine where the numbers are meant to mean something, clone and run
@@ -200,9 +200,6 @@ shows the options of each.
 | `fugue profile` | Measure VRAM/RAM per (model, dataset) pair — once per new GPU |
 | `fugue simulate` | See what layout today's profiles give, and what new ones would change |
 | `fugue prefetch` | Download the datasets before measuring |
-| `fugue plots` | Generate every figure and LaTeX table |
-| `fugue plotter` | Plot by hand: pick executors, experiments, grouping |
-| `fugue tables` | Generate only the LaTeX tables |
 
 Typical flow:
 
@@ -215,8 +212,6 @@ fugue run --exp E01 --exec seq     # baseline
 fugue run --exp E01 --exec mp      # MPS
 fugue run --exp E01 --exec ray --scheduler asha
 fugue run --exp E01 --exec unified_model --compile
-
-fugue plots                        # figures + tables for everything run so far
 ```
 
 Main `fugue run` flags:
@@ -295,7 +290,6 @@ original machine without touching code.
 | `FUGUE_REGISTRY_DIR` | `<repo>/registry` | Where what *you* define and measure is stored. Starts empty; point it elsewhere and the tool reads and writes there, starting from scratch |
 | `FUGUE_EXPERIMENTS_DIR` | `$FUGUE_REGISTRY_DIR` | Just `experiments.json`. Define experiments of your own while still reading the profiles measured for a clone |
 | `FUGUE_PROFILES_DIR` | `$FUGUE_REGISTRY_DIR` | Just `ram_profiles.json`. Split from the above because the two have opposite lives: you write experiments, the machine measures profiles |
-| `FUGUE_FIGS_DIR` | `<repo>/figs` | Root of the figure renders |
 | `FUGUE_OFFLINE` | unset | If truthy nothing is downloaded: each loader fails naming the path it expected |
 | `FUGUE_PLUGINS` | unset | Modules or `.py` files that register extra models/datasets |
 
@@ -312,47 +306,28 @@ runs/
 ├── master_individual.csv   # one row per job:   time, throughput, energy, final accuracy
 ├── master_groups.csv       # one row per group: makespan, total energy, peak VRAM, environment
 └── samples/                # optional: GPU time series, if sampling was on
-
-figs/2026-08-19_15-40-21/   # one directory per render
-├── base_compile/ …         # speedup, wall-clock, energy, utilisation, VRAM
-└── table_*.tex             # LaTeX tables (booktabs)
 ```
 
 The most-used columns: `executor`, `compile`, `exp_id`, `T_group` (group
 makespan), `throughput_group`, `energy_group`, `vram_peak_mb`, `max_parallel`.
 The full schema of both CSVs is in [AGENTS.md](AGENTS.md).
 
-Speedup is not stored: it is derived when plotting, as `seq`'s `T_group` over
+Speedup is not stored: it is derived when analysing, as `seq`'s `T_group` over
 that of the compared strategy.
 
 **The CSVs that come with the repo are the thesis's own measurements** — 504
 groups over 17 experiments, on a T4 and an L4, in August 2026 — not reference
-numbers for your hardware. They are versioned so the document can be re-rendered
-without re-running a campaign that takes days. See [`runs/README.md`](runs/README.md)
+numbers for your hardware. They are versioned so the document's figures can be
+redrawn without re-running a campaign that takes days. See [`runs/README.md`](runs/README.md)
 for what was measured and how to read it. They are not part of the installed
 package: a fresh install writes its runs to the working directory instead.
 
 ### Figures and tables
 
-`fugue plots` draws what is in the CSVs: one comparison for non-HPO workloads and
-another for HPO, over the experiments that actually show up — not over a fixed
-list in the code. `fugue tables` generates only the tables and `fugue plotter`
-lets you pick executors, experiments and grouping by hand.
-
-```bash
-fugue plots                                    # everything there is
-fugue plots --comparison base --lang en
-fugue plots --experiments E01 E02 E03          # only these
-fugue plots --comparison ablation              # the unified model's sweep
-fugue plots --comparison quality               # accuracy parity
-```
-
-The last two answer questions specific to this campaign — how much each Unified
-Model extension contributes, and whether accuracy holds — but they are not
-opted into: like every comparison, they are drawn when the results have rows
-for them and skipped when they do not. `ablation` is the name of the sweep the
-unified model declares; an executor that declares another gets its own figure
-under its own name.
+fugue measures and writes the CSVs; it does not draw. The thesis's figures and
+tables are generated in [its own repository](https://github.com/joaquinarroyo/thesis)
+from these files and `registry/ram_profiles.json`, because every choice in them — page width, palette, language,
+which comparisons — belongs to that document and not to the tool.
 
 ## Experiments
 
@@ -386,7 +361,7 @@ fugue run --type multi_model --model lenet resnet18 --dataset mnist cifar10
 ```
 
 The id recorded in the CSVs is `adhoc` unless you pass `--name`. The results are
-rows like any other: same schema, same figures. To make something permanent it is
+rows like any other, with the same schema. To make something permanent it is
 worth writing it into `registry/experiments.json`, which is merged over the
 built-in catalogue — or pointing `FUGUE_REGISTRY_DIR` at your own copy.
 
@@ -438,13 +413,12 @@ the environment variable.
 ### Executors and workload types
 
 An executor is declared once, with its slug, and everything else asks: the slug
-is what `--exec` accepts, what is stored in the CSV's `executor` column, and
-where the colour and label of figures and tables come from.
+is what `--exec` accepts and what is stored in the CSV's `executor` column.
 
 ```python
 from core.executors import ExecutionStrategy, register_executor
 
-@register_executor("mine", label="Mine", color="#8172B2", records=("my_column",))
+@register_executor("mine", label="Mine", records=("my_column",))
 class MyExecutor(ExecutionStrategy):
     def execute(self, jobs, gpu_index, seed):
         units, workers = self.resolve_layout(K=len(jobs), gpu_index=gpu_index, ...)

@@ -169,7 +169,6 @@ FEATURES = FeatureSet(
 @register_executor(
     "threads",
     label="Threads",
-    color="#9467BD",
     # Columns this executor adds to the two CSVs: the feature signature for the
     # group, and which slot ran each job. Declaring them is what makes them
     # appear in the header; nothing in fugue is edited for it.

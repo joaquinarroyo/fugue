@@ -137,7 +137,6 @@ tail -5 runs/master_groups.csv
 
 # Latest individual job results
 tail -20 runs/master_individual.csv
-
-# Generate comparison plots
-fugue plotter
 ```
+
+The figures are drawn in the thesis repository (`gen preview`), from these CSVs and `registry/ram_profiles.json`.

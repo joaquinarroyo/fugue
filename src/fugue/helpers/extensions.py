@@ -67,7 +67,7 @@ class DatasetBundle(NamedTuple):
 
 # A model factory takes the dataset-derived shape info and returns a bare module.
 # Quoted so importing this module costs no torch: every registry calls
-# load_plugins(), and `fugue list` and `figs` must not pay for the
+# load_plugins(), and `fugue list` must not pay for the
 # training stack just to find out what is registered.
 type ModelBuilder = Callable[[int, tuple[int, ...]], nn.Module]
 # A dataset factory takes a storage root and whether it may hit the network.

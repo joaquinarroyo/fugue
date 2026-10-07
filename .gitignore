@@ -232,9 +232,7 @@ data/
 # Schema-migration backups (the originals live in git history)
 runs/*.bak
 
-# Figure renders: derived from the master CSVs and regenerable with
-# `fugue plots`. The ones the thesis uses are copied by hand into the document
-# repo, which is where they are versioned; committing every render here on top
-# of that left 865 files and 66 MB of intermediate copies.
+# Figure renders from when `fugue plots` lived here. The figures are generated
+# in the thesis repository now; old local renders stay out of the index.
 figs/20*/
 figs/tables/

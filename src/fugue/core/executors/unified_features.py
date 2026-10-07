@@ -3,9 +3,8 @@
 Kept apart from :mod:`core.executors.unified` on purpose: that module imports
 torch, ``torch.func`` and every model builder, while this one is a handful of
 frozen dataclasses. The executor registry resolves an executor's declaration
-by import path — so ``fugue run`` can build its parser, the campaign can
-expand a sweep, and ``figs/`` can name the rungs, all without paying for the
-executor itself.
+by import path — so ``fugue run`` can build its parser and the campaign can
+expand a sweep, both without paying for the executor itself.
 
 :mod:`core.executors.unified` imports these names, so the executor and its
 declaration still read as one thing from the outside.
@@ -100,13 +99,12 @@ class UnifiedModelFeatures:
 #: terminal step of each. It lives here, next to the features it toggles,
 #: rather than in the campaign that spawns the cells: what the rungs are is
 #: this executor's knowledge, that a sweep is one cell per rung is not.
-#: ``figs/gen_features.py`` reads the same six signatures back out of the CSV.
+#: The thesis's figures read the same six signatures back out of the CSV.
 ABLATION = Sweep(
     name="ablation",
     help="the six unified-model extension configs, one run each",
-    # `short` is what the figures and the ablation table print: the step this
-    # rung adds, read under the branch it extends, which is why two of them are
-    # "fl". They used to be a list in `figs/`, matched to these by position.
+    # `short` names the step this rung adds, read under the branch it extends,
+    # which is why two of them are "fl".
     rungs=(
         Rung("A: baseline (paper-equivalent)", False, (), short="Baseline"),
         Rung("B: +vmap", False, ("vectorized_fwd",), short="Vmap"),

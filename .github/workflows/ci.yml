@@ -19,7 +19,6 @@ on:
       - "**/*.pdf"
       - "**/*.png"
       - "**/*.tex"
-      - "figs/2026-*/**"
       - "runs/**"
   pull_request:
     paths-ignore: *prose

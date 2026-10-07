@@ -12,11 +12,11 @@ Every failure it reports here was real: a skill still told you to run
 Two kinds of drift it still cannot see, both found by hand:
 
 * A flag listed in a table with no command next to it. ``--executors`` was
-  documented under ``fugue plots``, which rejects it, but it is a real flag of
-  ``fugue plotter`` — so nothing short of attributing the table to a command
-  tells them apart.
-* A wrong *value* for a right flag. ``fugue plots --comparison 1 2`` names a
-  flag that exists and choices that do not; only running it says so.
+  once documented under one plotting command that rejected it while another
+  accepted it — so nothing short of attributing the table to a command tells
+  them apart.
+* A wrong *value* for a right flag: a flag that exists given choices that do
+  not; only running it says so.
 """
 
 from __future__ import annotations
@@ -65,7 +65,7 @@ _SOURCE_SUFFIXES = (
 )
 
 #: Written at runtime, not in the tree: nothing to assert before a first run.
-_RUNTIME = ("runs/", "figs/2026-", "/tmp/")
+_RUNTIME = ("runs/", "/tmp/")
 
 #: Stand-ins in an example, naming no particular file.
 _PLACEHOLDERS = ("path/to/", "your/", "my_lab/")
@@ -73,8 +73,8 @@ _PLACEHOLDERS = ("path/to/", "your/", "my_lab/")
 #: Backticked, so Spanish prose that happens to follow the word "fugue" is not
 #: mistaken for a command.
 _COMMAND = re.compile(r"`fugue ([a-z][a-z-]*)")
-#: Every sub-command, not just ``run`` — ``fugue plots --executors`` sat in a
-#: skill for as long as this only looked at one of them.
+#: Every sub-command, not just ``run`` — a flag on another one sat wrong in a
+#: skill for as long as this only looked at ``run``.
 _ANY_FLAGS = re.compile(r"`fugue ([a-z][a-z-]*) ([^`]*)`")
 #: And most examples are not inline at all: they live in fenced blocks.
 _FENCE = re.compile(r"```([\w+-]*)\n(.*?)```", re.S)

@@ -123,6 +123,5 @@ Diff shows a new function `cache_hardware_reads()` in `src/fugue/helpers/hardwar
 
 - Fixing a typo or formatting (`ruff format`)
 - Adding run data to `runs/`
-- A new render under `figs/`
 - VRAM profiling data in `ram_profiles.json`
 - Anything where the only change is "added result" or "added data"

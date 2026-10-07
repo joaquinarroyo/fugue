@@ -48,8 +48,6 @@ dependencies = [
     "numpy>=2.4.0",
     "scipy>=1.10.0",
     "pandas>=2.3.0",
-    "matplotlib>=3.10.0",
-    "adjustText",
     "ray[tune]==2.53.0",
     "pyarrow==23.0.0",
     "tensorboardX==2.6.4",
@@ -137,8 +135,7 @@ omit = ["*/__init__.py"]
 [tool.coverage.report]
 skip_empty = true
 # A ratchet, not a target. Large parts of the codebase cannot run without a
-# GPU (vmap kernels, Ray actors, the profiler's real training loops) or are
-# matplotlib drawing, which is not worth asserting per unit — so the ceiling
+# GPU (vmap kernels, Ray actors, the profiler's real training loops) — so the ceiling
 # is well under 100% by construction. The floor sits just below the current
 # figure so a change that deletes coverage fails the build, while adding
 # untested GPU-only code does not.
@@ -158,7 +155,6 @@ extend-exclude = [
     ".venv",
     "runs",
     "data",
-    "figs/2026-*",
     "docs",
     ".claude",
     # ruff 0.16 formats Python blocks inside Markdown. The snippets in the
@@ -189,7 +185,6 @@ ignore = [
 "src/fugue/core/cli.py" = ["E402"]
 # Pandas boolean masks intentionally use `==`/`!=` against True/False (not `is`).
 # Aligned one-line if/elif chain is more readable than the canonical block form.
-"src/fugue/figs/gen_all_plots.py" = ["E712", "E701"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["fugue"]
@@ -229,7 +224,6 @@ module = [
     "torchvision", "torchvision.*",
     "ray", "ray.*",
     "sklearn", "sklearn.*",
-    "matplotlib", "matplotlib.*",
     "pandas", "pandas.*",
     "numpy", "numpy.*",
     "scipy", "scipy.*",
@@ -237,7 +231,6 @@ module = [
     "tensorboardX", "tensorboardX.*",
     "transformers", "transformers.*",
     "datasets", "datasets.*",
-    "adjustText", "adjustText.*",
     "nvidia_ml_py", "nvidia_ml_py.*",
     "pymupdf", "pymupdf.*",
 ]
