@@ -25,22 +25,20 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 
-#: Everything a plain ``fugue list`` or a figure render must not pull in. Ray
+#: Everything a plain ``fugue list`` or a parsed command line must not pull in. Ray
 #: alone is ~90 MB and several seconds to import; the three data ones drag
 #: their own transitive trees behind them.
 HEAVY = ("ray", "sklearn", "transformers", "datasets")
 
-#: What the cheap paths are: reading what is registered, drawing figures, and
-#: parsing a command line — none of which trains anything.
+#: What the cheap paths are: reading what is registered and parsing a command
+#: line — neither of which trains anything.
 CHEAP_PATHS = {
     "the executor table": (
-        "from fugue.core.executors import executor_labels, executor_colors\n"
-        "executor_labels(); executor_colors()"
+        "from fugue.core.executors import executor_specs\nexecutor_specs()"
     ),
     "the workload table": (
         "from fugue.core.workloads import workload_slugs\nworkload_slugs()"
     ),
-    "the figure package": "import fugue.figs.plotter",
     "the CLI parser": "from fugue.core.parser import build_parser\nbuild_parser()",
 }
 

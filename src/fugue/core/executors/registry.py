@@ -1,14 +1,12 @@
-"""The executor registry: slug → how to build it, and how to show it.
+"""The executor registry: slug → how to build it.
 
-Four slugs used to be spelled out in a dozen places — the ``--exec`` choices, a
-``match`` in the runner, the campaign's "does this one take a scheduler", the
-colour and label maps in ``figs/``, the executor lists of every table. Adding a
-fifth meant finding all of them, and missing one failed quietly: an executor
-that runs but never appears in a figure, or a legend entry with no colour.
+Four slugs used to be spelled out in several places — the ``--exec`` choices, a
+``match`` in the runner, the campaign's "does this one take a scheduler".
+Adding a fifth meant finding all of them, and missing one failed quietly.
 
 Now an executor declares itself once:
 
-    @register_executor("mine", label="Mine", color="#8172B2")
+    @register_executor("mine", label="Mine")
     class MyExecutor(ExecutionStrategy):
         ...
 
@@ -16,7 +14,7 @@ and everything else asks this module. Plugins loaded through ``$FUGUE_PLUGINS``
 (see ``helpers.extensions``) can register their own the same way.
 
 Built-ins are registered lazily, by import path: reading the table must not
-import torch, so that ``fugue plots`` and ``fugue list`` stay cheap.
+import torch, so that ``fugue list`` stays cheap.
 
 The slug is also the value written to the ``executor`` column of the master
 CSVs. It is a data key, not a display string: renaming one orphans every run
@@ -34,21 +32,14 @@ from fugue.helpers.targets import resolve
 if TYPE_CHECKING:
     from fugue.core.executors.base import ExecutionStrategy
 
-_UNKNOWN_COLOR = "#7F7F7F"
-
 
 @dataclass(frozen=True)
 class ExecutorSpec:
     """Everything the rest of the project needs to know about an executor."""
 
     slug: str
+    #: What the CLI calls the executor in its help.
     label: str
-    color: str = _UNKNOWN_COLOR
-    #: Matplotlib marker for the scatters. Colour alone identifies a series in
-    #: a bar chart, where the fixed order rescues it, but not in a cloud of
-    #: overlapping points on a page that gets printed and photocopied. Shape
-    #: survives both.
-    marker: str = "o"
     #: ``"module:Class"``, resolved on first use. Empty when a class was given.
     target: str = ""
     cls: type | None = None
@@ -117,7 +108,7 @@ def register_spec(spec: ExecutorSpec) -> ExecutorSpec:
     return spec
 
 
-def register_executor(slug: str, *, label: str, color: str = _UNKNOWN_COLOR, **flags):
+def register_executor(slug: str, *, label: str, **flags):
     """Class decorator registering an executor under ``slug``.
 
     The slug is what ``--exec`` accepts and what lands in the ``executor``
@@ -125,9 +116,7 @@ def register_executor(slug: str, *, label: str, color: str = _UNKNOWN_COLOR, **f
     """
 
     def wrap(cls: type) -> type:
-        register_spec(
-            ExecutorSpec(slug=slug, label=label, color=color, cls=cls, **flags)
-        )
+        register_spec(ExecutorSpec(slug=slug, label=label, cls=cls, **flags))
         return cls
 
     return wrap
@@ -141,24 +130,12 @@ def get_executor(slug: str) -> ExecutorSpec:
 
 
 def executor_slugs() -> list[str]:
-    """Registration order — which is also the order figures draw series in."""
+    """Registration order."""
     return list(_REGISTRY)
 
 
 def executor_specs() -> list[ExecutorSpec]:
     return list(_REGISTRY.values())
-
-
-def executor_labels() -> dict[str, str]:
-    return {slug: spec.label for slug, spec in _REGISTRY.items()}
-
-
-def executor_colors() -> dict[str, str]:
-    return {slug: spec.color for slug, spec in _REGISTRY.items()}
-
-
-def executor_markers() -> dict[str, str]:
-    return {slug: spec.marker for slug, spec in _REGISTRY.items()}
 
 
 def slug_for(cls: type) -> str:
@@ -203,15 +180,6 @@ def recorded_job_columns() -> list[str]:
     return columns
 
 
-def scheduled_slugs() -> set[str]:
-    """Executors that pick a scheduler, so a run of theirs carries one.
-
-    Asked instead of testing for ``"ray"``: the figures had three places
-    meaning "this executor has schedulers" and spelling it as one slug.
-    """
-    return {slug for slug, spec in _REGISTRY.items() if spec.supports_scheduler}
-
-
 def default_scheduler(slug: str) -> str:
     """The scheduler this executor uses when nobody names one.
 
@@ -232,24 +200,6 @@ def scheduler_choices() -> dict[str, str]:
         if spec.supports_scheduler:
             choices.update(spec.options.get("scheduler", {}))
     return choices
-
-
-def pruning_schedulers() -> set[str]:
-    """Schedulers that stop a trial before it has trained to the end.
-
-    Declared by the executor, because only it knows what its schedulers do.
-    A comparison that has to be equal-work — the quality figures, where the
-    question is whether concurrency changes what is learnt — drops these runs;
-    one about time keeps them, since trading accuracy for time is the whole
-    point of a pruning scheduler. The alternative in the figures was
-    ``executor != "ray" or scheduler == "fifo"``, which is that knowledge
-    spelled as two literals somewhere the executor cannot correct.
-    """
-    pruning: set[str] = set()
-    for spec in _REGISTRY.values():
-        if spec.supports_scheduler:
-            pruning.update(spec.options.get("prunes", ()))
-    return pruning
 
 
 def baseline_slug() -> str:
@@ -275,10 +225,8 @@ def declared_sweeps(
 ) -> list[tuple[ExecutorSpec, Sweep]]:
     """Every sweep the registered executors declare, with the one that owns it.
 
-    The owner is half the answer: ``fugue plots`` draws a figure per sweep and
-    has to name the executor the ladder belongs to, and three callers had each
-    written this walk out — one to list the names for ``--sweep``, one to
-    register the comparisons, one to resolve a name back to its declaration.
+    The owner is half the answer: resolving a ``--sweep`` name back to its
+    declaration has to name the executor the ladder belongs to.
     """
     declared = []
     for spec in feature_specs() if specs is None else specs:
@@ -294,11 +242,6 @@ def sweep_names() -> list[str]:
         if sweep.name not in names:
             names.append(sweep.name)
     return names
-
-
-def group_metric_slugs() -> set[str]:
-    """Executors whose GPU metrics are sampled per group, not per job."""
-    return {slug for slug, spec in _REGISTRY.items() if spec.group_gpu_metrics}
 
 
 def build_executor(
@@ -330,23 +273,12 @@ def build_executor(
 
 # ── Built-ins ────────────────────────────────────────────────────────────────
 # Registered by import path so that reading the table costs nothing. Order
-# matters: it is the order series appear in every figure and table.
-#
-# The four colours are separated by *luminance* and not only by hue, because the
-# document they end up in is printed. Measured on the rendered page, the old
-# palette put Baseline and Ray three per cent of the range apart and MPS and the
-# unified model one per cent: in greyscale they were the same tone, and the
-# scatters — where the series overlap in a cloud and no bar order rescues them —
-# lost exactly the comparison the chapter is about. These sit at roughly 64,
-# 104, 136 and 176 of 255, so the smallest gap between any two is thirty-one
-# points instead of four.
+# matters: it is the order of the ``--exec`` choices.
 
 register_spec(
     ExecutorSpec(
         slug="seq",
         label="Baseline",
-        color="#26456E",
-        marker="o",
         target="fugue.core.executors.seq:SequentialExecutor",
         baseline=True,
         group_gpu_metrics=False,
@@ -356,8 +288,6 @@ register_spec(
     ExecutorSpec(
         slug="mp",
         label="MPS",
-        color="#55A868",
-        marker="s",
         target="fugue.core.executors.mps:MPSExecutor",
     )
 )
@@ -365,8 +295,6 @@ register_spec(
     ExecutorSpec(
         slug="ray",
         label="Ray",
-        color="#BA4549",
-        marker="^",
         target="fugue.core.executors.ray:RayExecutor",
         supports_scheduler=True,
         records=("scheduler", "head_overhead_mb"),
@@ -377,10 +305,6 @@ register_spec(
                 "median": "Median",
                 "hyperband": "HB",
             },
-            # Of those, the ones that stop a trial early. FIFO is absent
-            # because it trains every trial to the end, which is what makes it
-            # the entry an equal-work comparison can use.
-            "prunes": ("asha", "median", "hyperband"),
         },
     )
 )
@@ -388,8 +312,6 @@ register_spec(
     ExecutorSpec(
         slug="unified_model",
         label="Unified Model",
-        color="#F0A05A",
-        marker="D",
         target="fugue.core.executors.unified:UnifiedModelExecutor",
         features_target="fugue.core.executors.unified_features:FEATURES",
         records=("features",),

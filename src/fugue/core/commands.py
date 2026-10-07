@@ -9,11 +9,11 @@ the tool.
 Sub-commands are dispatched by hand rather than with ``argparse`` sub-parsers.
 Each underlying tool already owns a complete parser, and sub-parsers would mean
 rebuilding those here (and keeping the copies in sync). Dispatch forwards the
-remaining argv untouched, so ``fugue plots --help`` prints the plot generator's
+remaining argv untouched, so ``fugue profile --help`` prints the profiler's
 own help, flag for flag.
 
-Imports are lazy on purpose: ``fugue list`` must not pay for matplotlib, and
-``fugue plots`` must not pay for torch.
+Imports are lazy on purpose: ``fugue list`` and ``fugue run --help`` must not
+pay for torch.
 """
 
 from __future__ import annotations
@@ -47,19 +47,12 @@ _COMMANDS: dict[str, tuple[str, str]] = {
         "Show how new profiles would move the computed layout",
     ),
     "prefetch": ("fugue.helpers.prefetch:main", "Download datasets before a run"),
-    "plots": ("fugue.figs.gen_all_plots:main", "Generate every figure and LaTeX table"),
-    "plotter": (
-        "fugue.figs.plotter:main",
-        "Plot manually: pick executors, experiments, grouping",
-    ),
-    "tables": ("fugue.figs.gen_tables:main", "Generate the LaTeX tables only"),
 }
 
 # Only for `fugue --help`; dispatch itself does not care about the grouping.
 _SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Experiments", ("run", "list", "validate")),
     ("Resources", ("profile", "simulate", "prefetch")),
-    ("Results", ("plots", "plotter", "tables")),
 )
 
 

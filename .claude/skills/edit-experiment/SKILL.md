@@ -119,7 +119,7 @@ The framework uses the Strategy pattern. To add a new executor:
    - `execute(self, jobs: list[JobSpec], gpu_index: int, seed: int) -> tuple[list[dict[str, Any]], dict[str, Any]]`
    - `max_parallel` and `num_workers` are constructor arguments, not `execute()` parameters.
 
-2. Register it with the `@register_executor("slug", label=..., color=...)` decorator from `src/fugue/core/executors/registry.py`. That single declaration is what feeds the `--exec` choices, the runner, the figure colours and the table legends — `src/fugue/core/cli.py` has no selection block to edit. (The four built-ins are registered by import path at the bottom of `registry.py` so that reading the table costs no torch import.)
+2. Register it with the `@register_executor("slug", label=...)` decorator from `src/fugue/core/executors/registry.py`. That single declaration is what feeds the `--exec` choices and the runner — `src/fugue/core/cli.py` has no selection block to edit. (The four built-ins are registered by import path at the bottom of `registry.py` so that reading the table costs no torch import.)
 
 3. The executor receives a list of `JobSpec` objects and is responsible for:
    - Deciding how many jobs to run in parallel (call `self._resolve_layout()`, which wraps `optimize_cluster_layout()` / `estimate_max_parallel()` from `src/fugue/helpers/hardware.py` and honours the CLI overrides)

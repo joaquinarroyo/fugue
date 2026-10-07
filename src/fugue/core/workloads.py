@@ -21,8 +21,8 @@ if TYPE_CHECKING:
 
 # Job building needs torch — through JobSpec, the model registry and the task
 # kernels — but the metadata half of this module does not: job_count and
-# model_dataset_pairs are what size a table and plan a layout, and figs/ reads
-# them on every render. So the machinery is imported by the methods that build
+# model_dataset_pairs are what plan a layout, and the layout simulator reads
+# them without training anything. So the machinery is imported by the methods that build
 # jobs, and reading a workload stays as cheap as reading its name.
 
 
@@ -44,24 +44,6 @@ def register_workload(slug: str):
 def workload_slugs() -> list[str]:
     """The ``type`` values experiments may declare, in registration order."""
     return list(_WORKLOADS)
-
-
-def scheduled_modes() -> tuple[str, ...]:
-    """Workload types whose jobs are trials an executor should schedule.
-
-    The figures partition their rows by this, because it is what decides what
-    a plot series *is*: for these, an executor that schedules draws one series
-    per scheduler, and for the rest the column is empty and there is nothing to
-    split on. ``figs.plotter`` used to answer with two tuples written out by
-    hand — so a workload registered from a plugin appeared in the comparisons
-    that ask this registry and vanished from the two that did not.
-    """
-    return tuple(s for s in _WORKLOADS if _WORKLOADS[s].uses_trial_scheduler)
-
-
-def unscheduled_modes() -> tuple[str, ...]:
-    """The complement of :func:`scheduled_modes`, in registration order."""
-    return tuple(s for s in _WORKLOADS if not _WORKLOADS[s].uses_trial_scheduler)
 
 
 def recorded_job_columns() -> list[str]:

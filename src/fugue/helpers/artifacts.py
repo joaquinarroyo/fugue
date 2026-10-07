@@ -77,9 +77,9 @@ _SHARED_GROUP_COLUMNS = [
     "vram_peak_mb",
     "timestamp",
     # The GPU the group ran on. It lived only in group_summary.json's `env`,
-    # so the master CSVs could not separate a T4 campaign from an L4 one and
-    # `figs.plotter.filter_by_gpu` had nothing to filter on: it found the
-    # column missing and returned the whole frame without a word.
+    # so the master CSVs could not separate a T4 campaign from an L4 one, and
+    # an analysis filtering by card found the column missing and kept every
+    # row without a word.
     "gpu_name",
     # Execution environment, previously only inside group_summary.json. It is
     # the provenance the thesis cites (which CUDA stack, which driver), so it
