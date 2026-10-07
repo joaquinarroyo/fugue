@@ -63,14 +63,14 @@ def test_baseline_is_the_paper_equivalent_with_nothing_on() -> None:
 
 
 def test_csv_string_is_the_key_the_ablation_matches_on() -> None:
-    """``figs.gen_features`` selects each rung of the ladder by this exact
-    string; changing the format silently empties the figure."""
+    """The thesis's ablation figure selects each rung of the ladder by this
+    exact string; changing the format silently empties the figure."""
     assert UnifiedModelFeatures.baseline().to_csv_str() == "vf:0,s:0,fl:0"
     assert UnifiedModelFeatures.full().to_csv_str() == "vf:1,s:1,fl:1"
 
 
 def test_csv_string_round_trips_through_the_ladder_definition() -> None:
-    from fugue.figs.gen_features import Declaration
+    from fugue.core.executors import get_executor
 
     emitted = {
         UnifiedModelFeatures(vectorized_fwd=vf, streams=s, fused_loss=fl).to_csv_str()
@@ -78,7 +78,12 @@ def test_csv_string_round_trips_through_the_ladder_definition() -> None:
         for s in (False, True)
         for fl in (False, True)
     }
-    for _compile, features in Declaration.of("ablation").configs:
+    declared = get_executor("unified_model").features()
+    assert declared is not None
+    ladder = declared.sweep("ablation")
+    assert ladder is not None
+    for rung in ladder.rungs:
+        features = declared.signature(declared.values_for(rung.enabled))
         assert features in emitted, f"{features} is not something the code emits"
 
 

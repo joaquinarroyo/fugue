@@ -8,7 +8,6 @@ exclude: |
   (?x)^(
     \.claude/.*|
     runs/.*|
-    figs/2026-.*|
     docs/.*\.pdf|
     docs/papers/.*
   )$

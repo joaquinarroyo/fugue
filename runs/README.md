@@ -57,13 +57,9 @@ to the working directory, never here. Someone reproducing the thesis clones the
 repo; someone benchmarking their own hardware does not want these rows in the
 way.
 
-## Regenerating the figures from them
+## The figures drawn from them
 
-```bash
-fugue plots               # every figure and table the CSVs support
-fugue plots --lang en     # same, with English labels
-```
-
-The renders land under `figs/<timestamp>/` and are **not** versioned: they are
-derived, and the ones the document uses are copied by hand into the
-[thesis](https://github.com/joaquinarroyo/thesis) repo.
+The [thesis](https://github.com/joaquinarroyo/thesis) repository generates its
+figures and tables from these files and `registry/ram_profiles.json`, with its
+own `gen` command, and reads them from a checkout of this repository beside it. It does not import fugue:
+what these rows mean beyond their columns is written down there.

@@ -39,8 +39,8 @@ class Feature:
     #: Unique across executors; ``register_spec`` rejects a collision.
     flag: str
     #: Its token in the recorded signature, e.g. ``vf`` in ``vf:1,s:1,fl:0``.
-    #: A data key: it is what ``figs`` matches rungs by, and what every run
-    #: already recorded is keyed under.
+    #: A data key: it is what every run already recorded is keyed under, and
+    #: what an analysis of the results matches rungs by.
     key: str
     help: str
     default: bool = True
@@ -59,10 +59,8 @@ class Rung:
     compile: bool
     enabled: tuple[str, ...]
     #: What a figure or a table calls this rung — a word, where ``label`` is a
-    #: sentence. The executor declares it for the same reason it declares its
-    #: colour: ``figs`` had the six of them written out again as a list of
-    #: strings, positional against these rungs, so a seventh rung would have
-    #: been drawn under the sixth one's name.
+    #: sentence. Declared by the executor so an analysis does not keep a
+    #: positional list of names that a seventh rung would shift.
     short: str = ""
 
     @property
