@@ -1,8 +1,8 @@
 # runs/ — the thesis's measurements
 
 **These are not a general benchmark suite.** They are the campaign behind one
-undergraduate thesis: 504 groups over 17 experiments, measured between 4 and 16
-August 2026 on two specific GPUs. Read them as *this* thesis's evidence, not as
+undergraduate thesis: 504 groups over 17 experiments, measured between 4 August and 8
+September 2026 on two specific GPUs. Read them as *this* thesis's evidence, not as
 reference numbers for your hardware.
 
 They are versioned on purpose. The figures and tables of the document are
@@ -16,7 +16,7 @@ without a GPU and without re-running a campaign that takes days.
 | Experiments | 17 (E01–E17) |
 | Executors | `seq`, `mp`, `ray`, `unified_model` |
 | GPUs | Tesla T4 (16 GB) and NVIDIA L4 (24 GB), on GCP |
-| Measured | 2026-08-04 to 2026-08-16 |
+| Measured | 2026-08-04 to 2026-09-08 |
 
 ## The two files
 
