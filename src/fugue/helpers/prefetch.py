@@ -7,15 +7,20 @@ Typical use on a fresh VM:
 
 Datasets go to ``./data/`` and are reused through ``Registries.get_dataset()``.
 
-CIFAR and the Toronto mirror
-----------------------------
-``cs.toronto.edu`` serves the CIFAR tarballs at ~110 kB/s **per connection**,
-and drops transfers halfway through (seen: stalled at 108 of 170 MB). With 8
-parallel connections the same server manages ~430 kB/s, nearly 4x. So both
-tarballs are fetched here with ``aria2c`` before torchvision asks for them:
-finding them on disk with the right MD5, it takes them as good and does not
-re-download. Without ``aria2c`` this falls back to ``curl`` with retries, which
-is slow but works.
+CIFAR mirrors
+-------------
+``cs.toronto.edu``, the official source and the one torchvision uses, serves
+the CIFAR tarballs at ~110 kB/s **per connection** and drops transfers halfway
+through (seen: stalled at 108 of 170 MB): ~25 minutes per tarball on a fresh
+VM. HuggingFace hosts byte-identical copies (same size, same MD5) that arrive
+in seconds, so each tarball is tried there first and Toronto is the fallback.
+Whatever the source, the file is only kept if its MD5 is the official one, so
+a mirror can be slow or gone but never wrong.
+
+Both tarballs are fetched here before torchvision asks for them: finding them
+on disk with the right MD5, it takes them as good and does not re-download.
+``aria2c`` (8 connections, ~430 kB/s from Toronto) is used when installed;
+otherwise ``curl`` with retries.
 
 Every other source is fast and needs no special treatment: imagenette comes
 from S3 (fast.ai), and wikitext/sst2 from HuggingFace's CDN.
@@ -75,16 +80,23 @@ def datasets_for(selection: list[str] | None = None) -> list[str]:
     return wanted
 
 
-# Tarballs served by cs.toronto.edu, with the official MD5 — the same one
-# torchvision checks.
+# Each CIFAR tarball with its official MD5 (the one torchvision checks) and
+# the URLs to try, fastest first. The HuggingFace copies were checked to be
+# byte-identical to Toronto's: same size and same MD5.
 CIFAR_TARBALLS = {
     "cifar-10-python.tar.gz": (
-        "https://www.cs.toronto.edu/~kriz/cifar-10-python.tar.gz",
         "c58f30108f718f92721af3b95e74349a",
+        [
+            "https://huggingface.co/datasets/MIT-OL-AI-D/cifar-10-python/resolve/main/cifar-10-python.tar.gz",
+            "https://www.cs.toronto.edu/~kriz/cifar-10-python.tar.gz",
+        ],
     ),
     "cifar-100-python.tar.gz": (
-        "https://www.cs.toronto.edu/~kriz/cifar-100-python.tar.gz",
         "eb9058c3a382ffc7106e4002c42a8d85",
+        [
+            "https://huggingface.co/datasets/xingslong/cifar-100-python/resolve/main/cifar-100-python.tar.gz",
+            "https://www.cs.toronto.edu/~kriz/cifar-100-python.tar.gz",
+        ],
     ),
 }
 
@@ -97,44 +109,64 @@ def _md5(path: Path) -> str:
     return h.hexdigest()
 
 
+def _download_cmd(url: str, target: Path, has_aria: bool) -> list[str]:
+    if has_aria:
+        return [
+            "aria2c",
+            "-x8",
+            "-s8",
+            "-q",
+            "--allow-overwrite=true",
+            "-d",
+            str(target.parent),
+            "-o",
+            target.name,
+            url,
+        ]
+    return ["curl", "-fsSL", "--retry", "5", "-o", str(target), url]
+
+
 def _fetch_cifar_tarballs(root: Path) -> None:
-    """Fetch the CIFAR tarballs in parallel and verify their MD5."""
+    """Fetch the CIFAR tarballs, trying each mirror in order, and verify MD5.
+
+    A mirror that fails or hands back a file with the wrong MD5 is skipped and
+    the next one tried; only when every mirror fails does this raise.
+    """
     root.mkdir(parents=True, exist_ok=True)
     has_aria = shutil.which("aria2c") is not None
-    if not has_aria:
-        print("  (aria2c is not installed: falling back to curl, much slower)")
 
-    for name, (url, md5_ok) in CIFAR_TARBALLS.items():
+    for name, (md5_ok, urls) in CIFAR_TARBALLS.items():
         target = root / name
         if target.exists() and _md5(target) == md5_ok:
             print(f"  {name:<28} already present and verified")
             continue
 
-        print(f"  {name:<28} downloading... ", end="", flush=True)
-        t0 = time.time()
-        if has_aria:
-            cmd = [
-                "aria2c",
-                "-x8",
-                "-s8",
-                "-q",
-                "--allow-overwrite=true",
-                "-d",
-                str(root),
-                "-o",
-                name,
-                url,
-            ]
-        else:
-            cmd = ["curl", "-sSL", "--retry", "5", "-o", str(target), url]
-        subprocess.run(cmd, check=True)
+        errors: list[str] = []
+        for url in urls:
+            host = url.split("/")[2]
+            print(f"  {name:<28} from {host}... ", end="", flush=True)
+            t0 = time.time()
+            try:
+                subprocess.run(_download_cmd(url, target, has_aria), check=True)
+            except subprocess.CalledProcessError as exc:
+                print(f"failed (exit {exc.returncode})")
+                errors.append(f"{host}: exit {exc.returncode}")
+                continue
 
-        dt = time.time() - t0
-        got = _md5(target)
-        size_mb = target.stat().st_size / 1e6
-        if got != md5_ok:
-            raise RuntimeError(f"wrong MD5 for {name}: expected {md5_ok}, got {got}")
-        print(f"OK {size_mb:.0f} MB in {dt:.0f}s ({size_mb * 1e3 / dt:.0f} kB/s)")
+            dt = max(time.time() - t0, 1e-3)
+            got = _md5(target)
+            if got != md5_ok:
+                print(f"wrong MD5 ({got})")
+                errors.append(f"{host}: wrong MD5 {got}")
+                target.unlink(missing_ok=True)
+                continue
+            size_mb = target.stat().st_size / 1e6
+            print(f"OK {size_mb:.0f} MB in {dt:.0f}s ({size_mb * 1e3 / dt:.0f} kB/s)")
+            break
+        else:
+            raise RuntimeError(
+                f"could not fetch {name} (expected MD5 {md5_ok}): " + "; ".join(errors)
+            )
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -173,7 +205,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
 
     if any(t.startswith("cifar") for t in targets):
-        print("CIFAR tarballs (slow mirror, fetched in parallel)")
+        print("CIFAR tarballs (HuggingFace mirror, Toronto as fallback)")
         print("-" * 60)
         _fetch_cifar_tarballs(root)
 
