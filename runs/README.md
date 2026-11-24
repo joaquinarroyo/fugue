@@ -2,7 +2,8 @@
 
 **These are not a general benchmark suite.** They are the campaign behind one
 undergraduate thesis: 504 groups over 17 experiments, measured between 4 August and 8
-September 2026 on two specific GPUs. Read them as *this* thesis's evidence, not as
+September 2026 on two specific GPUs, plus one re-measurement on 24 November
+(below). Read them as *this* thesis's evidence, not as
 reference numbers for your hardware.
 
 They are versioned on purpose. The figures and tables of the document are
@@ -16,7 +17,7 @@ without a GPU and without re-running a campaign that takes days.
 | Experiments | 17 (E01–E17) |
 | Executors | `seq`, `mp`, `ray`, `unified_model` |
 | GPUs | Tesla T4 (16 GB) and NVIDIA L4 (24 GB), on GCP |
-| Measured | 2026-08-04 to 2026-09-08 |
+| Measured | 2026-08-04 to 2026-09-08, and 2026-11-24 (see below) |
 
 ## The two files
 
@@ -34,6 +35,24 @@ Every row carries the environment it was measured in — `gpu_name`,
 on a T4 under one torch version is not comparable to one measured on an L4
 under another, and without those columns the rows would silently look
 comparable.
+
+## The re-measured rows
+
+The 24 Unified Model groups of the HPO experiments on the T4 (E12–E15, with and
+without compilation, three passes; 174 jobs) were measured again on 2026-11-24
+with `be322fc6`, and replaced the August rows in place. In August the shared
+DataLoader was unreachable in HPO, so K trials over one partition opened K
+loaders, each with its own worker floor; `40b888b1` fixed it. The rest of the
+campaign was not re-run: no other fix in that commit changes `T_group` for
+`seq`, `mp` or `ray`.
+
+Same machine class and environment as August (n1-standard-8, Skylake @ 2.00 GHz,
+T4, driver 610.57.04, torch 2.11.0+cu130), checked with a calibration run of
+`seq` and `mp` on E12 that landed within 3% of the August means. Two
+differences against the rows beside them: `total_samples` counts the dropped
+tail batch (the loader always dropped it; the column now says so), and the
+BatchNorm change in `7f41f8f8` is in, which costs the Unified Model on models
+with BatchNorm.
 
 ## Reading them
 
