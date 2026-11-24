@@ -126,9 +126,10 @@ fugue validate     # modelo, dataset y perfil RAM/VRAM de cada experimento
 
 ## 4. Datasets
 
-CIFAR baja del mirror de Toronto a ~100 kB/s: **~1 hora** antes de la primera
-unidad. Prefetchear antes de lanzar la campaña, y nunca dejar que una descarga
-caiga dentro de una medición.
+CIFAR baja de una copia en HuggingFace en segundos; Toronto (~100 kB/s, ~1
+hora) queda como respaldo si esa copia falla. El MD5 se verifica igual en los
+dos casos. Prefetchear antes de lanzar la campaña, y nunca dejar que una
+descarga caiga dentro de una medición.
 
 ```bash
 fugue prefetch
