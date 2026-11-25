@@ -1,9 +1,9 @@
 # runs/ — the thesis's measurements
 
 **These are not a general benchmark suite.** They are the campaign behind one
-undergraduate thesis: 504 groups over 17 experiments, measured between 4 August and 8
-September 2026 on two specific GPUs, plus one re-measurement on 24 November
-(below). Read them as *this* thesis's evidence, not as
+undergraduate thesis: 540 groups over 17 experiments, measured between 4 August and 8
+September 2026 on two specific GPUs, plus two re-measurements in November, on the 24th and
+on the 24th–25th (below). Read them as *this* thesis's evidence, not as
 reference numbers for your hardware.
 
 They are versioned on purpose. The figures and tables of the document are
@@ -12,12 +12,12 @@ without a GPU and without re-running a campaign that takes days.
 
 | | |
 | --- | --- |
-| Groups | 504 (`master_groups.csv`) |
-| Individual jobs | 3078 (`master_individual.csv`) |
+| Groups | 540 (`master_groups.csv`) |
+| Individual jobs | 3312 (`master_individual.csv`) |
 | Experiments | 17 (E01–E17) |
 | Executors | `seq`, `mp`, `ray`, `unified_model` |
 | GPUs | Tesla T4 (16 GB) and NVIDIA L4 (24 GB), on GCP |
-| Measured | 2026-08-04 to 2026-09-08, and 2026-11-24 (see below) |
+| Measured | 2026-08-04 to 2026-09-08, and 2026-11-24 to 2026-11-25 (see below) |
 
 ## The two files
 
@@ -53,6 +53,17 @@ differences against the rows beside them: `total_samples` counts the dropped
 tail batch (the loader always dropped it; the column now says so), and the
 BatchNorm change in `7f41f8f8` is in, which costs the Unified Model on models
 with BatchNorm.
+
+The Unified Model ablation on the L4 (E01, E06, E12, E15, E16 and E17, six
+configurations each) was also run again, on 2026-11-24 and 25 with `be322fc6`,
+three passes instead of two: 108 groups and 702 jobs that replace the 72 August
+groups. In August the compiled cells of E01, E06, E16 and E17 ran eager — the
+shared-loader buckets call `forward` and the tool compiled `forward_per_sub`,
+fixed in `aecea9ba` — and the rest of the ablation predates `40b888b1` and
+`7f41f8f8`, so the whole ablation was repeated with one version of the tool
+rather than patching four cells. Same machine class and environment as August
+(g2-standard-8, L4, driver 610.57.04, torch 2.11.0+cu130). The standard deviation
+between passes stays under 2% of the cell mean.
 
 ## Reading them
 
