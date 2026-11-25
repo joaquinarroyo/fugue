@@ -65,6 +65,15 @@ rather than patching four cells. Same machine class and environment as August
 (g2-standard-8, L4, driver 610.57.04, torch 2.11.0+cu130). The standard deviation
 between passes stays under 2% of the cell mean.
 
+One correction does not come from a new run. In August, the Unified Model's
+cross-validation buckets gave each fold its own loader with `drop_last=True`,
+so every epoch trained ⌊N/B⌋·B samples, but `total_samples` recorded N per
+epoch (fixed for later runs in `40b888b1`). Only E07 and E08 are affected,
+where B does not divide the fold size: their 12 groups and 36 jobs now carry
+the samples actually trained (499 200 per group instead of 500 000), and their
+throughputs are recomputed from the same measured times. No time, energy,
+memory or utilisation value changes.
+
 ## Reading them
 
 Speedup is **not** stored. It is derived when plotting, as the `T_group` of
