@@ -315,8 +315,8 @@ The full schema of both CSVs is in [AGENTS.md](AGENTS.md).
 Speedup is not stored: it is derived when analysing, as `seq`'s `T_group` over
 that of the compared strategy.
 
-**The CSVs that come with the repo are the thesis's own measurements** — 504
-groups over 17 experiments, on a T4 and an L4, in August 2026 — not reference
+**The CSVs that come with the repo are the thesis's own measurements** — 540
+groups over 17 experiments, on a T4 and an L4, between August and November 2026 — not reference
 numbers for your hardware. They are versioned so the document's figures can be
 redrawn without re-running a campaign that takes days. See [`runs/README.md`](runs/README.md)
 for what was measured and how to read it. They are not part of the installed
