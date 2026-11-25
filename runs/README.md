@@ -2,8 +2,8 @@
 
 **These are not a general benchmark suite.** They are the campaign behind one
 undergraduate thesis: 540 groups over 17 experiments, measured between 4 August and 8
-September 2026 on two specific GPUs, plus two re-measurements on 24 and 25
-November (below). Read them as *this* thesis's evidence, not as
+September 2026 on two specific GPUs, plus two re-measurements in November, on the 24th and
+on the 24th–25th (below). Read them as *this* thesis's evidence, not as
 reference numbers for your hardware.
 
 They are versioned on purpose. The figures and tables of the document are
@@ -62,8 +62,8 @@ shared-loader buckets call `forward` and the tool compiled `forward_per_sub`,
 fixed in `aecea9ba` — and the rest of the ablation predates `40b888b1` and
 `7f41f8f8`, so the whole ablation was repeated with one version of the tool
 rather than patching four cells. Same machine class and environment as August
-(g2-standard-8, L4, driver 610.57.04, torch 2.11.0+cu130). The spread between
-passes stays under 2% of the cell mean.
+(g2-standard-8, L4, driver 610.57.04, torch 2.11.0+cu130). The standard deviation
+between passes stays under 2% of the cell mean.
 
 ## Reading them
 
