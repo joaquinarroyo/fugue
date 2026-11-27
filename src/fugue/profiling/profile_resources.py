@@ -39,6 +39,7 @@ logging.getLogger("torch._inductor").setLevel(logging.ERROR)
 from fugue.core.executors import MPSExecutor, RayExecutor
 from fugue.core.workloads import workload_class
 from fugue.helpers import paths
+from fugue.helpers.compiling import COMPILE_MODES, DEFAULT_COMPILE_MODE
 from fugue.helpers.hardware import HardwareInfo
 from fugue.helpers.registries import Registries
 
@@ -194,6 +195,7 @@ def profile_one(
     gpu: int,
     compile_: bool = False,
     hold_queue: mp.Queue | None = None,
+    compile_mode: str = DEFAULT_COMPILE_MODE,
 ) -> dict[str, Any]:
     """
     Profile RAM and VRAM usage for one model-dataset configuration.
@@ -202,6 +204,7 @@ def profile_one(
         cfg: Configuration dictionary with model, dataset, batch_size, lr, amp
         gpu: CUDA device index
         compile_: Whether to apply torch.compile before training
+        compile_mode: The torch.compile mode, the one the executors will use
         hold_queue: If provided, the process pauses at peak memory (before
             cleanup) by sending ("ready", None) and waiting for "done".
             Used by profile_subprocess_n so the parent can sample MemAvailable
@@ -227,7 +230,7 @@ def profile_one(
     )
 
     if compile_:
-        model = cast(nn.Module, torch.compile(model))
+        model = cast(nn.Module, torch.compile(model, mode=compile_mode))
 
     loader = DataLoader(
         train_ds,
@@ -295,7 +298,11 @@ def profile_one(
 
 
 def _subprocess_worker(
-    cfg: dict[str, Any], gpu: int, compile_: bool, queue: mp.Queue
+    cfg: dict[str, Any],
+    gpu: int,
+    compile_: bool,
+    queue: mp.Queue,
+    compile_mode: str = DEFAULT_COMPILE_MODE,
 ) -> None:
     """Entry point for isolated profiling subprocess.
 
@@ -305,7 +312,9 @@ def _subprocess_worker(
       proc  → parent : ("result", dict)  — cleanup done, result available
     """
     try:
-        result = profile_one(cfg, gpu, compile_=compile_, hold_queue=queue)
+        result = profile_one(
+            cfg, gpu, compile_=compile_, hold_queue=queue, compile_mode=compile_mode
+        )
         queue.put(("result", result))
     except Exception as exc:
         queue.put(("error", exc))
@@ -400,7 +409,10 @@ class _MemSampler:
 
 
 def profile_subprocess(
-    cfg: dict[str, Any], gpu: int, compile_: bool = False
+    cfg: dict[str, Any],
+    gpu: int,
+    compile_: bool = False,
+    compile_mode: str = DEFAULT_COMPILE_MODE,
 ) -> dict[str, Any]:
     """
     Profile in a single spawned subprocess — matches MPS worker behaviour.
@@ -416,7 +428,9 @@ def profile_subprocess(
 
     sampler = _MemSampler(interval_s=0.2).start()
 
-    proc = ctx.Process(target=_subprocess_worker, args=(cfg, gpu, compile_, queue))
+    proc = ctx.Process(
+        target=_subprocess_worker, args=(cfg, gpu, compile_, queue, compile_mode)
+    )
     proc.start()
 
     msg_type, _ = queue.get()  # ("ready", None) — child at peak, before cleanup
@@ -446,7 +460,10 @@ def profile_subprocess(
 
 
 def profile_ray_actor(
-    cfg: dict[str, Any], gpu: int, compile_: bool = False
+    cfg: dict[str, Any],
+    gpu: int,
+    compile_: bool = False,
+    compile_mode: str = DEFAULT_COMPILE_MODE,
 ) -> dict[str, Any]:
     """
     Profile inside a real Ray actor — captures actor overhead, object store,
@@ -483,11 +500,11 @@ def profile_ray_actor(
 
     @ray.remote(num_gpus=1.0, num_cpus=0.5)
     class _ProfileActor:
-        def run(self, cfg: dict, gpu: int, compile_: bool) -> dict:
-            return profile_one(cfg, gpu, compile_=compile_)
+        def run(self, cfg: dict, gpu: int, compile_: bool, mode: str) -> dict:
+            return profile_one(cfg, gpu, compile_=compile_, compile_mode=mode)
 
     actor = _ProfileActor.remote()  # type: ignore[attr-defined]
-    result = ray.get(actor.run.remote(cfg, gpu, compile_))
+    result = ray.get(actor.run.remote(cfg, gpu, compile_, compile_mode))
 
     sampler.stop()
 
@@ -528,7 +545,11 @@ def _compute_marginal_costs(
 
 
 def profile_subprocess_n(
-    cfg: dict[str, Any], gpu: int, n: int = 3, compile_: bool = False
+    cfg: dict[str, Any],
+    gpu: int,
+    n: int = 3,
+    compile_: bool = False,
+    compile_mode: str = DEFAULT_COMPILE_MODE,
 ) -> dict[str, Any]:
     """
     Launch n subprocesses sequentially, each staying alive, to measure how
@@ -575,7 +596,8 @@ def profile_subprocess_n(
     #   cost[2] = idem with proc0+proc1 alive
     for i in range(n):
         proc = ctx.Process(
-            target=_subprocess_worker, args=(cfg, gpu, compile_, queues[i])
+            target=_subprocess_worker,
+            args=(cfg, gpu, compile_, queues[i], compile_mode),
         )
         proc.start()
         procs.append(proc)
@@ -642,7 +664,11 @@ def profile_subprocess_n(
 
 
 def profile_ray_actor_n(
-    cfg: dict[str, Any], gpu: int, n: int = 3, compile_: bool = False
+    cfg: dict[str, Any],
+    gpu: int,
+    n: int = 3,
+    compile_: bool = False,
+    compile_mode: str = DEFAULT_COMPILE_MODE,
 ) -> dict[str, Any]:
     """
     Launch n Ray actors sequentially, each staying alive, to measure
@@ -691,8 +717,8 @@ def profile_ray_actor_n(
 
     @ray.remote(num_gpus=gpu_frac, num_cpus=0.5)
     class _ProfileActorN:
-        def run(self, cfg: dict, gpu: int, compile_: bool) -> dict:
-            return profile_one(cfg, gpu, compile_=compile_)
+        def run(self, cfg: dict, gpu: int, compile_: bool, mode: str) -> dict:
+            return profile_one(cfg, gpu, compile_=compile_, compile_mode=mode)
 
     actors = []
     mem_samples: list[float] = []
@@ -701,7 +727,7 @@ def profile_ray_actor_n(
     for _ in range(n):
         actor = _ProfileActorN.remote()  # type: ignore[attr-defined]
         actors.append(actor)
-        result = ray.get(actor.run.remote(cfg, gpu, compile_))
+        result = ray.get(actor.run.remote(cfg, gpu, compile_, compile_mode))
         if first_result is None:
             first_result = result
         time.sleep(0.5)
@@ -730,7 +756,11 @@ def profile_ray_actor_n(
 
 
 def profile_ray_concurrent(
-    cfg: dict[str, Any], gpu: int, n: int = 3, compile_: bool = False
+    cfg: dict[str, Any],
+    gpu: int,
+    n: int = 3,
+    compile_: bool = False,
+    compile_mode: str = DEFAULT_COMPILE_MODE,
 ) -> dict[str, Any]:
     """
     Profile RAM by launching n Ray actors CONCURRENTLY and measuring peak.
@@ -777,14 +807,14 @@ def profile_ray_concurrent(
 
     @ray.remote(num_gpus=gpu_frac, num_cpus=0.5)
     class _ConcurrentActor:
-        def run(self, cfg: dict, gpu: int, compile_: bool) -> dict:
-            return profile_one(cfg, gpu, compile_=compile_)
+        def run(self, cfg: dict, gpu: int, compile_: bool, mode: str) -> dict:
+            return profile_one(cfg, gpu, compile_=compile_, compile_mode=mode)
 
     actors = [_ConcurrentActor.remote() for _ in range(n)]  # type: ignore[attr-defined]
 
     # Launch all actors simultaneously; sampler runs during concurrent training.
     sampler = _MemSampler(interval_s=0.1).start()
-    refs = [actor.run.remote(cfg, gpu, compile_) for actor in actors]
+    refs = [actor.run.remote(cfg, gpu, compile_, compile_mode) for actor in actors]
     results = ray.get(refs)  # blocks until all n actors finish
     sampler.stop()
 
@@ -871,6 +901,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Safety margin multiplier (default 1.1 = 10%%)",
     )
     parser.add_argument("--gpu", type=int, default=0)
+    parser.add_argument(
+        "--compile-mode",
+        default=DEFAULT_COMPILE_MODE,
+        choices=COMPILE_MODES,
+        help="torch.compile mode for the compiled measurements: the one the "
+        f"runs will use (default: {DEFAULT_COMPILE_MODE})",
+    )
     parser.add_argument(
         "--n", type=int, default=3, help="Number of simultaneous processes to profile"
     )
@@ -959,7 +996,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
 
         print("    MPS compiled... ", end="", flush=True)
-        rc = profile_subprocess_n(cfg, args.gpu, n=args.n, compile_=True)
+        rc = profile_subprocess_n(
+            cfg, args.gpu, n=args.n, compile_=True, compile_mode=args.compile_mode
+        )
         ram_c = math.ceil(rc["ram_first_mb"] * args.margin)
         ram_mc = math.ceil(rc["ram_marginal_mb"] * args.margin)
         print(f"RAM first={ram_c}MB  marginal={ram_mc}MB  costs={rc['costs_mb']}")
@@ -977,6 +1016,12 @@ def main(argv: Sequence[str] | None = None) -> None:
             "ram_mb_marginal": ram_m,
             "ram_mb_compiled": ram_c,
             "ram_mb_marginal_compiled": ram_mc,
+            # Which mode the compiled figures were measured in, and the VRAM
+            # peak it reached. Informational: the estimator budgets VRAM from
+            # the eager `vram_mb` for compiled jobs too. Profiles from before
+            # these keys were measured with torch.compile's default mode.
+            "compile_mode": args.compile_mode,
+            "vram_peak_mb_compiled": round(rc["vram_peak_mb"], 1),
         }
 
     # --- Phase 2: Ray actor ---
@@ -1000,7 +1045,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         # activation memory from parallel backward passes.
         # per_actor = (baseline − min_MemAvailable_during_concurrent_training) / n
         print("    Ray compiled... ", end="", flush=True)
-        rc = profile_ray_concurrent(cfg, args.gpu, n=args.n, compile_=True)
+        rc = profile_ray_concurrent(
+            cfg, args.gpu, n=args.n, compile_=True, compile_mode=args.compile_mode
+        )
         ram_ray_c = math.ceil(rc["ram_per_actor_mb"] * args.margin)
         print(
             f"RAM per_actor={ram_ray_c}MB  (total_drop={rc['total_drop_mb']:.0f}MB, n={rc['n_actors']})"
