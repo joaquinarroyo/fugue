@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import logging
 import os
 import shutil
@@ -23,6 +24,7 @@ from fugue.core.executors import (
 )
 from fugue.core.workloads import build_workload, workload_class
 from fugue.helpers import paths
+from fugue.helpers.compiling import DEFAULT_COMPILE_MODE
 from fugue.helpers.registries import Registries
 
 if TYPE_CHECKING:
@@ -234,6 +236,7 @@ class ExperimentRunner:
         split_seed: int = 0,
         save_results: bool = True,
         compile: bool = False,
+        compile_mode: str = DEFAULT_COMPILE_MODE,
         scheduler: str = "fifo",
         features=None,
         max_parallel: int | None = None,
@@ -249,6 +252,9 @@ class ExperimentRunner:
             seed: Random seed for reproducibility
             split_seed: Seed for data splitting
             save_results: Whether to save results to disk
+            compile: Whether to torch.compile each job's model
+            compile_mode: The torch.compile mode, applied to every job whatever
+                the executor
             scheduler: Ray Tune trial scheduler for HPO+ray runs (fifo, asha, median, hyperband)
             features: The executor's own feature object, when it declares one
             max_parallel: Cap on concurrent units, overriding the estimate
@@ -291,6 +297,10 @@ class ExperimentRunner:
 
         # Generate jobs
         jobs = self.generate_jobs(split_seed=split_seed, compile=compile)
+        # Set here, once, rather than by each workload: the mode is a property
+        # of the run, and a workload that forgot to pass it on would compile in
+        # the default mode while the command line said otherwise.
+        jobs = [dataclasses.replace(job, compile_mode=compile_mode) for job in jobs]
 
         print(
             f"\n[Benchmark] Running {exp_id} ({self._mode}) with {len(jobs)} jobs using '{executor_name}' executor\n"
@@ -564,6 +574,7 @@ def execute(args: argparse.Namespace) -> int:
         if getattr(args, "deterministic", False):
             shared.append("--deterministic")
         shared += ["--split-seed", str(args.split_seed)]
+        shared += ["--compile-mode", args.compile_mode]
         if adhoc:
             shared += _adhoc_argv(args)
         if args.no_save_results:
@@ -613,6 +624,7 @@ def execute(args: argparse.Namespace) -> int:
         split_seed=args.split_seed,
         save_results=not args.no_save_results,
         compile=cell.compile,
+        compile_mode=args.compile_mode,
         scheduler=cell.scheduler,
         features=features,
         max_parallel=args.max_parallel,

@@ -6,6 +6,7 @@ import uuid
 from abc import ABC, abstractmethod
 from typing import Any
 
+from fugue.helpers.compiling import recorded_compile_mode
 from fugue.helpers.hardware import (
     HardwareBudget,
     estimate_max_parallel,
@@ -226,6 +227,11 @@ class ExecutionStrategy(ABC):
             units,
             workers,
             compile=jobs[0].compile if jobs else False,
+            compile_mode=(
+                recorded_compile_mode(jobs[0].compile, jobs[0].compile_mode)
+                if jobs
+                else ""
+            ),
             **recorded,
         )
 
@@ -240,6 +246,7 @@ class ExecutionStrategy(ABC):
         eff_parallel: int | None,
         effective_nw: int,
         compile: bool = False,
+        compile_mode: str = "",
         **recorded: Any,
     ) -> dict[str, Any]:
         """Build the group-level metrics dict from a completed parallel run.
@@ -275,6 +282,7 @@ class ExecutionStrategy(ABC):
             "K": K,
             "executor": executor,
             "compile": compile,
+            "compile_mode": compile_mode,
             "max_parallel": eff_parallel,
             "num_workers": effective_nw,
             **recorded,

@@ -114,6 +114,24 @@ def test_compile_flag_taken_from_first_job(mocked_train_one) -> None:
     assert group_metrics["compile"] is False
 
 
+def test_compile_mode_taken_from_first_job_and_blank_when_not_compiled(
+    mocked_train_one,
+) -> None:
+    import dataclasses
+
+    jobs = [
+        dataclasses.replace(j, compile_mode="default")
+        for j in _make_jobs(2, compile=True)
+    ]
+    _, group_metrics = SequentialExecutor().execute(jobs, gpu_index=0, seed=0)
+    assert group_metrics["compile_mode"] == "default"
+
+    _, group_metrics = SequentialExecutor().execute(
+        _make_jobs(2, compile=False), gpu_index=0, seed=0
+    )
+    assert group_metrics["compile_mode"] == ""
+
+
 def test_group_id_starts_with_seq_prefix(mocked_train_one) -> None:
     _, group_metrics = SequentialExecutor().execute(_make_jobs(1), gpu_index=0, seed=0)
     assert group_metrics["group_id"].startswith("seq_")

@@ -13,10 +13,10 @@ Backend for ``UnifiedModelExecutor``.  Single execution class:
   streams.  Datasets are loaded once per unique name and shared across all
   buckets that reference the same dataset.
 
-Performance levers (``mode="reduce-overhead"`` on ``torch.compile``,
-fused/foreach optimizers, vectorised loss) are gated to unified-model call
-sites only — seq / MPS / Ray comparability with the existing master CSVs
-is preserved.
+Performance levers (fused/foreach optimizers, vectorised loss) are gated to
+unified-model call sites only.  The ``torch.compile`` mode is not one of
+them: it comes from ``JobSpec.compile_mode``, the same for every executor
+(``reduce-overhead`` by default).
 """
 
 from __future__ import annotations
@@ -1093,14 +1093,14 @@ class _BucketState:
             target = "forward" if self.shared_loader else "forward_per_sub"
             print(
                 f"  [compile] torch.compile({ref.model}.{target}, "
-                f"mode=reduce-overhead) [bucket]",
+                f"mode={ref.compile_mode}) [bucket]",
                 flush=True,
             )
             try:
                 setattr(
                     multi,
                     target,
-                    torch.compile(getattr(multi, target), mode="reduce-overhead"),
+                    torch.compile(getattr(multi, target), mode=ref.compile_mode),
                 )
                 multi._compiled = True
                 print(
@@ -1208,9 +1208,9 @@ class UnifiedTrainer:
     * One vectorised loss kernel and one fused optimizer step per training
       iteration, regardless of K (see ``_vectorized_loss`` and
       ``_build_bucket_optimizer``).
-    * When ``ref.compile`` is on: ``torch.compile(mode="reduce-overhead")``
-      captures the per-step kernel sequence into a CUDA Graph, replacing
-      per-launch CPU dispatch with graph replay.  Per-sub-model side
+    * When ``ref.compile`` is on: ``torch.compile(mode=ref.compile_mode)``,
+      ``reduce-overhead`` by default, captures the per-step kernel sequence
+      into a CUDA Graph, replacing per-launch CPU dispatch with graph replay.  Per-sub-model side
       streams are dropped (incompatible with cudagraphs capture; see
       ``MultiModel`` docstring) — kernel parallelism comes from graph
       replay throughput, not stream interleaving.

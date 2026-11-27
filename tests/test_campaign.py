@@ -121,7 +121,15 @@ def _write_groups(tmp_path, rows: list[dict[str, str]]):
     import csv
 
     path = tmp_path / "master_groups.csv"
-    fields = ["exp_id", "executor", "compile", "scheduler", "timestamp", "features"]
+    fields = [
+        "exp_id",
+        "executor",
+        "compile",
+        "compile_mode",
+        "scheduler",
+        "timestamp",
+        "features",
+    ]
     with open(path, "w", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=fields)
         writer.writeheader()
@@ -157,6 +165,7 @@ def test_done_count_respects_the_cutoff(tmp_path) -> None:
                 "exp_id": "E01",
                 "executor": "mp",
                 "compile": "True",
+                "compile_mode": "reduce-overhead",
                 "scheduler": "",
                 "timestamp": "20260101_000000",
                 "features": "",
@@ -184,6 +193,60 @@ def test_done_count_separates_ray_schedulers(tmp_path) -> None:
     )
     assert campaign.done_count(Cell("E12", "ray", False, "asha"), "", path) == 1
     assert campaign.done_count(Cell("E12", "ray", False, "fifo"), "", path) == 0
+
+
+def test_done_count_separates_compile_modes(tmp_path) -> None:
+    """A compiled run only counts for a cell that compiles the same way. Rows
+    from before the column carry no mode and count for no compiled cell: the
+    2026 campaign compiled seq/MPS/Ray with ``default``, and resuming a
+    ``reduce-overhead`` relaunch over them would skip every run it exists for."""
+    row = {
+        "exp_id": "E06",
+        "executor": "mp",
+        "compile": "True",
+        "scheduler": "",
+        "timestamp": "20260812_130000",
+        "features": "",
+    }
+    path = _write_groups(
+        tmp_path,
+        [
+            {**row, "compile_mode": "default"},
+            {**row, "compile_mode": ""},
+            {**row, "compile_mode": "reduce-overhead"},
+        ],
+    )
+    assert campaign.done_count(Cell("E06", "mp", True), "", path) == 1
+    assert (
+        campaign.done_count(Cell("E06", "mp", True, compile_mode="default"), "", path)
+        == 1
+    )
+
+
+def test_uncompiled_cells_still_count_rows_from_before_the_column(tmp_path) -> None:
+    """An uncompiled run has no mode, then and now: adding the column must not
+    make resume re-run the whole uncompiled campaign."""
+    path = _write_groups(
+        tmp_path,
+        [
+            {
+                "exp_id": "E01",
+                "executor": "seq",
+                "compile": "False",
+                "scheduler": "",
+                "timestamp": "20260812_130000",
+                "features": "",
+            }
+        ],
+    )
+    assert campaign.done_count(Cell("E01", "seq", False), "", path) == 1
+
+
+def test_expand_gives_every_cell_the_requested_compile_mode() -> None:
+    cells = campaign.expand(
+        _args(executor=["seq", "mp"], compile="both", compile_mode="default")
+    )
+    assert {c.compile_mode for c in cells} == {"default"}
 
 
 def test_done_count_survives_a_missing_csv(tmp_path) -> None:

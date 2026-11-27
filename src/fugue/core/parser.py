@@ -30,6 +30,7 @@ from fugue.core.executors import (
     sweep_names,
 )
 from fugue.core.workloads import workload_slugs
+from fugue.helpers.compiling import COMPILE_MODES, DEFAULT_COMPILE_MODE
 from fugue.helpers.tasks import task_slugs
 
 
@@ -158,6 +159,12 @@ def build_parser() -> argparse.ArgumentParser:
         default="off",
         choices=["off", "on", "both"],
         help="torch.compile: off (default), on, or both — 'both' runs each cell twice",
+    )
+    p.add_argument(
+        "--compile-mode",
+        default=DEFAULT_COMPILE_MODE,
+        choices=COMPILE_MODES,
+        help=f"torch.compile mode, the same for every executor (default: {DEFAULT_COMPILE_MODE})",
     )
     p.add_argument(
         "--scheduler",

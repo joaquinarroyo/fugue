@@ -19,6 +19,10 @@ INDIVIDUAL_COLUMNS = [
     "model",
     "executor",
     "compile",
+    # The torch.compile mode, blank when nothing compiled. Until 2026-11 the
+    # unified model compiled with reduce-overhead and the other three with
+    # default, and no column said so: rows without it are that campaign.
+    "compile_mode",
     "num_workers",
     # Which slice of the data this job trained on: the fold or trial index, and
     # how much of the training side it used (1.0 unless a learning curve asked
@@ -63,6 +67,7 @@ _SHARED_GROUP_COLUMNS = [
     "exp_id",
     "executor",
     "compile",
+    "compile_mode",  # see INDIVIDUAL_COLUMNS
     "mode",
     "size",
     "K",
@@ -277,6 +282,7 @@ class ArtifactManager:
             "model": config.get("model"),
             "executor": executor,
             "compile": result.get("compile", False),
+            "compile_mode": result.get("compile_mode", ""),
             "num_workers": num_workers,
             "split_id": result.get("split_id"),
             "train_frac": result.get("train_frac"),
@@ -340,6 +346,7 @@ class ArtifactManager:
             "exp_id": group_metrics.get("exp_id"),
             "executor": group_metrics.get("executor"),
             "compile": group_metrics.get("compile", False),
+            "compile_mode": group_metrics.get("compile_mode", ""),
             "mode": group_metrics.get("mode"),
             "size": group_metrics.get("size"),
             "K": group_metrics.get("K"),

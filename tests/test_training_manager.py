@@ -148,9 +148,10 @@ def test_compile_is_skipped_when_not_requested(
     assert TrainingManager.maybe_compile(model, _job(compile=False), CPU) is model
 
 
-def test_compile_forwards_the_requested_mode(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The unified model asks for reduce-overhead to get CUDA Graphs; seq/MPS/Ray must
-    keep the default or their numbers stop being comparable."""
+def test_compile_uses_the_mode_the_job_carries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every executor compiles in the job's mode, reduce-overhead unless the run
+    asked for another. The 2026 campaign compiled seq/MPS/Ray with default and
+    the unified model with reduce-overhead, so the comparison measured both."""
     seen: dict[str, Any] = {}
 
     def spy(model: nn.Module, mode: str = "default") -> nn.Module:
@@ -159,13 +160,31 @@ def test_compile_forwards_the_requested_mode(monkeypatch: pytest.MonkeyPatch) ->
 
     monkeypatch.setattr(torch, "compile", spy)
     cuda = torch.device("cuda")
-    TrainingManager.maybe_compile(
-        nn.Linear(2, 2), _job(compile=True), cuda, mode="reduce-overhead"
-    )
+    TrainingManager.maybe_compile(nn.Linear(2, 2), _job(compile=True), cuda)
     assert seen["mode"] == "reduce-overhead"
 
-    TrainingManager.maybe_compile(nn.Linear(2, 2), _job(compile=True), cuda)
+    TrainingManager.maybe_compile(
+        nn.Linear(2, 2), _job(compile=True, compile_mode="default"), cuda
+    )
     assert seen["mode"] == "default"
+
+
+def test_the_recorded_mode_is_blank_when_nothing_compiled() -> None:
+    """A mode next to ``compile=False`` would describe a run that never happened."""
+    on = TrainingManager.job_record_fields(_job(compile=True, compile_mode="default"))
+    off = TrainingManager.job_record_fields(_job(compile=False))
+    assert on["compile_mode"] == "default"
+    assert off["compile_mode"] == ""
+
+
+def test_the_mode_survives_the_trip_through_ray() -> None:
+    job = _job(compile=True, compile_mode="max-autotune")
+    d = TrainingManager.job_to_ray_dict(job, seed=0, gpu_index=0)
+    restored, _, _ = TrainingManager.ray_dict_to_job(d)
+    assert restored.compile_mode == "max-autotune"
+    assert TrainingManager.serialized_job_record_fields(d)["compile_mode"] == (
+        "max-autotune"
+    )
 
 
 def test_a_compile_failure_returns_the_eager_model(
