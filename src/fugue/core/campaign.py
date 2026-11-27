@@ -29,6 +29,7 @@ from pathlib import Path
 
 from fugue.core.executors import default_scheduler, get_executor
 from fugue.helpers import paths
+from fugue.helpers.compiling import DEFAULT_COMPILE_MODE, recorded_compile_mode
 
 _EXP_ID = re.compile(r"^E?(\d+)$")
 
@@ -101,6 +102,15 @@ class Cell:
     #: run *will* record and not what an ablation rung happens to look like:
     #: every unified-model run writes a signature, not just the ablation ones.
     signature: str = ""
+    #: The torch.compile mode the run will use when ``compile`` is on.
+    compile_mode: str = DEFAULT_COMPILE_MODE
+
+    @property
+    def compile_mode_csv(self) -> str:
+        """The ``compile_mode`` this cell will write, for resume. Blank when it
+        does not compile, and blank in every row from before the column, so a
+        compiled cell never counts a run whose mode nobody recorded."""
+        return recorded_compile_mode(self.compile, self.compile_mode)
 
     @property
     def features_csv(self) -> str:
@@ -120,7 +130,7 @@ class Cell:
     def describe(self) -> str:
         bits = [self.exp, self.executor]
         if self.compile:
-            bits.append("compile")
+            bits.append(f"compile:{self.compile_mode}")
         if get_executor(self.executor).supports_scheduler:
             bits.append(self.scheduler)
         if self.label:
@@ -184,6 +194,7 @@ def expand(args) -> list[Cell]:
 
     exps = parse_selection(args.exp, list(Registries.RUNS))
     compile_modes = {"off": [False], "on": [True], "both": [False, True]}[args.compile]
+    compile_mode = getattr(args, "compile_mode", DEFAULT_COMPILE_MODE)
 
     cells: list[Cell] = []
     for exp in exps:
@@ -211,6 +222,7 @@ def expand(args) -> list[Cell]:
                                 scheduler,
                                 rung.enabled,
                                 rung.label,
+                                compile_mode=compile_mode,
                             )
                         )
                     continue
@@ -222,6 +234,7 @@ def expand(args) -> list[Cell]:
                             compiled,
                             scheduler,
                             signature=signature,
+                            compile_mode=compile_mode,
                         )
                     )
     return cells
@@ -249,6 +262,7 @@ def done_count(cell: Cell, since: str, groups_csv: Path | None = None) -> int:
                     row["exp_id"] == cell.exp
                     and row["executor"] == cell.executor
                     and row["compile"] == str(cell.compile)
+                    and row.get("compile_mode", "") == cell.compile_mode_csv
                     and row.get("timestamp", "") >= since
                     and row.get("features", "") == expected
                     and (not scheduled or row.get("scheduler") == cell.scheduler)
