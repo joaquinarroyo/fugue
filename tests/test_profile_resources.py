@@ -256,3 +256,17 @@ def test_the_profiler_creates_the_directory_it_writes_into(tmp_path) -> None:
 
     src = inspect.getsource(pr.main)
     assert "output_path.parent.mkdir(parents=True, exist_ok=True)" in src
+
+
+# ── Compile mode ─────────────────────────────────────────────────────────────
+
+
+def test_compiled_profiles_measure_the_mode_the_runs_use() -> None:
+    """A compiled profile measured in another mode than the runs budgets for a
+    configuration that never executes: until 2026-11 the profiler compiled in
+    torch.compile's default while the unified model ran reduce-overhead."""
+    from fugue.helpers.compiling import DEFAULT_COMPILE_MODE
+
+    assert pr.build_parser().parse_args([]).compile_mode == DEFAULT_COMPILE_MODE
+    args = pr.build_parser().parse_args(["--compile-mode", "default"])
+    assert args.compile_mode == "default"
