@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", "/tmp/fugue_inductor")
 
 from fugue.core.executors import (
+    default_scheduler,
     feature_specs,
     get_executor,
 )
@@ -625,7 +626,9 @@ def execute(args: argparse.Namespace) -> int:
         save_results=not args.no_save_results,
         compile=cell.compile,
         compile_mode=args.compile_mode,
-        scheduler=cell.scheduler,
+        # A cell carries no scheduler when its jobs are not trials; the
+        # executor still gets its default, which it does not use there.
+        scheduler=cell.scheduler or default_scheduler(cell.executor),
         features=features,
         max_parallel=args.max_parallel,
         num_workers=args.num_workers,

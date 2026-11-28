@@ -131,7 +131,7 @@ class Cell:
         bits = [self.exp, self.executor]
         if self.compile:
             bits.append(f"compile:{self.compile_mode}")
-        if get_executor(self.executor).supports_scheduler:
+        if self.scheduler:
             bits.append(self.scheduler)
         if self.label:
             bits.append(self.label)
@@ -142,7 +142,7 @@ class Cell:
         argv = ["--exp", self.exp, "--exec", self.executor, *shared]
         if self.compile:
             argv.append("--compile")
-        if get_executor(self.executor).supports_scheduler:
+        if self.scheduler:
             argv += ["--scheduler", self.scheduler]
         fs = get_executor(self.executor).features()
         if self.features is not None and fs is not None:
@@ -205,7 +205,7 @@ def expand(args) -> list[Cell]:
             spec = get_executor(executor)
             schedulers = (
                 args.scheduler or [default_scheduler(executor)]
-                if spec.supports_scheduler
+                if spec.supports_scheduler and _schedules_trials(exp)
                 else [""]
             )
             fs = spec.features()
@@ -238,6 +238,23 @@ def expand(args) -> list[Cell]:
                         )
                     )
     return cells
+
+
+def _schedules_trials(exp: str) -> bool:
+    """Whether this experiment's jobs are trials a scheduler can act on.
+
+    Ray records a scheduler only for those, so a Ray cell of any other
+    experiment carried "fifo" against rows that say nothing: resume never
+    counted them and each ``--passes N`` re-ran all N passes, and
+    ``--scheduler fifo asha`` ran one configuration twice under two labels.
+    """
+    from fugue.core.workloads import workload_class
+    from fugue.helpers.registries import Registries
+
+    try:
+        return workload_class(Registries.RUNS[exp].get("type")).uses_trial_scheduler
+    except (KeyError, ValueError):
+        return False
 
 
 def done_count(cell: Cell, since: str, groups_csv: Path | None = None) -> int:
