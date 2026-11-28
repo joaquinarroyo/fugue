@@ -79,6 +79,37 @@ def test_schedulers_only_expand_for_ray(monkeypatch) -> None:
     ]
 
 
+def test_ray_gets_no_scheduler_where_there_are_no_trials(monkeypatch) -> None:
+    """Ray records a scheduler only for trials. Handing an ensemble cell "fifo"
+    made resume compare it with rows that hold nothing, so every ``--passes N``
+    re-ran all N passes; and two schedulers ran one configuration twice."""
+    monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["E01", "E12"])
+    cells = campaign.expand(_args(executor=["ray"], scheduler=["fifo", "asha"]))
+    assert [(c.exp, c.scheduler) for c in cells] == [
+        ("E01", ""),
+        ("E12", "fifo"),
+        ("E12", "asha"),
+    ]
+    assert "--scheduler" not in cells[0].argv([])
+
+
+def test_resume_counts_ray_rows_of_experiments_without_trials(tmp_path) -> None:
+    path = _write_groups(
+        tmp_path,
+        [
+            {
+                "exp_id": "E01",
+                "executor": "ray",
+                "compile": "False",
+                "scheduler": "",
+                "timestamp": "20260812_130000",
+                "features": "",
+            }
+        ],
+    )
+    assert campaign.done_count(Cell("E01", "ray", False, ""), "", path) == 1
+
+
 def test_ablation_expands_the_six_configs(monkeypatch) -> None:
     monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["E16"])
     cells = campaign.expand(_args(executor=["unified_model"], sweep="ablation"))
