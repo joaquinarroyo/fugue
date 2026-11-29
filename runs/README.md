@@ -2,8 +2,8 @@
 
 **These are not a general benchmark suite.** They are the campaign behind one
 undergraduate thesis: 540 groups over 17 experiments, measured between 4 August and 8
-September 2026 on two specific GPUs, plus two re-measurements in November, on the 24th and
-on the 24th–25th (below). Read them as *this* thesis's evidence, not as
+September 2026 on two specific GPUs, plus three re-measurements in November: on the 24th,
+on the 24th–25th, and on the 28th (below). Read them as *this* thesis's evidence, not as
 reference numbers for your hardware.
 
 They are versioned on purpose. The figures and tables of the document are
@@ -17,7 +17,7 @@ without a GPU and without re-running a campaign that takes days.
 | Experiments | 17 (E01–E17) |
 | Executors | `seq`, `mp`, `ray`, `unified_model` |
 | GPUs | Tesla T4 (16 GB) and NVIDIA L4 (24 GB), on GCP |
-| Measured | 2026-08-04 to 2026-09-08, and 2026-11-24 to 2026-11-25 (see below) |
+| Measured | 2026-08-04 to 2026-09-08, 2026-11-24 to 2026-11-25, and 2026-11-28 (see below) |
 
 ## The two files
 
@@ -35,6 +35,15 @@ Every row carries the environment it was measured in — `gpu_name`,
 on a T4 under one torch version is not comparable to one measured on an L4
 under another, and without those columns the rows would silently look
 comparable.
+
+`compile_mode` says which `torch.compile` mode a compiled row ran in, and is
+blank for a row that did not compile. Every compiled row here is
+`reduce-overhead`: the unified model always compiled that way, and the
+compiled `seq`, `mp` and `ray` rows were measured again in it (below). The
+columns a later version of the tool added — `compile_mode`, `head_overhead_mb`
+and `gpu_compute_mode` in the groups file, `compile_mode`, `split_id` and
+`train_frac` in the jobs file — are blank in the rows measured before them,
+except for `compile_mode`, filled in where the mode is known.
 
 ## The re-measured rows
 
@@ -73,6 +82,35 @@ where B does not divide the fold size: their 12 groups and 36 jobs now carry
 the samples actually trained (499 200 per group instead of 500 000), and their
 throughputs are recomputed from the same measured times. No time, energy,
 memory or utilisation value changes.
+
+### The compiled `seq`, `mp` and `ray` rows (2026-11-28)
+
+In August the unified model compiled with `mode="reduce-overhead"` and the other
+three strategies with the default mode, so every compiled comparison between
+strategies also compared two compile modes. Nothing in the standard training
+loop required that. The 171 compiled groups of `seq`, `mp` and `ray` on the T4
+(E01–E15, three passes, 1044 jobs) were measured again with
+`--compile-mode reduce-overhead` (`e908cf07`, PR #51) and replaced the August
+rows; the uncompiled rows are untouched.
+
+Two n1-standard-8 VMs with a T4, Broadwell @ 2.20 GHz (the clock the September
+rows already have), driver 610.57.04, torch 2.11.0+cu130, Ray 2.53.0. Campaign A
+ran `seq` and `mp` (90 groups), campaign B ran `ray` (81 groups). Each calibrated
+against August with `seq` and `mp` on E12 uncompiled: A within +0.6 % and
+−3.9 %, B within +0.4 % and −0.0 %. All of `mp` ran on A, whose `mp` was 3.9 %
+faster than August, which favours compiled over uncompiled `mp` by about that
+much.
+
+The layout was not estimated: every cell ran its K jobs at once
+(`--max-parallel K`) with August's DataLoader workers. The one difference is
+compiled `ray` on E06, which August's estimator, at its RAM limit, ran with 13,
+15 and 14 actors in its three passes; it runs all 15 here, as its uncompiled
+rows do.
+
+`--resume` did not count `ray` rows outside HPO, which carry no scheduler
+(fixed in `a644981f`), so campaign B ran E01–E11 six times instead of three.
+The first group of each pass was kept, one per pass like every other cell; the
+33 extra groups and 174 jobs are not here.
 
 ## Reading them
 
