@@ -131,7 +131,7 @@ class Cell:
         bits = [self.exp, self.executor]
         if self.compile:
             bits.append(f"compile:{self.compile_mode}")
-        if self.scheduler:
+        if self.scheduler and get_executor(self.executor).supports_scheduler:
             bits.append(self.scheduler)
         if self.label:
             bits.append(self.label)
@@ -142,7 +142,7 @@ class Cell:
         argv = ["--exp", self.exp, "--exec", self.executor, *shared]
         if self.compile:
             argv.append("--compile")
-        if self.scheduler:
+        if self.scheduler and get_executor(self.executor).supports_scheduler:
             argv += ["--scheduler", self.scheduler]
         fs = get_executor(self.executor).features()
         if self.features is not None and fs is not None:
