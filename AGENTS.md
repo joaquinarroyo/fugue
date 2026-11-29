@@ -71,6 +71,7 @@ fugue prefetch                   # download datasets before measuring
 
 # Run a single experiment (example: E01 with MPS, optional torch.compile)
 fugue run --exp E01 --exec mp --compile
+fugue run --exp E01 --exec mp --compile --compile-mode default   # mode: reduce-overhead unless told
 
 # Run an HPO experiment with a Ray Tune scheduler
 fugue run --exp E12 --exec ray --scheduler asha
@@ -345,11 +346,17 @@ optional `samples/` dir for GPU time series — the one artifact with more than 
 per job. The old `<exp>/<timestamp>/<job>/` tree is gone; every field it carried is a
 column now. Root overridable with `$FUGUE_RUNS_DIR`.
 
-**master_groups.csv** (28): `group_id, exp_id, executor, compile, mode, size, K, max_parallel, num_workers, scheduler, head_overhead_mb, features, T_group, total_samples, throughput_group, energy_group, gpu_util_mean, gpu_util_max, vram_peak_mb, timestamp, gpu_name, torch_version, cuda_version, nv_driver_version, gpu_compute_mode, gpu_vram_total_mb, cpu_model, cpu_cores`
+**master_groups.csv** (29): `group_id, exp_id, executor, compile, compile_mode, mode, size, K, max_parallel, num_workers, scheduler, head_overhead_mb, features, T_group, total_samples, throughput_group, energy_group, gpu_util_mean, gpu_util_max, vram_peak_mb, timestamp, gpu_name, torch_version, cuda_version, nv_driver_version, gpu_compute_mode, gpu_vram_total_mb, cpu_model, cpu_cores`
 
-**master_individual.csv** (29): `group_id, job_id, exp_id, dataset, model, executor, compile, num_workers, split_id, train_frac, total_time_s, total_samples, throughput_sps, gpu_util_mean, gpu_util_max, vram_peak_mb, energy_j, early_stopped, epochs_run, gpu_name, final_train_loss, final_train_acc, final_val_loss, final_val_acc, seed, batch_size, epochs, lr, amp`
+**master_individual.csv** (30): `group_id, job_id, exp_id, dataset, model, executor, compile, compile_mode, num_workers, split_id, train_frac, total_time_s, total_samples, throughput_sps, gpu_util_mean, gpu_util_max, vram_peak_mb, energy_j, early_stopped, epochs_run, gpu_name, final_train_loss, final_train_acc, final_val_loss, final_val_acc, seed, batch_size, epochs, lr, amp`
 
 > `gpu_util_mean` is NaN in master_groups for `seq` — use per-job individual rows instead.
+>
+> `compile_mode` is the `torch.compile` mode (`--compile-mode`, `reduce-overhead` by
+> default, the same for every executor), blank when nothing compiled. Rows from before
+> the column are blank too: that campaign compiled the unified model with
+> `reduce-overhead` and seq/MPS/Ray with `default`. Resume never counts a blank row for a
+> compiled cell.
 >
 > Adding a column is safe: `ArtifactManager` migrates an older header before appending
 > (with a `.bak`), because `DictWriter` would otherwise shift every trailing value.

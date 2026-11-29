@@ -13,6 +13,7 @@ import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import DataLoader
 
+from fugue.helpers.compiling import DEFAULT_COMPILE_MODE, recorded_compile_mode
 from fugue.helpers.hardware import GPUMonitor, HardwareInfo
 from fugue.helpers.optimizers import build_optimizer
 from fugue.helpers.registries import Registries
@@ -38,6 +39,9 @@ class JobSpec:
     optimizer_kwargs: tuple = ()
     task: str = "classification"
     compile: bool = False
+    #: Forwarded to ``torch.compile`` when ``compile`` is on, by every executor.
+    #: Recorded in the results so runs compiled differently are not mixed.
+    compile_mode: str = DEFAULT_COMPILE_MODE
     #: What the workload that built this job wants recorded about it, as pairs
     #: rather than a dict: this dataclass is frozen and travels to spawned
     #: processes and Ray actors, the same reason ``optimizer_kwargs`` is a
@@ -167,6 +171,7 @@ class TrainingManager:
         return {
             "split_id": job.split.split_id,
             "train_frac": job.split.train_frac,
+            "compile_mode": recorded_compile_mode(job.compile, job.compile_mode),
             "extra": dict(job.extra),
         }
 
@@ -181,6 +186,10 @@ class TrainingManager:
         return {
             "split_id": split.get("split_id", 0),
             "train_frac": split.get("train_frac", 1.0),
+            "compile_mode": recorded_compile_mode(
+                job_dict.get("compile", False),
+                job_dict.get("compile_mode", DEFAULT_COMPILE_MODE),
+            ),
             "extra": dict(tuple(pair) for pair in job_dict.get("extra", [])),  # type: ignore[misc]
         }
 
@@ -208,6 +217,7 @@ class TrainingManager:
             "optimizer_kwargs": list(job.optimizer_kwargs),
             "task": job.task,
             "compile": job.compile,
+            "compile_mode": job.compile_mode,
             "extra": [list(pair) for pair in job.extra],
             "seed": seed,
             "gpu_index": gpu_index,
@@ -230,6 +240,7 @@ class TrainingManager:
             optimizer_kwargs=tuple(tuple(p) for p in d.get("optimizer_kwargs", [])),
             task=d.get("task", "classification"),
             compile=d.get("compile", False),
+            compile_mode=d.get("compile_mode", DEFAULT_COMPILE_MODE),
             extra=tuple(tuple(pair) for pair in d.get("extra", [])),  # type: ignore[misc]
         )
         return job, d["seed"], d["gpu_index"]
@@ -248,8 +259,9 @@ class TrainingManager:
         """Create train and val DataLoaders with standard benchmark settings.
 
         ``drop_last_train`` is opt-in for callers that need static train-batch
-        shapes (e.g. the unified model with ``mode='reduce-overhead'`` for CUDA Graph
-        capture).  Default preserves seq/MPS/Ray byte-identical behavior.
+        shapes (the unified model, whose K sub-models share one captured step).
+        The standard loop keeps the short last batch: under ``reduce-overhead``
+        it costs one extra graph per distinct shape, not a failure.
         """
         use_pin = device.type == "cuda"
         mp_ctx = "fork" if num_workers > 0 else None
@@ -282,18 +294,16 @@ class TrainingManager:
         model: nn.Module,
         job: JobSpec,
         device: torch.device,
-        *,
-        mode: str = "default",
     ) -> nn.Module:
-        """Apply torch.compile if requested and device is CUDA, with logging.
+        """Apply torch.compile in ``job.compile_mode`` if requested and the device is CUDA.
 
-        ``mode`` is forwarded to ``torch.compile``.  Default ``"default"``
-        preserves seq/MPS/Ray behavior; the unified model passes ``"reduce-overhead"``
-        to enable CUDA Graphs (collapses K*M kernel launches into a single
-        replay per step, eliminating per-launch CPU dispatch cost).
+        The mode comes from the job, not from the caller: every executor
+        compiles the same way, so a comparison between them is a comparison
+        between strategies.
         """
         if not (job.compile and device.type == "cuda"):
             return model
+        mode = job.compile_mode
         try:
             print(
                 f"  [compile] torch.compile({job.model}, mode={mode}) [{job.job_id}]",

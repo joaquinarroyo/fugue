@@ -29,6 +29,7 @@ from pathlib import Path
 
 from fugue.core.executors import default_scheduler, get_executor
 from fugue.helpers import paths
+from fugue.helpers.compiling import DEFAULT_COMPILE_MODE, recorded_compile_mode
 
 _EXP_ID = re.compile(r"^E?(\d+)$")
 
@@ -101,6 +102,15 @@ class Cell:
     #: run *will* record and not what an ablation rung happens to look like:
     #: every unified-model run writes a signature, not just the ablation ones.
     signature: str = ""
+    #: The torch.compile mode the run will use when ``compile`` is on.
+    compile_mode: str = DEFAULT_COMPILE_MODE
+
+    @property
+    def compile_mode_csv(self) -> str:
+        """The ``compile_mode`` this cell will write, for resume. Blank when it
+        does not compile, and blank in every row from before the column, so a
+        compiled cell never counts a run whose mode nobody recorded."""
+        return recorded_compile_mode(self.compile, self.compile_mode)
 
     @property
     def features_csv(self) -> str:
@@ -120,8 +130,8 @@ class Cell:
     def describe(self) -> str:
         bits = [self.exp, self.executor]
         if self.compile:
-            bits.append("compile")
-        if get_executor(self.executor).supports_scheduler:
+            bits.append(f"compile:{self.compile_mode}")
+        if self.scheduler and get_executor(self.executor).supports_scheduler:
             bits.append(self.scheduler)
         if self.label:
             bits.append(self.label)
@@ -132,7 +142,7 @@ class Cell:
         argv = ["--exp", self.exp, "--exec", self.executor, *shared]
         if self.compile:
             argv.append("--compile")
-        if get_executor(self.executor).supports_scheduler:
+        if self.scheduler and get_executor(self.executor).supports_scheduler:
             argv += ["--scheduler", self.scheduler]
         fs = get_executor(self.executor).features()
         if self.features is not None and fs is not None:
@@ -184,6 +194,7 @@ def expand(args) -> list[Cell]:
 
     exps = parse_selection(args.exp, list(Registries.RUNS))
     compile_modes = {"off": [False], "on": [True], "both": [False, True]}[args.compile]
+    compile_mode = getattr(args, "compile_mode", DEFAULT_COMPILE_MODE)
 
     cells: list[Cell] = []
     for exp in exps:
@@ -194,7 +205,7 @@ def expand(args) -> list[Cell]:
             spec = get_executor(executor)
             schedulers = (
                 args.scheduler or [default_scheduler(executor)]
-                if spec.supports_scheduler
+                if spec.supports_scheduler and _schedules_trials(exp)
                 else [""]
             )
             fs = spec.features()
@@ -211,6 +222,7 @@ def expand(args) -> list[Cell]:
                                 scheduler,
                                 rung.enabled,
                                 rung.label,
+                                compile_mode=compile_mode,
                             )
                         )
                     continue
@@ -222,9 +234,27 @@ def expand(args) -> list[Cell]:
                             compiled,
                             scheduler,
                             signature=signature,
+                            compile_mode=compile_mode,
                         )
                     )
     return cells
+
+
+def _schedules_trials(exp: str) -> bool:
+    """Whether this experiment's jobs are trials a scheduler can act on.
+
+    Ray records a scheduler only for those, so a Ray cell of any other
+    experiment carried "fifo" against rows that say nothing: resume never
+    counted them and each ``--passes N`` re-ran all N passes, and
+    ``--scheduler fifo asha`` ran one configuration twice under two labels.
+    """
+    from fugue.core.workloads import workload_class
+    from fugue.helpers.registries import Registries
+
+    try:
+        return workload_class(Registries.RUNS[exp].get("type")).uses_trial_scheduler
+    except (KeyError, ValueError):
+        return False
 
 
 def done_count(cell: Cell, since: str, groups_csv: Path | None = None) -> int:
@@ -249,6 +279,7 @@ def done_count(cell: Cell, since: str, groups_csv: Path | None = None) -> int:
                     row["exp_id"] == cell.exp
                     and row["executor"] == cell.executor
                     and row["compile"] == str(cell.compile)
+                    and row.get("compile_mode", "") == cell.compile_mode_csv
                     and row.get("timestamp", "") >= since
                     and row.get("features", "") == expected
                     and (not scheduled or row.get("scheduler") == cell.scheduler)
