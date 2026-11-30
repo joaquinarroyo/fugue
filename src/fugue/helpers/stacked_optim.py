@@ -137,9 +137,11 @@ class _SlicedStacked(Optimizer):
         self._bind_grads()
         # GradScaler sets these on the optimizer it was given (this one); the
         # fused kernels that consume them belong to the inner one.
-        for attr in ("grad_scale", "found_inf"):
-            if hasattr(self, attr):
-                setattr(self._inner, attr, getattr(self, attr))
+        # Only a fused inner reads them; a non-fused one asserts they are unset.
+        if self._step_supports_amp_scaling:
+            for attr in ("grad_scale", "found_inf"):
+                if hasattr(self, attr):
+                    setattr(self._inner, attr, getattr(self, attr))
         try:
             self._inner.step()
         finally:
