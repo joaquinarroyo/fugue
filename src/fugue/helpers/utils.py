@@ -8,6 +8,7 @@ Provides:
 - Device selection (CPU/CUDA)
 """
 
+import os
 import random
 from datetime import datetime
 from pathlib import Path
@@ -65,10 +66,25 @@ class Utils:
         """
         torch.backends.cudnn.deterministic = deterministic
         torch.backends.cudnn.benchmark = not deterministic
+        # Children inherit it: MPS spawns fresh interpreters and Ray starts its
+        # own workers, and neither ran this call. They apply it through
+        # `apply_inherited_determinism`.
+        os.environ["FUGUE_DETERMINISTIC"] = "1" if deterministic else "0"
         # warn_only: a kernel with no deterministic implementation warns
         # instead of raising, so asking for determinism can never turn a
         # measurable run into a crashed one.
         torch.use_deterministic_algorithms(deterministic, warn_only=True)
+
+    @staticmethod
+    def apply_inherited_determinism() -> None:
+        """Apply the mode the launching process chose, in a worker process.
+
+        No-op when nothing was chosen (a library caller that never went
+        through the CLI keeps torch's defaults).
+        """
+        value = os.environ.get("FUGUE_DETERMINISTIC")
+        if value is not None:
+            Utils.set_determinism(value == "1")
 
     @staticmethod
     def determinism_mode() -> str:

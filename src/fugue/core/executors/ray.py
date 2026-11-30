@@ -62,9 +62,9 @@ class RayExecutor(ExecutionStrategy):
         and Ray logging/rotation settings. Must be called before ray.init() so
         all actors inherit these settings.
         """
-        os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
-        os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
-        os.environ.setdefault("TORCHINDUCTOR_AUTOGRAD_CACHE", "1")
+        from fugue.helpers.runtime_env import setup_process_env
+
+        setup_process_env()
         os.environ.setdefault(
             "TORCHINDUCTOR_CACHE_DIR", os.path.expanduser("~/.cache/torchinductor")
         )
@@ -362,7 +362,13 @@ class RayExecutor(ExecutionStrategy):
                 # the end, like seq, mp and the unified model do.
                 "evaluate_each_epoch": scheduler != "fifo",
             },
-            tune_config=tune.TuneConfig(scheduler=tune_scheduler, num_samples=1),
+            # Stated rather than left to Ray's default, which has changed
+            # between versions: a trial that ends hands its worker to the next
+            # pending one instead of starting a fresh process. A cell that
+            # launches every trial at once never has a pending one.
+            tune_config=tune.TuneConfig(
+                scheduler=tune_scheduler, num_samples=1, reuse_actors=True
+            ),
             run_config=tune.RunConfig(
                 name=f"hpo_{uuid.uuid4().hex[:8]}",
                 storage_path="/tmp/ray_tune",
@@ -556,6 +562,22 @@ class RayExecutor(ExecutionStrategy):
 # ── Ray actor ─────────────────────────────────────────────────────────────────
 
 
+def _worker_process_setup() -> None:
+    """What a Ray worker needs to train like an MPS process does.
+
+    * Determinism: the driver's choice reaches workers only through the
+      environment (see ``Utils.apply_inherited_determinism``).
+    * Intra-op threads: Ray pins ``OMP_NUM_THREADS`` from the actor's
+      ``num_cpus`` (0.5 -> 1 thread). An MPS process, a fresh interpreter, keeps
+      torch's default of one per core; Ray's workers get the same.
+
+    No per-process memory cap: no other executor has one, and it changed what
+    the caching allocator keeps and so the VRAM peak recorded.
+    """
+    Utils.apply_inherited_determinism()
+    torch.set_num_threads(os.cpu_count() or 1)
+
+
 class TrainActor:
     """Pre-warmed Ray actor for ensemble/CV jobs.
 
@@ -572,12 +594,9 @@ class TrainActor:
         eff_parallel: int,
         k_jobs: int = 1,
     ) -> None:
-        # ── CUDA setup (once) ─────────────────────────────────────────
+        # ── Process setup (once) ──────────────────────────────────────
+        _worker_process_setup()
         self.device, self.device_type = Utils.get_device(gpu_index)
-        if self.device.type == "cuda" and eff_parallel > 1:
-            torch.cuda.set_per_process_memory_fraction(
-                min(1.0, 1.2 / eff_parallel), gpu_index
-            )
         # Benchmark mode unless this run asked for determinism, which
         # Utils.set_seed has already recorded in cudnn.deterministic:
         # assigning True unconditionally made the request a no-op.
@@ -653,7 +672,9 @@ class TrainActor:
             self._datasets[job.dataset] = (ds, test, n_cls, ishape)
         train_ds, test_ds, n_classes, in_shape = self._datasets[job.dataset]
 
-        train_subset, val_subset = Splitter.resolve(train_ds, test_ds, job.split)
+        train_subset, val_subset, train_eval = Splitter.resolve(
+            train_ds, test_ds, job.split
+        )
 
         model: torch.nn.Module = Registries.get_model(
             job.model,
@@ -669,7 +690,15 @@ class TrainActor:
 
         train_size = len(train_subset)
         total_time_s, train_metrics, val_metrics = TrainingManager._run_training_loop(
-            job, model, train_loader, val_loader, self.device, self.device_type
+            job,
+            model,
+            train_loader,
+            val_loader,
+            self.device,
+            self.device_type,
+            train_eval_loader=TrainingManager.make_eval_loader(
+                train_eval, job.batch_size, self.num_workers, self.device, seed
+            ),
         )
 
         result = {
@@ -730,18 +759,11 @@ class HpoTrainable:
 
         job, seed, gpu_index = TrainingManager.ray_dict_to_job(config["job_dict"])
         num_workers: int = config["num_workers"]
-        eff_parallel: int = config["eff_parallel"]
 
+        _worker_process_setup()
         Utils.set_seed(seed)
         device, device_type = Utils.get_device(gpu_index)
-
-        # Memory fraction must be set before any other CUDA call in this process
-        if device.type == "cuda" and eff_parallel > 1:
-            torch.cuda.set_per_process_memory_fraction(
-                min(1.0, 1.2 / eff_parallel), gpu_index
-            )
-            torch.cuda.empty_cache()
-        elif device.type == "cuda":
+        if device.type == "cuda":
             torch.cuda.empty_cache()
         # Benchmark mode unless this run asked for determinism, which
         # Utils.set_seed has already recorded in cudnn.deterministic:
@@ -749,7 +771,9 @@ class HpoTrainable:
         torch.backends.cudnn.benchmark = not torch.backends.cudnn.deterministic
 
         train_ds, test_ds, n_classes, in_shape = Registries.get_dataset(job.dataset)
-        train_subset, val_subset = Splitter.resolve(train_ds, test_ds, job.split)
+        train_subset, val_subset, train_eval = Splitter.resolve(
+            train_ds, test_ds, job.split
+        )
 
         model: torch.nn.Module = Registries.get_model(
             job.model, n_classes=n_classes, in_shape=in_shape, dataset=job.dataset
@@ -788,7 +812,12 @@ class HpoTrainable:
                 print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
             # The same two passes as _run_training_loop, in the same order.
             train_metrics = TrainingManager._evaluate(
-                model, train_loader, device, task=job.task
+                model,
+                TrainingManager.make_eval_loader(
+                    train_eval, job.batch_size, num_workers, device, seed
+                ),
+                device,
+                task=job.task,
             )
             val_metrics = TrainingManager._evaluate(
                 model, val_loader, device, task=job.task
