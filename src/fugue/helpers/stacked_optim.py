@@ -79,6 +79,11 @@ class _SlicedStacked(Optimizer):
         self._views = [[p.detach()[i] for p in self._stacked] for i in range(k)]
         self._bound: list[torch.Tensor | None] = []
         self._inner = self._make_inner()
+        # Fused inner kernels unscale and skip on the device, so GradScaler can
+        # hand them grad_scale/found_inf instead of reading found_inf back with
+        # .item() every step -- the same contract as the fused optimizers every
+        # other executor gets from the shared builder.
+        self._step_supports_amp_scaling = self._fused_ok()
 
     def _make_inner(self) -> Optimizer:
         raise NotImplementedError
@@ -130,7 +135,17 @@ class _SlicedStacked(Optimizer):
     def step(self, closure: Any = None) -> Any:  # noqa: D102
         loss = closure() if closure is not None else None
         self._bind_grads()
-        self._inner.step()
+        # GradScaler sets these on the optimizer it was given (this one); the
+        # fused kernels that consume them belong to the inner one.
+        for attr in ("grad_scale", "found_inf"):
+            if hasattr(self, attr):
+                setattr(self._inner, attr, getattr(self, attr))
+        try:
+            self._inner.step()
+        finally:
+            for attr in ("grad_scale", "found_inf"):
+                if hasattr(self._inner, attr):
+                    delattr(self._inner, attr)
         return loss
 
     def freeze_sub(self, i: int) -> None:
@@ -190,7 +205,13 @@ class StackedSGD(_SlicedStacked):
             }
             for i, views in enumerate(self._views)
         ]
-        return torch.optim.SGD(groups, lr=float(hp["lr"][0]), foreach=self._fused_ok())
+        if not self._fused_ok():
+            return torch.optim.SGD(groups, lr=float(hp["lr"][0]))
+        from fugue.helpers.optimizer_builders import zero_momentum_buffers
+
+        return zero_momentum_buffers(
+            torch.optim.SGD(groups, lr=float(hp["lr"][0]), fused=True)
+        )
 
 
 class StackedAdam(_SlicedStacked):

@@ -163,6 +163,13 @@ class Matrix:
     watchdog_interval: float = 120.0
     watchdog_strikes: int = 3
 
+    def pinned(self, flag: str) -> str | None:
+        """The value ``flag`` carries in the shared flags, if it is there."""
+        for name, value in zip(self.shared, self.shared[1:]):
+            if name == flag:
+                return value
+        return None
+
     @property
     def gpu_index(self) -> int:
         """The card the cells run on, read back out of the flags they carry.
@@ -263,7 +270,25 @@ def _schedules_trials(exp: str) -> bool:
         return False
 
 
-def done_count(cell: Cell, since: str, groups_csv: Path | None = None) -> int:
+def _same_number(recorded: str | None, wanted: str | None) -> bool:
+    """CSV numbers come back as "8" or "8.0": compare them as numbers."""
+    if wanted is None:
+        return True
+    try:
+        return float(recorded or "nan") == float(wanted)
+    except ValueError:
+        return False
+
+
+def done_count(
+    cell: Cell,
+    since: str,
+    groups_csv: Path | None = None,
+    *,
+    gpu_name: str | None = None,
+    num_workers: str | None = None,
+    max_parallel: str | None = None,
+) -> int:
     """How many runs of this cell are already recorded.
 
     Parsed with :mod:`csv`, not by splitting on commas: ``features`` is a
@@ -289,11 +314,28 @@ def done_count(cell: Cell, since: str, groups_csv: Path | None = None) -> int:
                     and row.get("timestamp", "") >= since
                     and row.get("features", "") == expected
                     and (not scheduled or row.get("scheduler") == cell.scheduler)
+                    # A row from another card, or with another layout pinned,
+                    # is not this cell having run: it used to count as done.
+                    and (gpu_name is None or row.get("gpu_name") == gpu_name)
+                    and _same_number(row.get("num_workers"), num_workers)
+                    and _same_number(row.get("max_parallel"), max_parallel)
                 ):
                     n += 1
     except (FileNotFoundError, KeyError):
         pass
     return n
+
+
+def _current_gpu_name(gpu_index: int) -> str | None:
+    """The card resume compares rows against; None where there is none."""
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            return torch.cuda.get_device_name(gpu_index)
+    except Exception:
+        pass
+    return None
 
 
 def _gpu_is_idle(gpu_index: int = 0) -> bool:
@@ -397,7 +439,17 @@ def run_matrix(matrix: Matrix) -> int:
             )
         for cell in matrix.cells:
             done += 1
-            if matrix.resume and done_count(cell, matrix.since) >= pass_no:
+            if (
+                matrix.resume
+                and done_count(
+                    cell,
+                    matrix.since,
+                    gpu_name=_current_gpu_name(matrix.gpu_index),
+                    num_workers=matrix.pinned("--num-workers"),
+                    max_parallel=matrix.pinned("--max-parallel"),
+                )
+                >= pass_no
+            ):
                 skipped += 1
                 print(
                     f"\n[{done}/{total}] {cell.describe()} — already recorded, skipping"

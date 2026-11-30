@@ -70,6 +70,13 @@ class TrainingManager:
         accuracy — and so is the loop that computes it, since a streaming R²
         cannot be expressed as a per-batch average. See ``helpers.tasks``.
         """
+        # Evaluated eager, in every executor. A model compiled with
+        # reduce-overhead re-captures CUDA graphs for the eval-mode, no-grad
+        # forward, and that capture ran inside the group's clock for seq, mp
+        # and Ray but not for the unified model, which evaluates eager. What is
+        # measured is training, not how fast each executor gets its eval
+        # graphs.
+        model = getattr(model, "_orig_mod", model)
         model.eval()
         return get_task(task).evaluate(model, loader, device)
 
@@ -136,6 +143,7 @@ class TrainingManager:
         device: torch.device,
         device_type: str,
         on_training_end: Callable[[], None] | None = None,
+        train_eval_loader: DataLoader | None = None,
     ) -> tuple[float, dict, dict]:
         """Run the full epoch loop and return (total_time_s, train_metrics, val_metrics).
 
@@ -160,8 +168,11 @@ class TrainingManager:
         total_time_s = time.time() - t0
         if on_training_end is not None:
             on_training_end()
+        # Training metrics over the training samples through the test-time
+        # transforms (see Splitter.resolve), not over the shuffled, augmented
+        # loader the model trained from.
         train_metrics = TrainingManager._evaluate(
-            model, train_loader, device, task=job.task
+            model, train_eval_loader or train_loader, device, task=job.task
         )
         val_metrics = TrainingManager._evaluate(
             model, val_loader, device, task=job.task
@@ -281,6 +292,10 @@ class TrainingManager:
             train_subset,
             batch_size=batch_size,
             shuffle=True,
+            # The order of the batches is the job's, from its own seed, in
+            # every executor -- not whatever the global RNG holds by the time
+            # the loader is first iterated, which differs by executor.
+            generator=torch.Generator().manual_seed(seed),
             num_workers=num_workers,
             pin_memory=use_pin,
             persistent_workers=(num_workers > 0),
@@ -299,6 +314,26 @@ class TrainingManager:
             multiprocessing_context=mp_ctx,
         )
         return train_loader, val_loader
+
+    @staticmethod
+    def make_eval_loader(
+        dataset, batch_size: int, num_workers: int, device: torch.device, seed: int
+    ) -> DataLoader:
+        """A loader for one evaluation pass: in order, every sample, no shuffle.
+
+        Used for the training metrics, which were read from the training
+        loader itself -- shuffled, augmented and, in the unified model, with
+        ``drop_last``. Not persistent: it is iterated once.
+        """
+        return DataLoader(
+            dataset,
+            batch_size=batch_size,
+            shuffle=False,
+            num_workers=num_workers,
+            pin_memory=device.type == "cuda",
+            worker_init_fn=Utils.make_worker_init_fn(seed),
+            multiprocessing_context="fork" if num_workers > 0 else None,
+        )
 
     @staticmethod
     def maybe_compile(
@@ -350,6 +385,9 @@ class TrainingManager:
         Returns:
             Dictionary containing job_id, config, timing, throughput, GPU metrics, and validation results
         """
+        # An MPS child is a fresh interpreter: the mode the CLI chose reaches it
+        # only through the environment. A no-op in the launching process.
+        Utils.apply_inherited_determinism()
         Utils.set_seed(seed)
         device, device_type = Utils.get_device(gpu_index)
 
@@ -368,7 +406,9 @@ class TrainingManager:
         train_ds, test_ds, n_classes, in_shape = Registries.get_dataset(job.dataset)
 
         # Apply split (CV / holdout / fixed): under "fixed", the dataset's test.
-        train_subset, val_subset = Splitter.resolve(train_ds, test_ds, job.split)
+        train_subset, val_subset, train_eval = Splitter.resolve(
+            train_ds, test_ds, job.split
+        )
 
         # Create model
         model: nn.Module = Registries.get_model(
@@ -395,6 +435,9 @@ class TrainingManager:
             device,
             device_type,
             on_training_end=gpu_mon.stop if gpu_mon is not None else None,
+            train_eval_loader=TrainingManager.make_eval_loader(
+                train_eval, job.batch_size, num_workers, device, seed
+            ),
         )
 
         # Compute benchmark metrics

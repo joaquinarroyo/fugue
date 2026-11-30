@@ -17,6 +17,9 @@ from typing import TYPE_CHECKING, Any
 # ExperimentRunner.run wipes this dir before each compiled run so torch.compile
 # warmup is measured cold and repeated runs stay comparable.
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", "/tmp/fugue_inductor")
+from fugue.helpers.runtime_env import setup_process_env  # noqa: E402
+
+setup_process_env()
 
 from fugue.core.executors import (
     default_scheduler,

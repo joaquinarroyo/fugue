@@ -570,15 +570,15 @@ def workers_for_concurrency(concurrent_units: int, loaders_per_unit: int = 1) ->
 
         jobs <= cpus·2 / (0.5 + 0.5·W)   =>   W <= 4·cpus/jobs - 1
 
-    Capped at 8: past that, workers stop buying throughput on cached datasets
-    and only cost RAM — which is exactly what cannot be checked here.
+    Capped at the CPU count, the per-DataLoader ceiling every layout uses (the
+    most PyTorch suggests for one loader; see ``optimize_cluster_layout``).
 
     Per loader when a unit feeds several (the unified model's one process
     with a loader per data partition): the same CPU term, divided among them.
     """
     cpus = os.cpu_count() or 1
     per_unit = 4 * cpus / max(1, concurrent_units) - 1
-    return max(0, min(8, math.floor(per_unit / max(1, loaders_per_unit))))
+    return max(0, min(cpus, math.floor(per_unit / max(1, loaders_per_unit))))
 
 
 class GPUMonitor:
