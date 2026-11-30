@@ -281,8 +281,11 @@ BUILTIN: dict[str, dict[str, Any]] = {
                 "batch_size": 10,
                 "epochs": 10,
                 "lr": 5.0,
+                # Plain SGD, as in the paper's Table 2. Momentum 0.9 on top of
+                # lr 5.0 multiplied the effective step by ten and the model
+                # diverged in every configuration (loss 115, accuracy 0).
                 "optimizer": "sgd",
-                "optimizer_kwargs": {"momentum": 0.9},
+                "optimizer_kwargs": {},
                 "task": "language_modeling",
                 "priority": 1,
             },
