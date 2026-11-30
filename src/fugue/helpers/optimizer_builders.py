@@ -80,7 +80,8 @@ def zero_momentum_buffers(opt: torch.optim.Optimizer) -> torch.optim.Optimizer:
                 "change the first update, and an empty one is pytorch #201615"
             )
         for p in group["params"]:
-            opt.state[p].setdefault("momentum_buffer", torch.zeros_like(p))
+            if p.requires_grad:
+                opt.state[p].setdefault("momentum_buffer", torch.zeros_like(p))
     return opt
 
 
