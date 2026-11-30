@@ -3,7 +3,7 @@
 **These are not a general benchmark suite.** They are the campaign behind one
 undergraduate thesis: 540 groups over 17 experiments, measured between 4 August and 8
 September 2026 on two specific GPUs, plus three re-measurements in November: on the 24th,
-on the 24th–25th, and on the 28th (below). Read them as *this* thesis's evidence, not as
+on the 24th–25th, and on the 28th–29th (below). Read them as *this* thesis's evidence, not as
 reference numbers for your hardware.
 
 They are versioned on purpose. The figures and tables of the document are
@@ -17,7 +17,7 @@ without a GPU and without re-running a campaign that takes days.
 | Experiments | 17 (E01–E17) |
 | Executors | `seq`, `mp`, `ray`, `unified_model` |
 | GPUs | Tesla T4 (16 GB) and NVIDIA L4 (24 GB), on GCP |
-| Measured | 2026-08-04 to 2026-09-08, 2026-11-24 to 2026-11-25, and 2026-11-28 (see below) |
+| Measured | 2026-08-04 to 2026-09-08, 2026-11-24 to 2026-11-25, and 2026-11-28 to 2026-11-29 (see below) |
 
 ## The two files
 
@@ -83,7 +83,7 @@ the samples actually trained (499 200 per group instead of 500 000), and their
 throughputs are recomputed from the same measured times. No time, energy,
 memory or utilisation value changes.
 
-### The compiled `seq`, `mp` and `ray` rows (2026-11-28)
+### The compiled `seq`, `mp` and `ray` rows (2026-11-28 and 29)
 
 In August the unified model compiled with `mode="reduce-overhead"` and the other
 three strategies with the default mode, so every compiled comparison between
@@ -101,7 +101,7 @@ the second (`seq` +0.4 %, `mp` −0.0 %). The first also ran `mp`, but its `mp`
 calibrated 3.9 % faster than August, and its compiled `mp` came out 3–10 % faster
 than the same cells on another VM, in every experiment: a bias in favour of
 compiling. Those 45 groups were dropped and `mp` was measured again on the third
-VM (`mp` +0.4 % over three E12 runs, `seq` −1.9 %).
+VM on the 29th (`mp` +0.4 % over three E12 runs, `seq` −1.9 %).
 
 To see whether a VM that matches August on E12 matches it elsewhere, the third
 also ran uncompiled `mp` once on each of E01–E15 with August's layouts: 7 of the
