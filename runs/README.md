@@ -93,13 +93,23 @@ loop required that. The 171 compiled groups of `seq`, `mp` and `ray` on the T4
 `--compile-mode reduce-overhead` (`e908cf07`, PR #51) and replaced the August
 rows; the uncompiled rows are untouched.
 
-Two n1-standard-8 VMs with a T4, Broadwell @ 2.20 GHz (the clock the September
-rows already have), driver 610.57.04, torch 2.11.0+cu130, Ray 2.53.0. Campaign A
-ran `seq` and `mp` (90 groups), campaign B ran `ray` (81 groups). Each calibrated
-against August with `seq` and `mp` on E12 uncompiled: A within +0.6 % and
-−3.9 %, B within +0.4 % and −0.0 %. All of `mp` ran on A, whose `mp` was 3.9 %
-faster than August, which favours compiled over uncompiled `mp` by about that
-much.
+Three VMs with a T4, Broadwell @ 2.20 GHz (the clock the September rows already
+have), 8 vCPU and 30 GB (n1-standard-8; the third an n1-custom-8-30720, the same
+resources), driver 610.57.04, torch 2.11.0+cu130, Ray 2.53.0. Each calibrated
+against August on E12 uncompiled. `seq` comes from the first (+0.6 %), `ray` from
+the second (`seq` +0.4 %, `mp` −0.0 %). The first also ran `mp`, but its `mp`
+calibrated 3.9 % faster than August, and its compiled `mp` came out 3–10 % faster
+than the same cells on another VM, in every experiment: a bias in favour of
+compiling. Those 45 groups were dropped and `mp` was measured again on the third
+VM (`mp` +0.4 % over three E12 runs, `seq` −1.9 %).
+
+To see whether a VM that matches August on E12 matches it elsewhere, the third
+also ran uncompiled `mp` once on each of E01–E15 with August's layouts: 7 of the
+15 fall within ±3 % of August, the rest between −8.6 % (E10) and +9.9 % (E02),
+median −1.0 %. The cause was not isolated (machine or code). It has no direction,
+so it does not tilt compiled against uncompiled; it does bound how small a
+per-experiment difference these rows can resolve. Taking `mp`'s uncompiled
+baseline from the same VM moves its compile break-even from 817 s to 844 s.
 
 The layout was not estimated: every cell ran its K jobs at once
 (`--max-parallel K`) with August's DataLoader workers. The one difference is
