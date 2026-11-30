@@ -991,6 +991,7 @@ class _BucketState:
         device: torch.device,
         device_type: str,
         train_ds,
+        test_ds,
         n_classes: int,
         in_shape,
         num_workers: int,
@@ -1032,11 +1033,7 @@ class _BucketState:
         workers_per_loader = num_workers
         if self.shared_loader:
             Utils.set_seed(seeds[0])
-            tr, va = Splitter.make_split(train_ds, ref.split)
-            if tr is None:
-                tr = train_ds
-            if va is None:
-                va = tr
+            tr, va = Splitter.resolve(train_ds, test_ds, ref.split)
             # drop_last_train: True when the bucket dispatcher / vmap path runs
             # (needed for static shape under vectorised loss / CUDA Graph
             # capture). False for the lockstep fast-path to byte-match the
@@ -1068,11 +1065,7 @@ class _BucketState:
             # K separate DataLoaders — splits differ (CV folds, varied data splits).
             for i, job in enumerate(jobs):
                 Utils.set_seed(seeds[i])
-                tr, va = Splitter.make_split(train_ds, job.split)
-                if tr is None:
-                    tr = train_ds
-                if va is None:
-                    va = tr
+                tr, va = Splitter.resolve(train_ds, test_ds, job.split)
                 sub_models.append(
                     Registries.get_model(
                         job.model,
@@ -1342,8 +1335,8 @@ class UnifiedTrainer:
         for b in buckets:
             name = b[0].dataset
             if name not in ds_cache:
-                ds, _, n_cls, ishape = Registries.get_dataset(name)
-                ds_cache[name] = (ds, n_cls, ishape)
+                ds, test, n_cls, ishape = Registries.get_dataset(name)
+                ds_cache[name] = (ds, test, n_cls, ishape)
 
         # Decide ahead of state construction whether the (single) bucket will
         # take the lockstep fast path: shared split + uniform epoch budget.
@@ -1358,7 +1351,7 @@ class UnifiedTrainer:
 
         states: list[_BucketState] = []
         for b in buckets:
-            ds, n_cls, ishape = ds_cache[b[0].dataset]
+            ds, test, n_cls, ishape = ds_cache[b[0].dataset]
             states.append(
                 _BucketState(
                     jobs=b,
@@ -1366,6 +1359,7 @@ class UnifiedTrainer:
                     device=device,
                     device_type=device_type,
                     train_ds=ds,
+                    test_ds=test,
                     n_classes=n_cls,
                     in_shape=ishape,
                     num_workers=num_workers,
