@@ -280,6 +280,34 @@ def test_expand_gives_every_cell_the_requested_compile_mode() -> None:
     assert {c.compile_mode for c in cells} == {"default"}
 
 
+def test_resume_counts_a_compiled_unified_model_row(tmp_path) -> None:
+    """A compiled run turns streams off and records s:0. The cell looked for the
+    s:1 of its flags, never matched, and every pass re-ran all the earlier ones."""
+    from fugue.core.parser import build_parser
+
+    cell = campaign.expand(
+        build_parser().parse_args(
+            ["--exp", "E10", "--exec", "unified_model", "--compile"]
+        )
+    )[0]
+    assert cell.features_csv == "vf:1,s:0,fl:1"
+    path = _write_groups(
+        tmp_path,
+        [
+            {
+                "exp_id": "E10",
+                "executor": "unified_model",
+                "compile": "True",
+                "compile_mode": "reduce-overhead",
+                "scheduler": "",
+                "timestamp": "20261130_120000",
+                "features": "vf:1,s:0,fl:1",
+            }
+        ],
+    )
+    assert campaign.done_count(cell, "", path) == 1
+
+
 def test_done_count_survives_a_missing_csv(tmp_path) -> None:
     assert (
         campaign.done_count(Cell("E01", "seq", False), "", tmp_path / "nope.csv") == 0

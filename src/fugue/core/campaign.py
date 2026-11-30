@@ -125,7 +125,7 @@ class Cell:
         fs = get_executor(self.executor).features()
         if fs is None:
             return ""
-        return fs.signature(fs.values_for(self.features))
+        return fs.signature(fs.values_for(self.features), compiled=self.compile)
 
     def describe(self) -> str:
         bits = [self.exp, self.executor]
@@ -210,7 +210,13 @@ def expand(args) -> list[Cell]:
             )
             fs = spec.features()
             sweep = fs.sweep(args.sweep) if (fs and args.sweep) else None
-            signature = fs.signature(fs.values(args)) if fs is not None else ""
+
+            # Per compile mode: a compiled run records its features as the
+            # executor normalises them for compiling (streams off).
+            signatures = {
+                c: fs.signature(fs.values(args), c) if fs is not None else ""
+                for c in (False, True)
+            }
             for scheduler in schedulers:
                 if sweep is not None:
                     for rung in sweep.rungs:
@@ -233,7 +239,7 @@ def expand(args) -> list[Cell]:
                             executor,
                             compiled,
                             scheduler,
-                            signature=signature,
+                            signature=signatures[compiled],
                             compile_mode=compile_mode,
                         )
                     )
