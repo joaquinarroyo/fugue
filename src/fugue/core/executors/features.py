@@ -217,15 +217,23 @@ class FeatureSet:
             tokens.append(f"{feature.key}:{int(value)}")
         return ",".join(tokens)
 
-    def signature(self, values: dict[str, bool]) -> str:
+    def signature(self, values: dict[str, bool], compiled: bool = False) -> str:
         """What a run with these settings records in the CSV.
 
         Built and then read back, rather than formatted off ``values``: a
         features object that normalises its own flags — one that turns streams
         off when compiling, say — must record the string it settled on, and
-        that is the string ``--resume`` has to look for.
+        that is the string ``--resume`` has to look for. Whether the run
+        compiles is part of that: the executor applies ``for_compile`` before
+        recording, so the expected string has to as well. Without it a compiled
+        unified-model cell looked for ``s:1`` against rows that say ``s:0``,
+        never counted them, and re-ran every pass.
         """
-        return self.csv_str(self.build(values))
+        built = self.build(values)
+        normalise = getattr(built, "for_compile", None)
+        if callable(normalise):
+            built = normalise(compiled)
+        return self.csv_str(built)
 
     def values_for(self, enabled: tuple[str, ...]) -> dict[str, bool]:
         """``{feature name: bool}`` for a rung's set of enabled features.
