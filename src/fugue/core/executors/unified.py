@@ -432,6 +432,26 @@ class MultiModel(nn.Module):
         return torch.stack(outs, dim=0)
 
     @staticmethod
+    def _enter_stream(
+        s: torch.cuda.Stream, device: torch.device, *tensors: torch.Tensor
+    ) -> None:
+        """Order a sub-model's side stream after the stream that feeds it.
+
+        The input and the weights are written on the current stream: the copy
+        handed over by the bucket, and the previous step's optimizer update.
+        Without this wait the side stream starts the forward on whatever is
+        there, reading a half-copied batch and half-updated weights. It is
+        silent and grows with how much work is in flight: on the L4 ablation
+        LeNet trained, ResNet-50 stayed at chance and VGG16 and XLM-RoBERTa
+        diverged, in exactly the K=1 buckets (E16, E17) where this path runs.
+        ``record_stream`` keeps the caching allocator from handing the input's
+        block out again while the side stream still reads it.
+        """
+        s.wait_stream(torch.cuda.current_stream(device))
+        for t in tensors:
+            t.record_stream(s)
+
+    @staticmethod
     def _wait_streams(streams: list[torch.cuda.Stream], device: torch.device) -> None:
         """Make whatever stream is current wait for ``streams`` before reading
         their outputs. Cheaper than ``torch.cuda.synchronize(device)`` because
@@ -440,6 +460,14 @@ class MultiModel(nn.Module):
         cur = torch.cuda.current_stream(device)
         for s in streams:
             cur.wait_stream(s)
+
+    @staticmethod
+    def _hand_back(outs: list[torch.Tensor], device: torch.device) -> None:
+        """The outputs were allocated on the side streams and are read, and
+        later freed, on the current one: tie their blocks to it as well."""
+        cur = torch.cuda.current_stream(device)
+        for o in outs:
+            o.record_stream(cur)
 
     # ------------------------------------------------------------------
     # K > 1 vmap helpers
@@ -533,9 +561,11 @@ class MultiModel(nn.Module):
             return self._post([m(x) for m in self.models])
         outs: list[torch.Tensor] = [None] * len(self.models)  # type: ignore[list-item]
         for i, (m, s) in enumerate(zip(self.models, self._streams)):
+            self._enter_stream(s, device, x)
             with torch.cuda.stream(s):
                 outs[i] = m(x)
         self._wait_streams(self._streams, device)
+        self._hand_back(outs, device)
         return self._post(outs)
 
     def forward_per_sub(self, xs: torch.Tensor) -> torch.Tensor:
@@ -558,9 +588,11 @@ class MultiModel(nn.Module):
             return self._post([m(xs[i]) for i, m in enumerate(self.models)])
         outs: list[torch.Tensor] = [None] * len(self.models)  # type: ignore[list-item]
         for i, (m, s) in enumerate(zip(self.models, self._streams)):
+            self._enter_stream(s, device, xs)
             with torch.cuda.stream(s):
                 outs[i] = m(xs[i])
         self._wait_streams(self._streams, device)
+        self._hand_back(outs, device)
         return self._post(outs)
 
     def close_stat_gates(self, i: int) -> None:
