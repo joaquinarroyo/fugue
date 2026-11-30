@@ -76,6 +76,14 @@ from fugue.helpers.utils import Utils
 # ---------------------------------------------------------------------------
 
 
+def split_budget(total: int, k: int) -> list[int]:
+    """``total`` workers over ``k`` loaders, the remainder to the first ones."""
+    if k <= 0:
+        return []
+    base, extra = divmod(max(0, total), k)
+    return [base + (1 if i < extra else 0) for i in range(k)]
+
+
 def _native_bn(
     x: torch.Tensor,
     weight: torch.Tensor | None,
@@ -208,6 +216,9 @@ class _Float32BatchNormMixin(nn.modules.batchnorm._BatchNorm):
     #: ``Tensor | Module``, because that is what ``nn.Module``'s
     #: ``__getattr__`` can return in general.
     stat_gate: torch.Tensor
+    #: Whether the gate can ever close. Set by the owning MultiModel from what
+    #: its bucket knows (see _BucketState); True is the safe default.
+    stat_gating: bool = True
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -238,7 +249,10 @@ class _Float32BatchNormMixin(nn.modules.batchnorm._BatchNorm):
             self.training,
             self.momentum,
             self.eps,
-            self.stat_gate,
+            # A Python 1.0 when no member of the bucket can stop before the
+            # others: the gate would never close, and as a tensor it costs a
+            # few extra ops per layer per step under vmap. Same update either way.
+            self.stat_gate if self.stat_gating else 1.0,
         )
 
 
@@ -478,7 +492,8 @@ class MultiModel(nn.Module):
     ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
         params = {k.replace(self._SEP, "."): v for k, v in self._vparams.items()}
         buffers: dict[str, torch.Tensor] = {}
-        for k in [*self._vbuffers_keys, *self._vgate_keys]:
+        gates = self._vgate_keys if self._stat_gating else []
+        for k in [*self._vbuffers_keys, *gates]:
             buffers[k] = getattr(self, f"_vbuf_{k.replace('.', self._SEP)}")
         return params, buffers
 
@@ -594,6 +609,23 @@ class MultiModel(nn.Module):
         self._wait_streams(self._streams, device)
         self._hand_back(outs, device)
         return self._post(outs)
+
+    _stat_gating: bool = True
+
+    def set_stat_gating(self, enabled: bool) -> None:
+        """Say whether any sub-model can stop before the others.
+
+        The BatchNorm layers cannot know: whether a member stops early is a
+        property of the bucket — its epochs and its loader lengths — not of a
+        layer. When none can, the gate never closes, and leaving it on only
+        adds a few ops per BatchNorm layer per step under vmap (a stacked
+        buffer through functional_call, the momentum as a tensor). Off, each
+        layer updates with a Python 1.0: the same arithmetic, fewer kernels.
+        """
+        self._stat_gating = enabled
+        for mod in self.modules():
+            if isinstance(mod, _Float32BatchNormMixin):
+                mod.stat_gating = enabled
 
     def close_stat_gates(self, i: int) -> None:
         """Stop sub-model ``i`` from tracking normalisation statistics.
@@ -988,10 +1020,12 @@ class _BucketState:
         # processes for the training loaders and 12 more once the validation
         # ones spawn. A bucket that cannot afford a worker per loader gets
         # zero, which is what the budget says.
+        # The division leaves a remainder, and floor division threw it away: a
+        # budget of 8 over 5 folds became 5 workers. It goes to the first
+        # loaders, so the bucket uses its budget exactly — 2+2+2+1+1.
         K_bucket = len(jobs)
-        workers_per_loader = (
-            num_workers if self.shared_loader else max(0, num_workers // K_bucket)
-        )
+        workers_per_loader = num_workers
+        worker_split = split_budget(num_workers, K_bucket)
         if self.shared_loader:
             Utils.set_seed(seeds[0])
             tr, va = Splitter.make_split(train_ds, ref.split)
@@ -1047,7 +1081,7 @@ class _BucketState:
                     tr,
                     va,
                     job.batch_size,
-                    workers_per_loader,
+                    worker_split[i],
                     device,
                     seeds[i],
                     drop_last_train=True,
@@ -1221,6 +1255,12 @@ class _BucketState:
         self.n_classes = n_classes
         self.in_shape = in_shape
         self.max_epochs = [j.epochs for j in jobs]
+        # Every member finishing on the same step means none ever trains on
+        # after its own budget, so the BatchNorm gate never closes and can be
+        # left out. Steps, not epochs: K folds with equal epochs but loaders of
+        # different lengths still finish apart.
+        steps = {e * len(tl) for e, tl in zip(self.max_epochs, self.loaders)}
+        multi.set_stat_gating(len(steps) > 1)
 
     def fully_done(self) -> bool:
         return self.active_count == 0
@@ -1471,6 +1511,21 @@ def _finalize(
     return results, T_group
 
 
+def _check_gating(s: _BucketState) -> None:
+    """With the gate off, nobody may finish while others still train.
+
+    The bucket switched it off having worked out that every member ends on
+    the same step. A member ending early means that was wrong, and it would
+    then go on updating BatchNorm on batches it no longer trains on: fail
+    where it can be seen instead of measuring the wrong statistics.
+    """
+    if not s.multi._stat_gating and 0 < s.active_count < len(s.jobs):
+        raise RuntimeError(
+            "a sub-model finished before the rest of its bucket with the "
+            "BatchNorm gate switched off"
+        )
+
+
 def _clip_grads(s: _BucketState, scaler: torch.amp.GradScaler | None) -> None:
     """Clip each sub-model's gradient norm, between backward and step.
 
@@ -1594,7 +1649,8 @@ def _step_bucket(
         # Normalisation statistics are the case neither the mask nor the lr
         # covers: BatchNorm writes its buffers from the forward, and the
         # forward is exactly what has to keep running.
-        s.multi.close_stat_gates(i)
+        if s.multi._stat_gating:
+            s.multi.close_stat_gates(i)
         # The mask stops sub-model i contributing to the loss, so its gradient
         # becomes zero. That alone does not hold its weights still: momentum
         # keeps applying a velocity that decays only as momentum**n, Adam keeps
@@ -1603,6 +1659,10 @@ def _step_bucket(
         # of those is scaled by lr, so zeroing it is what actually freezes the
         # member — the mask keeps the dispatched shape constant, the lr keeps
         # the weights still.
+        #
+        # Statistics: closed only where the bucket said a member can stop
+        # early. Where it said none can, everyone finishes on this same step
+        # and no forward follows, so there is nothing to close.
         if isinstance(s.opt_fused, _SlicedStacked):
             # Vectorised path: one param_group per sub-model inside the
             # stacked optimizer.
@@ -1631,6 +1691,11 @@ def _step_bucket(
                     )
                     if s.epochs_done[i] >= s.max_epochs[i]:
                         _finish_sub(i)
+            if s.fully_done():
+                # Everyone just finished: a step now would train no one and,
+                # with the gate off, still move BatchNorm's statistics.
+                return
+            _check_gating(s)
             s.iters[0] = iter(s.loaders[0])
             x, y = next(s.iters[0])
         x = x.to(device, non_blocking=True)
@@ -1686,6 +1751,10 @@ def _step_bucket(
             xs.append(xi.to(device, non_blocking=True))
             ys.append(yi.to(device, non_blocking=True))
 
+        if s.fully_done():
+            # The last members finished on this fetch: nobody is left to train.
+            return
+        _check_gating(s)
         X = torch.stack(xs, dim=0)
         Y = torch.stack(ys, dim=0)
         _hand_off_to_stream(s, device, single_bucket, X, Y)
