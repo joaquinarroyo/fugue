@@ -1,9 +1,8 @@
-"""The unified model's BatchNorm gate, and the worker budget of a bucket.
+"""The unified model's BatchNorm gate.
 
 The gate only matters when a sub-model can stop before the rest of its bucket;
 when none can, the bucket switches it off and BatchNorm must update exactly as
-with the gate open. A bucket with one loader per member splits its worker
-budget across them, all of it.
+with the gate open.
 """
 
 from __future__ import annotations
@@ -16,29 +15,13 @@ import pytest
 import torch
 import torch.nn as nn
 
-from fugue.core.executors.unified import MultiModel, _check_gating, split_budget
+from fugue.core.executors.unified import MultiModel, _check_gating
 
 
 def _mlp_bn() -> nn.Module:
     return nn.Sequential(
         nn.Linear(8, 16), nn.BatchNorm1d(16), nn.ReLU(), nn.Linear(16, 4)
     )
-
-
-@pytest.mark.parametrize(
-    "total, k, expected",
-    [
-        (8, 5, [2, 2, 2, 1, 1]),
-        (8, 3, [3, 3, 2]),
-        (8, 1, [8]),
-        (0, 3, [0, 0, 0]),
-        (8, 0, []),
-    ],
-)
-def test_the_whole_budget_is_split(total: int, k: int, expected: list[int]) -> None:
-    """8 // 5 floored to 5 workers; the remainder goes to the first loaders."""
-    assert split_budget(total, k) == expected
-    assert sum(split_budget(total, k)) == (total if k else 0)
 
 
 def test_gate_off_updates_statistics_exactly_as_an_open_gate() -> None:

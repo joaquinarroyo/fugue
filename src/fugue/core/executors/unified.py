@@ -76,14 +76,6 @@ from fugue.helpers.utils import Utils
 # ---------------------------------------------------------------------------
 
 
-def split_budget(total: int, k: int) -> list[int]:
-    """``total`` workers over ``k`` loaders, the remainder to the first ones."""
-    if k <= 0:
-        return []
-    base, extra = divmod(max(0, total), k)
-    return [base + (1 if i < extra else 0) for i in range(k)]
-
-
 def _native_bn(
     x: torch.Tensor,
     weight: torch.Tensor | None,
@@ -963,6 +955,26 @@ def group_by_homogeneity(jobs: list[JobSpec]) -> list[list[JobSpec]]:
     return list(buckets.values())
 
 
+def loader_count(jobs: list[JobSpec]) -> int:
+    """How many DataLoaders a bucket of these jobs trains from.
+
+    One when every job cuts the dataset the same way — an ensemble, or HPO
+    trials over one partition — since a single loader can feed them all; one
+    per job otherwise (CV folds). The one place this is decided: the bucket
+    builds its loaders from it and the layout is planned from it, so the
+    worker budget covers exactly the loaders that will exist.
+    """
+    if not jobs:
+        return 0
+    ref = jobs[0].split
+    return 1 if all(j.split.same_partition_as(ref) for j in jobs) else len(jobs)
+
+
+def _loaders_in(jobs: list[JobSpec]) -> int:
+    """Loaders across every bucket ``jobs`` splits into, all in one process."""
+    return sum(loader_count(b) for b in group_by_homogeneity(jobs))
+
+
 class _BucketState:
     """Per-bucket runtime state for the homogeneous trainer.
 
@@ -1010,22 +1022,14 @@ class _BucketState:
         # Asked of the spec rather than compared field by field: a workload
         # mints a distinct split_id per job as an identifier, so K HPO trials
         # over one partition carry K unequal specs and `==` said they differed.
-        self.shared_loader: bool = all(
-            j.split.same_partition_as(ref.split) for j in jobs
-        )
-        # Workers allocation: 1 shared loader gets the full budget; K separate
-        # loaders split it. The budget is a total, so the split is a division
-        # and nothing more — the floor of 2 that used to be here was applied to
-        # *each* loader, which turned a budget of 8 over 6 jobs into 12 worker
-        # processes for the training loaders and 12 more once the validation
-        # ones spawn. A bucket that cannot afford a worker per loader gets
-        # zero, which is what the budget says.
-        # The division leaves a remainder, and floor division threw it away: a
-        # budget of 8 over 5 folds became 5 workers. It goes to the first
-        # loaders, so the bucket uses its budget exactly — 2+2+2+1+1.
-        K_bucket = len(jobs)
+        self.shared_loader: bool = loader_count(jobs) == 1
+        # Workers per loader, whichever kind: the layout was planned for
+        # ``loader_count(jobs)`` loaders (see UnifiedModelExecutor), so each one
+        # gets the per-loader count it was planned with — the same unit as an
+        # MPS or Ray job, which feeds one loader of its own. Splitting a single
+        # total among K fold loaders, as before, charged the unified model one
+        # job's workers for the data pipeline of K.
         workers_per_loader = num_workers
-        worker_split = split_budget(num_workers, K_bucket)
         if self.shared_loader:
             Utils.set_seed(seeds[0])
             tr, va = Splitter.make_split(train_ds, ref.split)
@@ -1081,7 +1085,7 @@ class _BucketState:
                     tr,
                     va,
                     job.batch_size,
-                    worker_split[i],
+                    workers_per_loader,
                     device,
                     seeds[i],
                     drop_last_train=True,
@@ -1826,7 +1830,8 @@ class UnifiedModelExecutor(ExecutionStrategy):
                   unified-model extensions are enabled.  Defaults to ``full()``
                   i.e. every extension on (current production behaviour).
         max_parallel: Sub-models trained together; the rest wait their turn.
-        num_workers: DataLoader workers per bucket.
+        num_workers: DataLoader workers per loader (the unit MPS and Ray
+            count per job); overrides the estimate.
         """
         super().__init__(max_parallel=max_parallel, num_workers=num_workers)
         self._features = (
@@ -1845,8 +1850,12 @@ class UnifiedModelExecutor(ExecutionStrategy):
         num_workers: int | None = None,
         hardware: HardwareBudget | None = None,
         verbose: bool = True,
+        loaders: int = 1,
     ) -> dict:
         """One process holding K sub-models, which is what this executor runs.
+
+        ``loaders`` is how many DataLoaders that process feeds
+        (:func:`loader_count`); ``"workers"`` comes back per loader.
 
         The inherited default charges each unit a full subprocess: it asks how
         many *processes* fit, and answers with a concurrency below K. That is
@@ -1868,6 +1877,7 @@ class UnifiedModelExecutor(ExecutionStrategy):
             ram_marginal_mb=ram_marginal_mb,
             hardware=hardware,
             verbose=verbose,
+            loaders_per_unit=loaders,
         )
         # "jobs" is the concurrency the caller reads. One process, but it holds
         # the whole bucket: the unit this executor is measured in is the
@@ -1930,7 +1940,7 @@ class UnifiedModelExecutor(ExecutionStrategy):
         # size down until it fits instead of measuring first.
         if not profiled:
             chunk = self._max_parallel or K_total
-            workers = self._workers(workers_for_concurrency(1))
+            workers = self._workers(workers_for_concurrency(1, _loaders_in(jobs)))
             print(
                 f"  [WARN] No profile for this workload: training "
                 f"{min(chunk, K_total)}/{K_total} sub-models at once, "
@@ -1960,6 +1970,7 @@ class UnifiedModelExecutor(ExecutionStrategy):
                     ),
                     gpu_index=gpu_index,
                     max_jobs=1,
+                    loaders_per_unit=_loaders_in(sub),
                 )
                 plan.append(
                     (sub, self._workers(layout_c["workers"]), UnifiedTrainer.run)
@@ -1981,6 +1992,7 @@ class UnifiedModelExecutor(ExecutionStrategy):
                 ram_mb=total_ram,
                 gpu_index=gpu_index,
                 max_jobs=1,
+                loaders_per_unit=_loaders_in(jobs),
             )
             plan.append((jobs, self._workers(layout["workers"]), UnifiedTrainer.run))
         else:
@@ -1994,6 +2006,7 @@ class UnifiedModelExecutor(ExecutionStrategy):
                     ram_mb=ExecutionStrategy._mps_ram(bp, b[0].compile),
                     gpu_index=gpu_index,
                     max_jobs=1,
+                    loaders_per_unit=loader_count(b),
                 )
                 plan.append((b, self._workers(layout_b["workers"]), UnifiedTrainer.run))
 

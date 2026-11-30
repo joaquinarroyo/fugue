@@ -101,6 +101,29 @@ def experiment_plan(
     return plan
 
 
+def experiment_loaders(exp_id: str) -> int:
+    """How many DataLoaders the unified model would feed for ``exp_id``.
+
+    Read off the experiment's own jobs with the same rule the executor uses
+    (``_loaders_in``): planning the workers for one loader where CV builds
+    one per fold is the mistake this exists to avoid repeating here. One when
+    the jobs cannot be built (an ad-hoc pair, an unknown workload).
+    """
+    from fugue.core.executors.unified import _loaders_in
+    from fugue.core.workloads import build_workload
+    from fugue.helpers.registries import Registries
+
+    try:
+        cfg = Registries.RUNS[exp_id]
+        jobs = build_workload(cfg.get("type")).generate_jobs(exp_id)
+    except Exception:
+        return 1
+    # Summed over the buckets the jobs fall into, exactly as the executor
+    # plans it: HPO trials share a partition but split into one bucket per
+    # batch size, each with its own loader.
+    return max(1, _loaders_in(jobs))
+
+
 def layout_for(
     profile: dict[str, float],
     executor: str,
@@ -110,6 +133,7 @@ def layout_for(
     hardware: HardwareBudget,
     gpu_index: int = 0,
     ray_head_mb: float = DEFAULT_RAY_HEAD_MB,
+    loaders: int = 1,
 ) -> dict[str, int]:
     """The layout the estimator would grant for one profile under one executor.
 
@@ -124,8 +148,12 @@ def layout_for(
     if executor == baseline_slug():
         # One job at a time: there is no layout to estimate.
         return {"jobs": 1, "workers": 0}
-    if "head_overhead_mb" in inspect.signature(cls.plan_layout).parameters:
+    params = inspect.signature(cls.plan_layout).parameters
+    if "head_overhead_mb" in params:
         kwargs["head_overhead_mb"] = ray_head_mb
+    # Only an executor that feeds several loaders from one unit takes it.
+    if "loaders" in params:
+        kwargs["loaders"] = loaders
     return cls.plan_layout(
         vram_mb=profile["vram_mb"],
         ram_mb=cls.ram_first(profile, compiled),
@@ -163,6 +191,7 @@ def compare(
         now = current.get(key)
         if now is None:
             continue
+        loaders = experiment_loaders(exp_id) if plan is None else 1
         later = (candidate or {}).get(key)
         for executor in executors:
             for compiled in (False, True):
@@ -174,6 +203,7 @@ def compare(
                     hardware=hardware,
                     gpu_index=gpu_index,
                     ray_head_mb=ray_head_mb,
+                    loaders=loaders,
                 )
                 later_layout = (
                     layout_for(
@@ -184,6 +214,7 @@ def compare(
                         hardware=hardware,
                         gpu_index=gpu_index,
                         ray_head_mb=ray_head_mb,
+                        loaders=loaders,
                     )
                     if later is not None
                     else None

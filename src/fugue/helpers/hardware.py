@@ -290,6 +290,7 @@ def estimate_max_parallel(
     ram_marginal_mb: float | None = None,
     _cuda_context_mb: float | None = None,
     floor_at_one: bool = True,
+    loaders_per_unit: int = 1,
 ) -> int:
     (
         """
@@ -315,6 +316,10 @@ def estimate_max_parallel(
         _cached_ram: Pre-read available RAM in MB (skips /proc/meminfo read)
         _cached_vram: Pre-read free VRAM in MB (skips NVML call)
         _cached_cpus: Pre-read CPU count (skips os.cpu_count())
+        loaders_per_unit: DataLoaders each unit feeds, each with ``num_workers``
+            workers. One for a process per job (MPS, Ray); the unified model's
+            single process feeds one per data partition it trains on. Workers
+            are charged per loader, the unit's own process and RAM once.
         floor_at_one: Report at least 1, which is what a caller sizing a run
             wants. Pass False to let the answer reach 0, which is the only
             way to learn that not even one job fits — `optimize_cluster_layout`
@@ -337,7 +342,8 @@ def estimate_max_parallel(
     MAIN_WEIGHT = 0.5  # GPU-bound main loop
     WORKER_WEIGHT = 0.25  # I/O-bound DataLoader workers
     OVERSUB = 2  # moderate oversubscription
-    eff_cores_per_job = MAIN_WEIGHT + 2 * max(num_workers, 0) * WORKER_WEIGHT
+    loaders = max(1, loaders_per_unit)
+    eff_cores_per_job = MAIN_WEIGHT + 2 * max(num_workers, 0) * WORKER_WEIGHT * loaders
     # A floor of one says "at least one job fits" whatever the budget, which
     # is what a caller sizing a run wants to hear. A caller *choosing* the
     # budget needs the opposite — see `floor_at_one`.
@@ -355,7 +361,8 @@ def estimate_max_parallel(
     avail_ram = _cached_ram if _cached_ram is not None else get_available_ram_mb()
     if avail_ram is not None:
         usable_ram = (avail_ram - ray_overhead_mb) * ram_safety
-        worker_overhead = num_workers * 2 * _WORKER_RAM_MB  # train+val loaders
+        # train+val loaders, per loader the unit feeds
+        worker_overhead = num_workers * 2 * _WORKER_RAM_MB * loaders
         overhead_note = (
             f" (- {ray_overhead_mb:.0f}MB overhead)" if ray_overhead_mb > 0 else ""
         )
@@ -463,6 +470,7 @@ def optimize_cluster_layout(
     ram_marginal_mb: float | None = None,
     hardware: HardwareBudget | None = None,
     verbose: bool = True,
+    loaders_per_unit: int = 1,
 ) -> dict:
     """
     Find the optimal (concurrent_units, num_workers) layout for the current hardware.
@@ -486,6 +494,8 @@ def optimize_cluster_layout(
             group). When set, the search re-optimises worker count for this cap so that
             spare RAM/CPU headroom is allocated to DataLoader workers instead of being
             wasted on phantom extra units.
+        loaders_per_unit: DataLoaders each unit feeds; ``"workers"`` is then per
+            loader. See :func:`estimate_max_parallel`.
         hardware: Budget to plan against. Defaults to what this machine reports.
             Passing one is how ``fugue simulate`` asks "what layout would these
             profiles give on that box" without having to be on it — and why the
@@ -519,6 +529,7 @@ def optimize_cluster_layout(
             ram_marginal_mb=ram_marginal_mb,
             _cuda_context_mb=_cuda_context_mb,
             floor_at_one=False,
+            loaders_per_unit=loaders_per_unit,
         )
         # A worker count that does not leave room for a single job is not a
         # layout, and the floored estimate could not say so: it reported 1
@@ -545,7 +556,7 @@ def optimize_cluster_layout(
     return best
 
 
-def workers_for_concurrency(concurrent_units: int) -> int:
+def workers_for_concurrency(concurrent_units: int, loaders_per_unit: int = 1) -> int:
     """DataLoader workers per unit when no RAM/VRAM profile exists.
 
     Inverts the CPU term of :func:`estimate_max_parallel`. That function asks
@@ -557,9 +568,13 @@ def workers_for_concurrency(concurrent_units: int) -> int:
 
     Capped at 8: past that, workers stop buying throughput on cached datasets
     and only cost RAM — which is exactly what cannot be checked here.
+
+    Per loader when a unit feeds several (the unified model's one process
+    with a loader per data partition): the same CPU term, divided among them.
     """
     cpus = os.cpu_count() or 1
-    return max(0, min(8, math.floor(4 * cpus / max(1, concurrent_units) - 1)))
+    per_unit = 4 * cpus / max(1, concurrent_units) - 1
+    return max(0, min(8, math.floor(per_unit / max(1, loaders_per_unit))))
 
 
 class GPUMonitor:
