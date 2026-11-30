@@ -515,6 +515,10 @@ def optimize_cluster_layout(
 
     best: dict = {"jobs": 1, "workers": 0}
 
+    # Workers per loader top out at the CPU count: the most PyTorch itself
+    # suggests for one DataLoader (it warns past len(os.sched_getaffinity(0))).
+    # It binds per loader and alike for every executor; what all the loaders
+    # and processes add up to is the CPU and RAM terms' business.
     for w in range(_cached_cpus + 1):
         hw_jobs = estimate_max_parallel(
             vram_mb=vram_mb,
