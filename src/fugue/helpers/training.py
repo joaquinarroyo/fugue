@@ -42,6 +42,10 @@ class JobSpec:
     #: Forwarded to ``torch.compile`` when ``compile`` is on, by every executor.
     #: Recorded in the results so runs compiled differently are not mixed.
     compile_mode: str = DEFAULT_COMPILE_MODE
+    #: Max L2 norm of the gradient, clipped before each optimizer step; None
+    #: leaves it alone. Only a recipe that needs it sets it (E17's transformer:
+    #: SGD at lr 5.0 diverges without it).
+    grad_clip: float | None = None
     #: What the workload that built this job wants recorded about it, as pairs
     #: rather than a dict: this dataclass is frozen and travels to spawned
     #: processes and Ray actors, the same reason ``optimizer_kwargs`` is a
@@ -111,11 +115,16 @@ class TrainingManager:
                 with torch.amp.autocast(device_type):
                     loss = crit(*prepare(model(x), y))
                 scaler.scale(loss).backward()
+                if job.grad_clip is not None:
+                    scaler.unscale_(opt)
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), job.grad_clip)
                 scaler.step(opt)
                 scaler.update()
             else:
                 loss = crit(*prepare(model(x), y))
                 loss.backward()
+                if job.grad_clip is not None:
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), job.grad_clip)
                 opt.step()
 
     @staticmethod
@@ -218,6 +227,7 @@ class TrainingManager:
             "task": job.task,
             "compile": job.compile,
             "compile_mode": job.compile_mode,
+            "grad_clip": job.grad_clip,
             "extra": [list(pair) for pair in job.extra],
             "seed": seed,
             "gpu_index": gpu_index,
@@ -241,6 +251,7 @@ class TrainingManager:
             task=d.get("task", "classification"),
             compile=d.get("compile", False),
             compile_mode=d.get("compile_mode", DEFAULT_COMPILE_MODE),
+            grad_clip=d.get("grad_clip"),
             extra=tuple(tuple(pair) for pair in d.get("extra", [])),  # type: ignore[misc]
         )
         return job, d["seed"], d["gpu_index"]

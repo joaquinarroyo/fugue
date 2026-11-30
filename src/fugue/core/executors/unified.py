@@ -1205,6 +1205,18 @@ class _BucketState:
         self.opt_fused = opt_fused
         self.scaler = scaler
         self.device_type = device_type
+        clips = {j.grad_clip for j in jobs}
+        if len(clips) > 1:
+            raise ValueError(
+                f"one bucket mixes grad_clip values {sorted(clips, key=str)}"
+            )
+        self.grad_clip: float | None = clips.pop()
+        if self.grad_clip is not None and multi._use_vmap:
+            # A norm over the stacked parameters would couple the sub-models:
+            # clipping has to be per member, which the vmap path does not do.
+            raise NotImplementedError(
+                "grad_clip with vectorised sub-models (K > 1 under vmap) is not supported"
+            )
         # Stored for eval materialisation of vmap sub-models.
         self.n_classes = n_classes
         self.in_shape = in_shape
@@ -1459,6 +1471,21 @@ def _finalize(
     return results, T_group
 
 
+def _clip_grads(s: _BucketState, scaler: torch.amp.GradScaler | None) -> None:
+    """Clip each sub-model's gradient norm, between backward and step.
+
+    Per member, so one model's gradient never shrinks another's. Under AMP the
+    gradients are unscaled first, or the threshold would apply to the scaled
+    values; GradScaler.step knows they already were.
+    """
+    if s.grad_clip is None:
+        return
+    if scaler is not None:
+        scaler.unscale_(s.opt_fused)
+    for m in s.multi.models:
+        torch.nn.utils.clip_grad_norm_(m.parameters(), s.grad_clip)
+
+
 def _run_lockstep(s: _BucketState, device: torch.device) -> None:
     """Fast path for single-bucket + shared_loader + lockstep epochs.
 
@@ -1490,11 +1517,13 @@ def _run_lockstep(s: _BucketState, device: torch.device) -> None:
                 with torch.amp.autocast(device_type):
                     total = lockstep_loss(multi(x), y)
                 scaler.scale(total).backward()
+                _clip_grads(s, scaler)
                 scaler.step(opt)
                 scaler.update()
             else:
                 total = lockstep_loss(multi(x), y)
                 total.backward()
+                _clip_grads(s, None)
                 opt.step()
         for job in s.jobs:
             print(
@@ -1626,12 +1655,14 @@ def _step_bucket(
                     yp = s.multi.forward(x)
                     total = _loss_fn(yp)
                 s.scaler.scale(total).backward()
+                _clip_grads(s, s.scaler)
                 s.scaler.step(s.opt_fused)
                 s.scaler.update()
             else:
                 yp = s.multi.forward(x)
                 total = _loss_fn(yp)
                 total.backward()
+                _clip_grads(s, None)
                 s.opt_fused.step()
     else:
         # K separate DataLoaders: distinct batch per sub-model via forward_per_sub(X).
@@ -1672,12 +1703,14 @@ def _step_bucket(
                     yp = s.multi.forward_per_sub(X)
                     total = _loss_fn(yp)
                 s.scaler.scale(total).backward()
+                _clip_grads(s, s.scaler)
                 s.scaler.step(s.opt_fused)
                 s.scaler.update()
             else:
                 yp = s.multi.forward_per_sub(X)
                 total = _loss_fn(yp)
                 total.backward()
+                _clip_grads(s, None)
                 s.opt_fused.step()
 
     if s.ambient_stream is not None and not single_bucket:
