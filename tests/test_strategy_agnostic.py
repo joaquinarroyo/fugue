@@ -67,15 +67,14 @@ def test_grad_scaler_attributes_reach_the_inner_optimizer() -> None:
     """GradScaler sets grad_scale/found_inf on the optimizer it was given;
     the kernels that read them belong to the inner one."""
     opt = _stacked()
+    opt._step_supports_amp_scaling = True  # as on CUDA, with a fused inner
     seen: dict[str, object] = {}
-    inner_step = opt._inner.step
 
     def spy(*a, **kw):
         seen.update(
             grad_scale=getattr(opt._inner, "grad_scale", None),
             found_inf=getattr(opt._inner, "found_inf", None),
         )
-        return inner_step(*a, **kw)
 
     opt._inner.step = spy  # type: ignore[method-assign]
     opt.grad_scale = torch.tensor(2.0)  # type: ignore[attr-defined]
