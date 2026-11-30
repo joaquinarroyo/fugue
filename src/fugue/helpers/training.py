@@ -354,16 +354,10 @@ class TrainingManager:
             num_workers = os.cpu_count() or 0
 
         # Get dataset
-        train_ds, _, n_classes, in_shape = Registries.get_dataset(job.dataset)
+        train_ds, test_ds, n_classes, in_shape = Registries.get_dataset(job.dataset)
 
-        # Apply split (CV / holdout / fixed)
-        train_subset, val_subset = Splitter.make_split(train_ds, job.split)
-
-        if train_subset is None:
-            train_subset = train_ds
-        if val_subset is None:
-            # For "fixed" split, use train as val (just for sanity check)
-            val_subset = train_subset
+        # Apply split (CV / holdout / fixed): under "fixed", the dataset's test.
+        train_subset, val_subset = Splitter.resolve(train_ds, test_ds, job.split)
 
         # Create model
         model: nn.Module = Registries.get_model(
