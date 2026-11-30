@@ -840,8 +840,12 @@ def _build_bucket_optimizer(
         if not uniform_hparams or not uniform_epochs:
             return _build_stacked_optimizer(jobs, multi, name)
 
+        # ``_vparams``, not ``multi.parameters()``: the latter also yields the
+        # unstacked template's parameters (see _build_stacked_optimizer), which
+        # never get a gradient -- and now that momentum buffers are created up
+        # front, they would have cost a whole model of zeros in VRAM.
         vmap_params: list[dict[str, Any]] = [
-            {"params": list(multi.parameters()), "lr": first_lr, **first_kwargs}
+            {"params": list(multi._vparams.values()), "lr": first_lr, **first_kwargs}
         ]
         return build_optimizer(name, vmap_params, lr=first_lr)
 
@@ -998,8 +1002,8 @@ class _BucketState:
             tr, va, tr_eval = Splitter.resolve(train_ds, test_ds, ref.split)
             # drop_last_train: True when the bucket dispatcher / vmap path runs
             # (needed for static shape under vectorised loss / CUDA Graph
-            # capture). False for the lockstep fast-path to byte-match the
-            # b0b222d UnifiedTrainerEnsemble baseline the thesis reports.
+            # capture). False for the lockstep fast-path, which stacks nothing
+            # and is not compiled per bucket shape.
             tl, vl = TrainingManager.make_dataloaders(
                 tr,
                 va,
@@ -1523,10 +1527,10 @@ def _run_lockstep(s: _BucketState, device: torch.device) -> None:
     Reuses ``MultiModel.forward`` and the bucket's resolved task kernels
     (with mask=None since active_count==K for the full run by construction).
     """
-    # Loop kept byte-identical to b0b222d UnifiedTrainerEnsemble.run so the
-    # ENS single-bucket path reproduces the reference timings of the report.
-    # Any extra abstractions (loss_fn dispatch, multi.forward
-    # direct calls) measurably regressed E02 K=7 by +5% vs the report.
+    # A plain loop: extra abstractions here (loss_fn dispatch, multi.forward
+    # direct calls) measurably regressed E02 K=7 by +5%. It no longer matches
+    # the b0b222d reference byte for byte -- the optimizer is the shared fused
+    # one and the batch order comes from the job's seeded generator.
     ref = s.jobs[0]
     loader = s.loaders[0]
     multi = s.multi

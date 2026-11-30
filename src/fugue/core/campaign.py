@@ -287,7 +287,6 @@ def done_count(
     *,
     gpu_name: str | None = None,
     num_workers: str | None = None,
-    max_parallel: str | None = None,
 ) -> int:
     """How many runs of this cell are already recorded.
 
@@ -314,11 +313,12 @@ def done_count(
                     and row.get("timestamp", "") >= since
                     and row.get("features", "") == expected
                     and (not scheduled or row.get("scheduler") == cell.scheduler)
-                    # A row from another card, or with another layout pinned,
-                    # is not this cell having run: it used to count as done.
+                    # A row from another card, or with other workers pinned, is
+                    # not this cell having run: it used to count as done.
+                    # (--max-parallel is not compared: seq records none and
+                    # the unified model records the chunk it ran, not the flag.)
                     and (gpu_name is None or row.get("gpu_name") == gpu_name)
                     and _same_number(row.get("num_workers"), num_workers)
-                    and _same_number(row.get("max_parallel"), max_parallel)
                 ):
                     n += 1
     except (FileNotFoundError, KeyError):
@@ -327,15 +327,31 @@ def done_count(
 
 
 def _current_gpu_name(gpu_index: int) -> str | None:
-    """The card resume compares rows against; None where there is none."""
-    try:
-        import torch
+    """The card resume compares rows against; None where there is none.
 
-        if torch.cuda.is_available():
-            return torch.cuda.get_device_name(gpu_index)
-    except Exception:
-        pass
-    return None
+    Read from nvidia-smi rather than torch: this is the long-lived campaign
+    driver, and it should not initialise CUDA (nor hold a context on a card
+    the MPS daemon runs in exclusive-process mode) to learn a name. It is the
+    same NVML string the rows record.
+    """
+    import subprocess
+
+    try:
+        out = subprocess.run(
+            [
+                "nvidia-smi",
+                f"--id={gpu_index}",
+                "--query-gpu=name",
+                "--format=csv,noheader",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out or None
 
 
 def _gpu_is_idle(gpu_index: int = 0) -> bool:
@@ -446,7 +462,6 @@ def run_matrix(matrix: Matrix) -> int:
                     matrix.since,
                     gpu_name=_current_gpu_name(matrix.gpu_index),
                     num_workers=matrix.pinned("--num-workers"),
-                    max_parallel=matrix.pinned("--max-parallel"),
                 )
                 >= pass_no
             ):

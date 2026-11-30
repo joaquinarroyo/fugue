@@ -610,6 +610,12 @@ def execute(args: argparse.Namespace) -> int:
     from fugue.helpers.utils import Utils
 
     Utils.set_determinism(bool(getattr(args, "deterministic", False)))
+    # Torch's default intra-op thread count in a fresh process, which is what
+    # every MPS child gets. Ray overrides it from num_cpus in its workers, and
+    # they set it back from here (see ray._worker_process_setup).
+    import torch
+
+    os.environ.setdefault("FUGUE_INTRAOP_THREADS", str(torch.get_num_threads()))
     features = _features_for(cell.executor, args)
     if features is not None:
         # The signature comes from the declaration, not from the built object:

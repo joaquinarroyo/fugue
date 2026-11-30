@@ -362,12 +362,12 @@ class RayExecutor(ExecutionStrategy):
                 # the end, like seq, mp and the unified model do.
                 "evaluate_each_epoch": scheduler != "fifo",
             },
-            # Stated rather than left to Ray's default, which has changed
-            # between versions: a trial that ends hands its worker to the next
-            # pending one instead of starting a fresh process. A cell that
-            # launches every trial at once never has a pending one.
+            # Stated, not left to the version's default: every trial in its own
+            # fresh process, as every MPS job is. Reusing a finished trial's
+            # worker would hand the next one a warm CUDA context, cuDNN
+            # autotune cache and dynamo state that no other executor gets.
             tune_config=tune.TuneConfig(
-                scheduler=tune_scheduler, num_samples=1, reuse_actors=True
+                scheduler=tune_scheduler, num_samples=1, reuse_actors=False
             ),
             run_config=tune.RunConfig(
                 name=f"hpo_{uuid.uuid4().hex[:8]}",
@@ -568,14 +568,17 @@ def _worker_process_setup() -> None:
     * Determinism: the driver's choice reaches workers only through the
       environment (see ``Utils.apply_inherited_determinism``).
     * Intra-op threads: Ray pins ``OMP_NUM_THREADS`` from the actor's
-      ``num_cpus`` (0.5 -> 1 thread). An MPS process, a fresh interpreter, keeps
-      torch's default of one per core; Ray's workers get the same.
+      ``num_cpus`` (0.5 -> 1 thread). An MPS process, a fresh interpreter, gets
+      torch's default instead -- which the launching process recorded in
+      ``FUGUE_INTRAOP_THREADS`` before anything changed it.
 
     No per-process memory cap: no other executor has one, and it changed what
     the caching allocator keeps and so the VRAM peak recorded.
     """
     Utils.apply_inherited_determinism()
-    torch.set_num_threads(os.cpu_count() or 1)
+    threads = os.environ.get("FUGUE_INTRAOP_THREADS")
+    if threads:
+        torch.set_num_threads(int(threads))
 
 
 class TrainActor:

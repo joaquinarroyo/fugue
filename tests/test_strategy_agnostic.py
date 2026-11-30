@@ -89,7 +89,14 @@ def test_determinism_reaches_child_processes_through_the_environment(
 ) -> None:
     from fugue.helpers.utils import Utils
 
-    monkeypatch.delenv("FUGUE_DETERMINISTIC", raising=False)
+    # setenv registers the variable for undo even when it was absent, so the
+    # process leaves this test as it came in.
+    monkeypatch.setenv("FUGUE_DETERMINISTIC", "0")
+    saved = (
+        torch.backends.cudnn.deterministic,
+        torch.backends.cudnn.benchmark,
+        torch.are_deterministic_algorithms_enabled(),
+    )
     Utils.set_determinism(True)
     try:
         assert os.environ["FUGUE_DETERMINISTIC"] == "1"
@@ -97,7 +104,8 @@ def test_determinism_reaches_child_processes_through_the_environment(
         Utils.apply_inherited_determinism()
         assert torch.backends.cudnn.deterministic is True
     finally:
-        Utils.set_determinism(False)
+        torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = saved[:2]
+        torch.use_deterministic_algorithms(saved[2], warn_only=True)
 
 
 def test_evaluation_runs_on_the_uncompiled_module() -> None:
@@ -156,5 +164,5 @@ def test_resume_compares_the_pinned_layout_as_numbers(tmp_path: Path) -> None:
 
     path = _groups_csv(tmp_path)
     cell = Cell(exp="E01", executor="mp", compile=False)
-    assert done_count(cell, "2026", path, num_workers="8", max_parallel="3") == 1
+    assert done_count(cell, "2026", path, num_workers="8") == 1
     assert done_count(cell, "2026", path, num_workers="5") == 0

@@ -94,6 +94,10 @@ def _validate(argv: Sequence[str]) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    # Before anything can import torch -- plugins included, which load next.
+    from fugue.helpers.runtime_env import setup_process_env
+
+    setup_process_env()
     args = list(sys.argv[1:] if argv is None else argv)
 
     if not args:

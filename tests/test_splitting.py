@@ -227,3 +227,24 @@ def test_fixed_train_metrics_cover_the_whole_train_set_unaugmented() -> None:
     _, val, train_eval = Splitter.resolve(train_ds, test_ds, SplitSpec(kind="fixed"))
     assert val is test_ds
     assert len(train_eval) == 50 and train_eval[3][0] == 3
+
+
+def test_kfold_with_a_train_fraction_still_reads_through_test_transforms() -> None:
+    """kfold + train_frac nests a Subset in a Subset; both get re-pointed."""
+    train_ds = _Augmented(100, lambda x: x + 1000)
+    test_ds = _Augmented(20, lambda x: x)
+    train, val, train_eval = Splitter.resolve(
+        train_ds,
+        test_ds,
+        SplitSpec(kind="kfold", k=5, split_id=1, seed=0, train_frac=0.5),
+    )
+    assert len(train) == 40 and len(train_eval) == 40
+    assert all(train_eval[i][0] < 1000 for i in range(len(train_eval)))
+    assert all(val[i][0] < 1000 for i in range(len(val)))
+
+
+def test_a_dataset_hiding_its_transform_is_reported() -> None:
+    base = _Augmented(10, lambda x: x + 1000)
+    wrapped = torch.utils.data.Subset(base, list(range(10)))
+    with pytest.warns(UserWarning):
+        Splitter.resolve(wrapped, _Augmented(5, lambda x: x), SplitSpec(kind="fixed"))

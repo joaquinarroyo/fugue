@@ -14,6 +14,7 @@ grouped — instead of editing this file. See :func:`register_split`.
 from __future__ import annotations
 
 import copy
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any, NamedTuple
@@ -201,12 +202,28 @@ def eval_view(train_ds: Any, test_ds: Any) -> Any:
     augmentation to strip and is returned as is.
     """
     tfm = getattr(test_ds, "transform", None)
-    if tfm is None or not hasattr(train_ds, "transform"):
+    if tfm is None:
+        return train_ds
+    if not hasattr(train_ds, "transform"):
+        # A wrapped dataset (Subset, ConcatDataset, a plugin's own) hides the
+        # transform this would swap: say so instead of silently validating
+        # through the training augmentation.
+        warnings.warn(
+            f"{type(train_ds).__name__} exposes no `transform`: validation and "
+            "training metrics read it with whatever transforms it applies",
+            stacklevel=2,
+        )
         return train_ds
     view = copy.copy(train_ds)
     view.transform = tfm
-    if hasattr(train_ds, "transforms") and hasattr(test_ds, "transforms"):
-        view.transforms = test_ds.transforms
+    if hasattr(view, "transforms"):
+        # torchvision's combined (transform, target_transform) pair: rebuilt
+        # with the view's own target_transform, not the test split's.
+        from torchvision.datasets.vision import StandardTransform
+
+        view.transforms = StandardTransform(
+            tfm, getattr(view, "target_transform", None)
+        )
     return view
 
 
