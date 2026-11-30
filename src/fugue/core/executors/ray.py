@@ -357,6 +357,10 @@ class RayExecutor(ExecutionStrategy):
                 "job_dict": tune.grid_search(job_dicts),
                 "num_workers": effective_nw,
                 "eff_parallel": eff_parallel,
+                # Only a scheduler that prunes reads the per-epoch validation.
+                # FIFO lets every trial finish, so its trials evaluate once at
+                # the end, like seq, mp and the unified model do.
+                "evaluate_each_epoch": scheduler != "fifo",
             },
             tune_config=tune.TuneConfig(scheduler=tune_scheduler, num_samples=1),
             run_config=tune.RunConfig(
@@ -419,8 +423,10 @@ class RayExecutor(ExecutionStrategy):
             "gpu_util_max": None,
             "vram_peak_mb": None,
             "energy_j": None,
-            "final_train_loss": None,
-            "final_train_acc": None,
+            # Only FIFO trials evaluate the train side; a pruning scheduler's
+            # trials report validation only, every epoch.
+            "final_train_loss": metrics.get("train_loss"),
+            "final_train_acc": metrics.get("train_acc"),
             "final_val_loss": metrics.get("val_loss"),
             "final_val_acc": metrics.get("val_acc"),
             "gpu_samples": [],
@@ -773,6 +779,38 @@ class HpoTrainable:
         # one. Accumulated per epoch rather than measured from a single t0,
         # since the eval has to be excluded once per epoch.
         elapsed = 0.0
+        # A pruning scheduler decides from the validation of every epoch. FIFO
+        # reads none of it: validating each epoch was work only the ray rows of
+        # an HPO experiment paid, in the one configuration that compares
+        # directly with seq, mp and the unified model, which train every trial
+        # to the end and evaluate once.
+        if not config.get("evaluate_each_epoch", True):
+            for epoch in range(job.epochs):
+                t0 = time.time()
+                TrainingManager._run_one_epoch(
+                    model, train_loader, opt, scaler, crit, device, device_type, job
+                )
+                elapsed += time.time() - t0
+                print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
+            # The same two passes as _run_training_loop, in the same order.
+            train_metrics = TrainingManager._evaluate(
+                model, train_loader, device, task=job.task
+            )
+            val_metrics = TrainingManager._evaluate(
+                model, val_loader, device, task=job.task
+            )
+            ray.tune.report(
+                {
+                    "val_loss": val_metrics["loss"],
+                    "val_acc": val_metrics["acc"],
+                    "train_loss": train_metrics["loss"],
+                    "train_acc": train_metrics["acc"],
+                    "epoch": job.epochs - 1,
+                    "total_time_s": elapsed,
+                    "total_samples": train_size * job.epochs,
+                }
+            )
+            return
         for epoch in range(job.epochs):
             t0 = time.time()
             TrainingManager._run_one_epoch(
