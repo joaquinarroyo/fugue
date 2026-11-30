@@ -587,10 +587,12 @@ class TrainActor:
         # Homogeneous workloads pre-load the only dataset they will see;
         # heterogeneous (multi_model) workloads pass dataset_name=None and
         # let run() populate the cache on demand.
-        self._datasets: dict[str, tuple[Any, int, tuple]] = {}
+        self._datasets: dict[str, tuple[Any, Any, int, tuple]] = {}
         if dataset_name is not None:
-            train_ds, _, n_classes, in_shape = Registries.get_dataset(dataset_name)
-            self._datasets[dataset_name] = (train_ds, n_classes, in_shape)
+            train_ds, test_ds, n_classes, in_shape = Registries.get_dataset(
+                dataset_name
+            )
+            self._datasets[dataset_name] = (train_ds, test_ds, n_classes, in_shape)
 
         # ── Reused params ─────────────────────────────────────────────
         self.num_workers = num_workers
@@ -647,15 +649,11 @@ class TrainActor:
         Utils.set_seed(seed)
 
         if job.dataset not in self._datasets:
-            ds, _, n_cls, ishape = Registries.get_dataset(job.dataset)
-            self._datasets[job.dataset] = (ds, n_cls, ishape)
-        train_ds, n_classes, in_shape = self._datasets[job.dataset]
+            ds, test, n_cls, ishape = Registries.get_dataset(job.dataset)
+            self._datasets[job.dataset] = (ds, test, n_cls, ishape)
+        train_ds, test_ds, n_classes, in_shape = self._datasets[job.dataset]
 
-        train_subset, val_subset = Splitter.make_split(train_ds, job.split)
-        if train_subset is None:
-            train_subset = train_ds
-        if val_subset is None:
-            val_subset = train_subset
+        train_subset, val_subset = Splitter.resolve(train_ds, test_ds, job.split)
 
         model: torch.nn.Module = Registries.get_model(
             job.model,
@@ -750,12 +748,8 @@ class HpoTrainable:
         # assigning True unconditionally made the request a no-op.
         torch.backends.cudnn.benchmark = not torch.backends.cudnn.deterministic
 
-        train_ds, _, n_classes, in_shape = Registries.get_dataset(job.dataset)
-        train_subset, val_subset = Splitter.make_split(train_ds, job.split)
-        if train_subset is None:
-            train_subset = train_ds
-        if val_subset is None:
-            val_subset = train_subset
+        train_ds, test_ds, n_classes, in_shape = Registries.get_dataset(job.dataset)
+        train_subset, val_subset = Splitter.resolve(train_ds, test_ds, job.split)
 
         model: torch.nn.Module = Registries.get_model(
             job.model, n_classes=n_classes, in_shape=in_shape, dataset=job.dataset

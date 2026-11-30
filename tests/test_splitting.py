@@ -152,3 +152,39 @@ def test_a_registered_split_is_dispatched_to_and_gets_train_frac_for_free() -> N
         assert len(val) == 50
     finally:
         del splitting._SPLITS["test_temporal"]
+
+
+# ── resolve: what a job trains and validates on ──────────────────────────────
+
+
+def test_fixed_validates_on_the_datasets_test_not_its_train() -> None:
+    """Every executor used to fill a fixed split's validation side with the
+    training set, so its "validation" accuracy was training accuracy."""
+    train_ds, test_ds = _ds(100), _ds(20)
+    train, val = Splitter.resolve(train_ds, test_ds, SplitSpec(kind="fixed"))
+    assert train is train_ds
+    assert val is test_ds
+
+
+def test_a_split_that_cuts_validation_keeps_its_own() -> None:
+    train_ds, test_ds = _ds(100), _ds(20)
+    train, val = Splitter.resolve(
+        train_ds, test_ds, SplitSpec(kind="kfold", k=5, split_id=0, seed=0)
+    )
+    assert len(train) == 80 and len(val) == 20
+    assert val is not test_ds
+
+
+def test_fixed_with_a_train_fraction_still_validates_on_test() -> None:
+    train_ds, test_ds = _ds(100), _ds(20)
+    train, val = Splitter.resolve(
+        train_ds, test_ds, SplitSpec(kind="fixed", train_frac=0.25)
+    )
+    assert len(train) == 25
+    assert val is test_ds
+
+
+def test_no_test_split_falls_back_to_train() -> None:
+    train_ds = _ds(100)
+    train, val = Splitter.resolve(train_ds, None, SplitSpec(kind="fixed"))
+    assert train is train_ds and val is train_ds

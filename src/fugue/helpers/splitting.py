@@ -187,6 +187,25 @@ class Splitter:
     """Static utilities for creating dataset splits."""
 
     @staticmethod
+    def resolve(train_ds, test_ds, spec: SplitSpec) -> tuple[Any, Any]:
+        """``(train, val)`` a job trains and validates on, never None.
+
+        The split decides; where it leaves a side to "what the dataset already
+        provides" (``fixed``, and the validation side of any split that only
+        cuts the training side), that is the dataset's own train and **test**.
+        Every executor used to fill the gap with the training set instead, so
+        under ``fixed`` the reported validation metrics were training metrics.
+        A dataset that ships no separate test (``test_ds`` None) validates on
+        what it trains on, which is the only thing left.
+        """
+        train, val = Splitter.make_split(train_ds, spec)
+        if train is None:
+            train = train_ds
+        if val is None:
+            val = test_ds if test_ds is not None else train
+        return train, val
+
+    @staticmethod
     def make_split(dataset, spec: SplitSpec) -> Split:
         """
         Create train and validation subsets based on the split specification.
