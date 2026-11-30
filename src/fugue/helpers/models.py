@@ -187,6 +187,11 @@ class TransformerLM(nn.Module):
         self.head = nn.Linear(d_model, vocab_size, bias=False)
         # Tie input and output embeddings (standard practice; reduces params)
         self.head.weight = self.tok_emb.weight
+        # The tied matrix starts uniform in ±0.1, as in PyTorch's word language
+        # model. nn.Embedding's N(0, 1), scaled by sqrt(d_model) on the way in
+        # and reused as the output head, started the logits at ~20 sigma: an
+        # initial loss of 160 against ln(6500) = 8.8.
+        nn.init.uniform_(self.tok_emb.weight, -0.1, 0.1)
 
         # Causal mask buffer (registered once; kept on the right device via .to())
         mask = torch.triu(torch.full((seq_len, seq_len), float("-inf")), diagonal=1)
