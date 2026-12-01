@@ -230,7 +230,10 @@ class TrainingManager:
             if epoch == 0:
                 TrainingManager.mark_warmup_done(device)
         total_time_s = time.time() - t0
-        steady_vram_mb = TrainingManager.steady_vram_mb(device)
+        # One epoch has no steady state to measure: blank, as for every executor.
+        steady_vram_mb = (
+            TrainingManager.steady_vram_mb(device) if job.epochs > 1 else None
+        )
         if on_training_end is not None:
             on_training_end()
         # Training metrics over the training samples through the test-time

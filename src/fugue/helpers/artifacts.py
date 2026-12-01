@@ -40,9 +40,11 @@ INDIVIDUAL_COLUMNS = [
     "gpu_util_mean",
     "gpu_util_max",
     "vram_peak_mb",
-    # PyTorch's reserved peak after the first epoch, before evaluating, summed
-    # over concurrent processes (see TrainingManager.mark_warmup_done). Blank
-    # in rows from before the column.
+    # PyTorch's reserved peak after the first epoch, before evaluating, of the
+    # process that trained the job (see TrainingManager.mark_warmup_done). No
+    # CUDA context. A unified-model row carries its whole process, i.e. all K
+    # models: do not add those rows up. Blank for one-epoch jobs and in rows
+    # from before the column.
     "vram_steady_mb",
     "energy_j",
     "early_stopped",
@@ -91,7 +93,8 @@ _SHARED_GROUP_COLUMNS = [
     "gpu_util_mean",
     "gpu_util_max",
     "vram_peak_mb",
-    "vram_steady_mb",  # see INDIVIDUAL_COLUMNS
+    # Summed over concurrent processes (MPS, Ray), the largest job's elsewhere.
+    "vram_steady_mb",
     "timestamp",
     # The GPU the group ran on. It lived only in group_summary.json's `env`,
     # so the master CSVs could not separate a T4 campaign from an L4 one, and

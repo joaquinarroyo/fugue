@@ -363,11 +363,14 @@ column now. Root overridable with `$FUGUE_RUNS_DIR`.
 > stacked path drops it regardless, and its individual rows say so). Rows from before
 > the column are blank: seq/MPS/Ray kept the tail then. Resume never counts them.
 >
-> `vram_peak_mb` is NVML's device-wide peak over the whole group (context, the cuDNN
+> `vram_peak_mb` is NVML's device-wide peak over the whole group (CUDA contexts, the cuDNN
 > algorithm search of the first steps, evaluation included). `vram_steady_mb` is PyTorch's
 > reserved peak after the first epoch and before evaluating, summed over the jobs that
-> train in concurrent processes (MPS, Ray) and the largest job's elsewhere: what training
-> needs once cuDNN's search, whose workspace is sized from free memory, is over.
+> train in concurrent processes (MPS, Ray) and the largest job's elsewhere: what the
+> tensors and allocator need once cuDNN's search, whose workspace is sized from free
+> memory, is over. It excludes CUDA contexts (one per Ray actor, shared under MPS, one for
+> the unified model), so compare strategies on both columns. In master_individual a
+> unified-model row carries its whole process (all K models). Blank for one-epoch jobs.
 >
 > Adding a column is safe: `ArtifactManager` migrates an older header before appending
 > (with a `.bak`), because `DictWriter` would otherwise shift every trailing value.

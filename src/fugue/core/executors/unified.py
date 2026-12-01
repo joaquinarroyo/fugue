@@ -1373,7 +1373,7 @@ class UnifiedTrainer:
                 gpu_index,
                 T_group,
                 device,
-                TrainingManager.steady_vram_mb(device),
+                _steady_after(states, device),
             )
 
         t0 = time.time()
@@ -1400,8 +1400,15 @@ class UnifiedTrainer:
             torch.cuda.synchronize(device)
         T_group = time.time() - t0
         return _finalize(
-            states, gpu_index, T_group, device, TrainingManager.steady_vram_mb(device)
+            states, gpu_index, T_group, device, _steady_after(states, device)
         )
+
+
+def _steady_after(states: list[_BucketState], device: torch.device) -> float | None:
+    """The run's steady-state peak, blank when a bucket trained one epoch."""
+    if any(j.epochs < 2 for s in states for j in s.jobs):
+        return None
+    return TrainingManager.steady_vram_mb(device)
 
 
 def _evaluate_per_model(
