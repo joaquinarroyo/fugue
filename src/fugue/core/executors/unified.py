@@ -21,6 +21,7 @@ them: it comes from ``JobSpec.compile_mode``, the same for every executor
 
 from __future__ import annotations
 
+import dataclasses
 import gc
 import time
 from typing import Any
@@ -984,7 +985,13 @@ class _BucketState:
             Utils.set_seed(seeds[0])
             tr, va, tr_eval = Splitter.resolve(train_ds, test_ds, ref.split)
             tl, vl = TrainingManager.make_dataloaders(
-                tr, va, ref.batch_size, workers_per_loader, device, seeds[0]
+                tr,
+                va,
+                ref.batch_size,
+                workers_per_loader,
+                device,
+                seeds[0],
+                drop_last=ref.drop_last,
             )
             for i, job in enumerate(jobs):
                 Utils.set_seed(seeds[i])
@@ -1015,6 +1022,10 @@ class _BucketState:
                         dataset=job.dataset,
                     )
                 )
+                # Always dropped here: members holding their own partitions
+                # are stacked into one (K, B, ...) batch per step, and folds
+                # whose tails differ in size cannot be stacked. A need of
+                # this path, whatever the run asked for.
                 tl, vl = TrainingManager.make_dataloaders(
                     tr,
                     va,
@@ -1022,6 +1033,7 @@ class _BucketState:
                     workers_per_loader,
                     device,
                     seeds[i],
+                    drop_last=True,
                 )
                 loaders.append(tl)
                 val_loaders.append(vl)
@@ -1178,6 +1190,15 @@ class _BucketState:
             # on the corresponding param_group, finished sub-models keep
             # producing batches without their weights moving.
             self.epoch_mask = torch.ones(K, device=device)
+        if not self.shared_loader and not all(j.drop_last for j in jobs):
+            # The stacked path dropped the tail anyway (see above): the rows
+            # say what ran, not what was asked for.
+            print(
+                "  [unified] members with their own partitions are stacked: "
+                "the short last batch is dropped despite --keep-last-batch",
+                flush=True,
+            )
+            jobs = [dataclasses.replace(j, drop_last=True) for j in jobs]
         self.jobs = jobs
         self.seeds = seeds
         self.multi = multi

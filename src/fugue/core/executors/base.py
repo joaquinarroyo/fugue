@@ -232,6 +232,7 @@ class ExecutionStrategy(ABC):
                 if jobs
                 else ""
             ),
+            drop_last=jobs[0].drop_last if jobs else "",
             **recorded,
         )
 
@@ -247,6 +248,7 @@ class ExecutionStrategy(ABC):
         effective_nw: int,
         compile: bool = False,
         compile_mode: str = "",
+        drop_last: bool | str = "",
         **recorded: Any,
     ) -> dict[str, Any]:
         """Build the group-level metrics dict from a completed parallel run.
@@ -283,6 +285,7 @@ class ExecutionStrategy(ABC):
             "executor": executor,
             "compile": compile,
             "compile_mode": compile_mode,
+            "drop_last": drop_last,
             "max_parallel": eff_parallel,
             "num_workers": effective_nw,
             **recorded,
