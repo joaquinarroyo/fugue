@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -67,6 +68,7 @@ class TrainingManager:
         loader: DataLoader,
         device: torch.device,
         task: str = "classification",
+        amp: bool = False,
     ) -> dict[str, float]:
         """Evaluate the model on a loader: ``{"loss", "acc"}``.
 
@@ -82,7 +84,34 @@ class TrainingManager:
         # graphs.
         model = getattr(model, "_orig_mod", model)
         model.eval()
-        return get_task(task).evaluate(model, loader, device)
+        with TrainingManager.eval_context(device, amp):
+            return get_task(task).evaluate(model, loader, device)
+
+    @staticmethod
+    @contextlib.contextmanager
+    def eval_context(device: torch.device, amp: bool) -> Iterator[None]:
+        """How every executor evaluates: in the job's precision, without
+        searching convolution algorithms.
+
+        A job trained under AMP is evaluated under the same autocast, as timm,
+        Lightning and the Hugging Face Trainer do; losses still reduce in fp32
+        (autocast's policy for them). And cudnn.benchmark is off: evaluation
+        runs once, so timing algorithms for its shapes never pays back, and the
+        search reserves workspace. Evaluating in fp32 with the search on made
+        cuDNN reserve ~5 GB for the unified model's stacked grouped
+        convolutions (T4, E01), reported as the group's peak VRAM.
+        """
+        cudnn = torch.backends.cudnn
+        with (
+            cudnn.flags(
+                enabled=cudnn.enabled,
+                benchmark=False,
+                deterministic=cudnn.deterministic,
+                allow_tf32=cudnn.allow_tf32,
+            ),
+            torch.amp.autocast(device.type, enabled=amp and device.type == "cuda"),
+        ):
+            yield
 
     @staticmethod
     def _make_optimizer_scaler_crit(
@@ -176,10 +205,10 @@ class TrainingManager:
         # transforms (see Splitter.resolve), not over the shuffled, augmented
         # loader the model trained from.
         train_metrics = TrainingManager._evaluate(
-            model, train_eval_loader or train_loader, device, task=job.task
+            model, train_eval_loader or train_loader, device, task=job.task, amp=job.amp
         )
         val_metrics = TrainingManager._evaluate(
-            model, val_loader, device, task=job.task
+            model, val_loader, device, task=job.task, amp=job.amp
         )
         return total_time_s, train_metrics, val_metrics
 
