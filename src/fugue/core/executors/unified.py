@@ -1128,7 +1128,7 @@ class _BucketState:
             # heuristic keeps NCHW on its own, got 35 % slower when forced.
             options = None
             if multi._use_vmap and _member_wants_channels_last(
-                sub_models[0], in_shape, ref.batch_size, device
+                sub_models[0], tuple(in_shape), ref.batch_size
             ):
                 options = dict(torch._inductor.list_mode_options(ref.compile_mode))
                 options["force_layout_optimization"] = True
@@ -1414,9 +1414,12 @@ def _finalize(
     """Evaluate each sub-model, build per-job results, free GPU state.
 
     When the bucket shares a single loader across its K jobs (ENS, same-split
-    HPO) and is not on the vmap path, fall back to ``_evaluate_per_model``:
-    one pass evaluates all K sub-models in lockstep via MultiModel.forward,
-    saving K-1 redundant loader passes.
+    HPO), ``_evaluate_per_model`` scores all K sub-models in one pass via
+    MultiModel.forward, saving K-1 redundant loader passes -- on the vmap path
+    too: a bucket that reads its data once per step to train K models has no
+    reason to read it K times to score them, and the evaluation runs inside
+    the group's clock. Evaluated eager, as every executor evaluates (see
+    ``TrainingManager._evaluate``): a compiled forward is dropped first.
     """
     env_info = HardwareInfo.get_env_info(gpu_index=gpu_index)
     results: list[dict[str, Any]] = []
@@ -1426,13 +1429,14 @@ def _finalize(
         shared_va = K > 1 and all(
             s.val_loaders[i] is s.val_loaders[0] for i in range(K)
         )
-        use_fast = (
-            shared_tr
-            and shared_va
-            and not s.multi._use_vmap
-            and not getattr(s.multi, "_compiled", False)
-        )
+        use_fast = shared_tr and shared_va
         if use_fast:
+            if getattr(s.multi, "_compiled", False):
+                # torch.compile was set on the instance; dropping it restores
+                # the class's eager forward.
+                for target in ("forward", "forward_per_sub"):
+                    s.multi.__dict__.pop(target, None)
+                s.multi._compiled = False
             train_metrics_list = _evaluate_per_model(
                 s.multi, _train_eval_loader(s, 0, device), device, task=s.jobs[0].task
             )
@@ -1509,8 +1513,11 @@ def _train_eval_loader(s: _BucketState, i: int, device: torch.device) -> DataLoa
     )
 
 
+_LAYOUT_DECISIONS: dict[tuple, bool] = {}
+
+
 def _member_wants_channels_last(
-    model: nn.Module, in_shape, batch_size: int, device: torch.device
+    model: nn.Module, in_shape: tuple[int, ...], batch_size: int
 ) -> bool:
     """Whether Inductor would compile ``model``, alone, channels_last.
 
@@ -1519,7 +1526,25 @@ def _member_wants_channels_last(
     compiled. CPU's oneDNN shortcut is switched off so the answer is the
     one the CUDA rules give. Any failure to trace answers no, which keeps
     the bucket exactly as it compiled before.
+
+    The answer is kept per (architecture, input shape, batch size): the trace
+    runs inside the group's clock -- about a second for ResNet-50 -- and a run
+    with several buckets of the same model asks the same question each time.
+    Dense executors pay the equivalent inside their own compile.
     """
+    shapes = tuple((n, tuple(t.shape)) for n, t in model.named_parameters())
+    key = (type(model).__qualname__, in_shape, batch_size, shapes)
+    if key in _LAYOUT_DECISIONS:
+        return _LAYOUT_DECISIONS[key]
+    decision = _trace_layout_decision(model, in_shape, batch_size)
+    _LAYOUT_DECISIONS[key] = decision
+    return decision
+
+
+def _trace_layout_decision(
+    model: nn.Module, in_shape: tuple[int, ...], batch_size: int
+) -> bool:
+    """The uncached answer of :func:`_member_wants_channels_last`."""
     try:
         from torch._inductor.graph import GraphLowering
         from torch.func import functional_call
@@ -1527,6 +1552,7 @@ def _member_wants_channels_last(
 
         params = dict(model.named_parameters())
         buffers = dict(model.named_buffers())
+        device = next(iter(params.values())).device
         x = torch.empty((batch_size, *in_shape), device=device)
         was_training = model.training
         model.train()
