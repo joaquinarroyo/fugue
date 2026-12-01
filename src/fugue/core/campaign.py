@@ -104,6 +104,8 @@ class Cell:
     signature: str = ""
     #: The torch.compile mode the run will use when ``compile`` is on.
     compile_mode: str = DEFAULT_COMPILE_MODE
+    #: Whether the run drops the short last training batch.
+    drop_last: bool = True
 
     @property
     def compile_mode_csv(self) -> str:
@@ -202,6 +204,7 @@ def expand(args) -> list[Cell]:
     exps = parse_selection(args.exp, list(Registries.RUNS))
     compile_modes = {"off": [False], "on": [True], "both": [False, True]}[args.compile]
     compile_mode = getattr(args, "compile_mode", DEFAULT_COMPILE_MODE)
+    drop_last = not getattr(args, "keep_last_batch", False)
 
     cells: list[Cell] = []
     for exp in exps:
@@ -236,6 +239,7 @@ def expand(args) -> list[Cell]:
                                 rung.enabled,
                                 rung.label,
                                 compile_mode=compile_mode,
+                                drop_last=drop_last,
                             )
                         )
                     continue
@@ -248,6 +252,7 @@ def expand(args) -> list[Cell]:
                             scheduler,
                             signature=signatures[compiled],
                             compile_mode=compile_mode,
+                            drop_last=drop_last,
                         )
                     )
     return cells
@@ -310,6 +315,9 @@ def done_count(
                     and row["executor"] == cell.executor
                     and row["compile"] == str(cell.compile)
                     and row.get("compile_mode", "") == cell.compile_mode_csv
+                    # Blank in rows from before the column, which ran under
+                    # another rule: never counted as this cell.
+                    and row.get("drop_last", "") == str(cell.drop_last)
                     and row.get("timestamp", "") >= since
                     and row.get("features", "") == expected
                     and (not scheduled or row.get("scheduler") == cell.scheduler)

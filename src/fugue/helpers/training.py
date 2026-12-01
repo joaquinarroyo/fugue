@@ -42,6 +42,10 @@ class JobSpec:
     #: Forwarded to ``torch.compile`` when ``compile`` is on, by every executor.
     #: Recorded in the results so runs compiled differently are not mixed.
     compile_mode: str = DEFAULT_COMPILE_MODE
+    #: Whether the training loader drops its short last batch (see
+    #: ``TrainingManager.make_dataloaders``). Set once per run, the same for
+    #: every executor; ``--keep-last-batch`` turns it off.
+    drop_last: bool = True
     #: Max L2 norm of the gradient, clipped before each optimizer step; None
     #: leaves it alone. Only a recipe that needs it sets it (E17's transformer:
     #: SGD at lr 5.0 diverges without it).
@@ -192,6 +196,7 @@ class TrainingManager:
             "split_id": job.split.split_id,
             "train_frac": job.split.train_frac,
             "compile_mode": recorded_compile_mode(job.compile, job.compile_mode),
+            "drop_last": job.drop_last,
             "extra": dict(job.extra),
         }
 
@@ -210,6 +215,7 @@ class TrainingManager:
                 job_dict.get("compile", False),
                 job_dict.get("compile_mode", DEFAULT_COMPILE_MODE),
             ),
+            "drop_last": job_dict.get("drop_last", True),
             "extra": dict(tuple(pair) for pair in job_dict.get("extra", [])),  # type: ignore[misc]
         }
 
@@ -238,6 +244,7 @@ class TrainingManager:
             "task": job.task,
             "compile": job.compile,
             "compile_mode": job.compile_mode,
+            "drop_last": job.drop_last,
             "grad_clip": job.grad_clip,
             "extra": [list(pair) for pair in job.extra],
             "seed": seed,
@@ -262,6 +269,7 @@ class TrainingManager:
             task=d.get("task", "classification"),
             compile=d.get("compile", False),
             compile_mode=d.get("compile_mode", DEFAULT_COMPILE_MODE),
+            drop_last=d.get("drop_last", True),
             grad_clip=d.get("grad_clip"),
             extra=tuple(tuple(pair) for pair in d.get("extra", [])),  # type: ignore[misc]
         )
@@ -275,15 +283,20 @@ class TrainingManager:
         num_workers: int,
         device: torch.device,
         seed: int,
-        *,
-        drop_last_train: bool = False,
+        drop_last: bool = True,
     ) -> tuple[DataLoader, DataLoader]:
         """Create train and val DataLoaders with standard benchmark settings.
 
-        ``drop_last_train`` is opt-in for callers that need static train-batch
-        shapes (the unified model, whose K sub-models share one captured step).
-        The standard loop keeps the short last batch: under ``reduce-overhead``
-        it costs one extra graph per distinct shape, not a failure.
+        By default (``drop_last``, the job's) the training loader drops the
+        short last batch, for every executor:
+        every step then has the same shape. Kept, it made torch.compile
+        recompile at the end of the first epoch with the batch dimension
+        symbolic, and Inductor lays out a graph with dynamic shapes NCHW
+        (pytorch#102670): a dense model compiled channels_last trained NCHW
+        from its second epoch on, while the unified model, whose vmap graphs
+        stay static, did not. Shuffled every epoch, the samples dropped are
+        different each time. A training set smaller than one batch keeps its
+        only batch.
         """
         use_pin = device.type == "cuda"
         mp_ctx = "fork" if num_workers > 0 else None
@@ -301,7 +314,7 @@ class TrainingManager:
             persistent_workers=(num_workers > 0),
             worker_init_fn=w_init_fn,
             multiprocessing_context=mp_ctx,
-            drop_last=drop_last_train,
+            drop_last=drop_last and len(train_subset) >= batch_size,
         )
         val_loader = DataLoader(
             val_subset,
@@ -314,6 +327,18 @@ class TrainingManager:
             multiprocessing_context=mp_ctx,
         )
         return train_loader, val_loader
+
+    @staticmethod
+    def trained_samples(loader: DataLoader, dataset_size: int) -> int:
+        """How many samples an epoch of *loader* trains on.
+
+        Not ``len(dataset)``: the training loader drops its short last batch
+        (see :meth:`make_dataloaders`), and counting the dataset would credit
+        every executor with samples it never saw.
+        """
+        if loader.drop_last:
+            return len(loader) * (loader.batch_size or 0)
+        return dataset_size
 
     @staticmethod
     def make_eval_loader(
@@ -417,7 +442,13 @@ class TrainingManager:
         model = TrainingManager.maybe_compile(model, job, device)
 
         train_loader, val_loader = TrainingManager.make_dataloaders(
-            train_subset, val_subset, job.batch_size, num_workers, device, seed
+            train_subset,
+            val_subset,
+            job.batch_size,
+            num_workers,
+            device,
+            seed,
+            drop_last=job.drop_last,
         )
 
         # GPU Monitor (only in sequential mode; parallel uses group-level monitor)
@@ -426,7 +457,7 @@ class TrainingManager:
             gpu_mon = GPUMonitor(gpu_index=gpu_index)
             gpu_mon.start()
 
-        train_size = len(train_subset)
+        train_size = TrainingManager.trained_samples(train_loader, len(train_subset))
         total_time_s, train_metrics, val_metrics = TrainingManager._run_training_loop(
             job,
             model,

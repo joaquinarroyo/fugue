@@ -241,6 +241,7 @@ class ExperimentRunner:
         save_results: bool = True,
         compile: bool = False,
         compile_mode: str = DEFAULT_COMPILE_MODE,
+        keep_last_batch: bool = False,
         scheduler: str = "fifo",
         features=None,
         max_parallel: int | None = None,
@@ -259,6 +260,8 @@ class ExperimentRunner:
             compile: Whether to torch.compile each job's model
             compile_mode: The torch.compile mode, applied to every job whatever
                 the executor
+            keep_last_batch: Keep the short last training batch, for every
+                executor (the default drops it; see make_dataloaders)
             scheduler: Ray Tune trial scheduler for HPO+ray runs (fifo, asha, median, hyperband)
             features: The executor's own feature object, when it declares one
             max_parallel: Cap on concurrent units, overriding the estimate
@@ -304,7 +307,12 @@ class ExperimentRunner:
         # Set here, once, rather than by each workload: the mode is a property
         # of the run, and a workload that forgot to pass it on would compile in
         # the default mode while the command line said otherwise.
-        jobs = [dataclasses.replace(job, compile_mode=compile_mode) for job in jobs]
+        jobs = [
+            dataclasses.replace(
+                job, compile_mode=compile_mode, drop_last=not keep_last_batch
+            )
+            for job in jobs
+        ]
 
         print(
             f"\n[Benchmark] Running {exp_id} ({self._mode}) with {len(jobs)} jobs using '{executor_name}' executor\n"
@@ -579,6 +587,8 @@ def execute(args: argparse.Namespace) -> int:
             shared.append("--deterministic")
         shared += ["--split-seed", str(args.split_seed)]
         shared += ["--compile-mode", args.compile_mode]
+        if getattr(args, "keep_last_batch", False):
+            shared.append("--keep-last-batch")
         if adhoc:
             shared += _adhoc_argv(args)
         if args.no_save_results:
@@ -635,6 +645,7 @@ def execute(args: argparse.Namespace) -> int:
         save_results=not args.no_save_results,
         compile=cell.compile,
         compile_mode=args.compile_mode,
+        keep_last_batch=bool(getattr(args, "keep_last_batch", False)),
         # A cell carries no scheduler when its jobs are not trials; the
         # executor still gets its default, which it does not use there.
         scheduler=cell.scheduler or default_scheduler(cell.executor),

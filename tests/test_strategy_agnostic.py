@@ -134,6 +134,7 @@ def _groups_csv(tmp_path: Path, **row: str) -> Path:
         "executor": "mp",
         "compile": "False",
         "compile_mode": "",
+        "drop_last": "True",
         "timestamp": "20261201_000000",
         "features": "",
         "scheduler": "",

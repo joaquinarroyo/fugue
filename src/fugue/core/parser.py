@@ -167,6 +167,12 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"torch.compile mode, the same for every executor (default: {DEFAULT_COMPILE_MODE})",
     )
     p.add_argument(
+        "--keep-last-batch",
+        action="store_true",
+        help="Keep the short last training batch, for every executor "
+        "(default: dropped, so every step has the same shape)",
+    )
+    p.add_argument(
         "--scheduler",
         nargs="+",
         default=None,

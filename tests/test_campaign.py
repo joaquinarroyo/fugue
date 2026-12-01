@@ -157,6 +157,7 @@ def _write_groups(tmp_path, rows: list[dict[str, str]]):
         "executor",
         "compile",
         "compile_mode",
+        "drop_last",
         "scheduler",
         "timestamp",
         "features",
@@ -164,8 +165,29 @@ def _write_groups(tmp_path, rows: list[dict[str, str]]):
     with open(path, "w", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=fields)
         writer.writeheader()
-        writer.writerows(rows)
+        # Rows written under the current rule unless a test says otherwise.
+        writer.writerows([{"drop_last": "True", **row} for row in rows])
     return path
+
+
+def test_done_count_separates_the_last_batch_rule(tmp_path) -> None:
+    """Rows from before the column ran under another rule and never count."""
+    row = {
+        "exp_id": "E01",
+        "executor": "seq",
+        "compile": "False",
+        "scheduler": "",
+        "timestamp": "20261201_120000",
+        "features": "",
+    }
+    path = _write_groups(
+        tmp_path,
+        [{**row, "drop_last": ""}, {**row, "drop_last": "False"}],
+    )
+    assert campaign.done_count(Cell("E01", "seq", False), "", path) == 0
+    assert (
+        campaign.done_count(Cell("E01", "seq", False, drop_last=False), "", path) == 1
+    )
 
 
 def test_done_count_reads_quoted_feature_signatures(tmp_path) -> None:
