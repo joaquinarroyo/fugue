@@ -43,7 +43,7 @@ from fugue.helpers.hardware import (
     optimize_cluster_layout,
     workers_for_concurrency,
 )
-from fugue.helpers.optimizers import get_optimizer
+from fugue.helpers.optimizers import build_optimizer, get_optimizer
 from fugue.helpers.registries import Registries
 from fugue.helpers.splitting import Splitter
 from fugue.helpers.stacked_optim import (
@@ -208,6 +208,9 @@ class _Float32BatchNormMixin(nn.modules.batchnorm._BatchNorm):
     #: ``Tensor | Module``, because that is what ``nn.Module``'s
     #: ``__getattr__`` can return in general.
     stat_gate: torch.Tensor
+    #: Whether the gate can ever close. Set by the owning MultiModel from what
+    #: its bucket knows (see _BucketState); True is the safe default.
+    stat_gating: bool = True
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -238,7 +241,10 @@ class _Float32BatchNormMixin(nn.modules.batchnorm._BatchNorm):
             self.training,
             self.momentum,
             self.eps,
-            self.stat_gate,
+            # A Python 1.0 when no member of the bucket can stop before the
+            # others: the gate would never close, and as a tensor it costs a
+            # few extra ops per layer per step under vmap. Same update either way.
+            self.stat_gate if self.stat_gating else 1.0,
         )
 
 
@@ -404,11 +410,6 @@ class MultiModel(nn.Module):
             self.use_streams = False  # vmap replaces stream concurrency
             self._use_vmap = True
 
-        # cuDNN can use NHWC kernels natively when the input is channels_last,
-        # avoiding the ~280 NCHW↔NHWC conversion kernels per step that the
-        # profile flagged. Detect once at construction (Conv2d presence).
-        self._has_conv2d = any(isinstance(m, nn.Conv2d) for m in models[0].modules())
-
         # Set by the bucket when it wraps one of the forwards. The evaluation
         # fast path reads it to stay off a compiled module; it read it before
         # anything wrote it, so the guard was dead and the fast path ran on
@@ -432,6 +433,26 @@ class MultiModel(nn.Module):
         return torch.stack(outs, dim=0)
 
     @staticmethod
+    def _enter_stream(
+        s: torch.cuda.Stream, device: torch.device, *tensors: torch.Tensor
+    ) -> None:
+        """Order a sub-model's side stream after the stream that feeds it.
+
+        The input and the weights are written on the current stream: the copy
+        handed over by the bucket, and the previous step's optimizer update.
+        Without this wait the side stream starts the forward on whatever is
+        there, reading a half-copied batch and half-updated weights. It is
+        silent and grows with how much work is in flight: on the L4 ablation
+        LeNet trained, ResNet-50 stayed at chance and VGG16 and XLM-RoBERTa
+        diverged, in exactly the K=1 buckets (E16, E17) where this path runs.
+        ``record_stream`` keeps the caching allocator from handing the input's
+        block out again while the side stream still reads it.
+        """
+        s.wait_stream(torch.cuda.current_stream(device))
+        for t in tensors:
+            t.record_stream(s)
+
+    @staticmethod
     def _wait_streams(streams: list[torch.cuda.Stream], device: torch.device) -> None:
         """Make whatever stream is current wait for ``streams`` before reading
         their outputs. Cheaper than ``torch.cuda.synchronize(device)`` because
@@ -440,6 +461,14 @@ class MultiModel(nn.Module):
         cur = torch.cuda.current_stream(device)
         for s in streams:
             cur.wait_stream(s)
+
+    @staticmethod
+    def _hand_back(outs: list[torch.Tensor], device: torch.device) -> None:
+        """The outputs were allocated on the side streams and are read, and
+        later freed, on the current one: tie their blocks to it as well."""
+        cur = torch.cuda.current_stream(device)
+        for o in outs:
+            o.record_stream(cur)
 
     # ------------------------------------------------------------------
     # K > 1 vmap helpers
@@ -450,7 +479,8 @@ class MultiModel(nn.Module):
     ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
         params = {k.replace(self._SEP, "."): v for k, v in self._vparams.items()}
         buffers: dict[str, torch.Tensor] = {}
-        for k in [*self._vbuffers_keys, *self._vgate_keys]:
+        gates = self._vgate_keys if self._stat_gating else []
+        for k in [*self._vbuffers_keys, *gates]:
             buffers[k] = getattr(self, f"_vbuf_{k.replace('.', self._SEP)}")
         return params, buffers
 
@@ -510,32 +540,27 @@ class MultiModel(nn.Module):
         dt = torch.get_autocast_dtype("cuda")
         return x if x.dtype == dt else x.to(dt)
 
-    def _maybe_channels_last(self, x: torch.Tensor) -> torch.Tensor:
-        if self._has_conv2d and x.is_cuda and x.dim() == 4:
-            return x.contiguous(memory_format=torch.channels_last)
-        return x
-
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self._use_vmap:
             params, buffers = self._vmap_params_buffers()
             params = self._cast_for_autocast(params)
             x = self._cast_input_for_autocast(x)
-            x = self._maybe_channels_last(x)
             out = vmap(self._vmap_fwd, in_dims=(0, 0, None), randomness="different")(
                 params, buffers, x
             )
             return self._post_vmap(out)
 
         device = x.device
-        x = self._maybe_channels_last(x)
         self._ensure_streams(device)
         if self._streams is None:
             return self._post([m(x) for m in self.models])
         outs: list[torch.Tensor] = [None] * len(self.models)  # type: ignore[list-item]
         for i, (m, s) in enumerate(zip(self.models, self._streams)):
+            self._enter_stream(s, device, x)
             with torch.cuda.stream(s):
                 outs[i] = m(x)
         self._wait_streams(self._streams, device)
+        self._hand_back(outs, device)
         return self._post(outs)
 
     def forward_per_sub(self, xs: torch.Tensor) -> torch.Tensor:
@@ -544,9 +569,6 @@ class MultiModel(nn.Module):
             params, buffers = self._vmap_params_buffers()
             params = self._cast_for_autocast(params)
             xs = self._cast_input_for_autocast(xs)
-            # xs is 5D (K, B, C, H, W); channels_last only applies per-slice
-            # under vmap, so we leave it untouched here. The slices inside
-            # vmap inherit the correct stride from the stacked input.
             out = vmap(self._vmap_fwd, in_dims=(0, 0, 0), randomness="different")(
                 params, buffers, xs
             )
@@ -558,10 +580,29 @@ class MultiModel(nn.Module):
             return self._post([m(xs[i]) for i, m in enumerate(self.models)])
         outs: list[torch.Tensor] = [None] * len(self.models)  # type: ignore[list-item]
         for i, (m, s) in enumerate(zip(self.models, self._streams)):
+            self._enter_stream(s, device, xs)
             with torch.cuda.stream(s):
                 outs[i] = m(xs[i])
         self._wait_streams(self._streams, device)
+        self._hand_back(outs, device)
         return self._post(outs)
+
+    _stat_gating: bool = True
+
+    def set_stat_gating(self, enabled: bool) -> None:
+        """Say whether any sub-model can stop before the others.
+
+        The BatchNorm layers cannot know: whether a member stops early is a
+        property of the bucket — its epochs and its loader lengths — not of a
+        layer. When none can, the gate never closes, and leaving it on only
+        adds a few ops per BatchNorm layer per step under vmap (a stacked
+        buffer through functional_call, the momentum as a tensor). Off, each
+        layer updates with a Python 1.0: the same arithmetic, fewer kernels.
+        """
+        self._stat_gating = enabled
+        for mod in self.modules():
+            if isinstance(mod, _Float32BatchNormMixin):
+                mod.stat_gating = enabled
 
     def close_stat_gates(self, i: int) -> None:
         """Stop sub-model ``i`` from tracking normalisation statistics.
@@ -749,13 +790,12 @@ def _build_bucket_optimizer(
     device: torch.device,
     *,
     collapse: bool = True,
-    use_fused_kernel: bool = True,
 ) -> torch.optim.Optimizer:
-    """Build a bucket-wide optimizer with fused/foreach kernels on CUDA.
+    """Build a bucket-wide optimizer through the shared builder (fused on CUDA).
 
-    Unified-model-only helper: avoids touching the shared
-    ``TrainingManager._make_optimizer_scaler_crit`` so seq/MPS/Ray
-    comparability against existing master CSVs is preserved.
+    The param_group layout is the unified model's own business; the optimizer
+    implementation is not, and comes from ``build_optimizer`` like every other
+    executor's.
 
     When ``multi._use_vmap`` is ``True`` (K > 1 homogeneous bucket), the
     stacked parameters live directly on ``multi`` (via ``_vparams``), so
@@ -784,8 +824,6 @@ def _build_bucket_optimizer(
     first_lr = jobs[0].lr
     first_kwargs = dict(jobs[0].optimizer_kwargs)
 
-    use_fused = device.type == "cuda" and use_fused_kernel
-
     if multi._use_vmap:
         # Stacked params leave no way to give each sub-model its own
         # param_group: every tensor covers all K at once. As long as the jobs
@@ -802,18 +840,14 @@ def _build_bucket_optimizer(
         if not uniform_hparams or not uniform_epochs:
             return _build_stacked_optimizer(jobs, multi, name)
 
+        # ``_vparams``, not ``multi.parameters()``: the latter also yields the
+        # unstacked template's parameters (see _build_stacked_optimizer), which
+        # never get a gradient -- and now that momentum buffers are created up
+        # front, they would have cost a whole model of zeros in VRAM.
         vmap_params: list[dict[str, Any]] = [
-            {"params": list(multi.parameters()), "lr": first_lr, **first_kwargs}
+            {"params": list(multi._vparams.values()), "lr": first_lr, **first_kwargs}
         ]
-        match name:
-            case "sgd":
-                return torch.optim.SGD(vmap_params, lr=first_lr, foreach=use_fused)
-            case "adam":
-                return torch.optim.Adam(vmap_params, lr=first_lr, fused=use_fused)
-            case "adamw":
-                return torch.optim.AdamW(vmap_params, lr=first_lr, fused=use_fused)
-            case _:
-                raise ValueError(f"Unsupported optimizer: {name}")
+        return build_optimizer(name, vmap_params, lr=first_lr)
 
     models = list(multi.models)
     all_same = all(
@@ -831,22 +865,9 @@ def _build_bucket_optimizer(
             {"params": list(m.parameters()), "lr": j.lr, **dict(j.optimizer_kwargs)}
             for j, m in zip(jobs, models)
         ]
-    # When use_fused_kernel is False we must NOT pass fused=False explicitly
-    # (that disables both fused and foreach paths, slowing the step). Match
-    # b0b222d by letting PyTorch pick its default (_foreach=True on CUDA).
-    # Annotated: inferred as dict[str, bool], the ** splat is then matched
-    # against the third positional parameter (betas) instead of a keyword.
-    extra: dict[str, Any] = {"fused": True} if use_fused else {}
-    extra_foreach: dict[str, Any] = {"foreach": True} if use_fused else {}
-    match name:
-        case "sgd":
-            return torch.optim.SGD(param_groups, lr=first_lr, **extra_foreach)
-        case "adam":
-            return torch.optim.Adam(param_groups, lr=first_lr, **extra)
-        case "adamw":
-            return torch.optim.AdamW(param_groups, lr=first_lr, **extra)
-        case _:
-            raise ValueError(f"Unsupported optimizer: {name}")
+    # The same builder as every other executor: fused on CUDA, whatever path
+    # this bucket takes (dispatcher or lockstep).
+    return build_optimizer(name, param_groups, lr=first_lr)
 
 
 def _unfused_loss(
@@ -899,6 +920,26 @@ def group_by_homogeneity(jobs: list[JobSpec]) -> list[list[JobSpec]]:
     return list(buckets.values())
 
 
+def loader_count(jobs: list[JobSpec]) -> int:
+    """How many DataLoaders a bucket of these jobs trains from.
+
+    One when every job cuts the dataset the same way — an ensemble, or HPO
+    trials over one partition — since a single loader can feed them all; one
+    per job otherwise (CV folds). The one place this is decided: the bucket
+    builds its loaders from it and the layout is planned from it, so the
+    worker budget covers exactly the loaders that will exist.
+    """
+    if not jobs:
+        return 0
+    ref = jobs[0].split
+    return 1 if all(j.split.same_partition_as(ref) for j in jobs) else len(jobs)
+
+
+def _loaders_in(jobs: list[JobSpec]) -> int:
+    """Loaders across every bucket ``jobs`` splits into, all in one process."""
+    return sum(loader_count(b) for b in group_by_homogeneity(jobs))
+
+
 class _BucketState:
     """Per-bucket runtime state for the homogeneous trainer.
 
@@ -915,6 +956,7 @@ class _BucketState:
         device: torch.device,
         device_type: str,
         train_ds,
+        test_ds,
         n_classes: int,
         in_shape,
         num_workers: int,
@@ -938,6 +980,7 @@ class _BucketState:
         sub_models: list[nn.Module] = []
         loaders: list[DataLoader] = []
         val_loaders: list[DataLoader] = []
+        train_evals: list[Any] = []
         sizes: list[int] = []
         # Shared-loader: when all jobs split the same dataset slice, one
         # DataLoader suffices — saves K× input GPU memory and K prefetch
@@ -946,31 +989,21 @@ class _BucketState:
         # Asked of the spec rather than compared field by field: a workload
         # mints a distinct split_id per job as an identifier, so K HPO trials
         # over one partition carry K unequal specs and `==` said they differed.
-        self.shared_loader: bool = all(
-            j.split.same_partition_as(ref.split) for j in jobs
-        )
-        # Workers allocation: 1 shared loader gets the full budget; K separate
-        # loaders split it. The budget is a total, so the split is a division
-        # and nothing more — the floor of 2 that used to be here was applied to
-        # *each* loader, which turned a budget of 8 over 6 jobs into 12 worker
-        # processes for the training loaders and 12 more once the validation
-        # ones spawn. A bucket that cannot afford a worker per loader gets
-        # zero, which is what the budget says.
-        K_bucket = len(jobs)
-        workers_per_loader = (
-            num_workers if self.shared_loader else max(0, num_workers // K_bucket)
-        )
+        self.shared_loader: bool = loader_count(jobs) == 1
+        # Workers per loader, whichever kind: the layout was planned for
+        # ``loader_count(jobs)`` loaders (see UnifiedModelExecutor), so each one
+        # gets the per-loader count it was planned with — the same unit as an
+        # MPS or Ray job, which feeds one loader of its own. Splitting a single
+        # total among K fold loaders, as before, charged the unified model one
+        # job's workers for the data pipeline of K.
+        workers_per_loader = num_workers
         if self.shared_loader:
             Utils.set_seed(seeds[0])
-            tr, va = Splitter.make_split(train_ds, ref.split)
-            if tr is None:
-                tr = train_ds
-            if va is None:
-                va = tr
+            tr, va, tr_eval = Splitter.resolve(train_ds, test_ds, ref.split)
             # drop_last_train: True when the bucket dispatcher / vmap path runs
             # (needed for static shape under vectorised loss / CUDA Graph
-            # capture). False for the lockstep fast-path to byte-match the
-            # b0b222d UnifiedTrainerEnsemble baseline the thesis reports.
+            # capture). False for the lockstep fast-path, which stacks nothing
+            # and is not compiled per bucket shape.
             tl, vl = TrainingManager.make_dataloaders(
                 tr,
                 va,
@@ -993,16 +1026,14 @@ class _BucketState:
             n_jobs = len(jobs)
             loaders = [tl] * n_jobs
             val_loaders = [vl] * n_jobs
+            train_evals = [tr_eval] * n_jobs
             sizes = [_trained_samples(tl, len(tr))] * n_jobs
         else:
             # K separate DataLoaders — splits differ (CV folds, varied data splits).
             for i, job in enumerate(jobs):
                 Utils.set_seed(seeds[i])
-                tr, va = Splitter.make_split(train_ds, job.split)
-                if tr is None:
-                    tr = train_ds
-                if va is None:
-                    va = tr
+                tr, va, tr_eval = Splitter.resolve(train_ds, test_ds, job.split)
+                train_evals.append(tr_eval)
                 sub_models.append(
                     Registries.get_model(
                         job.model,
@@ -1033,12 +1064,6 @@ class _BucketState:
             use_streams=use_streams,
             use_vmap=features.vectorized_fwd,
         ).to(device)
-        # channels_last memory format experiment was a net regression on
-        # ENS K=7 ResNet18 (E02: +6% vs the report) — cuDNN picks NHWC
-        # kernels but the params stay NCHW, forcing K-fold reordering each
-        # step. Disabled by default; can be re-enabled per bucket if a
-        # future model benefits.
-        self.channels_last = False
         multi.train()
 
         scaler = (
@@ -1062,16 +1087,13 @@ class _BucketState:
         #   - eager + async finish (CV folds / HPO with varied epochs):
         #     collapse=False → K param_groups → freeze-on-finish via lr=0
         lockstep_capable = self.shared_loader and len({j.epochs for j in jobs}) == 1
-        # For the lockstep fast-path, use the same Adam/SGD default kwargs as
-        # the b0b222d reference (no fused= / foreach= kernel hint).  The
-        # tuned-fused kernel measurably regressed ENS K=7 by ~5%.  Other
-        # paths (vmap, bucket-dispatcher) keep the fused/foreach hint.
+        # Every path, lockstep included, builds its optimizer like every other
+        # executor does: the implementation is not a unified-model choice.
         opt_fused = _build_bucket_optimizer(
             jobs,
             multi,
             device,
             collapse=lockstep_capable,
-            use_fused_kernel=not lockstep_path,
         )
 
         # Compile AFTER optimizer is wired: parameters stay valid because
@@ -1153,11 +1175,10 @@ class _BucketState:
                 if (device.type == "cuda" and not ref.compile and features.streams)
                 else None
             )
-            self.iters = (
-                [iter(loaders[0])]
-                if self.shared_loader
-                else [iter(tl) for tl in loaders]
-            )
+            # Created on the first step, inside the training clock, as the
+            # standard loop does: iter() is what forks the DataLoader workers
+            # and starts prefetching, and doing it here charged that to setup.
+            self.iters = []
             self.epochs_done = [0] * K
             # Per-sub-model loss-mask: 1.0 while training, 0.0 once the
             # sub-model exhausts its epoch budget.  Combined with lr=0 freeze
@@ -1169,14 +1190,37 @@ class _BucketState:
         self.multi = multi
         self.loaders = loaders
         self.val_loaders = val_loaders
+        # The training samples through the test-time transforms, per job, for
+        # the training metrics (see Splitter.resolve); and what their loaders
+        # are built with, the same as the training ones.
+        self.train_evals = train_evals
+        self.eval_workers = workers_per_loader
         self.sizes = sizes
         self.opt_fused = opt_fused
         self.scaler = scaler
         self.device_type = device_type
+        clips = {j.grad_clip for j in jobs}
+        if len(clips) > 1:
+            raise ValueError(
+                f"one bucket mixes grad_clip values {sorted(clips, key=str)}"
+            )
+        self.grad_clip: float | None = clips.pop()
+        if self.grad_clip is not None and multi._use_vmap:
+            # A norm over the stacked parameters would couple the sub-models:
+            # clipping has to be per member, which the vmap path does not do.
+            raise NotImplementedError(
+                "grad_clip with vectorised sub-models (K > 1 under vmap) is not supported"
+            )
         # Stored for eval materialisation of vmap sub-models.
         self.n_classes = n_classes
         self.in_shape = in_shape
         self.max_epochs = [j.epochs for j in jobs]
+        # Every member finishing on the same step means none ever trains on
+        # after its own budget, so the BatchNorm gate never closes and can be
+        # left out. Steps, not epochs: K folds with equal epochs but loaders of
+        # different lengths still finish apart.
+        steps = {e * len(tl) for e, tl in zip(self.max_epochs, self.loaders)}
+        multi.set_stat_gating(len(steps) > 1)
 
     def fully_done(self) -> bool:
         return self.active_count == 0
@@ -1254,8 +1298,8 @@ class UnifiedTrainer:
         for b in buckets:
             name = b[0].dataset
             if name not in ds_cache:
-                ds, _, n_cls, ishape = Registries.get_dataset(name)
-                ds_cache[name] = (ds, n_cls, ishape)
+                ds, test, n_cls, ishape = Registries.get_dataset(name)
+                ds_cache[name] = (ds, test, n_cls, ishape)
 
         # Decide ahead of state construction whether the (single) bucket will
         # take the lockstep fast path: shared split + uniform epoch budget.
@@ -1270,7 +1314,7 @@ class UnifiedTrainer:
 
         states: list[_BucketState] = []
         for b in buckets:
-            ds, n_cls, ishape = ds_cache[b[0].dataset]
+            ds, test, n_cls, ishape = ds_cache[b[0].dataset]
             states.append(
                 _BucketState(
                     jobs=b,
@@ -1278,6 +1322,7 @@ class UnifiedTrainer:
                     device=device,
                     device_type=device_type,
                     train_ds=ds,
+                    test_ds=test,
                     n_classes=n_cls,
                     in_shape=ishape,
                     num_workers=num_workers,
@@ -1368,7 +1413,7 @@ def _finalize(
         )
         if use_fast:
             train_metrics_list = _evaluate_per_model(
-                s.multi, s.loaders[0], device, task=s.jobs[0].task
+                s.multi, _train_eval_loader(s, 0, device), device, task=s.jobs[0].task
             )
             val_metrics_list = _evaluate_per_model(
                 s.multi, s.val_loaders[0], device, task=s.jobs[0].task
@@ -1404,7 +1449,10 @@ def _finalize(
                 else:
                     sub_for_eval = s.multi.models[i]
                 train_m = TrainingManager._evaluate(
-                    sub_for_eval, s.loaders[i], device, task=job.task
+                    sub_for_eval,
+                    _train_eval_loader(s, i, device),
+                    device,
+                    task=job.task,
                 )
                 val_m = TrainingManager._evaluate(
                     sub_for_eval, s.val_loaders[i], device, task=job.task
@@ -1427,6 +1475,49 @@ def _finalize(
     return results, T_group
 
 
+def _train_eval_loader(s: _BucketState, i: int, device: torch.device) -> DataLoader:
+    """Job ``i``'s training samples, in order and without augmentation.
+
+    The training metrics used to be read off the training loader itself:
+    shuffled, augmented and with ``drop_last`` on the dispatcher, so they
+    covered fewer samples than every other executor's, seen through random
+    crops. Same loader every executor now builds for this pass.
+    """
+    return TrainingManager.make_eval_loader(
+        s.train_evals[i], s.jobs[i].batch_size, s.eval_workers, device, s.seeds[i]
+    )
+
+
+def _check_gating(s: _BucketState) -> None:
+    """With the gate off, nobody may finish while others still train.
+
+    The bucket switched it off having worked out that every member ends on
+    the same step. A member ending early means that was wrong, and it would
+    then go on updating BatchNorm on batches it no longer trains on: fail
+    where it can be seen instead of measuring the wrong statistics.
+    """
+    if not s.multi._stat_gating and 0 < s.active_count < len(s.jobs):
+        raise RuntimeError(
+            "a sub-model finished before the rest of its bucket with the "
+            "BatchNorm gate switched off"
+        )
+
+
+def _clip_grads(s: _BucketState, scaler: torch.amp.GradScaler | None) -> None:
+    """Clip each sub-model's gradient norm, between backward and step.
+
+    Per member, so one model's gradient never shrinks another's. Under AMP the
+    gradients are unscaled first, or the threshold would apply to the scaled
+    values; GradScaler.step knows they already were.
+    """
+    if s.grad_clip is None:
+        return
+    if scaler is not None:
+        scaler.unscale_(s.opt_fused)
+    for m in s.multi.models:
+        torch.nn.utils.clip_grad_norm_(m.parameters(), s.grad_clip)
+
+
 def _run_lockstep(s: _BucketState, device: torch.device) -> None:
     """Fast path for single-bucket + shared_loader + lockstep epochs.
 
@@ -1436,10 +1527,10 @@ def _run_lockstep(s: _BucketState, device: torch.device) -> None:
     Reuses ``MultiModel.forward`` and the bucket's resolved task kernels
     (with mask=None since active_count==K for the full run by construction).
     """
-    # Loop kept byte-identical to b0b222d UnifiedTrainerEnsemble.run so the
-    # ENS single-bucket path reproduces the reference timings of the report.
-    # Any extra abstractions (loss_fn dispatch, channels_last, multi.forward
-    # direct calls) measurably regressed E02 K=7 by +5% vs the report.
+    # A plain loop: extra abstractions here (loss_fn dispatch, multi.forward
+    # direct calls) measurably regressed E02 K=7 by +5%. It no longer matches
+    # the b0b222d reference byte for byte -- the optimizer is the shared fused
+    # one and the batch order comes from the job's seeded generator.
     ref = s.jobs[0]
     loader = s.loaders[0]
     multi = s.multi
@@ -1458,11 +1549,13 @@ def _run_lockstep(s: _BucketState, device: torch.device) -> None:
                 with torch.amp.autocast(device_type):
                     total = lockstep_loss(multi(x), y)
                 scaler.scale(total).backward()
+                _clip_grads(s, scaler)
                 scaler.step(opt)
                 scaler.update()
             else:
                 total = lockstep_loss(multi(x), y)
                 total.backward()
+                _clip_grads(s, None)
                 opt.step()
         for job in s.jobs:
             print(
@@ -1526,6 +1619,10 @@ def _step_bucket(
     replay rather than per-sub-model side streams.
     """
     K = len(s.jobs)
+    if not s.iters:
+        s.iters = (
+            [iter(s.loaders[0])] if s.shared_loader else [iter(tl) for tl in s.loaders]
+        )
 
     def _finish_sub(i: int) -> None:
         s.finish_times[i] = time.time() - t0
@@ -1533,7 +1630,8 @@ def _step_bucket(
         # Normalisation statistics are the case neither the mask nor the lr
         # covers: BatchNorm writes its buffers from the forward, and the
         # forward is exactly what has to keep running.
-        s.multi.close_stat_gates(i)
+        if s.multi._stat_gating:
+            s.multi.close_stat_gates(i)
         # The mask stops sub-model i contributing to the loss, so its gradient
         # becomes zero. That alone does not hold its weights still: momentum
         # keeps applying a velocity that decays only as momentum**n, Adam keeps
@@ -1542,6 +1640,10 @@ def _step_bucket(
         # of those is scaled by lr, so zeroing it is what actually freezes the
         # member — the mask keeps the dispatched shape constant, the lr keeps
         # the weights still.
+        #
+        # Statistics: closed only where the bucket said a member can stop
+        # early. Where it said none can, everyone finishes on this same step
+        # and no forward follows, so there is nothing to close.
         if isinstance(s.opt_fused, _SlicedStacked):
             # Vectorised path: one param_group per sub-model inside the
             # stacked optimizer.
@@ -1570,12 +1672,15 @@ def _step_bucket(
                     )
                     if s.epochs_done[i] >= s.max_epochs[i]:
                         _finish_sub(i)
+            if s.fully_done():
+                # Everyone just finished: a step now would train no one and,
+                # with the gate off, still move BatchNorm's statistics.
+                return
+            _check_gating(s)
             s.iters[0] = iter(s.loaders[0])
             x, y = next(s.iters[0])
         x = x.to(device, non_blocking=True)
         y = y.to(device, non_blocking=True)
-        if s.channels_last and x.dim() == 4:
-            x = x.contiguous(memory_format=torch.channels_last)
         _hand_off_to_stream(s, device, single_bucket, x, y)
 
         def _loss_fn(yp: torch.Tensor) -> torch.Tensor:
@@ -1594,12 +1699,14 @@ def _step_bucket(
                     yp = s.multi.forward(x)
                     total = _loss_fn(yp)
                 s.scaler.scale(total).backward()
+                _clip_grads(s, s.scaler)
                 s.scaler.step(s.opt_fused)
                 s.scaler.update()
             else:
                 yp = s.multi.forward(x)
                 total = _loss_fn(yp)
                 total.backward()
+                _clip_grads(s, None)
                 s.opt_fused.step()
     else:
         # K separate DataLoaders: distinct batch per sub-model via forward_per_sub(X).
@@ -1623,6 +1730,10 @@ def _step_bucket(
             xs.append(xi.to(device, non_blocking=True))
             ys.append(yi.to(device, non_blocking=True))
 
+        if s.fully_done():
+            # The last members finished on this fetch: nobody is left to train.
+            return
+        _check_gating(s)
         X = torch.stack(xs, dim=0)
         Y = torch.stack(ys, dim=0)
         _hand_off_to_stream(s, device, single_bucket, X, Y)
@@ -1640,12 +1751,14 @@ def _step_bucket(
                     yp = s.multi.forward_per_sub(X)
                     total = _loss_fn(yp)
                 s.scaler.scale(total).backward()
+                _clip_grads(s, s.scaler)
                 s.scaler.step(s.opt_fused)
                 s.scaler.update()
             else:
                 yp = s.multi.forward_per_sub(X)
                 total = _loss_fn(yp)
                 total.backward()
+                _clip_grads(s, None)
                 s.opt_fused.step()
 
     if s.ambient_stream is not None and not single_bucket:
@@ -1692,7 +1805,8 @@ class UnifiedModelExecutor(ExecutionStrategy):
                   unified-model extensions are enabled.  Defaults to ``full()``
                   i.e. every extension on (current production behaviour).
         max_parallel: Sub-models trained together; the rest wait their turn.
-        num_workers: DataLoader workers per bucket.
+        num_workers: DataLoader workers per loader (the unit MPS and Ray
+            count per job); overrides the estimate.
         """
         super().__init__(max_parallel=max_parallel, num_workers=num_workers)
         self._features = (
@@ -1711,8 +1825,12 @@ class UnifiedModelExecutor(ExecutionStrategy):
         num_workers: int | None = None,
         hardware: HardwareBudget | None = None,
         verbose: bool = True,
+        loaders: int = 1,
     ) -> dict:
         """One process holding K sub-models, which is what this executor runs.
+
+        ``loaders`` is how many DataLoaders that process feeds
+        (:func:`loader_count`); ``"workers"`` comes back per loader.
 
         The inherited default charges each unit a full subprocess: it asks how
         many *processes* fit, and answers with a concurrency below K. That is
@@ -1734,6 +1852,7 @@ class UnifiedModelExecutor(ExecutionStrategy):
             ram_marginal_mb=ram_marginal_mb,
             hardware=hardware,
             verbose=verbose,
+            loaders_per_unit=loaders,
         )
         # "jobs" is the concurrency the caller reads. One process, but it holds
         # the whole bucket: the unit this executor is measured in is the
@@ -1796,7 +1915,7 @@ class UnifiedModelExecutor(ExecutionStrategy):
         # size down until it fits instead of measuring first.
         if not profiled:
             chunk = self._max_parallel or K_total
-            workers = self._workers(workers_for_concurrency(1))
+            workers = self._workers(workers_for_concurrency(1, _loaders_in(jobs)))
             print(
                 f"  [WARN] No profile for this workload: training "
                 f"{min(chunk, K_total)}/{K_total} sub-models at once, "
@@ -1826,6 +1945,7 @@ class UnifiedModelExecutor(ExecutionStrategy):
                     ),
                     gpu_index=gpu_index,
                     max_jobs=1,
+                    loaders_per_unit=_loaders_in(sub),
                 )
                 plan.append(
                     (sub, self._workers(layout_c["workers"]), UnifiedTrainer.run)
@@ -1847,6 +1967,7 @@ class UnifiedModelExecutor(ExecutionStrategy):
                 ram_mb=total_ram,
                 gpu_index=gpu_index,
                 max_jobs=1,
+                loaders_per_unit=_loaders_in(jobs),
             )
             plan.append((jobs, self._workers(layout["workers"]), UnifiedTrainer.run))
         else:
@@ -1860,6 +1981,7 @@ class UnifiedModelExecutor(ExecutionStrategy):
                     ram_mb=ExecutionStrategy._mps_ram(bp, b[0].compile),
                     gpu_index=gpu_index,
                     max_jobs=1,
+                    loaders_per_unit=loader_count(b),
                 )
                 plan.append((b, self._workers(layout_b["workers"]), UnifiedTrainer.run))
 

@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import os
 import time
 from typing import Any
 
 from fugue.core.executors.base import ExecutionStrategy
-from fugue.helpers.hardware import GPUMonitor
+from fugue.helpers.hardware import GPUMonitor, workers_for_concurrency
 from fugue.helpers.training import JobSpec, TrainingManager
 
 
@@ -33,7 +32,8 @@ class SequentialExecutor(ExecutionStrategy):
         """
         # One job at a time, so there is nothing to lay out: --max-parallel has
         # no meaning here and only --num-workers changes anything.
-        effective_nw = self._workers(os.cpu_count() or 0)
+        # One unit with one loader, under the same rule as every other executor.
+        effective_nw = self._workers(workers_for_concurrency(1))
 
         # The group is measured over the group, as it is for every other
         # executor. Its energy used to be the sum of the per-job windows, and

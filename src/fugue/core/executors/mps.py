@@ -114,9 +114,9 @@ class MPSExecutor(ExecutionStrategy):
         concurrent MPS workers don't each recompile from scratch. Call this before
         spawning worker subprocesses (or at the top of each worker).
         """
-        os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
-        os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
-        os.environ.setdefault("TORCHINDUCTOR_AUTOGRAD_CACHE", "1")
+        from fugue.helpers.runtime_env import setup_process_env
+
+        setup_process_env()
         os.environ.setdefault(
             "TORCHINDUCTOR_CACHE_DIR", os.path.expanduser("~/.cache/torchinductor")
         )

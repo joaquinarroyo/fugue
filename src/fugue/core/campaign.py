@@ -125,7 +125,7 @@ class Cell:
         fs = get_executor(self.executor).features()
         if fs is None:
             return ""
-        return fs.signature(fs.values_for(self.features))
+        return fs.signature(fs.values_for(self.features), compiled=self.compile)
 
     def describe(self) -> str:
         bits = [self.exp, self.executor]
@@ -162,6 +162,13 @@ class Matrix:
     shared: list[str] = field(default_factory=list)
     watchdog_interval: float = 120.0
     watchdog_strikes: int = 3
+
+    def pinned(self, flag: str) -> str | None:
+        """The value ``flag`` carries in the shared flags, if it is there."""
+        for name, value in zip(self.shared, self.shared[1:]):
+            if name == flag:
+                return value
+        return None
 
     @property
     def gpu_index(self) -> int:
@@ -210,7 +217,13 @@ def expand(args) -> list[Cell]:
             )
             fs = spec.features()
             sweep = fs.sweep(args.sweep) if (fs and args.sweep) else None
-            signature = fs.signature(fs.values(args)) if fs is not None else ""
+
+            # Per compile mode: a compiled run records its features as the
+            # executor normalises them for compiling (streams off).
+            signatures = {
+                c: fs.signature(fs.values(args), c) if fs is not None else ""
+                for c in (False, True)
+            }
             for scheduler in schedulers:
                 if sweep is not None:
                     for rung in sweep.rungs:
@@ -233,7 +246,7 @@ def expand(args) -> list[Cell]:
                             executor,
                             compiled,
                             scheduler,
-                            signature=signature,
+                            signature=signatures[compiled],
                             compile_mode=compile_mode,
                         )
                     )
@@ -257,7 +270,24 @@ def _schedules_trials(exp: str) -> bool:
         return False
 
 
-def done_count(cell: Cell, since: str, groups_csv: Path | None = None) -> int:
+def _same_number(recorded: str | None, wanted: str | None) -> bool:
+    """CSV numbers come back as "8" or "8.0": compare them as numbers."""
+    if wanted is None:
+        return True
+    try:
+        return float(recorded or "nan") == float(wanted)
+    except ValueError:
+        return False
+
+
+def done_count(
+    cell: Cell,
+    since: str,
+    groups_csv: Path | None = None,
+    *,
+    gpu_name: str | None = None,
+    num_workers: str | None = None,
+) -> int:
     """How many runs of this cell are already recorded.
 
     Parsed with :mod:`csv`, not by splitting on commas: ``features`` is a
@@ -283,11 +313,45 @@ def done_count(cell: Cell, since: str, groups_csv: Path | None = None) -> int:
                     and row.get("timestamp", "") >= since
                     and row.get("features", "") == expected
                     and (not scheduled or row.get("scheduler") == cell.scheduler)
+                    # A row from another card, or with other workers pinned, is
+                    # not this cell having run: it used to count as done.
+                    # (--max-parallel is not compared: seq records none and
+                    # the unified model records the chunk it ran, not the flag.)
+                    and (gpu_name is None or row.get("gpu_name") == gpu_name)
+                    and _same_number(row.get("num_workers"), num_workers)
                 ):
                     n += 1
     except (FileNotFoundError, KeyError):
         pass
     return n
+
+
+def _current_gpu_name(gpu_index: int) -> str | None:
+    """The card resume compares rows against; None where there is none.
+
+    Read from nvidia-smi rather than torch: this is the long-lived campaign
+    driver, and it should not initialise CUDA (nor hold a context on a card
+    the MPS daemon runs in exclusive-process mode) to learn a name. It is the
+    same NVML string the rows record.
+    """
+    import subprocess
+
+    try:
+        out = subprocess.run(
+            [
+                "nvidia-smi",
+                f"--id={gpu_index}",
+                "--query-gpu=name",
+                "--format=csv,noheader",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out or None
 
 
 def _gpu_is_idle(gpu_index: int = 0) -> bool:
@@ -391,7 +455,16 @@ def run_matrix(matrix: Matrix) -> int:
             )
         for cell in matrix.cells:
             done += 1
-            if matrix.resume and done_count(cell, matrix.since) >= pass_no:
+            if (
+                matrix.resume
+                and done_count(
+                    cell,
+                    matrix.since,
+                    gpu_name=_current_gpu_name(matrix.gpu_index),
+                    num_workers=matrix.pinned("--num-workers"),
+                )
+                >= pass_no
+            ):
                 skipped += 1
                 print(
                     f"\n[{done}/{total}] {cell.describe()} — already recorded, skipping"

@@ -436,6 +436,7 @@ class MultiModelWorkload(WorkloadStrategy):
             opt_name = entry.get("optimizer", cfg.get("optimizer", "adamw"))
             raw_opt_kw = entry.get("optimizer_kwargs", cfg.get("optimizer_kwargs", {}))
             task = entry.get("task", cfg.get("task", "classification"))
+            grad_clip = entry.get("grad_clip", cfg.get("grad_clip"))
 
             if not batch_size or not epochs or lr is None:
                 raise ValueError(
@@ -463,6 +464,7 @@ class MultiModelWorkload(WorkloadStrategy):
                     optimizer_kwargs=opt_kw,
                     task=task,
                     compile=compile,
+                    grad_clip=grad_clip,
                     # This workload builds its jobs itself — each entry brings
                     # its own model, dataset and hyperparameters, which is what
                     # ``_make_job`` cannot express. The ``extra`` channel is
