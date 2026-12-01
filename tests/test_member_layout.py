@@ -76,26 +76,44 @@ def test_the_answer_is_traced_once_per_architecture(monkeypatch) -> None:
     assert _member_wants_channels_last(member, (3, 32, 32), 8)
     assert _member_wants_channels_last(member, (3, 32, 32), 8)
     assert len(calls) == 1
+    _member_wants_channels_last(member, (3, 32, 32), 16)  # another batch size
+    assert len(calls) == 2
+
+
+def test_a_model_without_convolutions_is_not_traced(monkeypatch) -> None:
+    unified._LAYOUT_DECISIONS.clear()
+    monkeypatch.setattr(
+        unified, "_trace_layout_decision", lambda *a: pytest.fail("traced")
+    )
+    mlp = torch.nn.Sequential(torch.nn.Flatten(), torch.nn.Linear(12, 2))
+    assert _member_wants_channels_last(mlp, (3, 2, 2), 4) is False
 
 
 def test_a_model_that_cannot_be_traced_keeps_the_default() -> None:
     class Untraceable(torch.nn.Module):
         def __init__(self) -> None:
             super().__init__()
-            self.w = torch.nn.Parameter(torch.ones(1))
+            self.conv = torch.nn.Conv2d(3, 3, 1)
 
         def forward(self, x):
             if x.sum() > 0:  # data-dependent control flow: make_fx refuses it
-                return x * self.w
+                return self.conv(x)
             return -x
 
     unified._LAYOUT_DECISIONS.clear()
     assert _member_wants_channels_last(Untraceable(), (3, 4, 4), 2) is False
 
 
-def test_one_pass_over_a_vmap_bucket_scores_each_member_as_alone() -> None:
+@pytest.mark.parametrize("name", ["simplecnn", "resnet18"])
+def test_one_pass_over_a_vmap_bucket_scores_each_member_as_alone(name: str) -> None:
     torch.manual_seed(0)
-    models = [Registries.build_module("simplecnn", 10, (3, 32, 32)) for _ in range(3)]
+    models = [Registries.build_module(name, 10, (3, 32, 32)) for _ in range(3)]
+    for m in models:  # trained-looking running stats, distinct per member
+        for mod in m.modules():
+            if isinstance(mod, torch.nn.BatchNorm2d):
+                assert mod.running_mean is not None and mod.running_var is not None
+                mod.running_mean.uniform_(-0.5, 0.5)
+                mod.running_var.uniform_(0.5, 2.0)
     multi = MultiModel(models, task="classification")
     assert multi._use_vmap
     data = TensorDataset(torch.randn(20, 3, 32, 32), torch.randint(0, 10, (20,)))
@@ -105,7 +123,7 @@ def test_one_pass_over_a_vmap_bucket_scores_each_member_as_alone() -> None:
     together = _evaluate_per_model(multi, loader, cpu, "classification")
 
     for i, scored in enumerate(together):
-        alone = Registries.build_module("simplecnn", 10, (3, 32, 32))
+        alone = Registries.build_module(name, 10, (3, 32, 32))
         alone.load_state_dict(multi.get_sub_model_state(i))
         expected = TrainingManager._evaluate(alone, loader, cpu)
         assert scored["acc"] == pytest.approx(expected["acc"])

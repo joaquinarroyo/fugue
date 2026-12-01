@@ -115,8 +115,8 @@ def _native_bn(
       worked under AMP and silently did nothing without it would be worse
       than no gate at all.
     * **eval** — the kernel *reads* the fp32 buffers, so under AMP the dtype
-      clash is back and the input has to be promoted.  Not on the hot path
-      (the vmap path evaluates through freshly materialised sub-models).
+      clash is back and the input has to be promoted.  Reached by the
+      one-pass evaluation of shared-data buckets, outside training steps.
 
     ``stat_gate`` scales the momentum of that update, and is how a sub-model
     that has exhausted its epoch budget stops tracking the data while its
@@ -410,10 +410,8 @@ class MultiModel(nn.Module):
             self.use_streams = False  # vmap replaces stream concurrency
             self._use_vmap = True
 
-        # Set by the bucket when it wraps one of the forwards. The evaluation
-        # fast path reads it to stay off a compiled module; it read it before
-        # anything wrote it, so the guard was dead and the fast path ran on
-        # compiled buckets anyway.
+        # Set by the bucket when it wraps one of the forwards. The one-pass
+        # evaluation reads it to drop the compiled forward and score eager.
         self._compiled = False
 
     # ------------------------------------------------------------------
@@ -1532,8 +1530,10 @@ def _member_wants_channels_last(
     with several buckets of the same model asks the same question each time.
     Dense executors pay the equivalent inside their own compile.
     """
+    if not any(isinstance(m, nn.modules.conv._ConvNd) for m in model.modules()):
+        return False  # nothing to lay out: MLPs, transformers
     shapes = tuple((n, tuple(t.shape)) for n, t in model.named_parameters())
-    key = (type(model).__qualname__, in_shape, batch_size, shapes)
+    key = (type(model), in_shape, batch_size, shapes)
     if key in _LAYOUT_DECISIONS:
         return _LAYOUT_DECISIONS[key]
     decision = _trace_layout_decision(model, in_shape, batch_size)
