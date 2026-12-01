@@ -220,22 +220,28 @@ def test_dataloaders_use_the_requested_batch_size() -> None:
     assert x.shape[0] == 4
 
 
-def test_drop_last_is_off_by_default() -> None:
-    """An opt-in: turning it on for everyone would change the sample count of
-    every historical seq/MPS/Ray run."""
+def test_every_executor_drops_the_short_last_batch() -> None:
+    """Every training step has the same shape: a short tail made torch.compile
+    recompile with a symbolic batch, which Inductor lays out NCHW."""
     train, _ = _loaders(10, 4)
-    assert len(list(train)) == 3  # 4 + 4 + 2, the tail is kept
+    assert len(list(train)) == 2  # 4 + 4, the 2-sample tail is dropped
 
 
-def test_drop_last_can_be_requested() -> None:
-    """The unified model asks for it so the fused forward sees a constant shape."""
-    train, _ = _loaders(10, 4, drop_last_train=True)
-    assert len(list(train)) == 2  # the 2-sample tail is dropped
+def test_a_training_set_smaller_than_a_batch_keeps_it() -> None:
+    train, _ = _loaders(3, 4)
+    assert sum(len(x) for x, _ in train) == 3
+
+
+def test_the_trained_samples_leave_out_the_dropped_tail() -> None:
+    train, _ = _loaders(10, 4)
+    assert TrainingManager.trained_samples(train, 10) == 8
+    small, _ = _loaders(3, 4)
+    assert TrainingManager.trained_samples(small, 3) == 3
 
 
 def test_the_evaluation_loader_never_drops_its_tail() -> None:
     """Dropping eval samples would change the accuracy that gets reported."""
-    _, val = _loaders(8, 10, drop_last_train=True)
+    _, val = _loaders(8, 10)
     assert sum(len(x) for x, _ in val) == 10
 
 

@@ -691,7 +691,7 @@ class TrainActor:
             job, train_subset, val_subset, seed
         )
 
-        train_size = len(train_subset)
+        train_size = TrainingManager.trained_samples(train_loader, len(train_subset))
         total_time_s, train_metrics, val_metrics = TrainingManager._run_training_loop(
             job,
             model,
@@ -790,7 +790,7 @@ class HpoTrainable:
         opt, scaler, crit = TrainingManager._make_optimizer_scaler_crit(
             job, model, device
         )
-        train_size = len(train_subset)
+        train_size = TrainingManager.trained_samples(train_loader, len(train_subset))
         # Training time only, which is what every other execution path reports.
         # The per-epoch validation this trainable runs is the scheduler's input,
         # not the workload: `_run_training_loop` — used by seq, mp and Ray's own
