@@ -702,21 +702,6 @@ def _setup_device(gpu_index: int) -> tuple[torch.device, str]:
     return device, device_type
 
 
-def _trained_samples(loader: DataLoader, dataset_size: int) -> int:
-    """How many samples an epoch of *loader* actually trains on.
-
-    Not ``len(dataset)``: every loader on the bucket path is built with
-    ``drop_last_train=True``, needed for the static shapes the vectorised loss
-    and the CUDA Graph capture require, so the tail batch of each epoch is
-    never seen. Counting the dataset credited the unified model with samples it
-    dropped — small (under half a percent on a 3-fold CV) but systematic, and
-    in the direction that flatters its throughput.
-    """
-    if loader.drop_last:
-        return len(loader) * (loader.batch_size or 0)
-    return dataset_size
-
-
 def _stacked_ops(task: str):
     """The K-sub-model kernels for ``task``, or a refusal naming it."""
     return get_task(task).stacked_ops()
@@ -998,18 +983,8 @@ class _BucketState:
         if self.shared_loader:
             Utils.set_seed(seeds[0])
             tr, va, tr_eval = Splitter.resolve(train_ds, test_ds, ref.split)
-            # drop_last_train: True when the bucket dispatcher / vmap path runs
-            # (needed for static shape under vectorised loss / CUDA Graph
-            # capture). False for the lockstep fast-path, which stacks nothing
-            # and is not compiled per bucket shape.
             tl, vl = TrainingManager.make_dataloaders(
-                tr,
-                va,
-                ref.batch_size,
-                workers_per_loader,
-                device,
-                seeds[0],
-                drop_last_train=not lockstep_path,
+                tr, va, ref.batch_size, workers_per_loader, device, seeds[0]
             )
             for i, job in enumerate(jobs):
                 Utils.set_seed(seeds[i])
@@ -1025,7 +1000,7 @@ class _BucketState:
             loaders = [tl] * n_jobs
             val_loaders = [vl] * n_jobs
             train_evals = [tr_eval] * n_jobs
-            sizes = [_trained_samples(tl, len(tr))] * n_jobs
+            sizes = [TrainingManager.trained_samples(tl, len(tr))] * n_jobs
         else:
             # K separate DataLoaders — splits differ (CV folds, varied data splits).
             for i, job in enumerate(jobs):
@@ -1047,11 +1022,10 @@ class _BucketState:
                     workers_per_loader,
                     device,
                     seeds[i],
-                    drop_last_train=True,
                 )
                 loaders.append(tl)
                 val_loaders.append(vl)
-                sizes.append(_trained_samples(tl, len(tr)))
+                sizes.append(TrainingManager.trained_samples(tl, len(tr)))
 
         # Streams are dropped when compile is on; see MultiModel docstring.
         # Also dropped when the streams ablation flag is off (paper baseline).

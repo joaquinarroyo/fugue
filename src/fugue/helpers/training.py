@@ -275,15 +275,18 @@ class TrainingManager:
         num_workers: int,
         device: torch.device,
         seed: int,
-        *,
-        drop_last_train: bool = False,
     ) -> tuple[DataLoader, DataLoader]:
         """Create train and val DataLoaders with standard benchmark settings.
 
-        ``drop_last_train`` is opt-in for callers that need static train-batch
-        shapes (the unified model, whose K sub-models share one captured step).
-        The standard loop keeps the short last batch: under ``reduce-overhead``
-        it costs one extra graph per distinct shape, not a failure.
+        The training loader drops the short last batch, for every executor:
+        every step then has the same shape. Kept, it made torch.compile
+        recompile at the end of the first epoch with the batch dimension
+        symbolic, and Inductor lays out a graph with dynamic shapes NCHW
+        (pytorch#102670): a dense model compiled channels_last trained NCHW
+        from its second epoch on, while the unified model, whose vmap graphs
+        stay static, did not. Shuffled every epoch, the samples dropped are
+        different each time. A training set smaller than one batch keeps its
+        only batch.
         """
         use_pin = device.type == "cuda"
         mp_ctx = "fork" if num_workers > 0 else None
@@ -301,7 +304,7 @@ class TrainingManager:
             persistent_workers=(num_workers > 0),
             worker_init_fn=w_init_fn,
             multiprocessing_context=mp_ctx,
-            drop_last=drop_last_train,
+            drop_last=len(train_subset) >= batch_size,
         )
         val_loader = DataLoader(
             val_subset,
@@ -314,6 +317,18 @@ class TrainingManager:
             multiprocessing_context=mp_ctx,
         )
         return train_loader, val_loader
+
+    @staticmethod
+    def trained_samples(loader: DataLoader, dataset_size: int) -> int:
+        """How many samples an epoch of *loader* trains on.
+
+        Not ``len(dataset)``: the training loader drops its short last batch
+        (see :meth:`make_dataloaders`), and counting the dataset would credit
+        every executor with samples it never saw.
+        """
+        if loader.drop_last:
+            return len(loader) * (loader.batch_size or 0)
+        return dataset_size
 
     @staticmethod
     def make_eval_loader(
@@ -426,7 +441,7 @@ class TrainingManager:
             gpu_mon = GPUMonitor(gpu_index=gpu_index)
             gpu_mon.start()
 
-        train_size = len(train_subset)
+        train_size = TrainingManager.trained_samples(train_loader, len(train_subset))
         total_time_s, train_metrics, val_metrics = TrainingManager._run_training_loop(
             job,
             model,
