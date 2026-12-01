@@ -1118,11 +1118,32 @@ class _BucketState:
                 f"mode={ref.compile_mode}) [bucket]",
                 flush=True,
             )
+            # vmap turns every convolution into a grouped one, and Inductor's
+            # layout heuristic refuses channels_last for any grouped conv in
+            # training -- although the bucket's members are dense models it
+            # would lay out channels_last on their own. Give the bucket the
+            # decision its member gets alone; measured on a T4 (fp16, the
+            # campaign's shapes): ResNet-18 -10..-14 %, ResNet-50 -5..-7 %,
+            # MobileNetV3 -20..-34 % per step, while SimpleCNN, which the
+            # heuristic keeps NCHW on its own, got 35 % slower when forced.
+            options = None
+            if multi._use_vmap and _member_wants_channels_last(
+                sub_models[0], in_shape, ref.batch_size, device
+            ):
+                options = dict(torch._inductor.list_mode_options(ref.compile_mode))
+                options["force_layout_optimization"] = True
+                print(
+                    f"  [compile] {ref.model}: channels_last, as for one member",
+                    flush=True,
+                )
             try:
+                fn = getattr(multi, target)
                 setattr(
                     multi,
                     target,
-                    torch.compile(getattr(multi, target), mode=ref.compile_mode),
+                    torch.compile(fn, options=options)
+                    if options is not None
+                    else torch.compile(fn, mode=ref.compile_mode),
                 )
                 multi._compiled = True
                 print(
@@ -1486,6 +1507,43 @@ def _train_eval_loader(s: _BucketState, i: int, device: torch.device) -> DataLoa
     return TrainingManager.make_eval_loader(
         s.train_evals[i], s.jobs[i].batch_size, s.eval_workers, device, s.seeds[i]
     )
+
+
+def _member_wants_channels_last(
+    model: nn.Module, in_shape, batch_size: int, device: torch.device
+) -> bool:
+    """Whether Inductor would compile ``model``, alone, channels_last.
+
+    Asked of Inductor's own heuristic (``GraphLowering.decide_layout_opt``)
+    on the member traced with fake tensors: nothing runs, nothing is
+    compiled. CPU's oneDNN shortcut is switched off so the answer is the
+    one the CUDA rules give. Any failure to trace answers no, which keeps
+    the bucket exactly as it compiled before.
+    """
+    try:
+        from torch._inductor.graph import GraphLowering
+        from torch.func import functional_call
+        from torch.fx.experimental.proxy_tensor import make_fx
+
+        params = dict(model.named_parameters())
+        buffers = dict(model.named_buffers())
+        x = torch.empty((batch_size, *in_shape), device=device)
+        was_training = model.training
+        model.train()
+        try:
+            with torch.backends.mkldnn.flags(enabled=False):
+                gm = make_fx(
+                    lambda p, b, t: functional_call(model, (p, b), (t,)),
+                    tracing_mode="fake",
+                )(params, buffers, x)
+                return bool(GraphLowering.decide_layout_opt(gm, is_inference=False))
+        finally:
+            model.train(was_training)
+    except Exception as exc:
+        print(
+            f"  [compile] layout probe failed ({exc}); keeping the default", flush=True
+        )
+        return False
 
 
 def _check_gating(s: _BucketState) -> None:
