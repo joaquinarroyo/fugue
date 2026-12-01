@@ -23,6 +23,10 @@ INDIVIDUAL_COLUMNS = [
     # unified model compiled with reduce-overhead and the other three with
     # default, and no column said so: rows without it are that campaign.
     "compile_mode",
+    # Whether the training loader dropped its short last batch. Rows without
+    # it predate the 2026-12 rule: seq/MPS/Ray kept the tail, the unified
+    # model dropped it where it stacks members' batches.
+    "drop_last",
     "num_workers",
     # Which slice of the data this job trained on: the fold or trial index, and
     # how much of the training side it used (1.0 unless a learning curve asked
@@ -68,6 +72,9 @@ _SHARED_GROUP_COLUMNS = [
     "executor",
     "compile",
     "compile_mode",  # see INDIVIDUAL_COLUMNS
+    # What the run asked for (resume compares it); the individual rows say
+    # what each job ran, which differs only where the unified model stacks.
+    "drop_last",
     "mode",
     "size",
     "K",
@@ -283,6 +290,7 @@ class ArtifactManager:
             "executor": executor,
             "compile": result.get("compile", False),
             "compile_mode": result.get("compile_mode", ""),
+            "drop_last": result.get("drop_last", ""),
             "num_workers": num_workers,
             "split_id": result.get("split_id"),
             "train_frac": result.get("train_frac"),
@@ -347,6 +355,7 @@ class ArtifactManager:
             "executor": group_metrics.get("executor"),
             "compile": group_metrics.get("compile", False),
             "compile_mode": group_metrics.get("compile_mode", ""),
+            "drop_last": group_metrics.get("drop_last", ""),
             "mode": group_metrics.get("mode"),
             "size": group_metrics.get("size"),
             "K": group_metrics.get("K"),

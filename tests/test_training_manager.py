@@ -13,6 +13,7 @@ arrives as an opt-in argument.
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 import pytest
@@ -270,3 +271,20 @@ def test_the_round_trip_keeps_optimizer_kwargs_hashable() -> None:
     )
     assert isinstance(restored.optimizer_kwargs, tuple)
     assert hash(restored) == hash(job)
+
+
+def test_keep_last_batch_keeps_the_tail() -> None:
+    train, _ = TrainingManager.make_dataloaders(
+        _dataset(10), _dataset(4), 4, 0, CPU, 42, drop_last=False
+    )
+    assert len(list(train)) == 3  # 4 + 4 + 2
+
+
+def test_the_round_trip_keeps_keep_last_batch() -> None:
+    """A Ray trial that lost it would drop the tail the run asked to keep."""
+    job = dataclasses.replace(_job(), drop_last=False)
+    restored, _, _ = TrainingManager.ray_dict_to_job(
+        TrainingManager.job_to_ray_dict(job, seed=0, gpu_index=0)
+    )
+    assert restored.drop_last is False
+    assert TrainingManager.job_record_fields(job)["drop_last"] is False
