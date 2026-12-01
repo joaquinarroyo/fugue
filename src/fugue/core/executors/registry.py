@@ -48,6 +48,12 @@ class ExecutorSpec:
     #: GPU metrics come from a group-level device monitor rather than per job.
     #: False only for the executor that runs one job at a time.
     group_gpu_metrics: bool = True
+    #: Each job trains in a process of its own, concurrently with the others
+    #: (MPS clients, Ray actors): the group's steady-state memory is the sum of
+    #: its jobs'. False where one process trains every job -- one at a time
+    #: (the baseline) or all at once (the unified model) -- and the group's is
+    #: the largest any job recorded.
+    process_per_job: bool = False
     #: Accepts ``--scheduler``; sweeping it for anything else duplicates runs.
     #: The choices themselves live in ``options["scheduler"]`` — slug to display
     #: name — so the CLI, the tables and the legend all read one list.
@@ -289,6 +295,7 @@ register_spec(
         slug="mp",
         label="MPS",
         target="fugue.core.executors.mps:MPSExecutor",
+        process_per_job=True,
     )
 )
 register_spec(
@@ -297,6 +304,7 @@ register_spec(
         label="Ray",
         target="fugue.core.executors.ray:RayExecutor",
         supports_scheduler=True,
+        process_per_job=True,
         records=("scheduler", "head_overhead_mb"),
         options={
             "scheduler": {

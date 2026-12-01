@@ -40,6 +40,10 @@ INDIVIDUAL_COLUMNS = [
     "gpu_util_mean",
     "gpu_util_max",
     "vram_peak_mb",
+    # PyTorch's reserved peak after the first epoch, before evaluating, summed
+    # over concurrent processes (see TrainingManager.mark_warmup_done). Blank
+    # in rows from before the column.
+    "vram_steady_mb",
     "energy_j",
     "early_stopped",
     "epochs_run",
@@ -87,6 +91,7 @@ _SHARED_GROUP_COLUMNS = [
     "gpu_util_mean",
     "gpu_util_max",
     "vram_peak_mb",
+    "vram_steady_mb",  # see INDIVIDUAL_COLUMNS
     "timestamp",
     # The GPU the group ran on. It lived only in group_summary.json's `env`,
     # so the master CSVs could not separate a T4 campaign from an L4 one, and
@@ -300,6 +305,7 @@ class ArtifactManager:
             "gpu_util_mean": result.get("gpu_util_mean"),
             "gpu_util_max": result.get("gpu_util_max"),
             "vram_peak_mb": result.get("vram_peak_mb"),
+            "vram_steady_mb": result.get("vram_steady_mb"),
             "energy_j": result.get("energy_j"),
             "early_stopped": result.get("early_stopped", False),
             "epochs_run": result.get("epochs_run"),
@@ -368,6 +374,7 @@ class ArtifactManager:
             "gpu_util_mean": group_metrics.get("gpu_util_mean"),
             "gpu_util_max": group_metrics.get("gpu_util_max"),
             "vram_peak_mb": group_metrics.get("vram_peak_mb"),
+            "vram_steady_mb": group_metrics.get("vram_steady_mb"),
             "timestamp": group_metrics.get("timestamp"),
         }
         # Whatever the executor that ran this declared it records. An empty
