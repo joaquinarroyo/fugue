@@ -828,9 +828,10 @@ class HpoTrainable:
                 ),
                 device,
                 task=job.task,
+                amp=job.amp,
             )
             val_metrics = TrainingManager._evaluate(
-                model, val_loader, device, task=job.task
+                model, val_loader, device, task=job.task, amp=job.amp
             )
             ray.tune.report(
                 {
@@ -852,7 +853,7 @@ class HpoTrainable:
             elapsed += time.time() - t0
             print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
             val_metrics = TrainingManager._evaluate(
-                model, val_loader, device, task=job.task
+                model, val_loader, device, task=job.task, amp=job.amp
             )
             ray.tune.report(
                 {
