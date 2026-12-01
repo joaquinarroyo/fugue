@@ -428,6 +428,7 @@ class RayExecutor(ExecutionStrategy):
             "gpu_util_mean": None,
             "gpu_util_max": None,
             "vram_peak_mb": None,
+            "vram_steady_mb": metrics.get("vram_steady_mb"),
             "energy_j": None,
             # Only FIFO trials evaluate the train side; a pruning scheduler's
             # trials report validation only, every epoch.
@@ -693,7 +694,12 @@ class TrainActor:
         )
 
         train_size = TrainingManager.trained_samples(train_loader, len(train_subset))
-        total_time_s, train_metrics, val_metrics = TrainingManager._run_training_loop(
+        (
+            total_time_s,
+            train_metrics,
+            val_metrics,
+            steady_vram_mb,
+        ) = TrainingManager._run_training_loop(
             job,
             model,
             train_loader,
@@ -722,6 +728,7 @@ class TrainActor:
             "gpu_util_mean": None,
             "gpu_util_max": None,
             "vram_peak_mb": None,
+            "vram_steady_mb": steady_vram_mb,
             "energy_j": None,
             "compile": job.compile,
             "early_stopped": False,
@@ -820,6 +827,9 @@ class HpoTrainable:
                 )
                 elapsed += time.time() - t0
                 print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
+                if epoch == 0:
+                    TrainingManager.mark_warmup_done(device)
+            steady_vram_mb = TrainingManager.steady_vram_mb(device)
             # The same two passes as _run_training_loop, in the same order.
             train_metrics = TrainingManager._evaluate(
                 model,
@@ -842,9 +852,14 @@ class HpoTrainable:
                     "epoch": job.epochs - 1,
                     "total_time_s": elapsed,
                     "total_samples": train_size * job.epochs,
+                    "vram_steady_mb": steady_vram_mb,
                 }
             )
             return
+        # Validated every epoch: the steady peak is read after each epoch's
+        # training and the window restarts after its validation, so the
+        # scheduler's evaluation passes stay out of it as they do elsewhere.
+        steady: float | None = None
         for epoch in range(job.epochs):
             t0 = time.time()
             TrainingManager._run_one_epoch(
@@ -852,9 +867,14 @@ class HpoTrainable:
             )
             elapsed += time.time() - t0
             print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
+            if epoch > 0:
+                now = TrainingManager.steady_vram_mb(device)
+                if now is not None:
+                    steady = now if steady is None else max(steady, now)
             val_metrics = TrainingManager._evaluate(
                 model, val_loader, device, task=job.task, amp=job.amp
             )
+            TrainingManager.mark_warmup_done(device)
             ray.tune.report(
                 {
                     "val_loss": val_metrics["loss"],
@@ -862,5 +882,6 @@ class HpoTrainable:
                     "epoch": epoch,
                     "total_time_s": elapsed,
                     "total_samples": train_size * (epoch + 1),
+                    "vram_steady_mb": steady,
                 }
             )

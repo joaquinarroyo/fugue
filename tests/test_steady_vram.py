@@ -1,0 +1,34 @@
+"""The group's steady-state memory from its jobs', by how the executor runs them."""
+
+from __future__ import annotations
+
+import torch
+
+from fugue.core.executors.base import _group_steady_vram
+from fugue.helpers.training import TrainingManager
+
+ROWS = [{"vram_steady_mb": v} for v in (300.0, 250.0, 280.0)]
+
+
+def test_jobs_in_concurrent_processes_add_up() -> None:
+    assert _group_steady_vram("mp", ROWS, 3) == 830.0
+    assert _group_steady_vram("ray", ROWS, None) == 830.0
+
+
+def test_a_layout_in_waves_adds_only_what_runs_together() -> None:
+    assert _group_steady_vram("mp", ROWS, 2) == 580.0
+
+
+def test_one_process_for_every_job_takes_the_largest() -> None:
+    assert _group_steady_vram("seq", ROWS, None) == 300.0
+    assert _group_steady_vram("unified_model", ROWS, 3) == 300.0
+
+
+def test_no_measurement_leaves_it_blank() -> None:
+    assert _group_steady_vram("mp", [{"vram_steady_mb": None}], 1) is None
+
+
+def test_off_the_gpu_there_is_nothing_to_measure() -> None:
+    cpu = torch.device("cpu")
+    TrainingManager.mark_warmup_done(cpu)
+    assert TrainingManager.steady_vram_mb(cpu) is None

@@ -128,3 +128,18 @@ def test_one_pass_over_a_vmap_bucket_scores_each_member_as_alone(name: str) -> N
         expected = TrainingManager._evaluate(alone, loader, cpu)
         assert scored["acc"] == pytest.approx(expected["acc"])
         assert scored["loss"] == pytest.approx(expected["loss"], rel=1e-5)
+
+
+def test_the_template_holds_no_memory_and_the_forward_still_runs() -> None:
+    """functional_call swaps in the stacked tensors, so the template can live on
+    meta: same outputs, no storage."""
+    torch.manual_seed(0)
+    models = [Registries.build_module("simplecnn", 10, (3, 32, 32)) for _ in range(2)]
+    multi = MultiModel(models, task="classification")
+    x = torch.randn(4, 3, 32, 32)
+    multi.eval()
+    before = multi(x)
+    multi._base.to("meta")
+    after = multi(x)
+    assert all(p.is_meta for p in multi._base.parameters())
+    assert torch.allclose(before, after)

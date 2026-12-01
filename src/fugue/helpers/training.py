@@ -88,6 +88,33 @@ class TrainingManager:
             return get_task(task).evaluate(model, loader, device)
 
     @staticmethod
+    def mark_warmup_done(device: torch.device) -> None:
+        """Start the steady-state memory window: called after the first epoch.
+
+        The first steps carry cuDNN's algorithm search (cudnn.benchmark), whose
+        workspace PyTorch sizes from whatever device memory is free at that
+        moment and releases afterwards (Conv_v8.cpp, get_available_workspace;
+        conv_benchmark_empty_cache): it says how much memory happened to be
+        free, not how much training needs, and it shrinks when memory is
+        tight. Every executor resets the peak here, so ``vram_steady_mb``
+        measures the same thing for all of them.
+        """
+        if device.type == "cuda":
+            torch.cuda.reset_peak_memory_stats(device)
+
+    @staticmethod
+    def steady_vram_mb(device: torch.device) -> float | None:
+        """Peak memory PyTorch reserved since :meth:`mark_warmup_done`, in MiB.
+
+        Reserved, not allocated: the caching allocator's blocks are what the
+        device must hold. Excludes the CUDA context, which NVML's
+        ``vram_peak_mb`` includes. Read before evaluating.
+        """
+        if device.type != "cuda":
+            return None
+        return torch.cuda.max_memory_reserved(device) / 2**20
+
+    @staticmethod
     @contextlib.contextmanager
     def eval_context(device: torch.device, amp: bool) -> Iterator[None]:
         """How every executor evaluates: in the job's precision, without
@@ -177,8 +204,10 @@ class TrainingManager:
         device_type: str,
         on_training_end: Callable[[], None] | None = None,
         train_eval_loader: DataLoader | None = None,
-    ) -> tuple[float, dict, dict]:
-        """Run the full epoch loop and return (total_time_s, train_metrics, val_metrics).
+    ) -> tuple[float, dict, dict, float | None]:
+        """Run the full epoch loop: (total_time_s, train_metrics, val_metrics,
+        steady_vram_mb), the last measured after the first epoch and before
+        evaluating (see :meth:`mark_warmup_done`).
 
         ``on_training_end`` fires the instant the clock stops and before the two
         evaluation passes, so a caller sampling the device can close the same
@@ -198,7 +227,10 @@ class TrainingManager:
                 model, train_loader, opt, scaler, crit, device, device_type, job
             )
             print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
+            if epoch == 0:
+                TrainingManager.mark_warmup_done(device)
         total_time_s = time.time() - t0
+        steady_vram_mb = TrainingManager.steady_vram_mb(device)
         if on_training_end is not None:
             on_training_end()
         # Training metrics over the training samples through the test-time
@@ -210,7 +242,7 @@ class TrainingManager:
         val_metrics = TrainingManager._evaluate(
             model, val_loader, device, task=job.task, amp=job.amp
         )
-        return total_time_s, train_metrics, val_metrics
+        return total_time_s, train_metrics, val_metrics, steady_vram_mb
 
     @staticmethod
     def job_record_fields(job: JobSpec) -> dict[str, Any]:
@@ -487,7 +519,12 @@ class TrainingManager:
             gpu_mon.start()
 
         train_size = TrainingManager.trained_samples(train_loader, len(train_subset))
-        total_time_s, train_metrics, val_metrics = TrainingManager._run_training_loop(
+        (
+            total_time_s,
+            train_metrics,
+            val_metrics,
+            steady_vram_mb,
+        ) = TrainingManager._run_training_loop(
             job,
             model,
             train_loader,
@@ -524,6 +561,7 @@ class TrainingManager:
             "gpu_util_mean": gpu_summary.get("gpu_util_mean"),
             "gpu_util_max": gpu_summary.get("gpu_util_max"),
             "vram_peak_mb": gpu_summary.get("vram_peak_mb"),
+            "vram_steady_mb": steady_vram_mb,
             "energy_j": gpu_summary.get("energy_j"),
             "compile": job.compile,
             "early_stopped": False,

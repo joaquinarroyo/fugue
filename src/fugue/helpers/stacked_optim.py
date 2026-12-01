@@ -102,6 +102,12 @@ class _SlicedStacked(Optimizer):
         before the next run. Holding them raised "accessing tensor output of
         CUDAGraphs that has been overwritten by a subsequent run" on every
         ``--compile`` cell.
+
+        Releasing means the per-sub-model views too: each view's ``.grad`` is a
+        slice of last step's stacked gradient, and ``_bound`` holds those
+        gradients themselves. Clearing only the stacked tensors left a full
+        set of K gradients alive through the next forward and backward, next
+        to the new one (+K x one model's gradients at the peak).
         """
         for p in self._stacked:
             if p.grad is None:
@@ -110,6 +116,11 @@ class _SlicedStacked(Optimizer):
                 p.grad = None
             else:
                 p.grad.zero_()
+        if set_to_none:
+            for views in self._views:
+                for view in views:
+                    view.grad = None
+            self._bound = []
 
     def _bind_grads(self) -> None:
         """Point each view's ``.grad`` at its slice of this step's gradients.
