@@ -13,6 +13,8 @@ grouped — instead of editing this file. See :func:`register_split`.
 
 from __future__ import annotations
 
+import copy
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any, NamedTuple
@@ -183,8 +185,88 @@ def _kfold_split(dataset: Any, spec: SplitSpec) -> Split:
     return Split(Subset(dataset, train_idx.tolist()), Subset(dataset, val_idx.tolist()))
 
 
+class Resolved(NamedTuple):
+    """``Splitter.resolve``'s answer; unpacks as ``(train, val, train_eval)``."""
+
+    train: Any
+    val: Any
+    train_eval: Any
+
+
+def eval_view(train_ds: Any, test_ds: Any) -> Any:
+    """``train_ds`` read through ``test_ds``'s transforms, sharing its data.
+
+    A shallow copy: torchvision datasets keep their samples in attributes the
+    copy shares, and read ``transform`` per item, so the view costs no second
+    copy of the data. A dataset without a ``transform`` (tensors, text) has no
+    augmentation to strip and is returned as is.
+    """
+    tfm = getattr(test_ds, "transform", None)
+    if tfm is None:
+        return train_ds
+    if not hasattr(train_ds, "transform"):
+        # A wrapped dataset (Subset, ConcatDataset, a plugin's own) hides the
+        # transform this would swap: say so instead of silently validating
+        # through the training augmentation.
+        warnings.warn(
+            f"{type(train_ds).__name__} exposes no `transform`: validation and "
+            "training metrics read it with whatever transforms it applies",
+            stacklevel=2,
+        )
+        return train_ds
+    view = copy.copy(train_ds)
+    view.transform = tfm
+    if hasattr(view, "transforms"):
+        # torchvision's combined (transform, target_transform) pair: rebuilt
+        # with the view's own target_transform, not the test split's.
+        from torchvision.datasets.vision import StandardTransform
+
+        view.transforms = StandardTransform(
+            tfm, getattr(view, "target_transform", None)
+        )
+    return view
+
+
+def _through(view: Any, train_ds: Any, subset: Any) -> Any:
+    """``subset`` of ``train_ds`` re-pointed at ``view``; anything else as is."""
+    if view is train_ds:
+        return subset
+    if subset is train_ds:
+        return view
+    if isinstance(subset, Subset):
+        inner = _through(view, train_ds, subset.dataset)
+        if inner is not subset.dataset:
+            return Subset(inner, subset.indices)
+    return subset
+
+
 class Splitter:
     """Static utilities for creating dataset splits."""
+
+    @staticmethod
+    def resolve(train_ds, test_ds, spec: SplitSpec) -> Resolved:
+        """What a job trains on, validates on, and reports training metrics on.
+
+        * ``train``: the split's training side, with the training transforms.
+        * ``val``: under ``fixed``, the dataset's **test**; under a split that
+          cuts its own validation side (kfold, holdout), that side -- read
+          through the dataset's test-time transforms, not the training ones.
+        * ``train_eval``: the same samples as ``train`` through the test-time
+          transforms, for the training metrics.
+
+        Every executor used to validate a fixed split on its training set, and
+        every validation -- CV folds included -- through the random crops and
+        flips of training. A dataset with no separate test (``test_ds`` None)
+        validates on what it trains on, which is the only thing left.
+        """
+        train, val = Splitter.make_split(train_ds, spec)
+        if train is None:
+            train = train_ds
+        view = eval_view(train_ds, test_ds)
+        if val is None:
+            val = test_ds if test_ds is not None else train
+        val = _through(view, train_ds, val)
+        return Resolved(train, val, _through(view, train_ds, train))
 
     @staticmethod
     def make_split(dataset, spec: SplitSpec) -> Split:

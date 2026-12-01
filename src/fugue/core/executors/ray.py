@@ -62,9 +62,9 @@ class RayExecutor(ExecutionStrategy):
         and Ray logging/rotation settings. Must be called before ray.init() so
         all actors inherit these settings.
         """
-        os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
-        os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
-        os.environ.setdefault("TORCHINDUCTOR_AUTOGRAD_CACHE", "1")
+        from fugue.helpers.runtime_env import setup_process_env
+
+        setup_process_env()
         os.environ.setdefault(
             "TORCHINDUCTOR_CACHE_DIR", os.path.expanduser("~/.cache/torchinductor")
         )
@@ -357,8 +357,18 @@ class RayExecutor(ExecutionStrategy):
                 "job_dict": tune.grid_search(job_dicts),
                 "num_workers": effective_nw,
                 "eff_parallel": eff_parallel,
+                # Only a scheduler that prunes reads the per-epoch validation.
+                # FIFO lets every trial finish, so its trials evaluate once at
+                # the end, like seq, mp and the unified model do.
+                "evaluate_each_epoch": scheduler != "fifo",
             },
-            tune_config=tune.TuneConfig(scheduler=tune_scheduler, num_samples=1),
+            # Stated, not left to the version's default: every trial in its own
+            # fresh process, as every MPS job is. Reusing a finished trial's
+            # worker would hand the next one a warm CUDA context, cuDNN
+            # autotune cache and dynamo state that no other executor gets.
+            tune_config=tune.TuneConfig(
+                scheduler=tune_scheduler, num_samples=1, reuse_actors=False
+            ),
             run_config=tune.RunConfig(
                 name=f"hpo_{uuid.uuid4().hex[:8]}",
                 storage_path="/tmp/ray_tune",
@@ -419,8 +429,10 @@ class RayExecutor(ExecutionStrategy):
             "gpu_util_max": None,
             "vram_peak_mb": None,
             "energy_j": None,
-            "final_train_loss": None,
-            "final_train_acc": None,
+            # Only FIFO trials evaluate the train side; a pruning scheduler's
+            # trials report validation only, every epoch.
+            "final_train_loss": metrics.get("train_loss"),
+            "final_train_acc": metrics.get("train_acc"),
             "final_val_loss": metrics.get("val_loss"),
             "final_val_acc": metrics.get("val_acc"),
             "gpu_samples": [],
@@ -550,6 +562,25 @@ class RayExecutor(ExecutionStrategy):
 # ── Ray actor ─────────────────────────────────────────────────────────────────
 
 
+def _worker_process_setup() -> None:
+    """What a Ray worker needs to train like an MPS process does.
+
+    * Determinism: the driver's choice reaches workers only through the
+      environment (see ``Utils.apply_inherited_determinism``).
+    * Intra-op threads: Ray pins ``OMP_NUM_THREADS`` from the actor's
+      ``num_cpus`` (0.5 -> 1 thread). An MPS process, a fresh interpreter, gets
+      torch's default instead -- which the launching process recorded in
+      ``FUGUE_INTRAOP_THREADS`` before anything changed it.
+
+    No per-process memory cap: no other executor has one, and it changed what
+    the caching allocator keeps and so the VRAM peak recorded.
+    """
+    Utils.apply_inherited_determinism()
+    threads = os.environ.get("FUGUE_INTRAOP_THREADS")
+    if threads:
+        torch.set_num_threads(int(threads))
+
+
 class TrainActor:
     """Pre-warmed Ray actor for ensemble/CV jobs.
 
@@ -566,12 +597,9 @@ class TrainActor:
         eff_parallel: int,
         k_jobs: int = 1,
     ) -> None:
-        # ── CUDA setup (once) ─────────────────────────────────────────
+        # ── Process setup (once) ──────────────────────────────────────
+        _worker_process_setup()
         self.device, self.device_type = Utils.get_device(gpu_index)
-        if self.device.type == "cuda" and eff_parallel > 1:
-            torch.cuda.set_per_process_memory_fraction(
-                min(1.0, 1.2 / eff_parallel), gpu_index
-            )
         # Benchmark mode unless this run asked for determinism, which
         # Utils.set_seed has already recorded in cudnn.deterministic:
         # assigning True unconditionally made the request a no-op.
@@ -581,10 +609,12 @@ class TrainActor:
         # Homogeneous workloads pre-load the only dataset they will see;
         # heterogeneous (multi_model) workloads pass dataset_name=None and
         # let run() populate the cache on demand.
-        self._datasets: dict[str, tuple[Any, int, tuple]] = {}
+        self._datasets: dict[str, tuple[Any, Any, int, tuple]] = {}
         if dataset_name is not None:
-            train_ds, _, n_classes, in_shape = Registries.get_dataset(dataset_name)
-            self._datasets[dataset_name] = (train_ds, n_classes, in_shape)
+            train_ds, test_ds, n_classes, in_shape = Registries.get_dataset(
+                dataset_name
+            )
+            self._datasets[dataset_name] = (train_ds, test_ds, n_classes, in_shape)
 
         # ── Reused params ─────────────────────────────────────────────
         self.num_workers = num_workers
@@ -641,15 +671,13 @@ class TrainActor:
         Utils.set_seed(seed)
 
         if job.dataset not in self._datasets:
-            ds, _, n_cls, ishape = Registries.get_dataset(job.dataset)
-            self._datasets[job.dataset] = (ds, n_cls, ishape)
-        train_ds, n_classes, in_shape = self._datasets[job.dataset]
+            ds, test, n_cls, ishape = Registries.get_dataset(job.dataset)
+            self._datasets[job.dataset] = (ds, test, n_cls, ishape)
+        train_ds, test_ds, n_classes, in_shape = self._datasets[job.dataset]
 
-        train_subset, val_subset = Splitter.make_split(train_ds, job.split)
-        if train_subset is None:
-            train_subset = train_ds
-        if val_subset is None:
-            val_subset = train_subset
+        train_subset, val_subset, train_eval = Splitter.resolve(
+            train_ds, test_ds, job.split
+        )
 
         model: torch.nn.Module = Registries.get_model(
             job.model,
@@ -665,7 +693,15 @@ class TrainActor:
 
         train_size = len(train_subset)
         total_time_s, train_metrics, val_metrics = TrainingManager._run_training_loop(
-            job, model, train_loader, val_loader, self.device, self.device_type
+            job,
+            model,
+            train_loader,
+            val_loader,
+            self.device,
+            self.device_type,
+            train_eval_loader=TrainingManager.make_eval_loader(
+                train_eval, job.batch_size, self.num_workers, self.device, seed
+            ),
         )
 
         result = {
@@ -726,30 +762,21 @@ class HpoTrainable:
 
         job, seed, gpu_index = TrainingManager.ray_dict_to_job(config["job_dict"])
         num_workers: int = config["num_workers"]
-        eff_parallel: int = config["eff_parallel"]
 
+        _worker_process_setup()
         Utils.set_seed(seed)
         device, device_type = Utils.get_device(gpu_index)
-
-        # Memory fraction must be set before any other CUDA call in this process
-        if device.type == "cuda" and eff_parallel > 1:
-            torch.cuda.set_per_process_memory_fraction(
-                min(1.0, 1.2 / eff_parallel), gpu_index
-            )
-            torch.cuda.empty_cache()
-        elif device.type == "cuda":
+        if device.type == "cuda":
             torch.cuda.empty_cache()
         # Benchmark mode unless this run asked for determinism, which
         # Utils.set_seed has already recorded in cudnn.deterministic:
         # assigning True unconditionally made the request a no-op.
         torch.backends.cudnn.benchmark = not torch.backends.cudnn.deterministic
 
-        train_ds, _, n_classes, in_shape = Registries.get_dataset(job.dataset)
-        train_subset, val_subset = Splitter.make_split(train_ds, job.split)
-        if train_subset is None:
-            train_subset = train_ds
-        if val_subset is None:
-            val_subset = train_subset
+        train_ds, test_ds, n_classes, in_shape = Registries.get_dataset(job.dataset)
+        train_subset, val_subset, train_eval = Splitter.resolve(
+            train_ds, test_ds, job.split
+        )
 
         model: torch.nn.Module = Registries.get_model(
             job.model, n_classes=n_classes, in_shape=in_shape, dataset=job.dataset
@@ -773,6 +800,43 @@ class HpoTrainable:
         # one. Accumulated per epoch rather than measured from a single t0,
         # since the eval has to be excluded once per epoch.
         elapsed = 0.0
+        # A pruning scheduler decides from the validation of every epoch. FIFO
+        # reads none of it: validating each epoch was work only the ray rows of
+        # an HPO experiment paid, in the one configuration that compares
+        # directly with seq, mp and the unified model, which train every trial
+        # to the end and evaluate once.
+        if not config.get("evaluate_each_epoch", True):
+            for epoch in range(job.epochs):
+                t0 = time.time()
+                TrainingManager._run_one_epoch(
+                    model, train_loader, opt, scaler, crit, device, device_type, job
+                )
+                elapsed += time.time() - t0
+                print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
+            # The same two passes as _run_training_loop, in the same order.
+            train_metrics = TrainingManager._evaluate(
+                model,
+                TrainingManager.make_eval_loader(
+                    train_eval, job.batch_size, num_workers, device, seed
+                ),
+                device,
+                task=job.task,
+            )
+            val_metrics = TrainingManager._evaluate(
+                model, val_loader, device, task=job.task
+            )
+            ray.tune.report(
+                {
+                    "val_loss": val_metrics["loss"],
+                    "val_acc": val_metrics["acc"],
+                    "train_loss": train_metrics["loss"],
+                    "train_acc": train_metrics["acc"],
+                    "epoch": job.epochs - 1,
+                    "total_time_s": elapsed,
+                    "total_samples": train_size * job.epochs,
+                }
+            )
+            return
         for epoch in range(job.epochs):
             t0 = time.time()
             TrainingManager._run_one_epoch(

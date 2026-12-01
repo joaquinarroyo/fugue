@@ -281,8 +281,16 @@ BUILTIN: dict[str, dict[str, Any]] = {
                 "batch_size": 10,
                 "epochs": 10,
                 "lr": 5.0,
+                # Plain SGD, as in the paper's Table 2. Momentum 0.9 on top of
+                # lr 5.0 multiplied the effective step by ten and the model
+                # diverged in every configuration (loss 115, accuracy 0).
                 "optimizer": "sgd",
-                "optimizer_kwargs": {"momentum": 0.9},
+                "optimizer_kwargs": {},
+                # The recipe lr 5.0 comes from (PyTorch's word language model)
+                # clips the gradient norm at 0.5; without it SGD diverges to
+                # NaN whatever the initialisation, and AMP's scaler then skips
+                # every step, freezing the weights.
+                "grad_clip": 0.5,
                 "task": "language_modeling",
                 "priority": 1,
             },

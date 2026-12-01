@@ -152,3 +152,99 @@ def test_a_registered_split_is_dispatched_to_and_gets_train_frac_for_free() -> N
         assert len(val) == 50
     finally:
         del splitting._SPLITS["test_temporal"]
+
+
+# ── resolve: what a job trains and validates on ──────────────────────────────
+
+
+def test_fixed_validates_on_the_datasets_test_not_its_train() -> None:
+    """Every executor used to fill a fixed split's validation side with the
+    training set, so its "validation" accuracy was training accuracy."""
+    train_ds, test_ds = _ds(100), _ds(20)
+    train, val, _ = Splitter.resolve(train_ds, test_ds, SplitSpec(kind="fixed"))
+    assert train is train_ds
+    assert val is test_ds
+
+
+def test_a_split_that_cuts_validation_keeps_its_own() -> None:
+    train_ds, test_ds = _ds(100), _ds(20)
+    train, val, _ = Splitter.resolve(
+        train_ds, test_ds, SplitSpec(kind="kfold", k=5, split_id=0, seed=0)
+    )
+    assert len(train) == 80 and len(val) == 20
+    assert val is not test_ds
+
+
+def test_fixed_with_a_train_fraction_still_validates_on_test() -> None:
+    train_ds, test_ds = _ds(100), _ds(20)
+    train, val, _ = Splitter.resolve(
+        train_ds, test_ds, SplitSpec(kind="fixed", train_frac=0.25)
+    )
+    assert len(train) == 25
+    assert val is test_ds
+
+
+def test_no_test_split_falls_back_to_train() -> None:
+    train_ds = _ds(100)
+    train, val, _ = Splitter.resolve(train_ds, None, SplitSpec(kind="fixed"))
+    assert train is train_ds and val is train_ds
+
+
+class _Augmented(torch.utils.data.Dataset):
+    """A dataset that, like torchvision's, reads ``transform`` per item."""
+
+    def __init__(self, n: int, transform) -> None:
+        self.data = torch.arange(n, dtype=torch.float32)
+        self.transform = transform
+
+    def __len__(self) -> int:
+        return len(self.data)
+
+    def __getitem__(self, i: int):
+        return self.transform(self.data[i]), 0
+
+
+def test_validation_and_train_metrics_read_through_test_transforms() -> None:
+    """CV folds and training metrics used to go through the random crops of
+    training; they read the same samples through the test-time transforms."""
+    train_ds = _Augmented(100, lambda x: x + 1000)  # "augmented"
+    test_ds = _Augmented(20, lambda x: x)  # test-time
+    train, val, train_eval = Splitter.resolve(
+        train_ds, test_ds, SplitSpec(kind="kfold", k=5, split_id=0, seed=0)
+    )
+    assert train[0][0] >= 1000  # training keeps its augmentation
+    assert all(val[i][0] < 1000 for i in range(len(val)))
+    assert all(train_eval[i][0] < 1000 for i in range(len(train_eval)))
+    assert [int(train_eval[i][0]) for i in range(5)] == [
+        int(train[i][0]) - 1000 for i in range(5)
+    ]
+    assert train_ds.data is train_eval.dataset.data  # a view, not a copy
+
+
+def test_fixed_train_metrics_cover_the_whole_train_set_unaugmented() -> None:
+    train_ds = _Augmented(50, lambda x: x + 1000)
+    test_ds = _Augmented(10, lambda x: x)
+    _, val, train_eval = Splitter.resolve(train_ds, test_ds, SplitSpec(kind="fixed"))
+    assert val is test_ds
+    assert len(train_eval) == 50 and train_eval[3][0] == 3
+
+
+def test_kfold_with_a_train_fraction_still_reads_through_test_transforms() -> None:
+    """kfold + train_frac nests a Subset in a Subset; both get re-pointed."""
+    train_ds = _Augmented(100, lambda x: x + 1000)
+    test_ds = _Augmented(20, lambda x: x)
+    train, val, train_eval = Splitter.resolve(
+        train_ds,
+        test_ds,
+        SplitSpec(kind="kfold", k=5, split_id=1, seed=0, train_frac=0.5),
+    )
+    assert len(train) == 40 and len(train_eval) == 40
+    assert all(train_eval[i][0] < 1000 for i in range(len(train_eval)))
+    assert all(val[i][0] < 1000 for i in range(len(val)))
+
+
+def test_a_dataset_hiding_its_transform_is_reported() -> None:
+    base = _Augmented(10, lambda x: x + 1000)
+    wrapped = torch.utils.data.Subset(base, list(range(10)))
+    with pytest.warns(UserWarning):
+        Splitter.resolve(wrapped, _Augmented(5, lambda x: x), SplitSpec(kind="fixed"))
