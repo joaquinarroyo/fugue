@@ -1386,6 +1386,7 @@ def _evaluate_per_model(
     loader: DataLoader,
     device: torch.device,
     task: str,
+    amp: bool = False,
 ) -> list[dict[str, float]]:
     """Score all K sub-models in one loader pass via the streamed forward.
 
@@ -1395,7 +1396,8 @@ def _evaluate_per_model(
     from ~22 s to ~3 s.
     """
     multi.eval()
-    return _stacked_ops(task).evaluate(multi, loader, device)
+    with TrainingManager.eval_context(device, amp):
+        return _stacked_ops(task).evaluate(multi, loader, device)
 
 
 def _finalize(
@@ -1431,10 +1433,18 @@ def _finalize(
                     s.multi.__dict__.pop(target, None)
                 s.multi._compiled = False
             train_metrics_list = _evaluate_per_model(
-                s.multi, _train_eval_loader(s, 0, device), device, task=s.jobs[0].task
+                s.multi,
+                _train_eval_loader(s, 0, device),
+                device,
+                task=s.jobs[0].task,
+                amp=s.jobs[0].amp,
             )
             val_metrics_list = _evaluate_per_model(
-                s.multi, s.val_loaders[0], device, task=s.jobs[0].task
+                s.multi,
+                s.val_loaders[0],
+                device,
+                task=s.jobs[0].task,
+                amp=s.jobs[0].amp,
             )
             for i, job in enumerate(s.jobs):
                 _ft = s.finish_times[i]
@@ -1475,9 +1485,10 @@ def _finalize(
                     _train_eval_loader(s, i, device),
                     device,
                     task=job.task,
+                    amp=job.amp,
                 )
                 val_m = TrainingManager._evaluate(
-                    sub_for_eval, s.val_loaders[i], device, task=job.task
+                    sub_for_eval, s.val_loaders[i], device, task=job.task, amp=job.amp
                 )
                 results.append(
                     _build_job_result(
