@@ -21,6 +21,7 @@ them: it comes from ``JobSpec.compile_mode``, the same for every executor
 
 from __future__ import annotations
 
+import dataclasses
 import gc
 import time
 from typing import Any
@@ -115,8 +116,8 @@ def _native_bn(
       worked under AMP and silently did nothing without it would be worse
       than no gate at all.
     * **eval** — the kernel *reads* the fp32 buffers, so under AMP the dtype
-      clash is back and the input has to be promoted.  Not on the hot path
-      (the vmap path evaluates through freshly materialised sub-models).
+      clash is back and the input has to be promoted.  Reached by the
+      one-pass evaluation of shared-data buckets, outside training steps.
 
     ``stat_gate`` scales the momentum of that update, and is how a sub-model
     that has exhausted its epoch budget stops tracking the data while its
@@ -410,10 +411,8 @@ class MultiModel(nn.Module):
             self.use_streams = False  # vmap replaces stream concurrency
             self._use_vmap = True
 
-        # Set by the bucket when it wraps one of the forwards. The evaluation
-        # fast path reads it to stay off a compiled module; it read it before
-        # anything wrote it, so the guard was dead and the fast path ran on
-        # compiled buckets anyway.
+        # Set by the bucket when it wraps one of the forwards. The one-pass
+        # evaluation reads it to drop the compiled forward and score eager.
         self._compiled = False
 
     # ------------------------------------------------------------------
@@ -704,21 +703,6 @@ def _setup_device(gpu_index: int) -> tuple[torch.device, str]:
     return device, device_type
 
 
-def _trained_samples(loader: DataLoader, dataset_size: int) -> int:
-    """How many samples an epoch of *loader* actually trains on.
-
-    Not ``len(dataset)``: every loader on the bucket path is built with
-    ``drop_last_train=True``, needed for the static shapes the vectorised loss
-    and the CUDA Graph capture require, so the tail batch of each epoch is
-    never seen. Counting the dataset credited the unified model with samples it
-    dropped — small (under half a percent on a 3-fold CV) but systematic, and
-    in the direction that flatters its throughput.
-    """
-    if loader.drop_last:
-        return len(loader) * (loader.batch_size or 0)
-    return dataset_size
-
-
 def _stacked_ops(task: str):
     """The K-sub-model kernels for ``task``, or a refusal naming it."""
     return get_task(task).stacked_ops()
@@ -1000,10 +984,6 @@ class _BucketState:
         if self.shared_loader:
             Utils.set_seed(seeds[0])
             tr, va, tr_eval = Splitter.resolve(train_ds, test_ds, ref.split)
-            # drop_last_train: True when the bucket dispatcher / vmap path runs
-            # (needed for static shape under vectorised loss / CUDA Graph
-            # capture). False for the lockstep fast-path, which stacks nothing
-            # and is not compiled per bucket shape.
             tl, vl = TrainingManager.make_dataloaders(
                 tr,
                 va,
@@ -1011,7 +991,7 @@ class _BucketState:
                 workers_per_loader,
                 device,
                 seeds[0],
-                drop_last_train=not lockstep_path,
+                drop_last=ref.drop_last,
             )
             for i, job in enumerate(jobs):
                 Utils.set_seed(seeds[i])
@@ -1027,7 +1007,7 @@ class _BucketState:
             loaders = [tl] * n_jobs
             val_loaders = [vl] * n_jobs
             train_evals = [tr_eval] * n_jobs
-            sizes = [_trained_samples(tl, len(tr))] * n_jobs
+            sizes = [TrainingManager.trained_samples(tl, len(tr))] * n_jobs
         else:
             # K separate DataLoaders — splits differ (CV folds, varied data splits).
             for i, job in enumerate(jobs):
@@ -1042,6 +1022,10 @@ class _BucketState:
                         dataset=job.dataset,
                     )
                 )
+                # Always dropped here: members holding their own partitions
+                # are stacked into one (K, B, ...) batch per step, and folds
+                # whose tails differ in size cannot be stacked. A need of
+                # this path, whatever the run asked for.
                 tl, vl = TrainingManager.make_dataloaders(
                     tr,
                     va,
@@ -1049,11 +1033,11 @@ class _BucketState:
                     workers_per_loader,
                     device,
                     seeds[i],
-                    drop_last_train=True,
+                    drop_last=True,
                 )
                 loaders.append(tl)
                 val_loaders.append(vl)
-                sizes.append(_trained_samples(tl, len(tr)))
+                sizes.append(TrainingManager.trained_samples(tl, len(tr)))
 
         # Streams are dropped when compile is on; see MultiModel docstring.
         # Also dropped when the streams ablation flag is off (paper baseline).
@@ -1118,11 +1102,32 @@ class _BucketState:
                 f"mode={ref.compile_mode}) [bucket]",
                 flush=True,
             )
+            # vmap turns every convolution into a grouped one, and Inductor's
+            # layout heuristic refuses channels_last for any grouped conv in
+            # training -- although the bucket's members are dense models it
+            # would lay out channels_last on their own. Give the bucket the
+            # decision its member gets alone; measured on a T4 (fp16, the
+            # campaign's shapes): ResNet-18 -10..-14 %, ResNet-50 -5..-7 %,
+            # MobileNetV3 -20..-34 % per step, while SimpleCNN, which the
+            # heuristic keeps NCHW on its own, got 35 % slower when forced.
+            options = None
+            if multi._use_vmap and _member_wants_channels_last(
+                sub_models[0], tuple(in_shape), ref.batch_size
+            ):
+                options = dict(torch._inductor.list_mode_options(ref.compile_mode))
+                options["force_layout_optimization"] = True
+                print(
+                    f"  [compile] {ref.model}: channels_last, as for one member",
+                    flush=True,
+                )
             try:
+                fn = getattr(multi, target)
                 setattr(
                     multi,
                     target,
-                    torch.compile(getattr(multi, target), mode=ref.compile_mode),
+                    torch.compile(fn, options=options)
+                    if options is not None
+                    else torch.compile(fn, mode=ref.compile_mode),
                 )
                 multi._compiled = True
                 print(
@@ -1185,6 +1190,15 @@ class _BucketState:
             # on the corresponding param_group, finished sub-models keep
             # producing batches without their weights moving.
             self.epoch_mask = torch.ones(K, device=device)
+        if not self.shared_loader and not all(j.drop_last for j in jobs):
+            # The stacked path dropped the tail anyway (see above): the rows
+            # say what ran, not what was asked for.
+            print(
+                "  [unified] members with their own partitions are stacked: "
+                "the short last batch is dropped despite --keep-last-batch",
+                flush=True,
+            )
+            jobs = [dataclasses.replace(j, drop_last=True) for j in jobs]
         self.jobs = jobs
         self.seeds = seeds
         self.multi = multi
@@ -1393,9 +1407,12 @@ def _finalize(
     """Evaluate each sub-model, build per-job results, free GPU state.
 
     When the bucket shares a single loader across its K jobs (ENS, same-split
-    HPO) and is not on the vmap path, fall back to ``_evaluate_per_model``:
-    one pass evaluates all K sub-models in lockstep via MultiModel.forward,
-    saving K-1 redundant loader passes.
+    HPO), ``_evaluate_per_model`` scores all K sub-models in one pass via
+    MultiModel.forward, saving K-1 redundant loader passes -- on the vmap path
+    too: a bucket that reads its data once per step to train K models has no
+    reason to read it K times to score them, and the evaluation runs inside
+    the group's clock. Evaluated eager, as every executor evaluates (see
+    ``TrainingManager._evaluate``): a compiled forward is dropped first.
     """
     env_info = HardwareInfo.get_env_info(gpu_index=gpu_index)
     results: list[dict[str, Any]] = []
@@ -1405,13 +1422,14 @@ def _finalize(
         shared_va = K > 1 and all(
             s.val_loaders[i] is s.val_loaders[0] for i in range(K)
         )
-        use_fast = (
-            shared_tr
-            and shared_va
-            and not s.multi._use_vmap
-            and not getattr(s.multi, "_compiled", False)
-        )
+        use_fast = shared_tr and shared_va
         if use_fast:
+            if getattr(s.multi, "_compiled", False):
+                # torch.compile was set on the instance; dropping it restores
+                # the class's eager forward.
+                for target in ("forward", "forward_per_sub"):
+                    s.multi.__dict__.pop(target, None)
+                s.multi._compiled = False
             train_metrics_list = _evaluate_per_model(
                 s.multi, _train_eval_loader(s, 0, device), device, task=s.jobs[0].task
             )
@@ -1433,16 +1451,20 @@ def _finalize(
                     )
                 )
         else:
+            # One dense model per bucket, reloaded per member: building it for
+            # each member initialised K sets of weights only to overwrite them.
+            eval_model: nn.Module | None = None
+            if s.multi._use_vmap:
+                eval_model = Registries.get_model(
+                    s.jobs[0].model,
+                    n_classes=s.n_classes,
+                    in_shape=s.in_shape,
+                    dataset=s.jobs[0].dataset,
+                ).to(device)
             for i, job in enumerate(s.jobs):
                 _ft = s.finish_times[i]
                 t_done = _ft if _ft is not None else T_group
-                if s.multi._use_vmap:
-                    eval_model = Registries.get_model(
-                        job.model,
-                        n_classes=s.n_classes,
-                        in_shape=s.in_shape,
-                        dataset=job.dataset,
-                    ).to(device)
+                if eval_model is not None:
                     eval_model.load_state_dict(s.multi.get_sub_model_state(i))
                     eval_model.eval()
                     sub_for_eval: nn.Module = eval_model
@@ -1486,6 +1508,67 @@ def _train_eval_loader(s: _BucketState, i: int, device: torch.device) -> DataLoa
     return TrainingManager.make_eval_loader(
         s.train_evals[i], s.jobs[i].batch_size, s.eval_workers, device, s.seeds[i]
     )
+
+
+_LAYOUT_DECISIONS: dict[tuple, bool] = {}
+
+
+def _member_wants_channels_last(
+    model: nn.Module, in_shape: tuple[int, ...], batch_size: int
+) -> bool:
+    """Whether Inductor would compile ``model``, alone, channels_last.
+
+    Asked of Inductor's own heuristic (``GraphLowering.decide_layout_opt``)
+    on the member traced with fake tensors: nothing runs, nothing is
+    compiled. CPU's oneDNN shortcut is switched off so the answer is the
+    one the CUDA rules give. Any failure to trace answers no, which keeps
+    the bucket exactly as it compiled before.
+
+    The answer is kept per (architecture, input shape, batch size): the trace
+    runs inside the group's clock -- about a second for ResNet-50 -- and a run
+    with several buckets of the same model asks the same question each time.
+    Dense executors pay the equivalent inside their own compile.
+    """
+    if not any(isinstance(m, nn.modules.conv._ConvNd) for m in model.modules()):
+        return False  # nothing to lay out: MLPs, transformers
+    shapes = tuple((n, tuple(t.shape)) for n, t in model.named_parameters())
+    key = (type(model), in_shape, batch_size, shapes)
+    if key in _LAYOUT_DECISIONS:
+        return _LAYOUT_DECISIONS[key]
+    decision = _trace_layout_decision(model, in_shape, batch_size)
+    _LAYOUT_DECISIONS[key] = decision
+    return decision
+
+
+def _trace_layout_decision(
+    model: nn.Module, in_shape: tuple[int, ...], batch_size: int
+) -> bool:
+    """The uncached answer of :func:`_member_wants_channels_last`."""
+    try:
+        from torch._inductor.graph import GraphLowering
+        from torch.func import functional_call
+        from torch.fx.experimental.proxy_tensor import make_fx
+
+        params = dict(model.named_parameters())
+        buffers = dict(model.named_buffers())
+        device = next(iter(params.values())).device
+        x = torch.empty((batch_size, *in_shape), device=device)
+        was_training = model.training
+        model.train()
+        try:
+            with torch.backends.mkldnn.flags(enabled=False):
+                gm = make_fx(
+                    lambda p, b, t: functional_call(model, (p, b), (t,)),
+                    tracing_mode="fake",
+                )(params, buffers, x)
+                return bool(GraphLowering.decide_layout_opt(gm, is_inference=False))
+        finally:
+            model.train(was_training)
+    except Exception as exc:
+        print(
+            f"  [compile] layout probe failed ({exc}); keeping the default", flush=True
+        )
+        return False
 
 
 def _check_gating(s: _BucketState) -> None:

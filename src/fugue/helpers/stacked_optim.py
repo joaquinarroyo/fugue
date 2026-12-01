@@ -112,23 +112,25 @@ class _SlicedStacked(Optimizer):
                 p.grad.zero_()
 
     def _bind_grads(self) -> None:
-        """Point each view's ``.grad`` at its slice, if that is not already so.
+        """Point each view's ``.grad`` at its slice of this step's gradients.
 
-        The bindings survive as long as autograd keeps accumulating into the
-        same gradient tensors, which ``zero_grad`` above guarantees. The
-        identity check costs one comparison per stacked tensor instead of one
-        rebind per view, and still catches anything that replaced or dropped a
-        gradient behind our back -- a stale binding would silently update with
-        last step's gradients.
+        Every step, in practice: ``zero_grad`` releases the gradients (see
+        above), so autograd hands back new tensors and the identity check only
+        spares a rebind when someone steps twice on the same gradients. The
+        slices come from one ``unbind`` per stacked tensor rather than one
+        indexing call per (view, tensor) pair: the rebind ran K x n_tensors
+        dispatches on every step, Python time that grows with K and that a
+        CPU-bound step pays in wall clock.
         """
         grads = [p.grad for p in self._stacked]
         if len(grads) == len(self._bound) and all(
             a is b for a, b in zip(grads, self._bound)
         ):
             return
+        slices = [None if g is None else g.unbind(0) for g in grads]
         for i, views in enumerate(self._views):
-            for view, grad in zip(views, grads):
-                view.grad = None if grad is None else grad[i]
+            for view, sl in zip(views, slices):
+                view.grad = None if sl is None else sl[i]
         self._bound = grads
 
     @torch.no_grad()
