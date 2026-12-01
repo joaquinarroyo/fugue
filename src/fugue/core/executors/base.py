@@ -45,14 +45,15 @@ def _group_steady_vram(
 
     Summed over the jobs that train side by side when each has a process --
     the ``parallel`` largest, since a layout capped below K runs them in
-    waves -- and the largest when one process trains them all.
+    waves (an upper bound when the jobs differ in size) -- and the largest
+    when one process trains them all. Blank unless every job has one: a
+    partial sum (a failed job, a trial a pruning scheduler stopped after its
+    first epoch) would read as a smaller group, not a missing value.
     """
-    vals = sorted(
-        (float(r["vram_steady_mb"]) for r in results if r.get("vram_steady_mb")),
-        reverse=True,
-    )
-    if not vals:
+    raw = [r.get("vram_steady_mb") for r in results]
+    if not raw or any(v is None for v in raw):
         return None
+    vals = sorted((float(v) for v in raw if v is not None), reverse=True)
     if _process_per_job(slug):
         return sum(vals[: parallel or len(vals)])
     return vals[0]

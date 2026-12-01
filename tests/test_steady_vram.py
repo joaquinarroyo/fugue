@@ -28,6 +28,10 @@ def test_no_measurement_leaves_it_blank() -> None:
     assert _group_steady_vram("mp", [{"vram_steady_mb": None}], 1) is None
 
 
+def test_a_missing_job_blanks_the_group_rather_than_shrinking_it() -> None:
+    assert _group_steady_vram("mp", [*ROWS, {"vram_steady_mb": None}], 4) is None
+
+
 def test_off_the_gpu_there_is_nothing_to_measure() -> None:
     cpu = torch.device("cpu")
     TrainingManager.mark_warmup_done(cpu)

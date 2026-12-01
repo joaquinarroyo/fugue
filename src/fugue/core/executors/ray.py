@@ -829,7 +829,9 @@ class HpoTrainable:
                 print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
                 if epoch == 0:
                     TrainingManager.mark_warmup_done(device)
-            steady_vram_mb = TrainingManager.steady_vram_mb(device)
+            steady_vram_mb = (
+                TrainingManager.steady_vram_mb(device) if job.epochs > 1 else None
+            )
             # The same two passes as _run_training_loop, in the same order.
             train_metrics = TrainingManager._evaluate(
                 model,
