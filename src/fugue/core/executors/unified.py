@@ -1456,16 +1456,20 @@ def _finalize(
                     )
                 )
         else:
+            # One dense model per bucket, reloaded per member: building it for
+            # each member initialised K sets of weights only to overwrite them.
+            eval_model: nn.Module | None = None
+            if s.multi._use_vmap:
+                eval_model = Registries.get_model(
+                    s.jobs[0].model,
+                    n_classes=s.n_classes,
+                    in_shape=s.in_shape,
+                    dataset=s.jobs[0].dataset,
+                ).to(device)
             for i, job in enumerate(s.jobs):
                 _ft = s.finish_times[i]
                 t_done = _ft if _ft is not None else T_group
-                if s.multi._use_vmap:
-                    eval_model = Registries.get_model(
-                        job.model,
-                        n_classes=s.n_classes,
-                        in_shape=s.in_shape,
-                        dataset=job.dataset,
-                    ).to(device)
+                if eval_model is not None:
                     eval_model.load_state_dict(s.multi.get_sub_model_state(i))
                     eval_model.eval()
                     sub_for_eval: nn.Module = eval_model
