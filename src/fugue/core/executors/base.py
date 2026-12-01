@@ -28,6 +28,37 @@ def _recorded_for(slug: str) -> tuple[str, ...]:
         return ()
 
 
+def _process_per_job(slug: str) -> bool:
+    """Whether each of this executor's jobs trains in a concurrent process."""
+    from fugue.core.executors.registry import get_executor
+
+    try:
+        return get_executor(slug).process_per_job
+    except ValueError:
+        return False
+
+
+def _group_steady_vram(
+    slug: str, results: list[dict[str, Any]], parallel: int | None
+) -> float | None:
+    """The group's steady-state memory from its jobs' (see mark_warmup_done).
+
+    Summed over the jobs that train side by side when each has a process --
+    the ``parallel`` largest, since a layout capped below K runs them in
+    waves (an upper bound when the jobs differ in size) -- and the largest
+    when one process trains them all. Blank unless every job has one: a
+    partial sum (a failed job, a trial a pruning scheduler stopped after its
+    first epoch) would read as a smaller group, not a missing value.
+    """
+    raw = [r.get("vram_steady_mb") for r in results]
+    if not raw or any(v is None for v in raw):
+        return None
+    vals = sorted((float(v) for v in raw if v is not None), reverse=True)
+    if _process_per_job(slug):
+        return sum(vals[: parallel or len(vals)])
+    return vals[0]
+
+
 def _samples_per_group(slug: str) -> bool:
     """Whether this executor's GPU metrics come from a group-level monitor."""
     from fugue.core.executors.registry import get_executor
@@ -281,6 +312,7 @@ class ExecutionStrategy(ABC):
             "gpu_util_mean": gpu_group.get("gpu_util_mean"),
             "gpu_util_max": gpu_group.get("gpu_util_max"),
             "vram_peak_mb": gpu_group.get("vram_peak_mb"),
+            "vram_steady_mb": _group_steady_vram(executor, results, eff_parallel),
             "K": K,
             "executor": executor,
             "compile": compile,

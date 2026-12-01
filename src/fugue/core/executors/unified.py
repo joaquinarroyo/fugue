@@ -653,6 +653,7 @@ def _build_job_result(
     total_samples: int,
     env_info: dict[str, Any],
     seed: int,
+    vram_steady_mb: float | None = None,
 ) -> dict[str, Any]:
     """Canonical per-job benchmark result dict for the unified executor.
 
@@ -677,6 +678,7 @@ def _build_job_result(
         "gpu_util_mean": None,
         "gpu_util_max": None,
         "vram_peak_mb": None,
+        "vram_steady_mb": vram_steady_mb,
         "energy_j": None,
         "compile": job.compile,
         "early_stopped": False,
@@ -1140,6 +1142,14 @@ class _BucketState:
                     flush=True,
                 )
 
+        # The template only lends its structure to functional_call, which
+        # swaps in the stacked parameters and buffers on every call: its own
+        # tensors are never read. Kept on the device it held one model's worth
+        # of memory for the whole run. Moved to meta once the layout probe
+        # above has traced it.
+        if multi._use_vmap:
+            multi._base.to("meta")
+
         # Per-bucket "ambient" stream: forward+loss+backward+step queue here so
         # different buckets do not implicitly synchronise via the default
         # stream. Without this, two buckets' kernels serialise on launch even
@@ -1358,7 +1368,13 @@ class UnifiedTrainer:
             if device.type == "cuda":
                 torch.cuda.synchronize(device)
             T_group = time.time() - t0
-            return _finalize(states, gpu_index, T_group, device)
+            return _finalize(
+                states,
+                gpu_index,
+                T_group,
+                device,
+                _steady_after(states, device),
+            )
 
         t0 = time.time()
         # Paper-equivalent per-epoch round-robin between buckets:
@@ -1366,6 +1382,7 @@ class UnifiedTrainer:
         # until every bucket has consumed its epoch budget.  Within a
         # bucket all K sub-models advance together (the unit of
         # homogeneity-fusion is the bucket).
+        warm = False
         while any(not s.fully_done() for s in states):
             for s in states:
                 if s.fully_done():
@@ -1373,12 +1390,25 @@ class UnifiedTrainer:
                 epoch_target = min(s.epochs_done) + 1
                 while min(s.epochs_done) < epoch_target and not s.fully_done():
                     _step_bucket(s, device, t0, single_bucket)
+            # Every bucket past its first epoch: the steady window opens.
+            if not warm:
+                warm = True
+                TrainingManager.mark_warmup_done(device)
         # All bucket ambient streams may still hold pending kernels;
         # synchronise once before eval reads weights.
         if device.type == "cuda":
             torch.cuda.synchronize(device)
         T_group = time.time() - t0
-        return _finalize(states, gpu_index, T_group, device)
+        return _finalize(
+            states, gpu_index, T_group, device, _steady_after(states, device)
+        )
+
+
+def _steady_after(states: list[_BucketState], device: torch.device) -> float | None:
+    """The run's steady-state peak, blank when a bucket trained one epoch."""
+    if any(j.epochs < 2 for s in states for j in s.jobs):
+        return None
+    return TrainingManager.steady_vram_mb(device)
 
 
 def _evaluate_per_model(
@@ -1405,8 +1435,13 @@ def _finalize(
     gpu_index: int,
     T_group: float,
     device: torch.device,
+    steady_vram_mb: float | None = None,
 ) -> tuple[list[dict[str, Any]], float]:
     """Evaluate each sub-model, build per-job results, free GPU state.
+
+    ``steady_vram_mb`` is the process's steady-state peak, read by the caller
+    when training ended: one process trains the whole run, so every job in it
+    records the same value.
 
     When the bucket shares a single loader across its K jobs (ENS, same-split
     HPO), ``_evaluate_per_model`` scores all K sub-models in one pass via
@@ -1458,6 +1493,7 @@ def _finalize(
                         total_samples=s.sizes[i] * job.epochs,
                         env_info=env_info,
                         seed=s.seeds[i],
+                        vram_steady_mb=steady_vram_mb,
                     )
                 )
         else:
@@ -1499,6 +1535,7 @@ def _finalize(
                         total_samples=s.sizes[i] * job.epochs,
                         env_info=env_info,
                         seed=s.seeds[i],
+                        vram_steady_mb=steady_vram_mb,
                     )
                 )
     for s in states:
@@ -1656,6 +1693,8 @@ def _run_lockstep(s: _BucketState, device: torch.device) -> None:
                 f"[{job.job_id}/unified_model] epoch {epoch + 1}/{ref.epochs}",
                 flush=True,
             )
+        if epoch == 0:
+            TrainingManager.mark_warmup_done(device)
 
 
 def _multi_loss(yp: torch.Tensor, y: torch.Tensor, task: str) -> torch.Tensor:
