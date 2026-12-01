@@ -1,19 +1,38 @@
-"""A compiled vmap bucket gets the layout decision one member gets alone.
+"""What the unified model asks before compiling a vmap bucket, and how it scores one.
 
 vmap turns every convolution into a grouped one, and Inductor refuses
 channels_last for grouped convolutions in training. The bucket asks Inductor's
-own heuristic about a single dense member instead; on a T4 that choice was
-right for every model the campaign compiles (ResNet-18/50 and MobileNetV3
-faster with channels_last, SimpleCNN slower).
+own heuristic about a single dense member instead -- the member as the unified
+model really holds it, vmap-safe norms included. On a T4 that answer was right
+for every model the campaign compiles (ResNet-18/50 and MobileNetV3 faster with
+channels_last, SimpleCNN slower).
+
+A bucket whose members share their data also scores them in one pass, vmap or
+not; the numbers must be the ones each member gets evaluated alone.
 """
 
 from __future__ import annotations
 
 import pytest
 import torch
+from torch.utils.data import DataLoader, TensorDataset
 
-from fugue.core.executors.unified import _member_wants_channels_last
+from fugue.core.executors import unified
+from fugue.core.executors.unified import (
+    MultiModel,
+    _evaluate_per_model,
+    _member_wants_channels_last,
+)
 from fugue.helpers.registries import Registries
+from fugue.helpers.training import TrainingManager
+
+
+def _member(name: str, classes: int) -> torch.nn.Module:
+    """The template the unified model traces: its ``_base``, not a fresh build."""
+    models = [Registries.build_module(name, classes, (3, 32, 32)) for _ in range(2)]
+    multi = MultiModel(models, task="classification")
+    assert multi._use_vmap
+    return multi._base
 
 
 @pytest.mark.parametrize(
@@ -27,21 +46,67 @@ from fugue.helpers.registries import Registries
 def test_the_member_heuristic_matches_what_was_measured(
     name: str, classes: int, expected: bool
 ) -> None:
-    model = Registries.build_module(name, classes, (3, 32, 32))
+    unified._LAYOUT_DECISIONS.clear()
     assert (
-        _member_wants_channels_last(model, (3, 32, 32), 8, torch.device("cpu"))
-        is expected
+        _member_wants_channels_last(_member(name, classes), (3, 32, 32), 8) is expected
     )
+
+
+def test_the_probe_leaves_the_member_as_it_found_it() -> None:
+    unified._LAYOUT_DECISIONS.clear()
+    member = _member("resnet18", 10)
+    member.eval()
+    before = {k: v.clone() for k, v in member.state_dict().items()}
+    _member_wants_channels_last(member, (3, 32, 32), 8)
+    assert not member.training
+    after = member.state_dict()
+    assert all(torch.equal(before[k], after[k]) for k in before)
+
+
+def test_the_answer_is_traced_once_per_architecture(monkeypatch) -> None:
+    unified._LAYOUT_DECISIONS.clear()
+    calls: list[tuple] = []
+
+    def traced(*args) -> bool:
+        calls.append(args)
+        return True
+
+    monkeypatch.setattr(unified, "_trace_layout_decision", traced)
+    member = _member("simplecnn", 10)
+    assert _member_wants_channels_last(member, (3, 32, 32), 8)
+    assert _member_wants_channels_last(member, (3, 32, 32), 8)
+    assert len(calls) == 1
 
 
 def test_a_model_that_cannot_be_traced_keeps_the_default() -> None:
     class Untraceable(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.w = torch.nn.Parameter(torch.ones(1))
+
         def forward(self, x):
             if x.sum() > 0:  # data-dependent control flow: make_fx refuses it
-                return x
+                return x * self.w
             return -x
 
-    assert (
-        _member_wants_channels_last(Untraceable(), (3, 4, 4), 2, torch.device("cpu"))
-        is False
-    )
+    unified._LAYOUT_DECISIONS.clear()
+    assert _member_wants_channels_last(Untraceable(), (3, 4, 4), 2) is False
+
+
+def test_one_pass_over_a_vmap_bucket_scores_each_member_as_alone() -> None:
+    torch.manual_seed(0)
+    models = [Registries.build_module("simplecnn", 10, (3, 32, 32)) for _ in range(3)]
+    multi = MultiModel(models, task="classification")
+    assert multi._use_vmap
+    data = TensorDataset(torch.randn(20, 3, 32, 32), torch.randint(0, 10, (20,)))
+    loader = DataLoader(data, batch_size=8)
+    cpu = torch.device("cpu")
+
+    together = _evaluate_per_model(multi, loader, cpu, "classification")
+
+    for i, scored in enumerate(together):
+        alone = Registries.build_module("simplecnn", 10, (3, 32, 32))
+        alone.load_state_dict(multi.get_sub_model_state(i))
+        expected = TrainingManager._evaluate(alone, loader, cpu)
+        assert scored["acc"] == pytest.approx(expected["acc"])
+        assert scored["loss"] == pytest.approx(expected["loss"], rel=1e-5)
