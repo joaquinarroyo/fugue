@@ -1,8 +1,8 @@
 """The unified model's BatchNorm gate.
 
 The gate only matters when a sub-model can stop before the rest of its bucket;
-when none can, the bucket switches it off and BatchNorm must update exactly as
-with the gate open.
+when none can, the bucket switches it off and BatchNorm must make the same
+update as with the gate open, up to the order of float operations.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ def _mlp_bn() -> nn.Module:
     )
 
 
-def test_gate_off_updates_statistics_exactly_as_an_open_gate() -> None:
+def test_gate_off_updates_statistics_as_an_open_gate() -> None:
     torch.manual_seed(0)
     nets = [_mlp_bn(), _mlp_bn()]
     on = MultiModel([copy.deepcopy(n) for n in nets], task="classification")
