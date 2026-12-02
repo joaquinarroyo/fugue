@@ -114,7 +114,8 @@ def _native_bn(
       taken for fp32 too, where there is no dtype clash to fix.  It has to
       be: the update is the only place ``stat_gate`` can act, and a gate that
       worked under AMP and silently did nothing without it would be worse
-      than no gate at all.
+      than no gate at all.  With the gate off (a Python ``1.0``) the same
+      update takes a shorter form, with the momentum folded into ``alpha``.
     * **eval** — the kernel *reads* the fp32 buffers, so under AMP the dtype
       clash is back and the input has to be promoted.  Reached by the
       one-pass evaluation of shared-data buckets, outside training steps.
@@ -131,6 +132,25 @@ def _native_bn(
         with torch.amp.autocast("cuda", enabled=False):
             out, _, _ = torch.native_batch_norm(
                 x, weight, bias, None, None, training, momentum, eps
+            )
+        return out
+
+    if training and isinstance(stat_gate, float):
+        # The gate is off (see MultiModel.set_stat_gating): the same update as
+        # below with the momentum a Python float, folded into ``alpha``. Every
+        # in-place op here runs through vmap's batching rule on every BatchNorm
+        # layer at every step -- ~12 dispatches per layer below against 6 here,
+        # in a step whose eager cost is dispatch -- and the autocast guard is
+        # dropped: native_batch_norm has no autocast policy for it to suppress.
+        out, save_mean, save_invstd = torch.native_batch_norm(
+            x, weight, bias, None, None, True, momentum, eps
+        )
+        n = x.numel() // x.shape[1]
+        mf = momentum * stat_gate
+        with torch.no_grad():
+            running_mean.mul_(1.0 - mf).add_(save_mean, alpha=mf)
+            running_var.mul_(1.0 - mf).add_(
+                save_invstd.pow(-2).sub_(eps), alpha=mf * n / (n - 1)
             )
         return out
 
@@ -273,6 +293,27 @@ class Float32LayerNorm(nn.LayerNorm):
                 self.bias,
                 self.eps,
             )
+
+
+def _drop_inplace(model: nn.Module) -> nn.Module:
+    """Turn off ``inplace`` on every module that has it (ReLU, Hardswish, ...).
+
+    In a dense model an in-place activation saves one buffer. Under vmap it
+    writes into a view of the batched activation, and autograd's CopySlices
+    pays that back on every backward with a zeroed buffer and a full copy of
+    the activation: ResNet-50 at K=2, batch 64, copied ~86 M elements per step
+    for its ReLUs alone, against none for the dense model. Out of place, the
+    backward is the activation's own.
+
+    Eager only: compiled, AOTAutograd functionalises the graph and the copies
+    are gone anyway, and Inductor's forced channels_last layout (see
+    _BucketState) asserts on the strides of a ResNet convolution backward when
+    the template is traced this way.
+    """
+    for mod in model.modules():
+        if isinstance(getattr(mod, "inplace", None), bool):
+            mod.inplace = False  # type: ignore[assignment]
+    return model
 
 
 def _make_vmap_safe_norms(model: nn.Module) -> nn.Module:
@@ -1051,6 +1092,8 @@ class _BucketState:
             use_vmap=features.vectorized_fwd,
         ).to(device)
         multi.train()
+        if multi._use_vmap and not ref.compile:
+            _drop_inplace(multi._base)
 
         scaler = (
             torch.amp.GradScaler("cuda")
