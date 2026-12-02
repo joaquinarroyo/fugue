@@ -155,10 +155,8 @@ def _native_bn(
                     save_invstd.detach().float().pow(-2).sub_(eps).mul_(n / (n - 1))
                 )
                 m = momentum * stat_gate
-                # lerp_ is (1 - m) * r + m * x in one kernel per buffer, where
-                # mul_/add_ with a product took three.
-                running_mean.lerp_(save_mean.detach().float(), m)
-                running_var.lerp_(unbiased_var, m)
+                running_mean.mul_(1.0 - m).add_(save_mean.detach().float() * m)
+                running_var.mul_(1.0 - m).add_(unbiased_var * m)
         # No-op when weight/bias were already in the activation dtype (the
         # case under AMP, where MultiModel pre-casts the stacked params).
         return out.to(x.dtype)
@@ -1564,6 +1562,24 @@ def _finalize(
     return results, T_group
 
 
+def _same_view(a: Any, b: Any) -> bool:
+    """Whether ``a`` and ``b`` read the same samples the same way.
+
+    ``eval_view`` builds a shallow copy per member: distinct objects sharing
+    the dataset's storage and the test transform. Same class, same attribute
+    objects -- bar torchvision's ``transforms`` pair, rebuilt per copy from
+    those same parts -- means the same view.
+    """
+    if a is b:
+        return True
+    if type(a) is not type(b) or not hasattr(a, "__dict__"):
+        return False
+    va, vb = vars(a), vars(b)
+    if va.keys() != vb.keys():
+        return False
+    return all(va[k] is vb[k] for k in va if k != "transforms")
+
+
 def _partition_indices(subset: Any) -> tuple[Any, list[int]] | None:
     """``(base, indices)`` of a flat ``Subset``; None for anything else."""
     from torch.utils.data import Subset
@@ -1600,7 +1616,7 @@ def _evaluate_partitions(
         for b, _ in (tr, va):
             if base is None:
                 base = b
-            elif b is not base:
+            elif not _same_view(b, base):
                 return None
         sides.append((tr[1], va[1]))
     assert base is not None
@@ -1636,9 +1652,12 @@ def _evaluate_partitions(
             ).reshape(kk, b)
             hit = (yp.argmax(dim=-1) == y.unsqueeze(0)).float()
             in_tr, in_va = m_tr[:, off : off + b], m_va[:, off : off + b]
-            sums["tr_loss"] += (loss * in_tr).sum(dim=1)
+            # where, not a product: a NaN loss on one side (a diverged
+            # member) must not leak into the other through NaN * 0.
+            zero = loss.new_zeros(())
+            sums["tr_loss"] += torch.where(in_tr, loss, zero).sum(dim=1)
             sums["tr_hit"] += (hit * in_tr).sum(dim=1)
-            sums["va_loss"] += (loss * in_va).sum(dim=1)
+            sums["va_loss"] += torch.where(in_va, loss, zero).sum(dim=1)
             sums["va_hit"] += (hit * in_va).sum(dim=1)
             off += b
     n_tr = m_tr.sum(dim=1).clamp(min=1).float()
