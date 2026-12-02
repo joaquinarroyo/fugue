@@ -24,6 +24,7 @@ from __future__ import annotations
 import dataclasses
 import gc
 import time
+from collections.abc import Callable
 from typing import Any
 
 import torch
@@ -138,10 +139,13 @@ def _native_bn(
     if training and isinstance(stat_gate, float):
         # The gate is off (see MultiModel.set_stat_gating): the same update as
         # below with the momentum a Python float, folded into ``alpha``. Every
-        # in-place op here runs through vmap's batching rule on every BatchNorm
-        # layer at every step -- ~12 dispatches per layer below against 6 here,
-        # in a step whose eager cost is dispatch -- and the autocast guard is
-        # dropped: native_batch_norm has no autocast policy for it to suppress.
+        # op here runs through vmap's batching rule on every BatchNorm layer at
+        # every step -- ~13 dispatches per layer below (16 with the gate a
+        # tensor) against 7 here, in a step whose eager cost is dispatch -- and
+        # the autocast guard is dropped: native_batch_norm has no autocast
+        # policy for it to suppress. ``.float()`` is a no-op on CUDA, where
+        # save_* come back fp32, and keeps the inverse square out of fp16
+        # elsewhere.
         out, save_mean, save_invstd = torch.native_batch_norm(
             x, weight, bias, None, None, True, momentum, eps
         )
@@ -150,7 +154,7 @@ def _native_bn(
         with torch.no_grad():
             running_mean.mul_(1.0 - mf).add_(save_mean, alpha=mf)
             running_var.mul_(1.0 - mf).add_(
-                save_invstd.pow(-2).sub_(eps), alpha=mf * n / (n - 1)
+                save_invstd.float().pow(-2).sub_(eps), alpha=mf * n / (n - 1)
             )
         return out
 
@@ -305,15 +309,66 @@ def _drop_inplace(model: nn.Module) -> nn.Module:
     for its ReLUs alone, against none for the dense model. Out of place, the
     backward is the activation's own.
 
-    Eager only: compiled, AOTAutograd functionalises the graph and the copies
-    are gone anyway, and Inductor's forced channels_last layout (see
-    _BucketState) asserts on the strides of a ResNet convolution backward when
-    the template is traced this way.
+    Eager only (see _TEMPLATE_RULES): compiled, AOTAutograd functionalises the
+    graph and the copies are gone anyway, and Inductor's forced channels_last
+    layout (see _BucketState) asserts on the strides of a ResNet convolution
+    backward when the template is traced this way.
     """
     for mod in model.modules():
         if isinstance(getattr(mod, "inplace", None), bool):
             mod.inplace = False  # type: ignore[assignment]
     return model
+
+
+@dataclasses.dataclass(frozen=True)
+class _TemplateRule:
+    """One change the unified model makes to the template it runs under vmap.
+
+    The template only lends its structure to ``functional_call``; the stacked
+    parameters and buffers are swapped in by name on every call. A rule may
+    change how a module computes, never what: parameter and buffer names and
+    shapes stay, so the state, the optimizer and every other executor see the
+    model as built.
+    """
+
+    name: str
+    apply: Callable[[nn.Module], nn.Module]
+    eager: bool  # applies when the bucket's forward runs eager
+    compiled: bool  # applies when it runs under torch.compile
+
+
+# Every change the unified model makes to its template, and when. Two more
+# live elsewhere because they are not optional:
+#   * vmap-safe norms (_make_vmap_safe_norms), applied by MultiModel itself:
+#     without them BatchNorm is wrong under vmap + AMP, not slower;
+#   * the channels_last layout a compiled bucket is given when its member
+#     would get it alone (_member_wants_channels_last), an Inductor option
+#     rather than a module change.
+# Everything here is a cost vmap adds that the dense model does not pay, and
+# the measurement behind each rule is in its function's docstring.
+_TEMPLATE_RULES: tuple[_TemplateRule, ...] = (
+    _TemplateRule(
+        "out_of_place_activations", _drop_inplace, eager=True, compiled=False
+    ),
+)
+
+
+def _adapt_template(multi: MultiModel) -> list[str]:
+    """Apply the template rules that fit how ``multi`` will run.
+
+    Called once the bucket has settled whether its forward is compiled --
+    ``multi._compiled``, not the job's flag: compile is skipped off CUDA and
+    falls back to eager when wrapping fails -- and before the first forward,
+    since ``torch.compile`` traces lazily. Returns the names applied.
+    """
+    if not multi._use_vmap:
+        return []
+    applied = []
+    for rule in _TEMPLATE_RULES:
+        if rule.compiled if multi._compiled else rule.eager:
+            rule.apply(multi._base)
+            applied.append(rule.name)
+    return applied
 
 
 def _make_vmap_safe_norms(model: nn.Module) -> nn.Module:
@@ -1092,8 +1147,6 @@ class _BucketState:
             use_vmap=features.vectorized_fwd,
         ).to(device)
         multi.train()
-        if multi._use_vmap and not ref.compile:
-            _drop_inplace(multi._base)
 
         scaler = (
             torch.amp.GradScaler("cuda")
@@ -1184,6 +1237,10 @@ class _BucketState:
                     f"  [compile] failed ({ref.model}.{target}): {exc}",
                     flush=True,
                 )
+
+        rules = _adapt_template(multi)
+        if rules:
+            print(f"  [unified_model/template] {', '.join(rules)}", flush=True)
 
         # The template only lends its structure to functional_call, which
         # swaps in the stacked parameters and buffers on every call: its own
