@@ -1613,6 +1613,8 @@ def _evaluate_partitions(
         va = _partition_indices(s.val_loaders[i].dataset)
         if tr is None or va is None:
             return None
+        if any(len(set(idx)) != len(idx) for _, idx in (tr, va)):
+            return None  # a split that repeats samples: a mask counts each once
         for b, _ in (tr, va):
             if base is None:
                 base = b
@@ -1660,21 +1662,24 @@ def _evaluate_partitions(
             sums["va_loss"] += torch.where(in_va, loss, zero).sum(dim=1)
             sums["va_hit"] += (hit * in_va).sum(dim=1)
             off += b
-    n_tr = m_tr.sum(dim=1).clamp(min=1).float()
-    n_va = m_va.sum(dim=1).clamp(min=1).float()
-    out = {key: v.cpu() for key, v in sums.items()}
-    n_tr_c, n_va_c = n_tr.cpu(), n_va.cpu()
+    out = {key: v.cpu().tolist() for key, v in sums.items()}
+    counts = {"tr": m_tr.sum(dim=1).tolist(), "va": m_va.sum(dim=1).tolist()}
 
-    def _metrics(prefix: str, count: torch.Tensor) -> list[dict[str, float]]:
+    def _metrics(prefix: str) -> list[dict[str, float]]:
+        # Divided in Python floats, as the per-member evaluation does.
         return [
             {
-                "loss": float(out[f"{prefix}_loss"][i] / count[i]),
-                "acc": float(out[f"{prefix}_hit"][i] / count[i]),
+                "loss": out[f"{prefix}_loss"][i] / counts[prefix][i]
+                if counts[prefix][i]
+                else 0.0,
+                "acc": out[f"{prefix}_hit"][i] / counts[prefix][i]
+                if counts[prefix][i]
+                else 0.0,
             }
             for i in range(k)
         ]
 
-    return _metrics("tr", n_tr_c), _metrics("va", n_va_c)
+    return _metrics("tr"), _metrics("va")
 
 
 def _train_eval_loader(s: _BucketState, i: int, device: torch.device) -> DataLoader:

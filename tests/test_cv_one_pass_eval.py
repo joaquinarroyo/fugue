@@ -24,6 +24,9 @@ class _Images(Dataset):
         self.data = torch.randn(n, 3, 32, 32, generator=g)
         self.targets = torch.randint(0, 10, (n,), generator=g)
         self.transform = transform
+        # torchvision's combined pair, which eval_view rebuilds per copy.
+        self.target_transform = None
+        self.transforms = (transform, None)
 
     def __len__(self) -> int:
         return len(self.data)
@@ -113,6 +116,23 @@ def test_sides_that_are_not_subsets_keep_the_per_member_path() -> None:
         jobs=[SimpleNamespace(task="classification", batch_size=4, amp=False)] * 2,
         train_evals=[data, data],
         val_loaders=[DataLoader(data), DataLoader(data)],
+        eval_workers=0,
+        seeds=[0, 0],
+    )
+    assert _evaluate_partitions(s, CPU) is None  # type: ignore[arg-type]
+
+
+def test_a_split_that_repeats_samples_keeps_the_per_member_path() -> None:
+    from torch.utils.data import Subset
+
+    data = _Images(8, _plain)
+    models = [Registries.build_module("simplecnn", 10, (3, 32, 32)) for _ in range(2)]
+    side = Subset(data, [0, 0, 1, 2])
+    s = SimpleNamespace(
+        multi=MultiModel(models, task="classification"),
+        jobs=[SimpleNamespace(task="classification", batch_size=4, amp=False)] * 2,
+        train_evals=[side, side],
+        val_loaders=[DataLoader(Subset(data, [3, 4]))] * 2,
         eval_workers=0,
         seeds=[0, 0],
     )
