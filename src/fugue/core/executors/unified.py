@@ -155,8 +155,10 @@ def _native_bn(
                     save_invstd.detach().float().pow(-2).sub_(eps).mul_(n / (n - 1))
                 )
                 m = momentum * stat_gate
-                running_mean.mul_(1.0 - m).add_(save_mean.detach().float() * m)
-                running_var.mul_(1.0 - m).add_(unbiased_var * m)
+                # lerp_ is (1 - m) * r + m * x in one kernel per buffer, where
+                # mul_/add_ with a product took three.
+                running_mean.lerp_(save_mean.detach().float(), m)
+                running_var.lerp_(unbiased_var, m)
         # No-op when weight/bias were already in the activation dtype (the
         # case under AMP, where MultiModel pre-casts the stacked params).
         return out.to(x.dtype)
@@ -1496,6 +1498,23 @@ def _finalize(
                         vram_steady_mb=steady_vram_mb,
                     )
                 )
+        elif (masked := _evaluate_partitions(s, device)) is not None:
+            train_metrics_list, val_metrics_list = masked
+            for i, job in enumerate(s.jobs):
+                _ft = s.finish_times[i]
+                t_done = _ft if _ft is not None else T_group
+                results.append(
+                    _build_job_result(
+                        job,
+                        train_metrics=train_metrics_list[i],
+                        val_metrics=val_metrics_list[i],
+                        total_time_s=t_done,
+                        total_samples=s.sizes[i] * job.epochs,
+                        env_info=env_info,
+                        seed=s.seeds[i],
+                        vram_steady_mb=steady_vram_mb,
+                    )
+                )
         else:
             # One dense model per bucket, reloaded per member: building it for
             # each member initialised K sets of weights only to overwrite them.
@@ -1543,6 +1562,100 @@ def _finalize(
     if device.type == "cuda":
         torch.cuda.empty_cache()
     return results, T_group
+
+
+def _partition_indices(subset: Any) -> tuple[Any, list[int]] | None:
+    """``(base, indices)`` of a flat ``Subset``; None for anything else."""
+    from torch.utils.data import Subset
+
+    if isinstance(subset, Subset) and not isinstance(subset.dataset, Subset):
+        return subset.dataset, list(subset.indices)
+    return None
+
+
+def _evaluate_partitions(
+    s: _BucketState, device: torch.device
+) -> tuple[list[dict[str, float]], list[dict[str, float]]] | None:
+    """Score every member's train and validation sides in one pass, or None.
+
+    K-fold members hold their own partitions, but those partitions cut one
+    dataset: each member's training and validation samples are index sets of
+    the same evaluation view. Scoring them member by member read that dataset
+    2K times, one dense model at a time, while the K processes of the other
+    executors score theirs side by side. One sequential pass over the view
+    with the stacked forward, summing each member's loss and hits only over
+    the samples of its own sides, gives the same sums in one read. Only for
+    classification on the vmap path with flat subsets of one shared view;
+    anything else keeps the per-member evaluation.
+    """
+    if not s.multi._use_vmap or s.jobs[0].task != "classification":
+        return None
+    sides = []
+    base = None
+    for i in range(len(s.jobs)):
+        tr = _partition_indices(s.train_evals[i])
+        va = _partition_indices(s.val_loaders[i].dataset)
+        if tr is None or va is None:
+            return None
+        for b, _ in (tr, va):
+            if base is None:
+                base = b
+            elif b is not base:
+                return None
+        sides.append((tr[1], va[1]))
+    assert base is not None
+    k, n = len(s.jobs), len(base)
+    m_tr = torch.zeros(k, n, dtype=torch.bool)
+    m_va = torch.zeros(k, n, dtype=torch.bool)
+    for i, (tr_idx, va_idx) in enumerate(sides):
+        m_tr[i, tr_idx] = True
+        m_va[i, va_idx] = True
+    m_tr, m_va = m_tr.to(device), m_va.to(device)
+
+    if getattr(s.multi, "_compiled", False):
+        for target in ("forward", "forward_per_sub"):
+            s.multi.__dict__.pop(target, None)
+        s.multi._compiled = False
+    loader = TrainingManager.make_eval_loader(
+        base, s.jobs[0].batch_size, s.eval_workers, device, s.seeds[0]
+    )
+    sums = {
+        key: torch.zeros(k, device=device)
+        for key in ("tr_loss", "tr_hit", "va_loss", "va_hit")
+    }
+    s.multi.eval()
+    off = 0
+    with torch.no_grad(), TrainingManager.eval_context(device, s.jobs[0].amp):
+        for x, y in loader:
+            x = x.to(device, non_blocking=True)
+            y = y.to(device, non_blocking=True)
+            yp = s.multi(x)
+            kk, b, c = yp.shape
+            loss = F.cross_entropy(
+                yp.reshape(kk * b, c).float(), y.repeat(kk), reduction="none"
+            ).reshape(kk, b)
+            hit = (yp.argmax(dim=-1) == y.unsqueeze(0)).float()
+            in_tr, in_va = m_tr[:, off : off + b], m_va[:, off : off + b]
+            sums["tr_loss"] += (loss * in_tr).sum(dim=1)
+            sums["tr_hit"] += (hit * in_tr).sum(dim=1)
+            sums["va_loss"] += (loss * in_va).sum(dim=1)
+            sums["va_hit"] += (hit * in_va).sum(dim=1)
+            off += b
+    n_tr = m_tr.sum(dim=1).clamp(min=1).float()
+    n_va = m_va.sum(dim=1).clamp(min=1).float()
+    out = {key: v.cpu() for key, v in sums.items()}
+    n_tr_c, n_va_c = n_tr.cpu(), n_va.cpu()
+
+    def _metrics(prefix: str, count: torch.Tensor) -> list[dict[str, float]]:
+        return [
+            {
+                "loss": float(out[f"{prefix}_loss"][i] / count[i]),
+                "acc": float(out[f"{prefix}_hit"][i] / count[i]),
+            }
+            for i in range(k)
+        ]
+
+    return _metrics("tr", n_tr_c), _metrics("va", n_va_c)
 
 
 def _train_eval_loader(s: _BucketState, i: int, device: torch.device) -> DataLoader:
@@ -1858,6 +1971,10 @@ def _step_bucket(
                     )
                     if s.epochs_done[i] >= s.max_epochs[i]:
                         _finish_sub(i)
+                if s.fully_done():
+                    # The last member just finished: restarting its iterator
+                    # would make its workers prepare a batch nobody reads.
+                    return
                 s.iters[i] = iter(s.loaders[i])
                 xi, yi = next(s.iters[i])
             xs.append(xi.to(device, non_blocking=True))
