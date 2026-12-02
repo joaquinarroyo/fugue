@@ -38,8 +38,10 @@ def test_gate_off_updates_statistics_exactly_as_an_open_gate() -> None:
         assert torch.allclose(on(batch), off(batch))
     for i in range(2):
         a, b = on.get_sub_model_state(i), off.get_sub_model_state(i)
-        assert torch.equal(a["1.running_mean"], b["1.running_mean"])
-        assert torch.equal(a["1.running_var"], b["1.running_var"])
+        # Same update, written in fewer ops with the gate off: equal up to
+        # the order of the float operations.
+        assert torch.allclose(a["1.running_mean"], b["1.running_mean"], atol=1e-7)
+        assert torch.allclose(a["1.running_var"], b["1.running_var"], atol=1e-6)
 
 
 def test_gate_off_drops_the_gate_buffers_from_vmap() -> None:
