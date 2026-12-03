@@ -8,10 +8,9 @@ Backend for ``UnifiedModelExecutor``.  Single execution class:
   its own ``MultiModel`` and a fused optimizer.  Within a bucket, when all
   jobs share the same data split (ensemble, same-split HPO), one DataLoader
   is shared across all sub-models so each step feeds one ``(B, …)`` tensor
-  instead of a stacked ``(K, B, …)`` one.  Buckets with K=1 (structurally
-  unique jobs) participate in inter-bucket stream overlap via ambient CUDA
-  streams.  Datasets are loaded once per unique name and shared across all
-  buckets that reference the same dataset.
+  instead of a stacked ``(K, B, …)`` one.  Buckets take turns one epoch at a
+  time (see :class:`UnifiedTrainer`).  Datasets are loaded once per unique
+  name and shared across all buckets that reference the same dataset.
 
 Performance levers (fused/foreach optimizers, vectorised loss) are gated to
 unified-model call sites only.  The ``torch.compile`` mode is not one of
@@ -1360,12 +1359,14 @@ class UnifiedTrainer:
     """Universal bucket trainer: CV, HPO, and multi-model workloads.
 
     Jobs are grouped into buckets by homogeneity; each bucket owns its own
-    ``MultiModel`` (K=1 for structurally unique jobs).  When more than one
-    bucket is present the outer loop interleaves their batches so the GPU
-    can overlap kernels: while bucket 1 awaits its backward, bucket 2's
-    forward starts launching kernels on its ambient stream.  K=1 buckets
-    (e.g. different architectures in multi-model experiments) participate
-    in this inter-bucket overlap via their own ambient CUDA stream.
+    ``MultiModel`` (K=1 for structurally unique jobs).  With more than one
+    bucket the outer loop is the paper's per-epoch round-robin: bucket 1 runs
+    a whole epoch, then bucket 2, and so on, so buckets run one after the
+    other and each compiles, lazily, on its first step.  Eager, each bucket
+    queues its work on its own ambient CUDA stream, which only lets the tail
+    of one epoch overlap the head of the next; compiled, the ambient streams
+    are off (CUDA graph replays on parallel streams race) and everything runs
+    on the default stream.
 
     Datasets are loaded once per unique name and shared across all buckets
     that reference the same dataset.
