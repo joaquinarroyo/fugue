@@ -8,10 +8,9 @@ Backend for ``UnifiedModelExecutor``.  Single execution class:
   its own ``MultiModel`` and a fused optimizer.  Within a bucket, when all
   jobs share the same data split (ensemble, same-split HPO), one DataLoader
   is shared across all sub-models so each step feeds one ``(B, …)`` tensor
-  instead of a stacked ``(K, B, …)`` one.  Buckets with K=1 (structurally
-  unique jobs) participate in inter-bucket stream overlap via ambient CUDA
-  streams.  Datasets are loaded once per unique name and shared across all
-  buckets that reference the same dataset.
+  instead of a stacked ``(K, B, …)`` one.  Buckets take turns one epoch at a
+  time (see :class:`UnifiedTrainer`).  Datasets are loaded once per unique
+  name and shared across all buckets that reference the same dataset.
 
 Performance levers (fused/foreach optimizers, vectorised loss) are gated to
 unified-model call sites only.  The ``torch.compile`` mode is not one of
@@ -24,6 +23,7 @@ from __future__ import annotations
 import dataclasses
 import gc
 import time
+from collections.abc import Callable
 from typing import Any
 
 import torch
@@ -114,7 +114,8 @@ def _native_bn(
       taken for fp32 too, where there is no dtype clash to fix.  It has to
       be: the update is the only place ``stat_gate`` can act, and a gate that
       worked under AMP and silently did nothing without it would be worse
-      than no gate at all.
+      than no gate at all.  With the gate off (a Python ``1.0``) the same
+      update takes a shorter form, with the momentum folded into ``alpha``.
     * **eval** — the kernel *reads* the fp32 buffers, so under AMP the dtype
       clash is back and the input has to be promoted.  Reached by the
       one-pass evaluation of shared-data buckets, outside training steps.
@@ -131,6 +132,28 @@ def _native_bn(
         with torch.amp.autocast("cuda", enabled=False):
             out, _, _ = torch.native_batch_norm(
                 x, weight, bias, None, None, training, momentum, eps
+            )
+        return out
+
+    if training and isinstance(stat_gate, float):
+        # The gate is off (see MultiModel.set_stat_gating): the same update as
+        # below with the momentum a Python float, folded into ``alpha``. Every
+        # op here runs through vmap's batching rule on every BatchNorm layer at
+        # every step -- ~13 dispatches per layer below (16 with the gate a
+        # tensor) against 7 here, in a step whose eager cost is dispatch -- and
+        # the autocast guard is dropped: native_batch_norm has no autocast
+        # policy for it to suppress. ``.float()`` is a no-op on CUDA, where
+        # save_* come back fp32, and keeps the inverse square out of fp16
+        # elsewhere.
+        out, save_mean, save_invstd = torch.native_batch_norm(
+            x, weight, bias, None, None, True, momentum, eps
+        )
+        n = x.numel() // x.shape[1]
+        mf = momentum * stat_gate
+        with torch.no_grad():
+            running_mean.mul_(1.0 - mf).add_(save_mean, alpha=mf)
+            running_var.mul_(1.0 - mf).add_(
+                save_invstd.float().pow(-2).sub_(eps), alpha=mf * n / (n - 1)
             )
         return out
 
@@ -273,6 +296,78 @@ class Float32LayerNorm(nn.LayerNorm):
                 self.bias,
                 self.eps,
             )
+
+
+def _drop_inplace(model: nn.Module) -> nn.Module:
+    """Turn off ``inplace`` on every module that has it (ReLU, Hardswish, ...).
+
+    In a dense model an in-place activation saves one buffer. Under vmap it
+    writes into a view of the batched activation, and autograd's CopySlices
+    pays that back on every backward with a zeroed buffer and a full copy of
+    the activation: ResNet-50 at K=2, batch 64, copied ~86 M elements per step
+    for its ReLUs alone, against none for the dense model. Out of place, the
+    backward is the activation's own.
+
+    Eager only (see _TEMPLATE_RULES): compiled, AOTAutograd functionalises the
+    graph and the copies are gone anyway, and Inductor's forced channels_last
+    layout (see _BucketState) asserts on the strides of a ResNet convolution
+    backward when the template is traced this way.
+    """
+    for mod in model.modules():
+        if isinstance(getattr(mod, "inplace", None), bool):
+            mod.inplace = False  # type: ignore[assignment]
+    return model
+
+
+@dataclasses.dataclass(frozen=True)
+class _TemplateRule:
+    """One change the unified model makes to the template it runs under vmap.
+
+    The template only lends its structure to ``functional_call``; the stacked
+    parameters and buffers are swapped in by name on every call. A rule may
+    change how a module computes, never what: parameter and buffer names and
+    shapes stay, so the state, the optimizer and every other executor see the
+    model as built.
+    """
+
+    name: str
+    apply: Callable[[nn.Module], nn.Module]
+    eager: bool  # applies when the bucket's forward runs eager
+    compiled: bool  # applies when it runs under torch.compile
+
+
+# Every change the unified model makes to its template, and when. Two more
+# live elsewhere because they are not optional:
+#   * vmap-safe norms (_make_vmap_safe_norms), applied by MultiModel itself:
+#     without them BatchNorm is wrong under vmap + AMP, not slower;
+#   * the channels_last layout a compiled bucket is given when its member
+#     would get it alone (_member_wants_channels_last), an Inductor option
+#     rather than a module change.
+# Everything here is a cost vmap adds that the dense model does not pay, and
+# the measurement behind each rule is in its function's docstring.
+_TEMPLATE_RULES: tuple[_TemplateRule, ...] = (
+    _TemplateRule(
+        "out_of_place_activations", _drop_inplace, eager=True, compiled=False
+    ),
+)
+
+
+def _adapt_template(multi: MultiModel) -> list[str]:
+    """Apply the template rules that fit how ``multi`` will run.
+
+    Called once the bucket has settled whether its forward is compiled --
+    ``multi._compiled``, not the job's flag: compile is skipped off CUDA and
+    falls back to eager when wrapping fails -- and before the first forward,
+    since ``torch.compile`` traces lazily. Returns the names applied.
+    """
+    if not multi._use_vmap:
+        return []
+    applied = []
+    for rule in _TEMPLATE_RULES:
+        if rule.compiled if multi._compiled else rule.eager:
+            rule.apply(multi._base)
+            applied.append(rule.name)
+    return applied
 
 
 def _make_vmap_safe_norms(model: nn.Module) -> nn.Module:
@@ -1142,6 +1237,10 @@ class _BucketState:
                     flush=True,
                 )
 
+        rules = _adapt_template(multi)
+        if rules:
+            print(f"  [unified_model/template] {', '.join(rules)}", flush=True)
+
         # The template only lends its structure to functional_call, which
         # swaps in the stacked parameters and buffers on every call: its own
         # tensors are never read. Kept on the device it held one model's worth
@@ -1260,12 +1359,14 @@ class UnifiedTrainer:
     """Universal bucket trainer: CV, HPO, and multi-model workloads.
 
     Jobs are grouped into buckets by homogeneity; each bucket owns its own
-    ``MultiModel`` (K=1 for structurally unique jobs).  When more than one
-    bucket is present the outer loop interleaves their batches so the GPU
-    can overlap kernels: while bucket 1 awaits its backward, bucket 2's
-    forward starts launching kernels on its ambient stream.  K=1 buckets
-    (e.g. different architectures in multi-model experiments) participate
-    in this inter-bucket overlap via their own ambient CUDA stream.
+    ``MultiModel`` (K=1 for structurally unique jobs).  With more than one
+    bucket the outer loop is the paper's per-epoch round-robin: bucket 1 runs
+    a whole epoch, then bucket 2, and so on, so buckets run one after the
+    other and each compiles, lazily, on its first step.  Eager, each bucket
+    queues its work on its own ambient CUDA stream, which only lets the tail
+    of one epoch overlap the head of the next; compiled, the ambient streams
+    are off (CUDA graph replays on parallel streams race) and everything runs
+    on the default stream.
 
     Datasets are loaded once per unique name and shared across all buckets
     that reference the same dataset.
