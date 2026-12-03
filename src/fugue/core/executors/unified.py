@@ -1300,6 +1300,7 @@ class _BucketState:
                     target,
                     force_layout,
                     n_classes,
+                    in_shape,
                     len(jobs),
                     device,
                     train_ds,
@@ -1549,8 +1550,9 @@ class UnifiedTrainer:
             )
 
         t0 = time.time()
-        helpers = _launch_precompiles(states)
+        helpers: dict[int, subprocess.Popen[bytes]] = {}
         try:
+            _launch_precompiles(states, helpers)
             # Paper-equivalent per-epoch round-robin between buckets:
             # bucket 1 runs 1 epoch, bucket 2 runs 1 epoch, …, then loop
             # until every bucket has consumed its epoch budget.  Within a
@@ -1885,7 +1887,15 @@ def _compile_forward(
     the step nothing measurable here (forced channels_last keeps the layout),
     but a symbolic graph is not the one a precompiling helper, starting
     fresh, would trace, and the cache would never hit.
+
+    Every static graph of the process hangs off the same code object
+    (``MultiModel.forward``), across buckets and chunks, so the recompile
+    limit is raised past what a group can produce, and hitting it raises
+    instead of silently training the rest eagerly under ``compile=True``.
     """
+    cfg = torch._dynamo.config
+    cfg.recompile_limit = max(cfg.recompile_limit, 64)
+    cfg.fail_on_recompile_limit_hit = True
     fn = getattr(multi, target)
     if force_layout:
         options = dict(torch._inductor.list_mode_options(compile_mode))
@@ -1900,6 +1910,7 @@ def _precompile_spec(
     target: str,
     force_layout: bool,
     n_classes: int,
+    in_shape: Any,
     K: int,
     device: torch.device,
     train_ds: Any,
@@ -1923,7 +1934,8 @@ def _precompile_spec(
         "dataset": ref.dataset,
         "task": ref.task,
         "n_classes": n_classes,
-        "in_shape": [int(d) for d in sample.shape],
+        "in_shape": [int(d) for d in in_shape],
+        "x_shape": [int(d) for d in sample.shape],
         "in_dtype": str(sample.dtype).removeprefix("torch."),
         "K": K,
         "batch_size": ref.batch_size,
@@ -1962,6 +1974,7 @@ def _precompile_main() -> None:
     # the speed-up) and not the main process training next to it.
     torch.cuda.set_per_process_memory_fraction(spec["memory_fraction"], device)
     in_shape = tuple(spec["in_shape"])
+    x_shape = tuple(spec["x_shape"])
     in_dtype = getattr(torch, spec["in_dtype"])
     models: list[nn.Module] = [
         Registries.get_model(
@@ -1981,7 +1994,7 @@ def _precompile_main() -> None:
     _adapt_template(multi)
     multi._base.to("meta")
     lead = (spec["K"],) if target == "forward_per_sub" else ()
-    x = torch.randn((*lead, spec["batch_size"], *in_shape), device=device).to(in_dtype)
+    x = torch.randn((*lead, spec["batch_size"], *x_shape), device=device).to(in_dtype)
     with torch.amp.autocast("cuda", enabled=spec["amp"]):
         out = fn(x)
     out.float().sum().backward()
@@ -1993,9 +2006,40 @@ def _precompile_main() -> None:
     )
 
 
+def _helper_memory_fraction(
+    first: _BucketState, helper: _BucketState, n: int
+) -> float | None:
+    """Each helper's share of the GPU, or None if they would not fit.
+
+    The cap only binds the helpers, so it is sized to leave the first bucket,
+    which trains beside them, what it needs: 1.5x its profiled footprint
+    (eager profile, K members), and never less than 35 % of the card; half of
+    it when there is no profile. Each helper's CUDA context (~0.5 GB) sits
+    outside its cap and is counted apart. Below 1.5 GB a helper could not
+    compile a bucket, so none is launched.
+    """
+    spec = first.precompile_spec or {}
+    device = torch.device("cuda", int((helper.precompile_spec or {})["device_index"]))
+    free, total = torch.cuda.mem_get_info(device)
+    mb = 1024**2
+    prof = Registries.profile_for(
+        str(spec.get("model", "")), str(spec.get("dataset", ""))
+    )
+    if prof and prof.get("vram_mb"):
+        need = max(
+            1.5 * float(prof["vram_mb"]) * int(spec.get("K", 1)) * mb, 0.35 * total
+        )
+    else:
+        need = 0.5 * total
+    per_helper = (free - need - n * 512 * mb) / n
+    if per_helper < 1536 * mb:
+        return None
+    return per_helper / total
+
+
 def _launch_precompiles(
-    states: list[_BucketState],
-) -> dict[int, subprocess.Popen[bytes]]:
+    states: list[_BucketState], helpers: dict[int, subprocess.Popen[bytes]]
+) -> None:
     """Compile every bucket after the first in its own helper process.
 
     The unified model compiles each bucket lazily on its first step, one after
@@ -2009,18 +2053,43 @@ def _launch_precompiles(
     only costs the speed-up: the bucket compiles in the main process as before
     (memory capped so that an out-of-memory hits the helper, not the bucket
     training beside it).
-    Returns the helper process per bucket index.
+    Fills ``helpers`` (bucket index to process) as each one starts, so a
+    launch that fails halfway leaves the caller every helper to stop.
     """
     import json
     import os
-    import subprocess
     import sys
 
     import fugue
 
-    todo = [i for i, s in enumerate(states) if i > 0 and s.precompile_spec is not None]
+    def key(spec: dict[str, Any] | None) -> str:
+        return json.dumps(spec, sort_keys=True)
+
+    # One helper per distinct graph: a bucket whose graph is bucket 1's, or
+    # another helper's, gets its hit without one (buckets may differ only in
+    # the optimizer, which the forward does not see).
+    seen = {key(states[0].precompile_spec)} if states else set()
+    todo = []
+    for i, s in enumerate(states):
+        spec = s.precompile_spec
+        if i == 0 or spec is None or key(spec) in seen:
+            continue
+        # max-autotune picks kernels by timing them; a helper would time them
+        # next to the main process and hand it those choices through the cache.
+        if "max-autotune" in str(spec["compile_mode"]):
+            return
+        seen.add(key(spec))
+        todo.append(i)
     if not todo:
-        return {}
+        return
+    fraction = _helper_memory_fraction(states[0], states[todo[0]], len(todo))
+    if fraction is None:
+        print(
+            "  [compile] not enough free GPU memory to precompile beside the "
+            "first bucket; buckets compile in turn",
+            flush=True,
+        )
+        return
     env = dict(os.environ)
     # The same fugue as this process, whichever way it was found.
     src = os.path.dirname(os.path.dirname(os.path.abspath(fugue.__file__)))
@@ -2030,9 +2099,8 @@ def _launch_precompiles(
     # compile pools leave CPU to the bucket training meanwhile.
     env["TORCHINDUCTOR_AUTOTUNE_LOCAL_CACHE"] = "0"
     env["TORCHINDUCTOR_COMPILE_THREADS"] = str(max(1, (os.cpu_count() or 2) // 2))
-    helpers: dict[int, subprocess.Popen[bytes]] = {}
     for i in todo:
-        spec = dict(states[i].precompile_spec or {}, memory_fraction=0.5 / len(todo))
+        spec = dict(states[i].precompile_spec or {}, memory_fraction=fraction)
         helpers[i] = subprocess.Popen(
             [
                 sys.executable,
@@ -2043,7 +2111,6 @@ def _launch_precompiles(
             ],
             env=env,
         )
-    return helpers
 
 
 def _await_precompile(
