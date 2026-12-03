@@ -5,6 +5,7 @@ All tests run on CPU (no GPU required) with tiny MLP models.
 
 from __future__ import annotations
 
+import pytest
 import torch
 import torch.nn as nn
 
@@ -152,7 +153,8 @@ def _mlp_bn(in_dim: int = 8, out_dim: int = 4, hidden: int = 16) -> nn.Module:
     )
 
 
-def test_stacked_batchnorm_statistics_match_a_plain_one() -> None:
+@pytest.mark.parametrize("gating", [True, False])
+def test_stacked_batchnorm_statistics_match_a_plain_one(gating: bool) -> None:
     """The vmap path updates the running statistics by hand instead of letting
     the kernel do it — that is the only place a per-sub-model gate can act.
     The hand-written update has to be PyTorch's own, not an approximation of
@@ -164,6 +166,9 @@ def test_stacked_batchnorm_statistics_match_a_plain_one() -> None:
     alone = copy.deepcopy(net)
     multi = MultiModel([copy.deepcopy(net), _mlp_bn()], task="classification")
     assert multi._use_vmap
+    # Both forms of the update: the gate as a tensor, and the shorter one
+    # taken when the bucket switches the gate off.
+    multi.set_stat_gating(gating)
 
     multi.train()
     alone.train()
@@ -212,3 +217,32 @@ def test_a_finished_sub_model_stops_tracking_statistics() -> None:
     ]
     assert drift[1] == 0.0
     assert drift[0] > 0.1 and drift[2] > 0.1
+
+
+def _relu_net() -> nn.Module:
+    return nn.Sequential(
+        nn.Linear(8, 16), nn.BatchNorm1d(16), nn.ReLU(inplace=True), nn.Linear(16, 4)
+    )
+
+
+def test_out_of_place_activations_give_the_same_gradients() -> None:
+    """_drop_inplace changes how the backward is computed, not what it is."""
+    import copy
+
+    from fugue.core.executors.unified import _drop_inplace
+
+    torch.manual_seed(0)
+    nets = [_relu_net(), _relu_net()]
+    a = MultiModel([copy.deepcopy(n) for n in nets], task="classification")
+    b = MultiModel([copy.deepcopy(n) for n in nets], task="classification")
+    _drop_inplace(b._base)
+    assert not any(getattr(m, "inplace", False) for m in b._base.modules())
+    a.train()
+    b.train()
+    x = torch.randn(16, 8)
+    a(x).square().sum().backward()
+    b(x).square().sum().backward()
+    for (ka, pa), (kb, pb) in zip(a._vparams.items(), b._vparams.items()):
+        assert ka == kb
+        assert pa.grad is not None and pb.grad is not None
+        assert torch.equal(pa.grad, pb.grad), ka
