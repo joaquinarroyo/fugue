@@ -319,6 +319,58 @@ def _drop_inplace(model: nn.Module) -> nn.Module:
     return model
 
 
+class _PointwiseConv2d(nn.Conv2d):
+    """A 1x1 convolution computed as a matmul over the channels.
+
+    Same parameters, same result; only the kernel changes. Under vmap a
+    convolution lowers to cuDNN's grouped convolution with ``groups=K``, and
+    for 1x1 kernels that is the slow path: on a T4 (fp16, NHWC, batch 64,
+    forward + backward) ResNet-50's 1x1 convs took 7.9 ms grouped against
+    3.1 ms as a batched matmul at K=2, and 19.9 against 4.2 at K=5, where K
+    dense convs take 2.5 and 5.2. As a 2-D matmul per member, vmap lowers it to
+    that batched matmul instead.
+
+    Per step on the same T4, against the template with its convs: compiled,
+    ResNet-50 -12 % (K=2) and -6 % (K=3), ResNet-18 and MobileNetV3 within
+    2 %; eager, 0 to -3 % (the eager step is bound by dispatch, not by these
+    kernels). F.linear on the 4-D activation is not the same thing: with
+    stacked weights vmap expands them over the batch into matrix-vector
+    products, 3-6x slower than the convolution it replaces. Applied to a
+    dense model the change gains nothing (compiled) or costs 14-20 % (eager):
+    it pays back a cost vmap adds, which is why it lives here.
+    """
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        sh, sw = self.stride
+        if sh != 1 or sw != 1:
+            x = x[..., ::sh, ::sw]
+        *lead, c, h, w = x.shape
+        # One 2-D matmul per member, which vmap stacks into a single bmm.
+        # F.linear on the 4-D activation does not: with stacked weights vmap
+        # expands them over the batch and runs matrix-vector products.
+        x2 = x.movedim(-3, -1).reshape(-1, c)
+        w2 = self.weight.flatten(1).t()
+        y = x2 @ w2 if self.bias is None else torch.addmm(self.bias, x2, w2)
+        return y.reshape(*lead, h, w, -1).movedim(-1, -3)
+
+
+def _pointwise_convs_as_matmul(model: nn.Module) -> nn.Module:
+    """Compute every plain 1x1 Conv2d as a matmul (see _PointwiseConv2d).
+
+    Only convolutions where the two are the same operation: kernel 1x1, no
+    padding, no groups. Swapping the class keeps the module's parameters.
+    """
+    for mod in model.modules():
+        if (
+            type(mod) is nn.Conv2d
+            and mod.kernel_size == (1, 1)
+            and mod.padding in ((0, 0), "valid")
+            and mod.groups == 1
+        ):
+            mod.__class__ = _PointwiseConv2d
+    return model
+
+
 @dataclasses.dataclass(frozen=True)
 class _TemplateRule:
     """One change the unified model makes to the template it runs under vmap.
@@ -348,6 +400,12 @@ class _TemplateRule:
 _TEMPLATE_RULES: tuple[_TemplateRule, ...] = (
     _TemplateRule(
         "out_of_place_activations", _drop_inplace, eager=True, compiled=False
+    ),
+    _TemplateRule(
+        "pointwise_convs_as_matmul",
+        _pointwise_convs_as_matmul,
+        eager=True,
+        compiled=True,
     ),
 )
 
