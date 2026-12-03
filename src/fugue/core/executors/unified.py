@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import dataclasses
 import gc
+import subprocess
 import time
 from collections.abc import Callable
 from typing import Any
@@ -319,6 +320,58 @@ def _drop_inplace(model: nn.Module) -> nn.Module:
     return model
 
 
+class _PointwiseConv2d(nn.Conv2d):
+    """A 1x1 convolution computed as a matmul over the channels.
+
+    Same parameters, same result; only the kernel changes. Under vmap a
+    convolution lowers to cuDNN's grouped convolution with ``groups=K``, and
+    for 1x1 kernels that is the slow path: on a T4 (fp16, NHWC, batch 64,
+    forward + backward) ResNet-50's 1x1 convs took 7.9 ms grouped against
+    3.1 ms as a batched matmul at K=2, and 19.9 against 4.2 at K=5, where K
+    dense convs take 2.5 and 5.2. As a 2-D matmul per member, vmap lowers it to
+    that batched matmul instead.
+
+    Per step on the same T4, against the template with its convs: compiled,
+    ResNet-50 -12 % (K=2) and -6 % (K=3), ResNet-18 and MobileNetV3 within
+    2 %; eager, 0 to -3 % (the eager step is bound by dispatch, not by these
+    kernels). F.linear on the 4-D activation is not the same thing: with
+    stacked weights vmap expands them over the batch into matrix-vector
+    products, 3-6x slower than the convolution it replaces. Applied to a
+    dense model the change gains nothing (compiled) or costs 14-20 % (eager):
+    it pays back a cost vmap adds, which is why it lives here.
+    """
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        sh, sw = self.stride
+        if sh != 1 or sw != 1:
+            x = x[..., ::sh, ::sw]
+        *lead, c, h, w = x.shape
+        # One 2-D matmul per member, which vmap stacks into a single bmm.
+        # F.linear on the 4-D activation does not: with stacked weights vmap
+        # expands them over the batch and runs matrix-vector products.
+        x2 = x.movedim(-3, -1).reshape(-1, c)
+        w2 = self.weight.flatten(1).t()
+        y = x2 @ w2 if self.bias is None else torch.addmm(self.bias, x2, w2)
+        return y.reshape(*lead, h, w, -1).movedim(-1, -3)
+
+
+def _pointwise_convs_as_matmul(model: nn.Module) -> nn.Module:
+    """Compute every plain 1x1 Conv2d as a matmul (see _PointwiseConv2d).
+
+    Only convolutions where the two are the same operation: kernel 1x1, no
+    padding, no groups. Swapping the class keeps the module's parameters.
+    """
+    for mod in model.modules():
+        if (
+            type(mod) is nn.Conv2d
+            and mod.kernel_size == (1, 1)
+            and mod.padding in ((0, 0), "valid")
+            and mod.groups == 1
+        ):
+            mod.__class__ = _PointwiseConv2d
+    return model
+
+
 @dataclasses.dataclass(frozen=True)
 class _TemplateRule:
     """One change the unified model makes to the template it runs under vmap.
@@ -348,6 +401,12 @@ class _TemplateRule:
 _TEMPLATE_RULES: tuple[_TemplateRule, ...] = (
     _TemplateRule(
         "out_of_place_activations", _drop_inplace, eager=True, compiled=False
+    ),
+    _TemplateRule(
+        "pointwise_convs_as_matmul",
+        _pointwise_convs_as_matmul,
+        eager=True,
+        compiled=True,
     ),
 )
 
@@ -1192,6 +1251,9 @@ class _BucketState:
         # written in its row, and silently: ``torch.compile`` is lazy, so a
         # method that is never called is never compiled and not even the
         # warm-up shows up to give it away.
+        # What a helper process needs to compile this bucket's forward ahead
+        # of time (see _launch_precompiles); None when there is nothing to do.
+        self.precompile_spec: dict[str, Any] | None = None
         if ref.compile and device.type == "cuda":
             target = "forward" if self.shared_loader else "forward_per_sub"
             print(
@@ -1207,24 +1269,19 @@ class _BucketState:
             # campaign's shapes): ResNet-18 -10..-14 %, ResNet-50 -5..-7 %,
             # MobileNetV3 -20..-34 % per step, while SimpleCNN, which the
             # heuristic keeps NCHW on its own, got 35 % slower when forced.
-            options = None
-            if multi._use_vmap and _member_wants_channels_last(
+            force_layout = multi._use_vmap and _member_wants_channels_last(
                 sub_models[0], tuple(in_shape), ref.batch_size
-            ):
-                options = dict(torch._inductor.list_mode_options(ref.compile_mode))
-                options["force_layout_optimization"] = True
+            )
+            if force_layout:
                 print(
                     f"  [compile] {ref.model}: channels_last, as for one member",
                     flush=True,
                 )
             try:
-                fn = getattr(multi, target)
                 setattr(
                     multi,
                     target,
-                    torch.compile(fn, options=options)
-                    if options is not None
-                    else torch.compile(fn, mode=ref.compile_mode),
+                    _compile_forward(multi, target, ref.compile_mode, force_layout),
                 )
                 multi._compiled = True
                 print(
@@ -1235,6 +1292,18 @@ class _BucketState:
                 print(
                     f"  [compile] failed ({ref.model}.{target}): {exc}",
                     flush=True,
+                )
+            if multi._compiled:
+                self.precompile_spec = _precompile_spec(
+                    multi,
+                    ref,
+                    target,
+                    force_layout,
+                    n_classes,
+                    in_shape,
+                    len(jobs),
+                    device,
+                    train_ds,
                 )
 
         rules = _adapt_template(multi)
@@ -1344,6 +1413,9 @@ class _BucketState:
         # different lengths still finish apart.
         steps = {e * len(tl) for e, tl in zip(self.max_epochs, self.loaders)}
         multi.set_stat_gating(len(steps) > 1)
+        if self.precompile_spec is not None:
+            # The gates are inputs of the traced graph only when on.
+            self.precompile_spec["stat_gating"] = multi._stat_gating
 
     def fully_done(self) -> bool:
         return self.active_count == 0
@@ -1478,23 +1550,29 @@ class UnifiedTrainer:
             )
 
         t0 = time.time()
-        # Paper-equivalent per-epoch round-robin between buckets:
-        # bucket 1 runs 1 epoch, bucket 2 runs 1 epoch, …, then loop
-        # until every bucket has consumed its epoch budget.  Within a
-        # bucket all K sub-models advance together (the unit of
-        # homogeneity-fusion is the bucket).
-        warm = False
-        while any(not s.fully_done() for s in states):
-            for s in states:
-                if s.fully_done():
-                    continue
-                epoch_target = min(s.epochs_done) + 1
-                while min(s.epochs_done) < epoch_target and not s.fully_done():
-                    _step_bucket(s, device, t0, single_bucket)
-            # Every bucket past its first epoch: the steady window opens.
-            if not warm:
-                warm = True
-                TrainingManager.mark_warmup_done(device)
+        helpers: dict[int, subprocess.Popen[bytes]] = {}
+        try:
+            _launch_precompiles(states, helpers)
+            # Paper-equivalent per-epoch round-robin between buckets:
+            # bucket 1 runs 1 epoch, bucket 2 runs 1 epoch, …, then loop
+            # until every bucket has consumed its epoch budget.  Within a
+            # bucket all K sub-models advance together (the unit of
+            # homogeneity-fusion is the bucket).
+            warm = False
+            while any(not s.fully_done() for s in states):
+                for i, s in enumerate(states):
+                    if s.fully_done():
+                        continue
+                    _await_precompile(helpers, i)
+                    epoch_target = min(s.epochs_done) + 1
+                    while min(s.epochs_done) < epoch_target and not s.fully_done():
+                        _step_bucket(s, device, t0, single_bucket)
+                # Every bucket past its first epoch: the steady window opens.
+                if not warm:
+                    warm = True
+                    TrainingManager.mark_warmup_done(device)
+        finally:
+            _stop_precompiles(helpers)
         # All bucket ambient streams may still hold pending kernels;
         # synchronise once before eval reads weights.
         if device.type == "cuda":
@@ -1794,6 +1872,284 @@ def _train_eval_loader(s: _BucketState, i: int, device: torch.device) -> DataLoa
     return TrainingManager.make_eval_loader(
         s.train_evals[i], s.jobs[i].batch_size, s.eval_workers, device, s.seeds[i]
     )
+
+
+def _compile_forward(
+    multi: MultiModel, target: str, compile_mode: str, force_layout: bool
+) -> Callable[..., torch.Tensor]:
+    """``torch.compile`` of the bucket's forward, the one way it is compiled.
+
+    Static shapes: a bucket's batch does not change (its last short batch is
+    dropped unless the run keeps it, and K stacked batches must match; a kept
+    short batch compiles one more static graph), and a later bucket of
+    the same model would otherwise inherit, through Dynamo's per-process
+    automatic-dynamic state, a symbolic batch from an earlier one. It costs
+    the step nothing measurable here (forced channels_last keeps the layout),
+    but a symbolic graph is not the one a precompiling helper, starting
+    fresh, would trace, and the cache would never hit.
+
+    Every static graph of the process hangs off the same code object
+    (``MultiModel.forward``), across buckets and chunks, so the recompile
+    limit is raised past what a group can produce, and hitting it raises
+    instead of silently training the rest eagerly under ``compile=True``.
+    """
+    cfg = torch._dynamo.config
+    cfg.recompile_limit = max(cfg.recompile_limit, 64)
+    cfg.fail_on_recompile_limit_hit = True
+    fn = getattr(multi, target)
+    if force_layout:
+        options = dict(torch._inductor.list_mode_options(compile_mode))
+        options["force_layout_optimization"] = True
+        return torch.compile(fn, options=options, dynamic=False)
+    return torch.compile(fn, mode=compile_mode, dynamic=False)
+
+
+def _precompile_spec(
+    multi: MultiModel,
+    ref: JobSpec,
+    target: str,
+    force_layout: bool,
+    n_classes: int,
+    in_shape: Any,
+    K: int,
+    device: torch.device,
+    train_ds: Any,
+) -> dict[str, Any] | None:
+    """Everything a fresh process needs to trace the same graph as ``multi``.
+
+    Only vmap buckets fed a floating-point tensor, which a helper can stand
+    in for with random data of the same shape: token ids, tuples and K=1
+    buckets compile in the main process as before.
+    """
+    if not multi._use_vmap:
+        return None
+    try:
+        sample = train_ds[0][0]
+    except Exception:
+        return None
+    if not (isinstance(sample, torch.Tensor) and sample.is_floating_point()):
+        return None
+    return {
+        "model": ref.model,
+        "dataset": ref.dataset,
+        "task": ref.task,
+        "n_classes": n_classes,
+        "in_shape": [int(d) for d in in_shape],
+        "x_shape": [int(d) for d in sample.shape],
+        "in_dtype": str(sample.dtype).removeprefix("torch."),
+        "K": K,
+        "batch_size": ref.batch_size,
+        "amp": bool(ref.amp),
+        "compile_mode": ref.compile_mode,
+        "target": target,
+        "force_layout": bool(force_layout),
+        "device_index": device.index or 0,
+    }
+
+
+def _precompile_main() -> None:
+    """Helper-process entry point: compile one bucket's forward and exit.
+
+    Builds the bucket's MultiModel the way _BucketState does, compiles its
+    forward with :func:`_compile_forward`, applies the compiled-bucket
+    template rules, and runs one forward and backward on random data of the
+    bucket's shape, which fills the run's shared Inductor cache
+    (``TORCHINDUCTOR_CACHE_DIR``, inherited). The main process then traces
+    the same graph and loads its AOTAutograd, Inductor and Triton artifacts
+    instead of producing them: on an L4, a ResNet-50 bucket (K=3) compiled
+    in 15.6 s against 110.9 s cold, with the same step time.
+    """
+    import json
+    import sys
+
+    spec = json.loads(sys.argv[1])
+    t0 = time.perf_counter()
+    # The run's determinism mode is part of the cache key: inherit it, and
+    # the cuDNN benchmark setting that follows from it (see _setup_device).
+    Utils.apply_inherited_determinism()
+    torch.backends.cudnn.benchmark = not torch.backends.cudnn.deterministic
+    device = torch.device("cuda", spec["device_index"])
+    torch.cuda.set_device(device)
+    # Capped, so that running out of memory hits the helper (which only costs
+    # the speed-up) and not the main process training next to it.
+    torch.cuda.set_per_process_memory_fraction(spec["memory_fraction"], device)
+    in_shape = tuple(spec["in_shape"])
+    x_shape = tuple(spec["x_shape"])
+    in_dtype = getattr(torch, spec["in_dtype"])
+    models: list[nn.Module] = [
+        Registries.get_model(
+            spec["model"],
+            n_classes=spec["n_classes"],
+            in_shape=in_shape,
+            dataset=spec["dataset"],
+        )
+        for _ in range(spec["K"])
+    ]
+    multi = MultiModel(models, task=spec["task"], use_streams=False).to(device)
+    multi.train()
+    multi.set_stat_gating(spec.get("stat_gating", True))
+    target = spec["target"]
+    fn = _compile_forward(multi, target, spec["compile_mode"], spec["force_layout"])
+    multi._compiled = True
+    _adapt_template(multi)
+    multi._base.to("meta")
+    lead = (spec["K"],) if target == "forward_per_sub" else ()
+    x = torch.randn((*lead, spec["batch_size"], *x_shape), device=device).to(in_dtype)
+    with torch.amp.autocast("cuda", enabled=spec["amp"]):
+        out = fn(x)
+    out.float().sum().backward()
+    torch.cuda.synchronize(device)
+    print(
+        f"  [compile] precompiled {spec['model']} bucket bs{spec['batch_size']} "
+        f"K={spec['K']} in {time.perf_counter() - t0:.1f} s",
+        flush=True,
+    )
+
+
+def _helper_memory_fraction(
+    first: _BucketState, helper: _BucketState, n: int
+) -> float | None:
+    """Each helper's share of the GPU, or None if they would not fit.
+
+    The cap only binds the helpers, so it is sized to leave the first bucket,
+    which trains beside them, what it needs: 1.5x its profiled footprint
+    (eager profile, K members), and never less than 35 % of the card; half of
+    it when there is no profile. Each helper's CUDA context (~0.5 GB) sits
+    outside its cap and is counted apart. Below 1.5 GB a helper could not
+    compile a bucket, so none is launched.
+    """
+    spec = first.precompile_spec or {}
+    device = torch.device("cuda", int((helper.precompile_spec or {})["device_index"]))
+    free, total = torch.cuda.mem_get_info(device)
+    mb = 1024**2
+    prof = Registries.profile_for(
+        str(spec.get("model", "")), str(spec.get("dataset", ""))
+    )
+    if prof and prof.get("vram_mb"):
+        need = max(
+            1.5 * float(prof["vram_mb"]) * int(spec.get("K", 1)) * mb, 0.35 * total
+        )
+    else:
+        need = 0.5 * total
+    per_helper = (free - need - n * 512 * mb) / n
+    if per_helper < 1536 * mb:
+        return None
+    return per_helper / total
+
+
+def _launch_precompiles(
+    states: list[_BucketState], helpers: dict[int, subprocess.Popen[bytes]]
+) -> None:
+    """Compile every bucket after the first in its own helper process.
+
+    The unified model compiles each bucket lazily on its first step, one after
+    another, with the GPU idle meanwhile; buckets of different batch sizes
+    share nothing a cache could reuse. Here buckets 2..N compile in helper
+    processes while the main process compiles bucket 1, and each bucket waits
+    for its helper before its first step (see the dispatcher loop). Started
+    inside the group clock, so the time stays in ``T_group``; the helpers are
+    gone before the steady memory window opens, so ``vram_steady_mb`` does
+    not see them (NVML's group peak and the VM's RAM do). A helper that fails
+    only costs the speed-up: the bucket compiles in the main process as before
+    (memory capped so that an out-of-memory hits the helper, not the bucket
+    training beside it).
+    Fills ``helpers`` (bucket index to process) as each one starts, so a
+    launch that fails halfway leaves the caller every helper to stop.
+    """
+    import json
+    import os
+    import sys
+
+    import fugue
+
+    def key(spec: dict[str, Any] | None) -> str:
+        return json.dumps(spec, sort_keys=True)
+
+    # One helper per distinct graph: a bucket whose graph is bucket 1's, or
+    # another helper's, gets its hit without one (buckets may differ only in
+    # the optimizer, which the forward does not see).
+    seen = {key(states[0].precompile_spec)} if states else set()
+    todo = []
+    for i, s in enumerate(states):
+        spec = s.precompile_spec
+        if i == 0 or spec is None or key(spec) in seen:
+            continue
+        # max-autotune picks kernels by timing them; a helper would time them
+        # next to the main process and hand it those choices through the cache.
+        if "max-autotune" in str(spec["compile_mode"]):
+            return
+        seen.add(key(spec))
+        todo.append(i)
+    if not todo:
+        return
+    fraction = _helper_memory_fraction(states[0], states[todo[0]], len(todo))
+    if fraction is None:
+        print(
+            "  [compile] not enough free GPU memory to precompile beside the "
+            "first bucket; buckets compile in turn",
+            flush=True,
+        )
+        return
+    env = dict(os.environ)
+    # The same fugue as this process, whichever way it was found.
+    src = os.path.dirname(os.path.dirname(os.path.abspath(fugue.__file__)))
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (src, env.get("PYTHONPATH")) if p)
+    # Neither enters the cache key. The main process autotunes for itself
+    # rather than load configs a helper timed next to it, and the helpers'
+    # compile pools leave CPU to the bucket training meanwhile.
+    env["TORCHINDUCTOR_AUTOTUNE_LOCAL_CACHE"] = "0"
+    env["TORCHINDUCTOR_COMPILE_THREADS"] = str(max(1, (os.cpu_count() or 2) // 2))
+    for i in todo:
+        spec = dict(states[i].precompile_spec or {}, memory_fraction=fraction)
+        helpers[i] = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "from fugue.core.executors.unified import _precompile_main; "
+                "_precompile_main()",
+                json.dumps(spec),
+            ],
+            env=env,
+        )
+
+
+def _await_precompile(
+    helpers: dict[int, subprocess.Popen[bytes]], i: int, timeout_s: float = 900.0
+) -> None:
+    """Wait for bucket ``i``'s helper, if it has one, before its first step.
+
+    A helper that fails, or hangs past ``timeout_s``, only costs the
+    speed-up: the bucket compiles in this process, as it would without one.
+    """
+    proc = helpers.pop(i, None)
+    if proc is None:
+        return
+    try:
+        code = proc.wait(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        code = None
+    if code != 0:
+        print(
+            f"  [compile] precompile helper for bucket {i} "
+            f"{'timed out' if code is None else f'exited with {code}'}; "
+            "the bucket compiles here",
+            flush=True,
+        )
+
+
+def _stop_precompiles(helpers: dict[int, subprocess.Popen[bytes]]) -> None:
+    """Kill helpers still running when the group ends, failed or not.
+
+    Left alive they would keep the GPU and write into the Inductor cache that
+    the next run wipes for its cold start.
+    """
+    for proc in helpers.values():
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    helpers.clear()
 
 
 _LAYOUT_DECISIONS: dict[tuple, bool] = {}
