@@ -48,9 +48,12 @@ def test_a_trial_stopped_later_without_a_figure_still_blanks_the_group():
     assert _group_steady_vram("ray", [*ROWS, odd], None) is None
 
 
-def test_a_shared_process_adds_its_memory_once():
-    assert _group_steady_vram("mp", ROWS, 3, 150.0, True) == 980.0
+def test_a_process_no_job_owns_adds_its_memory_once():
+    rows = [{**r, "pid": 10 + i} for i, r in enumerate(ROWS)]
+    seen = {10: 300.0, 11: 250.0, 12: 280.0, 99: 150.0}
+    assert _group_steady_vram("mp", rows, 3, seen) == 980.0
 
 
-def test_a_shared_process_expected_and_not_found_blanks_the_group():
-    assert _group_steady_vram("mp", ROWS, 3, None, True) is None
+def test_without_other_processes_nothing_is_added():
+    rows = [{**r, "pid": 10 + i} for i, r in enumerate(ROWS)]
+    assert _group_steady_vram("mp", rows, 3, {10: 300.0}) == 830.0

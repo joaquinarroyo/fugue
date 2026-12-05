@@ -42,8 +42,7 @@ def _group_steady_vram(
     slug: str,
     results: list[dict[str, Any]],
     parallel: int | None,
-    shared_mb: float | None = None,
-    shared: bool = False,
+    device_processes: dict[int, float] | None = None,
 ) -> float | None:
     """The group's steady-state memory from its jobs' (see mark_warmup_done).
 
@@ -57,8 +56,10 @@ def _group_steady_vram(
     The exception is a trial a pruning scheduler stopped at its first epoch:
     it never reaches the window, and once it is stopped it no longer holds
     memory, so the group's steady memory is that of the trials that went on.
-    A process the group shares and no job owns (``shared``, MPS's server)
-    adds its memory once; blank if it was expected and not found.
+    A process the group needs and no job owns -- one the group's monitor saw
+    come onto the device and stay, under a pid no job reported, such as MPS's
+    server -- adds its memory once. Nothing is named per executor: whatever a
+    strategy brings onto the device besides its jobs is counted.
     """
     kept = [
         r
@@ -72,14 +73,16 @@ def _group_steady_vram(
     raw = [r.get("vram_steady_mb") for r in kept]
     if not raw or any(v is None for v in raw):
         return None
-    if shared and shared_mb is None:
-        return None
+    job_pids = {r.get("pid") for r in results}
+    shared = sum(
+        mb for pid, mb in (device_processes or {}).items() if pid not in job_pids
+    )
     vals = sorted((float(v) for v in raw if v is not None), reverse=True)
     if _process_per_job(slug):
         own = sum(vals[: parallel or len(vals)])
     else:
         own = vals[0]
-    return own + (shared_mb or 0.0)
+    return own + shared
 
 
 def _samples_per_group(slug: str) -> bool:
@@ -339,8 +342,7 @@ class ExecutionStrategy(ABC):
                 executor,
                 results,
                 eff_parallel,
-                gpu_group.get("vram_shared_mb"),
-                "vram_shared_mb" in gpu_group,
+                gpu_group.get("device_processes"),
             ),
             "K": K,
             "executor": executor,

@@ -429,6 +429,7 @@ class RayExecutor(ExecutionStrategy):
             "gpu_util_max": None,
             "vram_peak_mb": None,
             "vram_steady_mb": metrics.get("vram_steady_mb"),
+            "pid": metrics.get("pid"),
             "energy_j": None,
             # Only FIFO trials evaluate the train side; a pruning scheduler's
             # trials report validation only, every epoch.
@@ -714,6 +715,7 @@ class TrainActor:
         result = {
             "job_id": job.job_id,
             "exp_id": job.exp_id,
+            "pid": os.getpid(),
             "config": {
                 "dataset": job.dataset,
                 "model": job.model,
@@ -855,6 +857,7 @@ class HpoTrainable:
                     "total_time_s": elapsed,
                     "total_samples": train_size * job.epochs,
                     "vram_steady_mb": steady_vram_mb,
+                    "pid": os.getpid(),
                 }
             )
             return
@@ -885,5 +888,6 @@ class HpoTrainable:
                     "total_time_s": elapsed,
                     "total_samples": train_size * (epoch + 1),
                     "vram_steady_mb": steady,
+                    "pid": os.getpid(),
                 }
             )

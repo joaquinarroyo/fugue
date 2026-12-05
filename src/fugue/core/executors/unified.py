@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import dataclasses
 import gc
+import os
 import subprocess
 import time
 from collections.abc import Callable
@@ -818,6 +819,7 @@ def _build_job_result(
     return {
         "job_id": job.job_id,
         "exp_id": job.exp_id,
+        "pid": os.getpid(),
         "config": {
             "dataset": job.dataset,
             "model": job.model,
