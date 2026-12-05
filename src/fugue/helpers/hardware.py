@@ -32,6 +32,49 @@ except Exception:
         _NVML_OK = False
 
 
+def process_vram_mb(gpu_index: int, pid: int) -> float | None:
+    """What NVML attributes to ``pid`` on the device, in MiB, or None.
+
+    Everything the process holds: its CUDA context and loaded modules, the
+    libraries' handles and workspaces, and PyTorch's caching allocator. None
+    when NVML is missing or does not list the process.
+    """
+    for proc_pid, _name, mb in _compute_processes(gpu_index):
+        if proc_pid == pid:
+            return mb
+    return None
+
+
+def named_process_vram_mb(gpu_index: int, name: str) -> float | None:
+    """What NVML attributes to the processes whose name contains ``name``."""
+    found = [mb for _pid, proc, mb in _compute_processes(gpu_index) if name in proc]
+    return sum(found) if found else None
+
+
+def _compute_processes(gpu_index: int) -> list[tuple[int, str, float]]:
+    """``(pid, name, MiB)`` for every compute process NVML lists on the device."""
+    if not _NVML_OK:
+        return []
+    try:
+        handle = pynvml.nvmlDeviceGetHandleByIndex(gpu_index)  # type: ignore[attr-defined]
+        procs = pynvml.nvmlDeviceGetComputeRunningProcesses(handle)  # type: ignore[attr-defined]
+    except Exception:
+        return []
+    out = []
+    for p in procs:
+        used = getattr(p, "usedGpuMemory", None)
+        if used is None:
+            continue
+        try:
+            name = pynvml.nvmlSystemGetProcessName(p.pid)  # type: ignore[attr-defined]
+        except Exception:
+            name = ""
+        if isinstance(name, bytes):
+            name = name.decode(errors="replace")
+        out.append((int(p.pid), str(name), used / 2**20))
+    return out
+
+
 # NVML compute modes. Which one the GPU is in decides whether several
 # processes can hold a CUDA context at once, so it belongs in the environment
 # recorded next to every measurement: an `mp` run whose clients failed to reach
@@ -590,9 +633,18 @@ class GPUMonitor:
         gpu_index: CUDA device index to monitor
     """
 
-    def __init__(self, interval_s: float = 0.2, gpu_index: int = 0):
+    def __init__(
+        self,
+        interval_s: float = 0.2,
+        gpu_index: int = 0,
+        shared_process: str | None = None,
+    ):
         self.interval_s = interval_s
         self.gpu_index = gpu_index
+        # A process the group needs but no job owns, such as MPS's server: its
+        # memory is part of what the group costs and no job reports it.
+        self.shared_process = shared_process
+        self._shared_mb: float | None = None
         self._stop = threading.Event()
         self.samples: list[dict[str, Any]] = []
         self._handle = None
@@ -610,6 +662,7 @@ class GPUMonitor:
         """
         self._stop.clear()
         self.samples = []
+        self._shared_mb = None
         self._t0 = time.time()
         self._thr = threading.Thread(target=self._run, daemon=True)
         self._thr.start()
@@ -641,6 +694,10 @@ class GPUMonitor:
                     mem_mb = mem.used / (1024**2)
                 except Exception:
                     pass
+            if self.shared_process is not None:
+                shared = named_process_vram_mb(self.gpu_index, self.shared_process)
+                if shared is not None:
+                    self._shared_mb = max(self._shared_mb or 0.0, shared)
 
             self.samples.append(
                 {
@@ -659,12 +716,18 @@ class GPUMonitor:
         Returns:
             Dictionary containing gpu_util_mean, gpu_util_max, vram_peak_mb, and energy_j
         """
+        shared = (
+            {"vram_shared_mb": self._shared_mb}
+            if self.shared_process is not None
+            else {}
+        )
         if not self.samples:
             return {
                 "gpu_util_mean": None,
                 "gpu_util_max": None,
                 "vram_peak_mb": None,
                 "energy_j": None,
+                **shared,
             }
 
         # Extract non-null values
@@ -694,4 +757,5 @@ class GPUMonitor:
             "gpu_util_max": gpu_util_max,
             "vram_peak_mb": vram_peak_mb,
             "energy_j": energy_j,
+            **shared,
         }
