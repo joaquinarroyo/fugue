@@ -66,9 +66,35 @@ take theirs from the per-loader rule.
 
 No cell failed. Between passes the standard deviation of `T_group` stays under
 4 % of the cell mean, except for `ray` with ASHA or HyperBand, whose pruning
-decides how much each pass trains (up to 22 %). The groups of HyperBand leave
-`vram_steady_mb` blank: their trials can stop after one epoch, before the
-steady window opens.
+decides how much each pass trains (up to 22 %).
+
+### `vram_steady_mb`, written on 5 December
+
+The campaign recorded `vram_steady_mb` as what PyTorch's allocator reserved
+after the first epoch. That left out what each process holds outside the
+allocator -- its CUDA context, the kernels loaded into it, the libraries'
+handles -- which is paid once per process and is what separates one process per
+job from one process for the group. The tool now measures it (PR #67); these
+rows were not re-run, and the column was rewritten from measurements on the same
+two VMs and versions:
+
+- `seq`, `mp`, `ray`: each job's reserved peak from the campaign, plus what one
+  process of that experiment, compile slice and K holds outside the allocator,
+  read from NVML with K processes alive after 30 training steps. Under MPS, the
+  server (28 MiB on the T4) is added once per group, and a client holds less the
+  larger K is, since each gets 100/K % of the SMs. On the T4 a process alone
+  holds 136-148 MiB (156-176 compiled), an MPS client 48-102 (68-130).
+- `unified_model`: the group's value from a 2-epoch run of the same
+  configuration with PR #67, on the T4 for E01-E15 and on the L4 for the
+  ablation. Its excess over the campaign's reserved peak (136-190 MiB on the T4,
+  148 for the ResNet ensembles, as the probe measured for one process) is what
+  checks that the allocator reserves now what it reserved then.
+- The groups of a pruning scheduler sum the trials that went past their first
+  epoch; a trial stopped at the first one has no steady figure and no longer
+  holds memory.
+
+Only that column changed. The measurements and the scripts are kept with the
+thesis's working notes (`docs/feedback/13-11-2026/`).
 
 ## Reading them
 
