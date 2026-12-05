@@ -39,7 +39,11 @@ def _process_per_job(slug: str) -> bool:
 
 
 def _group_steady_vram(
-    slug: str, results: list[dict[str, Any]], parallel: int | None
+    slug: str,
+    results: list[dict[str, Any]],
+    parallel: int | None,
+    shared_mb: float | None = None,
+    shared: bool = False,
 ) -> float | None:
     """The group's steady-state memory from its jobs' (see mark_warmup_done).
 
@@ -49,14 +53,33 @@ def _group_steady_vram(
     when one process trains them all. Blank unless every job has one: a
     partial sum (a failed job, a trial a pruning scheduler stopped after its
     first epoch) would read as a smaller group, not a missing value.
+
+    The exception is a trial a pruning scheduler stopped at its first epoch:
+    it never reaches the window, and once it is stopped it no longer holds
+    memory, so the group's steady memory is that of the trials that went on.
+    A process the group shares and no job owns (``shared``, MPS's server)
+    adds its memory once; blank if it was expected and not found.
     """
-    raw = [r.get("vram_steady_mb") for r in results]
+    kept = [
+        r
+        for r in results
+        if not (
+            r.get("vram_steady_mb") is None
+            and r.get("early_stopped")
+            and (r.get("epochs_run") or 0) <= 1
+        )
+    ]
+    raw = [r.get("vram_steady_mb") for r in kept]
     if not raw or any(v is None for v in raw):
+        return None
+    if shared and shared_mb is None:
         return None
     vals = sorted((float(v) for v in raw if v is not None), reverse=True)
     if _process_per_job(slug):
-        return sum(vals[: parallel or len(vals)])
-    return vals[0]
+        own = sum(vals[: parallel or len(vals)])
+    else:
+        own = vals[0]
+    return own + (shared_mb or 0.0)
 
 
 def _samples_per_group(slug: str) -> bool:
@@ -312,7 +335,13 @@ class ExecutionStrategy(ABC):
             "gpu_util_mean": gpu_group.get("gpu_util_mean"),
             "gpu_util_max": gpu_group.get("gpu_util_max"),
             "vram_peak_mb": gpu_group.get("vram_peak_mb"),
-            "vram_steady_mb": _group_steady_vram(executor, results, eff_parallel),
+            "vram_steady_mb": _group_steady_vram(
+                executor,
+                results,
+                eff_parallel,
+                gpu_group.get("vram_shared_mb"),
+                "vram_shared_mb" in gpu_group,
+            ),
             "K": K,
             "executor": executor,
             "compile": compile,

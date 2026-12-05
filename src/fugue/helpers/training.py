@@ -15,12 +15,20 @@ import torch.optim as optim
 from torch.utils.data import DataLoader
 
 from fugue.helpers.compiling import DEFAULT_COMPILE_MODE, recorded_compile_mode
-from fugue.helpers.hardware import GPUMonitor, HardwareInfo
+from fugue.helpers.hardware import GPUMonitor, HardwareInfo, process_vram_mb
 from fugue.helpers.optimizers import build_optimizer
 from fugue.helpers.registries import Registries
 from fugue.helpers.splitting import SplitSpec, Splitter
 from fugue.helpers.tasks import get_task
 from fugue.helpers.utils import Utils
+
+
+def _nvml_index(device: torch.device) -> int:
+    """NVML's index for ``device``, which CUDA_VISIBLE_DEVICES can renumber."""
+    try:
+        return int(torch.cuda._get_nvml_device_index(device))
+    except Exception:
+        return device.index or 0
 
 
 @dataclass(frozen=True)
@@ -97,22 +105,36 @@ class TrainingManager:
         conv_benchmark_empty_cache): it says how much memory happened to be
         free, not how much training needs, and it shrinks when memory is
         tight. Every executor resets the peak here, so ``vram_steady_mb``
-        measures the same thing for all of them.
+        measures the same thing for all of them. Only the search is left out:
+        the CUDA context and the rest of what the process holds outside the
+        allocator stay in (see :meth:`steady_vram_mb`).
         """
         if device.type == "cuda":
             torch.cuda.reset_peak_memory_stats(device)
 
     @staticmethod
     def steady_vram_mb(device: torch.device) -> float | None:
-        """Peak memory PyTorch reserved since :meth:`mark_warmup_done`, in MiB.
+        """The process's device memory at its peak since :meth:`mark_warmup_done`, in MiB.
 
-        Reserved, not allocated: the caching allocator's blocks are what the
-        device must hold. Excludes the CUDA context, which NVML's
-        ``vram_peak_mb`` includes. Read before evaluating.
+        Two parts. What PyTorch's caching allocator reserved at its peak --
+        reserved, not allocated, since its blocks are what the device must
+        hold. And what the process holds outside the allocator: the CUDA
+        context, the kernels loaded into it, cuBLAS's and cuDNN's handles. That
+        second part is a cost of the process itself, paid once per process, so
+        it is what separates a strategy with one process per job from one with
+        a single process for the group. NVML reports the process's whole
+        footprint; subtracting what the allocator holds right now leaves it. By
+        the end of training every kernel the steps use is loaded, so it no
+        longer grows. Read before evaluating; None when NVML does not list the
+        process, rather than a figure without the context.
         """
         if device.type != "cuda":
             return None
-        return torch.cuda.max_memory_reserved(device) / 2**20
+        held = process_vram_mb(_nvml_index(device), os.getpid())
+        if held is None:
+            return None
+        outside = max(0.0, held - torch.cuda.memory_reserved(device) / 2**20)
+        return torch.cuda.max_memory_reserved(device) / 2**20 + outside
 
     @staticmethod
     @contextlib.contextmanager
