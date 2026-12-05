@@ -1,9 +1,8 @@
 # runs/ — the thesis's measurements
 
 **These are not a general benchmark suite.** They are the campaign behind one
-undergraduate thesis: 540 groups over 17 experiments, measured between 4 August and 8
-September 2026 on two specific GPUs, plus three re-measurements in November: on the 24th,
-on the 24th–25th, and on the 28th–29th (below). Read them as *this* thesis's evidence, not as
+undergraduate thesis: 540 groups over 17 experiments, measured from 3 to 5 December
+2026 on two specific GPUs. Read them as *this* thesis's evidence, not as
 reference numbers for your hardware.
 
 They are versioned on purpose. The figures and tables of the document are
@@ -12,12 +11,13 @@ without a GPU and without re-running a campaign that takes days.
 
 | | |
 | --- | --- |
-| Groups | 540 (`master_groups.csv`) |
+| Groups | 540 (`master_groups.csv`): 432 on the T4, 108 on the L4 |
 | Individual jobs | 3312 (`master_individual.csv`) |
 | Experiments | 17 (E01–E17) |
 | Executors | `seq`, `mp`, `ray`, `unified_model` |
 | GPUs | Tesla T4 (16 GB) and NVIDIA L4 (24 GB), on GCP |
-| Measured | 2026-08-04 to 2026-09-08, 2026-11-24 to 2026-11-25, and 2026-11-28 to 2026-11-29 (see below) |
+| Measured | 2026-12-03 to 2026-12-05 |
+| Tool | `5d83141d` (PR #63), the same for every row |
 
 ## The two files
 
@@ -45,82 +45,30 @@ and `gpu_compute_mode` in the groups file, `compile_mode`, `split_id` and
 `train_frac` in the jobs file — are blank in the rows measured before them,
 except for `compile_mode`, filled in where the mode is known.
 
-## The re-measured rows
+## How they were measured
 
-The 24 Unified Model groups of the HPO experiments on the T4 (E12–E15, with and
-without compilation, three passes; 174 jobs) were measured again on 2026-11-24
-with `be322fc6`, and replaced the August rows in place. In August the shared
-DataLoader was unreachable in HPO, so K trials over one partition opened K
-loaders, each with its own worker floor; `40b888b1` fixed it. The rest of the
-campaign was not re-run: no other fix in that commit changes `T_group` for
-`seq`, `mp` or `ray`.
+Every row comes from one run of the final tool (`5d83141d`), started from scratch
+on two fresh VMs, one per series, so that no comparison mixes machines or versions:
 
-Same machine class and environment as August (n1-standard-8, Skylake @ 2.00 GHz,
-T4, driver 610.57.04, torch 2.11.0+cu130), checked with a calibration run of
-`seq` and `mp` on E12 that landed within 3% of the August means. Two
-differences against the rows beside them: `total_samples` counts the dropped
-tail batch (the loader always dropped it; the column now says so), and the
-BatchNorm change in `7f41f8f8` is in, which costs the Unified Model on models
-with BatchNorm.
+- **T4** — the main series: E01–E15, `seq`, `mp`, `ray` and `unified_model`, with
+  and without `torch.compile` (every compiled row in `reduce-overhead`), three
+  passes. n1-standard-8 (8 vCPU, Xeon @ 2.00 GHz, 30 GB) in `europe-west4-c`.
+  2026-12-03 06:20 to 2026-12-05 06:07 UTC.
+- **L4** — the Unified Model ablation: E01, E06, E12, E15, E16 and E17, six
+  configurations each, three passes. g2-standard-8 (8 vCPU, Xeon @ 2.20 GHz,
+  32 GB) in `europe-west6-b`. 2026-12-03 06:22 to 2026-12-04 15:40 UTC.
 
-The Unified Model ablation on the L4 (E01, E06, E12, E15, E16 and E17, six
-configurations each) was also run again, on 2026-11-24 and 25 with `be322fc6`,
-three passes instead of two: 108 groups and 702 jobs that replace the 72 August
-groups. In August the compiled cells of E01, E06, E16 and E17 ran eager — the
-shared-loader buckets call `forward` and the tool compiled `forward_per_sub`,
-fixed in `aecea9ba` — and the rest of the ablation predates `40b888b1` and
-`7f41f8f8`, so the whole ablation was repeated with one version of the tool
-rather than patching four cells. Same machine class and environment as August
-(g2-standard-8, L4, driver 610.57.04, torch 2.11.0+cu130). The standard deviation
-between passes stays under 2% of the cell mean.
+Both: Ubuntu 22.04, driver 610.57.04, Python 3.13.15, torch 2.11.0+cu130,
+Ray 2.53.0, datasets fetched before the first run. Passes outside, cells inside;
+every cell runs its K jobs at once (`--max-parallel K`) with the DataLoader
+workers of the earlier campaigns, and the Unified Model's cross-validation cells
+take theirs from the per-loader rule.
 
-One correction does not come from a new run. In August, the Unified Model's
-cross-validation buckets gave each fold its own loader with `drop_last=True`,
-so every epoch trained ⌊N/B⌋·B samples, but `total_samples` recorded N per
-epoch (fixed for later runs in `40b888b1`). Only E07 and E08 are affected,
-where B does not divide the fold size: their 12 groups and 36 jobs now carry
-the samples actually trained (499 200 per group instead of 500 000), and their
-throughputs are recomputed from the same measured times. No time, energy,
-memory or utilisation value changes.
-
-### The compiled `seq`, `mp` and `ray` rows (2026-11-28 and 29)
-
-In August the unified model compiled with `mode="reduce-overhead"` and the other
-three strategies with the default mode, so every compiled comparison between
-strategies also compared two compile modes. Nothing in the standard training
-loop required that. The 171 compiled groups of `seq`, `mp` and `ray` on the T4
-(E01–E15, three passes, 1044 jobs) were measured again with
-`--compile-mode reduce-overhead` (`e908cf07`, PR #51) and replaced the August
-rows; the uncompiled rows are untouched.
-
-Three VMs with a T4, Broadwell @ 2.20 GHz (the clock the September rows already
-have), 8 vCPU and 30 GB (n1-standard-8; the third an n1-custom-8-30720, the same
-resources), driver 610.57.04, torch 2.11.0+cu130, Ray 2.53.0. Each calibrated
-against August on E12 uncompiled. `seq` comes from the first (+0.6 %), `ray` from
-the second (`seq` +0.4 %, `mp` −0.0 %). The first also ran `mp`, but its `mp`
-calibrated 3.9 % faster than August, and its compiled `mp` came out 3–10 % faster
-than the same cells on another VM, in every experiment: a bias in favour of
-compiling. Those 45 groups were dropped and `mp` was measured again on the third
-VM on the 29th (`mp` +0.4 % over three E12 runs, `seq` −1.9 %).
-
-To see whether a VM that matches August on E12 matches it elsewhere, the third
-also ran uncompiled `mp` once on each of E01–E15 with August's layouts: 7 of the
-15 fall within ±3 % of August, the rest between −8.6 % (E10) and +9.9 % (E02),
-median −1.0 %. The cause was not isolated (machine or code). It has no direction,
-so it does not tilt compiled against uncompiled; it does bound how small a
-per-experiment difference these rows can resolve. Taking `mp`'s uncompiled
-baseline from the same VM moves its compile break-even from 817 s to 844 s.
-
-The layout was not estimated: every cell ran its K jobs at once
-(`--max-parallel K`) with August's DataLoader workers. The one difference is
-compiled `ray` on E06, which August's estimator, at its RAM limit, ran with 13,
-15 and 14 actors in its three passes; it runs all 15 here, as its uncompiled
-rows do.
-
-`--resume` did not count `ray` rows outside HPO, which carry no scheduler
-(fixed in `a644981f`), so campaign B ran E01–E11 six times instead of three.
-The first group of each pass was kept, one per pass like every other cell; the
-33 extra groups and 174 jobs are not here.
+No cell failed. Between passes the standard deviation of `T_group` stays under
+4 % of the cell mean, except for `ray` with ASHA or HyperBand, whose pruning
+decides how much each pass trains (up to 22 %). The groups of HyperBand leave
+`vram_steady_mb` blank: their trials can stop after one epoch, before the
+steady window opens.
 
 ## Reading them
 
