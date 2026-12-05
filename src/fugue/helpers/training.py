@@ -572,6 +572,7 @@ class TrainingManager:
         result = {
             "job_id": job.job_id,
             "exp_id": job.exp_id,
+            "pid": os.getpid(),
             "config": {
                 "dataset": job.dataset,
                 "model": job.model,

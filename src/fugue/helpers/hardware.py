@@ -45,12 +45,6 @@ def process_vram_mb(gpu_index: int, pid: int) -> float | None:
     return None
 
 
-def named_process_vram_mb(gpu_index: int, name: str) -> float | None:
-    """What NVML attributes to the processes whose name contains ``name``."""
-    found = [mb for _pid, proc, mb in _compute_processes(gpu_index) if name in proc]
-    return sum(found) if found else None
-
-
 def _compute_processes(gpu_index: int) -> list[tuple[int, str, float]]:
     """``(pid, name, MiB)`` for every compute process NVML lists on the device."""
     if not _NVML_OK:
@@ -633,18 +627,16 @@ class GPUMonitor:
         gpu_index: CUDA device index to monitor
     """
 
-    def __init__(
-        self,
-        interval_s: float = 0.2,
-        gpu_index: int = 0,
-        shared_process: str | None = None,
-    ):
+    def __init__(self, interval_s: float = 0.2, gpu_index: int = 0):
         self.interval_s = interval_s
         self.gpu_index = gpu_index
-        # A process the group needs but no job owns, such as MPS's server: its
-        # memory is part of what the group costs and no job reports it.
-        self.shared_process = shared_process
-        self._shared_mb: float | None = None
+        # Every process that comes onto the device during the group, with its
+        # peak: the group's jobs, and any process it needs that no job owns,
+        # such as MPS's server. Those already there when it starts belong to
+        # someone else.
+        self._before: set[int] = set()
+        self._proc_peak: dict[int, float] = {}
+        self._proc_last: set[int] = set()
         self._stop = threading.Event()
         self.samples: list[dict[str, Any]] = []
         self._handle = None
@@ -662,7 +654,9 @@ class GPUMonitor:
         """
         self._stop.clear()
         self.samples = []
-        self._shared_mb = None
+        self._before = {pid for pid, _name, _mb in _compute_processes(self.gpu_index)}
+        self._proc_peak = {}
+        self._proc_last = set()
         self._t0 = time.time()
         self._thr = threading.Thread(target=self._run, daemon=True)
         self._thr.start()
@@ -694,10 +688,13 @@ class GPUMonitor:
                     mem_mb = mem.used / (1024**2)
                 except Exception:
                     pass
-            if self.shared_process is not None:
-                shared = named_process_vram_mb(self.gpu_index, self.shared_process)
-                if shared is not None:
-                    self._shared_mb = max(self._shared_mb or 0.0, shared)
+            seen = set()
+            for pid, _name, mb in _compute_processes(self.gpu_index):
+                if pid in self._before:
+                    continue
+                seen.add(pid)
+                self._proc_peak[pid] = max(self._proc_peak.get(pid, 0.0), mb)
+            self._proc_last = seen
 
             self.samples.append(
                 {
@@ -716,11 +713,14 @@ class GPUMonitor:
         Returns:
             Dictionary containing gpu_util_mean, gpu_util_max, vram_peak_mb, and energy_j
         """
-        shared = (
-            {"vram_shared_mb": self._shared_mb}
-            if self.shared_process is not None
-            else {}
-        )
+        # Only the processes still on the device at the end: one that left
+        # early (a compile helper, a crashed worker) was not part of the
+        # steady state.
+        shared = {
+            "device_processes": {
+                pid: mb for pid, mb in self._proc_peak.items() if pid in self._proc_last
+            }
+        }
         if not self.samples:
             return {
                 "gpu_util_mean": None,

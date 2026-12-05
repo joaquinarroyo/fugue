@@ -215,11 +215,7 @@ class MPSExecutor(ExecutionStrategy):
             q: mp.Queue = ctx.Queue()
 
             # Group-level GPU monitor (device-wide metrics for the whole group)
-            group_mon = GPUMonitor(
-                interval_s=0.5,
-                gpu_index=gpu_index,
-                shared_process="nvidia-cuda-mps-server",
-            )
+            group_mon = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)
             group_mon.start()
 
             # Measure wall-clock time for entire parallel group
