@@ -4,7 +4,8 @@ Data splitting utilities for cross-validation and holdout experiments.
 Provides deterministic, reproducible data splits for:
 - K-fold cross validation (kfold)
 - Train/validation holdout (holdout)
-- Fixed splits (fixed) - uses default dataset train/test split
+- Fixed splits (fixed) - uses default dataset train/test split, or holds a
+  test out of the training rows when the dataset ships none
 
 Registered by ``kind`` like everything else the tool can be extended with, so a
 workload from a plugin can bring the split it needs — stratified, temporal,
@@ -257,14 +258,20 @@ class Splitter:
         Every executor used to validate a fixed split on its training set, and
         every validation -- CV folds included -- through the random crops and
         flips of training. A dataset with no separate test (``test_ds`` None)
-        validates on what it trains on, which is the only thing left.
+        has one held out of its training rows under ``fixed``, as
+        ``train_test_split`` would: a ``holdout`` fraction drawn with the
+        spec's seed, so every executor and every repetition evaluates on the
+        same rows.
         """
         train, val = Splitter.make_split(train_ds, spec)
+        if val is None and test_ds is None:
+            held_train, val = _holdout_split(train_ds, spec)
+            train = Splitter._subsample(train_ds, held_train, spec)
         if train is None:
             train = train_ds
         view = eval_view(train_ds, test_ds)
         if val is None:
-            val = test_ds if test_ds is not None else train
+            val = test_ds
         val = _through(view, train_ds, val)
         return Resolved(train, val, _through(view, train_ds, train))
 

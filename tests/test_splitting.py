@@ -184,10 +184,28 @@ def test_fixed_with_a_train_fraction_still_validates_on_test() -> None:
     assert val is test_ds
 
 
-def test_no_test_split_falls_back_to_train() -> None:
+def test_no_test_split_holds_one_out_of_train() -> None:
+    """A dataset without a test split used to validate on what it trained
+    on; now a fixed split holds a ``holdout`` fraction out, disjoint."""
     train_ds = _ds(100)
     train, val, _ = Splitter.resolve(train_ds, None, SplitSpec(kind="fixed"))
-    assert train is train_ds and val is train_ds
+    assert len(train) == 80 and len(val) == 20
+    assert not set(train.indices) & set(val.indices)
+
+
+def test_held_out_test_is_the_same_for_every_job() -> None:
+    """Fixed by the spec's seed, not the job: every executor and repetition
+    evaluates on the same rows."""
+    a = Splitter.resolve(_ds(100), None, SplitSpec(kind="fixed", split_id=0))
+    b = Splitter.resolve(_ds(100), None, SplitSpec(kind="fixed", split_id=7))
+    assert a.val.indices == b.val.indices
+
+
+def test_held_out_test_composes_with_a_train_fraction() -> None:
+    train, val, _ = Splitter.resolve(
+        _ds(100), None, SplitSpec(kind="fixed", train_frac=0.5)
+    )
+    assert len(train) == 40 and len(val) == 20
 
 
 class _Augmented(torch.utils.data.Dataset):

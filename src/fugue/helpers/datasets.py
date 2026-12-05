@@ -301,10 +301,6 @@ def _load_flowers102(root: Path, download: bool) -> DatasetBundle:
     return DatasetBundle(train, test, 102, (3, 224, 224))
 
 
-#: Share of California Housing held out for evaluation: the usual 80/20 split.
-_CAL_HOUSING_TEST_FRACTION = 0.2
-
-
 @register_dataset("cal_housing")
 def _load_cal_housing(root: Path, download: bool) -> DatasetBundle:
     from sklearn.datasets import fetch_california_housing
@@ -319,20 +315,13 @@ def _load_cal_housing(root: Path, download: bool) -> DatasetBundle:
         raise _missing("cal_housing", root) from exc
     X = torch.tensor(data.data, dtype=torch.float32)
     y = torch.tensor(data.target, dtype=torch.float32)
-    # The dataset ships without a test split. Hold one out, fixed by its own
-    # seed rather than the job's, so every executor and every repetition
-    # trains and evaluates on the same rows; evaluating on the training rows
-    # would say nothing about generalisation.
-    order = torch.randperm(len(X), generator=torch.Generator().manual_seed(0))
-    n_test = int(round(_CAL_HOUSING_TEST_FRACTION * len(X)))
-    test_idx, train_idx = order[:n_test], order[n_test:]
-    # Standardized with the training rows' statistics only, so nothing about
-    # the held-out rows leaks into the inputs the model trains on.
-    mean, std = X[train_idx].mean(dim=0), X[train_idx].std(dim=0) + 1e-7
-    X = (X - mean) / std
-    train = torch.utils.data.TensorDataset(X[train_idx], y[train_idx])
-    test = torch.utils.data.TensorDataset(X[test_idx], y[test_idx])
-    return DatasetBundle(train, test, 1, (8,))
+    # Standardize features
+    X = (X - X.mean(dim=0)) / (X.std(dim=0) + 1e-7)
+    ds = torch.utils.data.TensorDataset(X, y)
+    # No test split ships with the dataset, so none is declared: the splitter
+    # holds one out of the training rows (see Splitter.resolve) instead of
+    # evaluating on what the model trains on.
+    return DatasetBundle(ds, None, 1, (8,))
 
 
 @register_dataset("wikitext")
