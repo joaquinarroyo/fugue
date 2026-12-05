@@ -632,9 +632,12 @@ class GPUMonitor:
         self.gpu_index = gpu_index
         # Every process that comes onto the device during the group, with its
         # peak: the group's jobs, and any process it needs that no job owns,
-        # such as MPS's server. Those already there when it starts belong to
-        # someone else.
-        self._before: set[int] = set()
+        # such as MPS's server. Those already there when the monitor is built
+        # belong to someone else: build it when the group begins, before the
+        # executor sets anything up.
+        self._before: set[int] = {
+            pid for pid, _name, _mb in _compute_processes(gpu_index)
+        }
         self._proc_peak: dict[int, float] = {}
         self._proc_last: set[int] = set()
         self._stop = threading.Event()
@@ -654,7 +657,6 @@ class GPUMonitor:
         """
         self._stop.clear()
         self.samples = []
-        self._before = {pid for pid, _name, _mb in _compute_processes(self.gpu_index)}
         self._proc_peak = {}
         self._proc_last = set()
         self._t0 = time.time()
