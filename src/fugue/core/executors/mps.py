@@ -190,6 +190,8 @@ class MPSExecutor(ExecutionStrategy):
         """Body of :meth:`execute`, with the compute mode already arranged."""
         mps_was_started = False
 
+        # Built before MPS starts, so the server it brings is the group's.
+        group_mon = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)
         if MPSManager.start(gpu_index=gpu_index):
             mps_was_started = True
         else:
@@ -215,7 +217,6 @@ class MPSExecutor(ExecutionStrategy):
             q: mp.Queue = ctx.Queue()
 
             # Group-level GPU monitor (device-wide metrics for the whole group)
-            group_mon = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)
             group_mon.start()
 
             # Measure wall-clock time for entire parallel group
