@@ -421,7 +421,7 @@ from core.executors import ExecutionStrategy, register_executor
 @register_executor("mine", label="Mine", records=("my_column",))
 class MyExecutor(ExecutionStrategy):
     def execute(self, jobs, gpu_index, seed):
-        units, workers = self.resolve_layout(K=len(jobs), gpu_index=gpu_index, ...)
+        units, workers = self.resolve_layout(jobs, gpu_index)
         results = [...]                   # however this strategy runs them
         return results, self.finish(
             jobs, results, T_group=t, units=units, workers=workers,
