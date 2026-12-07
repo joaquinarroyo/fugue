@@ -26,11 +26,9 @@ PROFILE = {
     "ram_mb_ray_marginal": 1300.0,
     "vram_process_mb": 140.0,
     "vram_process_compiled_mb": 300.0,
-    "vram_process_mps_mb": 60.0,
-    "vram_process_mps_compiled_mb": 90.0,
 }
 
-HOST = {"ram_worker_mb": 200.0, "ram_ray_head_mb": 400.0, "vram_mps_server_mb": 30.0}
+HOST = {"ram_worker_mb": 200.0, "ram_ray_head_mb": 400.0}
 
 
 def _bucket(**pairs: dict) -> dict:
@@ -93,8 +91,8 @@ def test_the_layout_is_capped_by_the_job_count() -> None:
 
 
 def test_ray_fits_fewer_jobs_than_mps_for_the_same_profile() -> None:
-    """Ray pays a head process and a whole actor per trial; an MPS client
-    holds less. Same numbers, fewer slots."""
+    """Ray pays a head process and a whole actor per trial in RAM; an MPS
+    client holds less. Same numbers, fewer slots."""
     mps = sim.layout_for(PROFILE, "mp", K=64, compiled=False, hardware=BOX, host=HOST)
     ray = sim.layout_for(PROFILE, "ray", K=64, compiled=False, hardware=BOX, host=HOST)
     assert ray["jobs"] < mps["jobs"]
@@ -193,13 +191,22 @@ def test_an_incomplete_profile_simulates_the_fallback() -> None:
         assert layout["estimated"] is False
 
 
-def test_mps_needs_only_its_client_field() -> None:
-    """MPS reads `vram_process_mps_mb`; Ray, the own-process field."""
-    no_mps = {k: v for k, v in PROFILE.items() if k != "vram_process_mps_mb"}
-    mps = sim.layout_for(no_mps, "mp", K=9, compiled=False, hardware=BOX, host=HOST)
-    ray = sim.layout_for(no_mps, "ray", K=9, compiled=False, hardware=BOX, host=HOST)
-    assert mps["estimated"] is False
-    assert ray["estimated"] is True
+def test_mps_reads_the_generic_process_field() -> None:
+    """Nothing is measured under MPS: without `vram_process_mb` it is as
+    unestimated as Ray, and only Ray needs its head figure."""
+    no_own = {k: v for k, v in PROFILE.items() if k != "vram_process_mb"}
+    for executor in ("mp", "ray"):
+        layout = sim.layout_for(
+            no_own, executor, K=9, compiled=False, hardware=BOX, host=HOST
+        )
+        assert layout["estimated"] is False, executor
+    no_head = {"ram_worker_mb": 200.0}
+    mps = sim.layout_for(PROFILE, "mp", K=9, compiled=False, hardware=BOX, host=no_head)
+    ray = sim.layout_for(
+        PROFILE, "ray", K=9, compiled=False, hardware=BOX, host=no_head
+    )
+    assert mps["estimated"] is True
+    assert ray["estimated"] is False
 
 
 def test_a_missing_host_section_leaves_every_executor_unestimated() -> None:

@@ -349,13 +349,15 @@ the profile; DataLoader workers cost `_host.ram_worker_mb` each.
 What applies is the executor's to declare (`src/fugue/core/executors/base.py`):
 `process_vram_field` / `process_vram_field_compiled`, `required_pair_fields()`,
 `required_host_fields()`, `group_ram_mb()` / `group_vram_mb()` (what the group pays
-once), and `missing_profile_fields()`, the single completeness check. A compiled run
+once), and `missing_profile_fields()`, the single completeness check. The hooks are
+the extension point: a strategy whose processes do not follow the generic assumption
+(MPS clients share the server's context) can override them with a measured cost. A compiled run
 reads the compiled process field (Triton/Inductor modules live outside the allocator)
 and needs only that one.
 
 | Executor | Process VRAM per unit | Paid once per group |
 |---|---|---|
-| `mp` | `vram_process_mps[_compiled]_mb` per client | VRAM: `_host.vram_mps_server_mb` (the MPS server) |
+| `mp` | `vram_process[_compiled]_mb` per client, as if it had its own context: an overestimate, the server's VRAM left to the safety margin | — |
 | `ray` | `vram_process[_compiled]_mb` per actor; RAM per actor is `ram_mb_ray*`, its runtime included | RAM: `_host.ram_ray_head_mb` (the head node) |
 | `unified_model` | `vram_process[_compiled]_mb` once, for one unit holding `vram_mb × K` | — |
 | `seq` | does not consult the estimator | — |

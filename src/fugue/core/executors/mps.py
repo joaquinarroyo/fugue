@@ -10,7 +10,7 @@ import queue as _queue
 import shutil
 import subprocess
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from typing import Any
 
 from fugue.core.executors.base import ExecutionStrategy
@@ -106,26 +106,11 @@ def exclusive_process(gpu_index: int) -> Iterator[None]:
 class MPSExecutor(ExecutionStrategy):
     """Execute jobs in parallel using multiprocessing with CUDA MPS for GPU time-slicing."""
 
-    #: A client shares the MPS server's context but still holds memory of its
-    #: own outside the allocator, so it is charged what the profiler measured
-    #: for a process running as an MPS client — not a whole context, and not
-    #: nothing. The server itself is one per group and outside every client.
-    process_vram_field = "vram_process_mps_mb"
-    process_vram_field_compiled = "vram_process_mps_compiled_mb"
-
-    @classmethod
-    def required_host_fields(cls) -> tuple[str, ...]:
-        """MPS also needs its server's VRAM, which the group pays once."""
-        return (*super().required_host_fields(), "vram_mps_server_mb")
-
-    @classmethod
-    def group_vram_mb(cls, host: Mapping[str, Any]) -> float:
-        """The MPS server's VRAM: one per group, outside every client.
-
-        It is not on the device yet when the layout is planned — the server
-        starts with the first client — so it is charged here, from the profile.
-        """
-        return float(host["vram_mps_server_mb"])
+    # The layout charges each client the generic per-process cost, as if it
+    # had a CUDA context of its own. That overestimates a client, which uses
+    # the server's context, and leaves the server's own VRAM (one per group)
+    # to the safety margin. Overriding `process_vram_field(_compiled)` and
+    # `group_vram_mb` with a measured cost is the way to tighten it.
 
     @staticmethod
     def setup_env() -> None:

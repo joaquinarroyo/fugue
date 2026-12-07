@@ -27,10 +27,8 @@ NEW = {
     **OLD,
     "vram_process_mb": 140.0,
     "vram_process_compiled_mb": 300.0,
-    "vram_process_mps_mb": 60.0,
-    "vram_process_mps_compiled_mb": 90.0,
 }
-HOST = {"ram_worker_mb": 200.0, "ram_ray_head_mb": 400.0, "vram_mps_server_mb": 30.0}
+HOST = {"ram_worker_mb": 200.0, "ram_ray_head_mb": 400.0}
 
 #: Plenty of RAM and cores: VRAM is the only limit that binds.
 BOX = HardwareBudget(cpus=8, ram_mb=1_000_000, vram_mb=10_000)
@@ -76,10 +74,12 @@ def registry(monkeypatch: pytest.MonkeyPatch):
 # ── Completeness: one explicit check per executor ────────────────────────────
 
 
-def test_each_executor_declares_its_process_field() -> None:
-    assert MPSExecutor.process_vram_field == "vram_process_mps_mb"
-    assert RayExecutor.process_vram_field == "vram_process_mb"
-    assert UnifiedModelExecutor.process_vram_field == "vram_process_mb"
+def test_every_built_in_executor_reads_the_generic_process_field() -> None:
+    """MPS too: nothing is measured under MPS, its clients are charged as
+    processes with their own context."""
+    for cls in (MPSExecutor, RayExecutor, UnifiedModelExecutor):
+        assert cls.process_vram_field == "vram_process_mb", cls
+        assert cls.process_vram_field_compiled == "vram_process_compiled_mb", cls
 
 
 def test_a_complete_profile_misses_nothing() -> None:
@@ -89,9 +89,8 @@ def test_a_complete_profile_misses_nothing() -> None:
 
 def test_an_old_profile_is_incomplete_and_says_what_it_lacks() -> None:
     assert MPSExecutor.missing_profile_fields({"p": OLD}, {}) == [
-        "p.vram_process_mps_mb",
+        "p.vram_process_mb",
         "_host.ram_worker_mb",
-        "_host.vram_mps_server_mb",
     ]
     assert RayExecutor.missing_profile_fields({"p": OLD}, {}) == [
         "p.vram_process_mb",
@@ -111,61 +110,66 @@ def test_a_compiled_run_needs_the_compiled_field_only() -> None:
         assert cls.missing_profile_fields({"p": eager_only}, HOST, compiled=True)
     assert MPSExecutor.missing_profile_fields(
         {"p": eager_only}, HOST, compiled=True
-    ) == ["p.vram_process_mps_compiled_mb"]
+    ) == ["p.vram_process_compiled_mb"]
     # And a compiled-only profile is incomplete for an eager run.
     no_eager = {k: v for k, v in NEW.items() if k != "vram_process_mb"}
     assert not RayExecutor.missing_profile_fields({"p": no_eager}, HOST, True)
     assert RayExecutor.missing_profile_fields({"p": no_eager}, HOST)
 
 
-def test_mps_needs_its_server_figure() -> None:
-    host = {k: v for k, v in HOST.items() if k != "vram_mps_server_mb"}
-    assert MPSExecutor.missing_profile_fields({"p": NEW}, host) == [
-        "_host.vram_mps_server_mb"
+def test_only_ray_needs_its_head_figure() -> None:
+    host = {k: v for k, v in HOST.items() if k != "ram_ray_head_mb"}
+    assert RayExecutor.missing_profile_fields({"p": NEW}, host) == [
+        "_host.ram_ray_head_mb"
     ]
-    assert not RayExecutor.missing_profile_fields({"p": NEW}, host)
+    assert not MPSExecutor.missing_profile_fields({"p": NEW}, host)
 
 
 def test_an_unmeasured_pair_is_named_as_such() -> None:
     assert MPSExecutor.missing_profile_fields({"p": None}, HOST) == ["p (not profiled)"]
 
 
-def test_each_executor_needs_only_its_own_fields() -> None:
-    """MPS does not need the own-process field, nor Ray the client one."""
-    no_client = {k: v for k, v in NEW.items() if k != "vram_process_mps_mb"}
-    no_own = {k: v for k, v in NEW.items() if k != "vram_process_mb"}
-    assert MPSExecutor.missing_profile_fields({"p": no_client}, HOST)
-    assert not RayExecutor.missing_profile_fields({"p": no_client}, HOST)
-    assert not MPSExecutor.missing_profile_fields({"p": no_own}, HOST)
-    assert RayExecutor.missing_profile_fields({"p": no_own}, HOST)
+def test_a_strategy_can_override_the_process_hook() -> None:
+    """The extension point: a strategy with a measured cost of its own."""
+
+    class Measured(MPSExecutor):
+        process_vram_field = "vram_process_client_mb"
+
+    measured = {**NEW, "vram_process_client_mb": 60.0}
+    assert Measured.missing_profile_fields({"p": NEW}, HOST) == [
+        "p.vram_process_client_mb"
+    ]
+    budget = Measured.budget_from_profiles([measured], HOST, compiled=False)
+    assert budget.process_vram_mb == 60.0
 
 
 # ── What a unit costs ────────────────────────────────────────────────────────
 
 
-def test_mps_reads_the_client_field_and_ray_the_own_process_one() -> None:
+def test_mps_and_ray_read_the_same_process_field() -> None:
     mps = MPSExecutor.budget_from_profiles([NEW], HOST, compiled=False)
     ray = RayExecutor.budget_from_profiles([NEW], HOST, compiled=False)
-    assert mps.process_vram_mb == 60.0
-    assert ray.process_vram_mb == 140.0
+    assert mps.process_vram_mb == ray.process_vram_mb == 140.0
     assert mps.worker_ram_mb == ray.worker_ram_mb == 200.0
     mps_c = MPSExecutor.budget_from_profiles([NEW], HOST, compiled=True)
     ray_c = RayExecutor.budget_from_profiles([NEW], HOST, compiled=True)
-    assert mps_c.process_vram_mb == 90.0
-    assert ray_c.process_vram_mb == 300.0
+    assert mps_c.process_vram_mb == ray_c.process_vram_mb == 300.0
 
 
 def test_what_the_group_pays_once_is_declared_by_the_executor() -> None:
-    """MPS's server in VRAM, Ray's head in RAM, nothing for the unified model."""
+    """Ray's head in RAM; nothing for MPS (its server is left to the safety
+    margin) nor for the unified model."""
     mps = MPSExecutor.budget_from_profiles([NEW], HOST, compiled=False)
     ray = RayExecutor.budget_from_profiles([NEW], HOST, compiled=False)
     unified = UnifiedModelExecutor.budget_from_profiles([NEW], HOST, compiled=False)
-    assert (mps.fixed_vram_mb, mps.fixed_ram_mb) == (30.0, 0.0)
+    assert (mps.fixed_vram_mb, mps.fixed_ram_mb) == (0.0, 0.0)
     assert (ray.fixed_vram_mb, ray.fixed_ram_mb) == (0.0, 400.0)
     assert (unified.fixed_vram_mb, unified.fixed_ram_mb) == (0.0, 0.0)
 
 
-def test_the_mps_server_is_subtracted_once_from_the_vram() -> None:
+def test_fixed_vram_is_subtracted_once_from_the_vram() -> None:
+    """The `group_vram_mb` hook: no built-in executor fills it, a strategy with
+    a process no job owns (an MPS server, measured) would."""
     budget = ProfileBudget(
         vram_mb=1000.0,
         process_vram_mb=60.0,
@@ -255,7 +259,7 @@ def test_an_incomplete_profile_runs_all_k(
     units, _ = MPSExecutor().resolve_layout(_jobs(9), gpu_index=0)
     assert units == 9
     out = capsys.readouterr().out
-    assert "resnet18__cifar10.vram_process_mps_mb" in out
+    assert "resnet18__cifar10.vram_process_mb" in out
     assert "without a memory check" in out
 
 

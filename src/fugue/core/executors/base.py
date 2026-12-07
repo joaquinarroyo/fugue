@@ -535,9 +535,12 @@ class ExecutionStrategy(ABC):
 
     #: Per-pair profile field holding the VRAM each of this executor's
     #: processes holds outside PyTorch's allocator: CUDA context, loaded
-    #: modules, library handles. A process with a context of its own by
-    #: default; MPS clients declare their own field. A compiled run also
-    #: loads Triton/Inductor modules there, so it reads its own field.
+    #: modules, library handles. The generic assumption is a process with a
+    #: context of its own, which every built-in executor uses. A compiled run
+    #: also loads Triton/Inductor modules there, so it reads its own field.
+    #: A strategy whose processes do not fit the assumption — MPS clients,
+    #: which share the server's context and are overcharged by it — can point
+    #: these at a field with its own measured cost.
     process_vram_field: ClassVar[str] = "vram_process_mb"
     process_vram_field_compiled: ClassVar[str] = "vram_process_compiled_mb"
 
@@ -558,12 +561,21 @@ class ExecutionStrategy(ABC):
 
     @classmethod
     def group_ram_mb(cls, host: Mapping[str, Any]) -> float:
-        """Host RAM the group needs once, beyond its units. Nothing by default."""
+        """Host RAM the group needs once, beyond its units. Nothing by default.
+
+        Ray overrides it with its head node. A strategy that brings a
+        process of its own besides its jobs declares its measured RAM here.
+        """
         return 0.0
 
     @classmethod
     def group_vram_mb(cls, host: Mapping[str, Any]) -> float:
-        """VRAM the group needs once, beyond its units. Nothing by default."""
+        """VRAM the group needs once, beyond its units. Nothing by default.
+
+        The hook for a process on the device that no job owns, such as MPS's
+        server: overriding it with a measured cost charges it once, instead of
+        leaving it to the safety margin as the built-in executors do.
+        """
         return 0.0
 
     @classmethod
