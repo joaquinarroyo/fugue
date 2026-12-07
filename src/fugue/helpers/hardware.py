@@ -306,8 +306,9 @@ def estimate_max_parallel(
         num_workers: DataLoader workers per loader
         gpu_index: CUDA device ordinal
         process_vram_mb: Non-allocator VRAM per unit, from the profile. The
-            executor picks the field (own process, MPS client); there is no
-            default, so a caller cannot forget it.
+            executor picks the field (eager or compiled, or its own if it
+            overrides the hook); there is no default, so a caller cannot
+            forget it.
         worker_ram_mb: Host RAM per DataLoader worker process, from the profile
         fixed_ram_mb: RAM the group needs once, beyond its units (Ray's head
             node). From the profile, via the executor.
