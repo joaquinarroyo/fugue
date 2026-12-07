@@ -12,15 +12,12 @@ from typing import Any
 import torch
 from torch.utils.data import DataLoader
 
-from fugue.core.executors.base import ExecutionStrategy
+from fugue.core.executors.base import ExecutionStrategy, ProfileBudget, _plan_units
 from fugue.helpers.hardware import (
     GPUMonitor,
     HardwareBudget,
     HardwareInfo,
-    estimate_max_parallel,
-    get_available_ram_mb,
     gpu_compute_mode,
-    optimize_cluster_layout,
 )
 from fugue.helpers.registries import Registries
 from fugue.helpers.splitting import Splitter
@@ -51,8 +48,6 @@ class RayExecutor(ExecutionStrategy):
     stop the ones going worse; every other workload runs on an ActorPool of
     eff_parallel pre-warmed actors with greedy scheduling.
     """
-
-    _RAY_WORKER_OVERHEAD_MB: float = 150  # Per-worker RAM overhead
 
     @staticmethod
     def setup_env() -> None:
@@ -101,121 +96,72 @@ class RayExecutor(ExecutionStrategy):
         return cls._ray_ram_marginal(profile, compiled)
 
     @classmethod
+    def required_host_fields(cls) -> tuple[str, ...]:
+        """Ray also needs its head node's RAM and each actor's own, measured."""
+        return (*super().required_host_fields(), "ram_ray_actor_mb", "ram_ray_head_mb")
+
+    @classmethod
     def plan_layout(
         cls,
+        budget: ProfileBudget,
         *,
-        vram_mb: float,
-        ram_mb: float,
-        ram_marginal_mb: float | None,
         K: int,
         gpu_index: int,
-        head_overhead_mb: float = 400.0,
         num_workers: int | None = None,
         hardware: HardwareBudget | None = None,
         verbose: bool = True,
     ) -> dict:
-        """Ray's two-pass layout: head overhead first, then per-actor overhead.
+        """Ray's two-pass layout: head node first, then one fixed cost per actor.
+
+        Both figures come from the profile's ``_host`` section
+        (``ram_ray_head_mb``, ``ram_ray_actor_mb``). The actors' cost depends
+        on how many actors run, which is what the first pass decides; the
+        second charges it and caps the trials at K, so spare headroom goes to
+        DataLoader workers instead of phantom extra trials.
 
         A classmethod because the layout simulator has to answer "what would
-        Ray do with these profiles" without starting Ray — and answering it
-        with a copy of these two calls is how a simulator drifts from the
-        thing it simulates.
+        Ray do with these profiles" without starting Ray.
 
         ``num_workers`` pins the DataLoader worker count, which is a different
         question from the one pass 2 answers: it optimises jobs and workers
-        jointly, so its trial count belongs to *its* worker count. Substituting
-        a pinned W into that answer is how a capped run OOMs anyway, so the
-        pinned case re-estimates the trials at W.
+        jointly, so its trial count belongs to *its* worker count. The pinned
+        case re-estimates the trials at W (see ``_plan_units``).
         """
-        # Pass 1: estimate per-worker overhead using the uncapped hardware max.
-        preliminary = optimize_cluster_layout(
-            vram_mb=vram_mb,
-            ram_mb=ram_mb,
+        head_mb = float(budget.host["ram_ray_head_mb"])
+        actor_mb = float(budget.host["ram_ray_actor_mb"])
+        # Pass 1: how many actors the head alone leaves room for.
+        preliminary = _plan_units(
+            budget,
             gpu_index=gpu_index,
-            ray_overhead_mb=head_overhead_mb,
-            ram_marginal_mb=ram_marginal_mb,
+            max_jobs=None,
+            num_workers=None,
             hardware=hardware,
             verbose=verbose,
+            fixed_ram_mb=head_mb,
         )
-        total_overhead_mb = (
-            head_overhead_mb + preliminary["jobs"] * cls._RAY_WORKER_OVERHEAD_MB
-        )
-        if num_workers is not None:
-            budget = hardware or HardwareBudget.measured(gpu_index)
-            jobs = estimate_max_parallel(
-                vram_mb=vram_mb,
-                ram_mb=ram_mb,
-                num_workers=num_workers,
-                gpu_index=gpu_index,
-                ray_overhead_mb=total_overhead_mb,
-                ram_marginal_mb=ram_marginal_mb,
-                verbose=verbose,
-                _cached_ram=budget.ram_mb,
-                _cached_vram=budget.vram_mb,
-                _cached_cpus=budget.cpus,
-                _cuda_context_mb=budget.cuda_context_mb,
-            )
-            return {"jobs": min(jobs, K), "workers": num_workers}
-
-        # Pass 2: re-optimise with the full overhead and cap at K, so spare
-        # headroom goes to DataLoader workers instead of phantom extra jobs.
-        return optimize_cluster_layout(
-            vram_mb=vram_mb,
-            ram_mb=ram_mb,
+        # Pass 2: charge those actors and cap at K.
+        return _plan_units(
+            budget,
             gpu_index=gpu_index,
-            ray_overhead_mb=total_overhead_mb,
             max_jobs=K,
-            ram_marginal_mb=ram_marginal_mb,
+            num_workers=num_workers,
             hardware=hardware,
             verbose=verbose,
+            fixed_ram_mb=head_mb + preliminary["jobs"] * actor_mb,
         )
 
     def _estimate_parallelism(
-        self,
-        jobs: list[JobSpec],
-        gpu_index: int,
-        head_overhead_mb: float,
+        self, jobs: list[JobSpec], gpu_index: int
     ) -> tuple[int, int, int]:
+        """``(eff_parallel, effective_nw, cpu_per_trial)`` for this group.
+
+        The layout is the shared policy (:meth:`resolve_layout`), which reaches
+        Ray's two passes through :meth:`plan_layout` when the profile is
+        complete and launches every trial otherwise. Heterogeneous jobs
+        (multi_model) use the heaviest per-job VRAM/RAM as the slot cost.
         """
-        Two-pass estimation of (eff_parallel, effective_nw, cpu_per_trial).
-
-        Each pass uses optimize_cluster_layout to jointly optimise parallel jobs
-        and DataLoader workers. The first pass uses head overhead only; the second
-        pass adds per-worker overhead derived from the preliminary concurrency level.
-
-        Heterogeneous jobs (multi_model) use the heaviest per-job VRAM/RAM as a
-        conservative slot cost; lighter jobs leave headroom unused at runtime.
-        """
-        K = len(jobs)
-        budget = self.profile_budget(jobs)
-        if budget is None:
-            # Unprofiled workload: nothing to divide the memory by. Fall back to
-            # the shared policy (everything at once, or whatever --max-parallel
-            # says) and give Ray a CPU share consistent with that.
-            eff_parallel, effective_nw = self.resolve_layout(
-                K=K, gpu_index=gpu_index, vram_mb=None, ram_mb=None
-            )
-            return (
-                eff_parallel,
-                effective_nw,
-                max(1, (os.cpu_count() or 4) // eff_parallel),
-            )
-
-        vram_per_job, ram_per_job, ram_marginal = budget
-
-        final_layout = self.plan_layout(
-            vram_mb=vram_per_job,
-            ram_mb=ram_per_job,
-            ram_marginal_mb=ram_marginal,
-            K=K,
-            gpu_index=gpu_index,
-            head_overhead_mb=head_overhead_mb,
-            num_workers=self._num_workers,
-        )
-        eff_parallel, effective_nw = self._apply_overrides(
-            final_layout["jobs"], final_layout["workers"]
-        )
-        cpu_per_trial = max(1, (os.cpu_count() or 4) // eff_parallel)
+        eff_parallel, effective_nw = self.resolve_layout(jobs, gpu_index)
+        cpu_per_trial = max(1, (os.cpu_count() or 4) // max(1, eff_parallel))
         return eff_parallel, effective_nw, cpu_per_trial
 
     def _execute_tasks(
@@ -486,11 +432,18 @@ class RayExecutor(ExecutionStrategy):
         group_id = self.new_group_id()
         K = len(jobs)
 
-        _ram_before_mb = get_available_ram_mb()
-        if _ram_before_mb is None:
-            raise RuntimeError(
-                "Cannot read /proc/meminfo — Ray head overhead cannot be measured"
-            )
+        # The head's RAM is a cost of the group, so it comes from the profile
+        # like every other cost; it is recorded with the row so a narrow
+        # layout can be traced back to the figure it was planned with. Blank
+        # when the profile is incomplete and nothing was charged.
+        budget = self.profile_budget(jobs)
+        head_overhead_mb = (
+            float(budget.host["ram_ray_head_mb"]) if budget is not None else None
+        )
+        eff_parallel, effective_nw, cpu_per_trial = self._estimate_parallelism(
+            jobs, gpu_index
+        )
+
         _obj_store_mb = 78  # Ray minimum; job dicts are ~1KB each
         ray.init(
             num_cpus=os.cpu_count() or 4,
@@ -502,16 +455,7 @@ class RayExecutor(ExecutionStrategy):
             log_to_driver=True,
             include_dashboard=False,
         )
-        _ram_after_mb = get_available_ram_mb()
-        if _ram_after_mb is None:
-            raise RuntimeError(
-                "Cannot read /proc/meminfo after ray.init — head overhead cannot be measured"
-            )
-        _measured_head_mb = max(50.0, _ram_before_mb - _ram_after_mb)
         try:
-            eff_parallel, effective_nw, cpu_per_trial = self._estimate_parallelism(
-                jobs, gpu_index, _measured_head_mb
-            )
             if eff_parallel < K:
                 print(f"  [INFO] {K} jobs, max_parallel={eff_parallel}")
 
@@ -547,12 +491,9 @@ class RayExecutor(ExecutionStrategy):
                 # Declared in this executor's spec as ``records``; only a run
                 # that schedules trials has one to report.
                 scheduler=self._scheduler if scheduled else None,
-                # The other one is the head's RAM, measured around ray.init()
-                # a few lines up and then used to decide how many trials fit.
-                # It only existed inside this call, so a layout that came out
-                # narrower than expected could not be traced back to the
-                # machine it was planned on. Recorded so it can be.
-                head_overhead_mb=round(_measured_head_mb, 1),
+                # The other one is the head's RAM the layout charged, from
+                # the profile's `_host` section.
+                head_overhead_mb=head_overhead_mb,
             )
         finally:
             ray.shutdown()

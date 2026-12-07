@@ -10,7 +10,7 @@ import pytest
 import torch
 
 from fugue.helpers.models import MLP, SimpleCNN
-from fugue.helpers.registries import ModelSpec, Registries
+from fugue.helpers.registries import HOST_KEY, ModelSpec, Registries
 
 
 def test_runs_dict_contains_known_experiments() -> None:
@@ -41,7 +41,9 @@ def test_profiles_are_nested_by_gpu_key() -> None:
     for gpu_key, bucket in Registries.ALL_PROFILES.items():
         assert isinstance(bucket, dict), gpu_key
         assert len(bucket) > 0, gpu_key
-        for prof in bucket.values():
+        for key, prof in bucket.items():
+            if key == HOST_KEY:  # machine-level section, not a pair
+                continue
             assert "vram_mb" in prof
             assert "ram_mb" in prof
 
@@ -50,7 +52,8 @@ def test_active_profiles_match_gpu_key() -> None:
     """``Registries.PROFILES`` must equal ``ALL_PROFILES[GPU_KEY]`` — i.e. it's
     the active GPU's slice, not the full nested dict.
     """
-    assert Registries.PROFILES is Registries.ALL_PROFILES[Registries.GPU_KEY]
+    bucket = Registries.ALL_PROFILES[Registries.GPU_KEY]
+    assert {k: v for k, v in bucket.items() if k != HOST_KEY} == Registries.PROFILES
 
 
 def test_resolve_active_gpu_key_falls_back_when_no_cuda(monkeypatch) -> None:

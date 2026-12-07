@@ -1,0 +1,252 @@
+"""The estimator decides from a complete profile, or not at all.
+
+Concurrency comes from, in order: what the user declares, the estimate from a
+profile that is complete for the executor, or every unit at once. Nothing
+about a job is measured at run time, and no constant stands in for a field the
+profile lacks. These tests use fake profiles and a stated hardware budget, so
+they need no GPU.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from fugue.core.executors.base import ProfileBudget
+from fugue.core.executors.mps import MPSExecutor
+from fugue.core.executors.ray import RayExecutor
+from fugue.core.executors.unified import UnifiedModelExecutor
+from fugue.helpers.hardware import HardwareBudget
+from fugue.helpers.registries import Registries
+from fugue.helpers.splitting import SplitSpec
+from fugue.helpers.training import JobSpec
+
+#: A profile as measured before the process fields existed.
+OLD = {"vram_mb": 1000.0, "ram_mb": 1000.0, "ram_mb_marginal": 800.0}
+#: The same pair, re-profiled.
+NEW = {**OLD, "vram_process_mb": 140.0, "vram_process_mps_mb": 60.0}
+HOST = {"ram_worker_mb": 200.0, "ram_ray_actor_mb": 120.0, "ram_ray_head_mb": 400.0}
+
+#: Plenty of RAM and cores: VRAM is the only limit that binds.
+BOX = HardwareBudget(cpus=8, ram_mb=1_000_000, vram_mb=10_000)
+
+
+def _jobs(k: int) -> list[JobSpec]:
+    return [
+        JobSpec(
+            job_id=f"j{i}",
+            exp_id="E01",
+            dataset="cifar10",
+            model="resnet18",
+            batch_size=64,
+            epochs=1,
+            lr=0.01,
+            split=SplitSpec(kind="fixed"),
+        )
+        for i in range(k)
+    ]
+
+
+def _budget(process_vram_mb: float) -> ProfileBudget:
+    return ProfileBudget(
+        vram_mb=1000.0,
+        process_vram_mb=process_vram_mb,
+        ram_mb=1000.0,
+        ram_marginal_mb=None,
+        worker_ram_mb=200.0,
+        host=HOST,
+    )
+
+
+@pytest.fixture
+def registry(monkeypatch: pytest.MonkeyPatch):
+    def install(profile: dict | None, host: dict) -> None:
+        profiles = {} if profile is None else {"resnet18__cifar10": profile}
+        monkeypatch.setattr(Registries, "_profiles", profiles, raising=False)
+        monkeypatch.setattr(Registries, "_host_profile", host, raising=False)
+
+    return install
+
+
+# ── Completeness: one explicit check per executor ────────────────────────────
+
+
+def test_each_executor_declares_its_process_field() -> None:
+    assert MPSExecutor.process_vram_field == "vram_process_mps_mb"
+    assert RayExecutor.process_vram_field == "vram_process_mb"
+    assert UnifiedModelExecutor.process_vram_field == "vram_process_mb"
+
+
+def test_a_complete_profile_misses_nothing() -> None:
+    for cls in (MPSExecutor, RayExecutor, UnifiedModelExecutor):
+        assert cls.missing_profile_fields({"p": NEW}, HOST) == [], cls
+
+
+def test_an_old_profile_is_incomplete_and_says_what_it_lacks() -> None:
+    assert MPSExecutor.missing_profile_fields({"p": OLD}, {}) == [
+        "p.vram_process_mps_mb",
+        "_host.ram_worker_mb",
+    ]
+    assert RayExecutor.missing_profile_fields({"p": OLD}, {}) == [
+        "p.vram_process_mb",
+        "_host.ram_worker_mb",
+        "_host.ram_ray_actor_mb",
+        "_host.ram_ray_head_mb",
+    ]
+    assert UnifiedModelExecutor.missing_profile_fields({"p": OLD}, {}) == [
+        "p.vram_process_mb",
+        "_host.ram_worker_mb",
+    ]
+
+
+def test_an_unmeasured_pair_is_named_as_such() -> None:
+    assert MPSExecutor.missing_profile_fields({"p": None}, HOST) == ["p (not profiled)"]
+
+
+def test_each_executor_needs_only_its_own_fields() -> None:
+    """MPS does not need the own-process field, nor Ray the client one."""
+    no_client = {k: v for k, v in NEW.items() if k != "vram_process_mps_mb"}
+    no_own = {k: v for k, v in NEW.items() if k != "vram_process_mb"}
+    assert MPSExecutor.missing_profile_fields({"p": no_client}, HOST)
+    assert not RayExecutor.missing_profile_fields({"p": no_client}, HOST)
+    assert not MPSExecutor.missing_profile_fields({"p": no_own}, HOST)
+    assert RayExecutor.missing_profile_fields({"p": no_own}, HOST)
+
+
+# ── What a unit costs ────────────────────────────────────────────────────────
+
+
+def test_mps_reads_the_client_field_and_ray_the_own_process_one() -> None:
+    mps = MPSExecutor.budget_from_profiles([NEW], HOST, compiled=False)
+    ray = RayExecutor.budget_from_profiles([NEW], HOST, compiled=False)
+    assert mps.process_vram_mb == 60.0
+    assert ray.process_vram_mb == 140.0
+    assert mps.worker_ram_mb == ray.worker_ram_mb == 200.0
+
+
+def test_a_process_per_job_pays_its_process_vram_per_unit() -> None:
+    # 10000 MB free x 0.95 = 9500. Tensors 1000 + 60 per client: 8 units.
+    mps = MPSExecutor.plan_layout(
+        _budget(60.0), K=20, gpu_index=0, hardware=BOX, verbose=False
+    )
+    assert mps["jobs"] == 8
+    # Plus 900 per process instead: 9500 / 1900 = 5.
+    heavy = MPSExecutor.plan_layout(
+        _budget(900.0), K=20, gpu_index=0, hardware=BOX, verbose=False
+    )
+    assert heavy["jobs"] == 5
+
+
+def test_the_unified_model_pays_its_process_vram_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One process for K sub-models: 4 x 1000 + 500 = 4500 MB, not 4 x 1500."""
+    fits = HardwareBudget(cpus=8, ram_mb=1_000_000, vram_mb=5000)  # 4750 usable
+    layout = UnifiedModelExecutor.plan_layout(
+        _budget(500.0), K=4, gpu_index=0, hardware=fits, verbose=False
+    )
+    assert layout["jobs"] == 4
+
+    from fugue.core.executors import base
+
+    seen: list[dict] = []
+
+    def fake(**kw):
+        seen.append(kw)
+        return {"jobs": 1, "workers": 2}
+
+    monkeypatch.setattr(base, "optimize_cluster_layout", fake)
+    UnifiedModelExecutor.plan_layout(
+        _budget(500.0), K=4, gpu_index=0, hardware=fits, verbose=False
+    )
+    # One unit: the K sub-models' tensors, and one process's own VRAM.
+    assert seen[0]["max_jobs"] == 1
+    assert seen[0]["vram_mb"] == 4000.0
+    assert seen[0]["process_vram_mb"] == 500.0
+
+
+def test_ray_charges_the_profiled_head_and_actors() -> None:
+    """Head and actors come from `_host`: a tight RAM budget shows them."""
+    # Tensors are free here; RAM binds. Without the head, 9500/1000 = 9 actors.
+    budget = ProfileBudget(
+        vram_mb=1.0,
+        process_vram_mb=1.0,
+        ram_mb=1000.0,
+        ram_marginal_mb=None,
+        worker_ram_mb=200.0,
+        host={**HOST, "ram_ray_head_mb": 2000.0, "ram_ray_actor_mb": 500.0},
+    )
+    box = HardwareBudget(cpus=8, ram_mb=10_000, vram_mb=100_000)
+    layout = RayExecutor.plan_layout(
+        budget, K=20, gpu_index=0, num_workers=0, hardware=box, verbose=False
+    )
+    # Pass 1: (10000 - 2000) x 0.95 = 7600 -> 7 actors.
+    # Pass 2: (10000 - 2000 - 7 x 500) x 0.95 = 4275 -> 4 actors.
+    assert layout == {"jobs": 4, "workers": 0}
+
+
+# ── The three paths, in order ────────────────────────────────────────────────
+
+
+def test_an_incomplete_profile_runs_all_k(
+    registry, capsys: pytest.CaptureFixture[str]
+) -> None:
+    registry(OLD, HOST)
+    units, _ = MPSExecutor().resolve_layout(_jobs(9), gpu_index=0)
+    assert units == 9
+    out = capsys.readouterr().out
+    assert "resnet18__cifar10.vram_process_mps_mb" in out
+    assert "without a memory check" in out
+
+
+def test_a_missing_host_section_runs_all_k(registry) -> None:
+    registry(NEW, {})
+    units, _ = MPSExecutor().resolve_layout(_jobs(9), gpu_index=0)
+    assert units == 9
+
+
+def test_the_user_wins_over_the_fallback(registry) -> None:
+    registry(OLD, {})
+    units, workers = MPSExecutor(max_parallel=3, num_workers=1).resolve_layout(
+        _jobs(9), gpu_index=0
+    )
+    assert (units, workers) == (3, 1)
+
+
+def test_the_user_wins_over_the_estimate(
+    registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fugue.core.executors import base
+
+    registry(NEW, HOST)
+    monkeypatch.setattr(
+        base, "optimize_cluster_layout", lambda **kw: {"jobs": 2, "workers": 4}
+    )
+    units, workers = MPSExecutor(max_parallel=7).resolve_layout(_jobs(9), gpu_index=0)
+    assert (units, workers) == (7, 4)
+
+
+def test_a_complete_profile_is_estimated(
+    registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fugue.core.executors import base
+
+    seen: list[dict] = []
+
+    def fake(**kw):
+        seen.append(kw)
+        return {"jobs": 2, "workers": 4}
+
+    registry(NEW, HOST)
+    monkeypatch.setattr(base, "optimize_cluster_layout", fake)
+    assert MPSExecutor().resolve_layout(_jobs(9), gpu_index=0) == (2, 4)
+    assert seen[0]["process_vram_mb"] == 60.0
+    assert seen[0]["worker_ram_mb"] == 200.0
+    assert seen[0]["max_jobs"] == 9
+
+
+def test_the_unified_model_falls_back_to_one_process_with_k_sub_models() -> None:
+    plan = UnifiedModelExecutor.unprofiled_plan(6, loaders=1, cpus=8)
+    assert plan["jobs"] == 6
+    # The CPU term is for one unit, not six.
+    assert plan["workers"] == 8
+    assert MPSExecutor.unprofiled_plan(6, cpus=8)["workers"] < plan["workers"]
