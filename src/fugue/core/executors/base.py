@@ -17,6 +17,7 @@ from fugue.helpers.hardware import (
     workers_for_concurrency,
 )
 from fugue.helpers.registries import HOST_KEY, Registries
+from fugue.helpers.safety import DEFAULT_SAFETY
 from fugue.helpers.training import JobSpec
 
 
@@ -62,6 +63,8 @@ def _plan_units(
     verbose: bool,
     vram_mb: float | None = None,
     loaders: int = 1,
+    ram_safety: float = DEFAULT_SAFETY,
+    vram_safety: float = DEFAULT_SAFETY,
 ) -> dict:
     """``{"jobs", "workers"}`` for units that each cost ``budget``.
 
@@ -72,7 +75,8 @@ def _plan_units(
     run OOMs anyway. ``vram_mb`` overrides the tensor figure for a unit that
     holds several jobs (the unified model's bucket). What the group needs
     once (``budget.fixed_ram_mb``, ``budget.fixed_vram_mb``) is subtracted
-    from the budget before dividing it among the units.
+    from the budget before dividing it among the units. ``ram_safety`` and
+    ``vram_safety`` are the fractions of that budget a layout may fill.
     """
     vram = budget.vram_mb if vram_mb is None else vram_mb
     if num_workers is not None:
@@ -86,6 +90,8 @@ def _plan_units(
             worker_ram_mb=budget.worker_ram_mb,
             fixed_ram_mb=budget.fixed_ram_mb,
             fixed_vram_mb=budget.fixed_vram_mb,
+            ram_safety=ram_safety,
+            vram_safety=vram_safety,
             ram_marginal_mb=budget.ram_marginal_mb,
             verbose=verbose,
             _cached_ram=hw.ram_mb,
@@ -104,6 +110,8 @@ def _plan_units(
         worker_ram_mb=budget.worker_ram_mb,
         fixed_ram_mb=budget.fixed_ram_mb,
         fixed_vram_mb=budget.fixed_vram_mb,
+        ram_safety=ram_safety,
+        vram_safety=vram_safety,
         max_jobs=max_jobs,
         ram_marginal_mb=budget.ram_marginal_mb,
         hardware=hardware,
@@ -225,13 +233,19 @@ class ExecutionStrategy(ABC):
         *,
         max_parallel: int | None = None,
         num_workers: int | None = None,
+        vram_safety: float = DEFAULT_SAFETY,
+        ram_safety: float = DEFAULT_SAFETY,
     ) -> None:
         """Args:
         max_parallel: Hard cap on concurrent units, overriding the estimate.
         num_workers: DataLoader workers per unit, overriding the estimate.
+        vram_safety: Fraction of the free VRAM the estimate may fill.
+        ram_safety: Fraction of the available RAM the estimate may fill.
         """
         self._max_parallel = max_parallel
         self._num_workers = num_workers
+        self._vram_safety = vram_safety
+        self._ram_safety = ram_safety
 
     def resolve_layout(self, jobs: list[JobSpec], gpu_index: int) -> tuple[int, int]:
         """Return ``(concurrent_units, num_workers)`` for this group.
@@ -261,7 +275,12 @@ class ExecutionStrategy(ABC):
             compiled=compiled,
         )
         layout = self.plan_layout(
-            budget, K=K, gpu_index=gpu_index, num_workers=self._num_workers
+            budget,
+            K=K,
+            gpu_index=gpu_index,
+            num_workers=self._num_workers,
+            ram_safety=self._ram_safety,
+            vram_safety=self._vram_safety,
         )
         return self._apply_overrides(layout["jobs"], layout["workers"])
 
@@ -448,7 +467,9 @@ class ExecutionStrategy(ABC):
         }
 
     @staticmethod
-    def _vram_fits(required_mb: float, gpu_index: int, safety: float = 0.95) -> bool:
+    def _vram_fits(
+        required_mb: float, gpu_index: int, safety: float = DEFAULT_SAFETY
+    ) -> bool:
         """Whether ``required_mb`` is at most ``safety``× the free VRAM on ``gpu_index``.
 
         Returns True when NVML cannot be queried (no way to validate, optimistic
@@ -643,6 +664,8 @@ class ExecutionStrategy(ABC):
         num_workers: int | None = None,
         hardware: HardwareBudget | None = None,
         verbose: bool = True,
+        ram_safety: float = DEFAULT_SAFETY,
+        vram_safety: float = DEFAULT_SAFETY,
     ) -> dict:
         """``{"jobs", "workers"}`` this executor would run for a complete profile.
 
@@ -660,6 +683,8 @@ class ExecutionStrategy(ABC):
             num_workers=num_workers,
             hardware=hardware,
             verbose=verbose,
+            ram_safety=ram_safety,
+            vram_safety=vram_safety,
         )
 
     @staticmethod

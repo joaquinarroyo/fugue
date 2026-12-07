@@ -334,7 +334,11 @@ The estimator measures no job cost at run time. Concurrency is decided, in order
 2. the estimate from the measured profile, when it is complete for the executor;
 3. otherwise every unit at once, with a warning that names the missing fields.
 
-At run time it reads only the machine's budget (free VRAM, available RAM, CPU count).
+At run time it reads only the machine's budget (free VRAM, available RAM, CPU count),
+of which it plans for a fraction: `--vram-safety` and `--ram-safety` (in (0, 1],
+default `DEFAULT_SAFETY = 0.95` in `src/fugue/helpers/safety.py`, the one place it
+is set). They are not recorded in the CSV and resume does not compare them, like
+`--max-parallel`.
 
 `optimize_cluster_layout()` in `src/fugue/helpers/hardware.py` jointly optimises `(jobs, num_workers)`:
 it iterates over all feasible DataLoader worker counts, calls `estimate_max_parallel()` at each,

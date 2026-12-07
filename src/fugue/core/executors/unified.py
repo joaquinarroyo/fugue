@@ -47,6 +47,7 @@ from fugue.helpers.hardware import (
 )
 from fugue.helpers.optimizers import build_optimizer, get_optimizer
 from fugue.helpers.registries import Registries
+from fugue.helpers.safety import DEFAULT_SAFETY
 from fugue.helpers.splitting import Splitter
 from fugue.helpers.stacked_optim import (
     NON_VECTORISABLE_FLAGS,
@@ -2541,7 +2542,15 @@ class UnifiedModelExecutor(ExecutionStrategy):
     ``eff_parallel < K``.
     """
 
-    def __init__(self, features=None, *, max_parallel=None, num_workers=None):
+    def __init__(
+        self,
+        features=None,
+        *,
+        max_parallel=None,
+        num_workers=None,
+        vram_safety: float = DEFAULT_SAFETY,
+        ram_safety: float = DEFAULT_SAFETY,
+    ):
         """Args:
         features: Ablation flags (``UnifiedModelFeatures``) controlling which
                   unified-model extensions are enabled.  Defaults to ``full()``
@@ -2549,8 +2558,15 @@ class UnifiedModelExecutor(ExecutionStrategy):
         max_parallel: Sub-models trained together; the rest wait their turn.
         num_workers: DataLoader workers per loader (the unit MPS and Ray
             count per job); overrides the estimate.
+        vram_safety, ram_safety: Fractions of free VRAM / RAM the estimate
+            and the fit check may fill.
         """
-        super().__init__(max_parallel=max_parallel, num_workers=num_workers)
+        super().__init__(
+            max_parallel=max_parallel,
+            num_workers=num_workers,
+            vram_safety=vram_safety,
+            ram_safety=ram_safety,
+        )
         self._features = (
             features if features is not None else UnifiedModelFeatures.full()
         )
@@ -2566,6 +2582,8 @@ class UnifiedModelExecutor(ExecutionStrategy):
         hardware: HardwareBudget | None = None,
         verbose: bool = True,
         loaders: int = 1,
+        ram_safety: float = DEFAULT_SAFETY,
+        vram_safety: float = DEFAULT_SAFETY,
     ) -> dict:
         """One process holding K sub-models, which is what this executor runs.
 
@@ -2593,6 +2611,8 @@ class UnifiedModelExecutor(ExecutionStrategy):
             verbose=verbose,
             vram_mb=budget.vram_mb * K,
             loaders=loaders,
+            ram_safety=ram_safety,
+            vram_safety=vram_safety,
         )
         # "jobs" is the concurrency the caller reads. One process, but it holds
         # the whole bucket: the unit this executor is measured in is the
@@ -2621,6 +2641,8 @@ class UnifiedModelExecutor(ExecutionStrategy):
             verbose=True,
             vram_mb=_tensor_vram(sub),
             loaders=loaders,
+            ram_safety=self._ram_safety,
+            vram_safety=self._vram_safety,
         )
         return self._workers(layout["workers"])
 
@@ -2709,7 +2731,9 @@ class UnifiedModelExecutor(ExecutionStrategy):
         assert whole is not None  # complete: checked above
         total_vram = _tensor_vram(jobs) + whole.process_vram_mb
 
-        fits_all = ExecutionStrategy._vram_fits(total_vram, gpu_index)
+        fits_all = ExecutionStrategy._vram_fits(
+            total_vram, gpu_index, safety=self._vram_safety
+        )
         if fits_all:
             workers = self._process_workers(jobs, gpu_index, _loaders_in(jobs))
             plan.append((jobs, workers, UnifiedTrainer.run))

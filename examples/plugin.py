@@ -44,6 +44,7 @@ from fugue.core.executors.registry import register_executor
 from fugue.core.workloads import WorkloadStrategy, register_workload
 from fugue.helpers.extensions import DatasetBundle, register_dataset, register_model
 from fugue.helpers.hardware import GPUMonitor
+from fugue.helpers.safety import DEFAULT_SAFETY
 from fugue.helpers.splitting import SplitSpec
 from fugue.helpers.training import JobSpec, TrainingManager
 
@@ -185,8 +186,15 @@ class ThreadedExecutor(ExecutionStrategy):
         features: ThreadFeatures | None = None,
         max_parallel: int | None = None,
         num_workers: int | None = None,
+        vram_safety: float = DEFAULT_SAFETY,
+        ram_safety: float = DEFAULT_SAFETY,
     ) -> None:
-        super().__init__(max_parallel=max_parallel, num_workers=num_workers)
+        super().__init__(
+            max_parallel=max_parallel,
+            num_workers=num_workers,
+            vram_safety=vram_safety,
+            ram_safety=ram_safety,
+        )
         self.features = features or ThreadFeatures()
 
     def execute(
