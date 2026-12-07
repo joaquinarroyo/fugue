@@ -304,7 +304,7 @@ def test_a_complete_profile_is_estimated(
     registry(NEW, HOST)
     monkeypatch.setattr(base, "optimize_cluster_layout", fake)
     assert MPSExecutor().resolve_layout(_jobs(9), gpu_index=0) == (2, 4)
-    assert seen[0]["process_vram_mb"] == 60.0
+    assert seen[0]["process_vram_mb"] == 140.0  # MPS clients pay the generic per-process cost
     assert seen[0]["worker_ram_mb"] == 200.0
     assert seen[0]["max_jobs"] == 9
 
