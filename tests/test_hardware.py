@@ -26,6 +26,8 @@ def _est(**kw: object) -> int:
         "_cached_ram": 10_000,
         "_cached_vram": 10_000,
         "_cached_cpus": 8,
+        "process_vram_mb": 0.0,
+        "worker_ram_mb": 200.0,
     }
     defaults.update(kw)
     return estimate_max_parallel(**defaults)  # type: ignore[arg-type]
@@ -68,13 +70,43 @@ def test_dataloader_workers_consume_ram() -> None:
     assert with_workers <= no_workers
 
 
-def test_ray_overhead_reduces_capacity() -> None:
-    # Without overhead vs with: more overhead → fewer jobs allowed.
-    # Need to bypass the get_cuda_context_mb call by setting ray_overhead=0
-    # for one and providing a hand-rolled comparison via cached vram.
-    base = _est(_cached_ram=10_000)
-    reduced = _est(_cached_ram=5_000)
-    assert reduced <= base
+def test_worker_ram_is_the_profiled_figure_not_a_constant() -> None:
+    """RAM per worker comes from the caller (the profile's ``_host``)."""
+    vram_free = {"vram_mb": 10, "_cached_vram": 100_000, "_cached_cpus": 64}
+    # usable 9500; per job 1000 + 1 worker x 2 loaders x W
+    assert _est(num_workers=1, worker_ram_mb=250, **vram_free) == 6  # 9500/1500
+    assert _est(num_workers=1, worker_ram_mb=1000, **vram_free) == 3  # 9500/3000
+
+
+def test_process_vram_is_charged_per_unit() -> None:
+    """Each unit pays its tensors plus its process's own VRAM."""
+    # VRAM: 10000 * 0.95 = 9500. Tensors only: 9500/1000 = 9.
+    assert _est() == 9
+    # Plus 900 MB per process: 9500/1900 = 5.
+    assert _est(process_vram_mb=900) == 5
+
+
+def test_fixed_ram_reduces_capacity() -> None:
+    # usable = (10000 - 5000) * 0.95 = 4750 → 4 jobs of 1000 MB.
+    assert _est(fixed_ram_mb=5000) == 4
+    assert _est(fixed_ram_mb=5000) < _est()
+
+
+def test_the_estimator_measures_no_job_cost() -> None:
+    """The run-time CUDA-context probe is gone: every job cost is an argument."""
+    assert not hasattr(hardware, "get_cuda_context_mb")
+    assert not hasattr(hardware, "_WORKER_RAM_MB")
+    assert "cuda_context_mb" not in hardware.HardwareBudget.__dataclass_fields__
+
+
+def test_the_overheads_have_no_defaults() -> None:
+    """A caller cannot forget them and silently get zero."""
+    import inspect
+
+    for fn in (estimate_max_parallel, optimize_cluster_layout):
+        params = inspect.signature(fn).parameters
+        for name in ("process_vram_mb", "worker_ram_mb"):
+            assert params[name].default is inspect.Parameter.empty, (fn, name)
 
 
 def test_optimize_cluster_layout_picks_best(monkeypatch) -> None:
@@ -83,7 +115,13 @@ def test_optimize_cluster_layout_picks_best(monkeypatch) -> None:
     monkeypatch.setattr(hardware, "get_free_vram_mb", lambda gpu_index=0: 14_000)
     monkeypatch.setattr(hardware.os, "cpu_count", lambda: 8)
 
-    out = optimize_cluster_layout(vram_mb=2000, ram_mb=1000, gpu_index=0)
+    out = optimize_cluster_layout(
+        vram_mb=2000,
+        ram_mb=1000,
+        gpu_index=0,
+        process_vram_mb=150,
+        worker_ram_mb=200,
+    )
     assert "jobs" in out and "workers" in out
     assert out["jobs"] >= 1
     assert out["workers"] >= 0
@@ -94,7 +132,14 @@ def test_optimize_cluster_layout_respects_max_jobs(monkeypatch) -> None:
     monkeypatch.setattr(hardware, "get_free_vram_mb", lambda gpu_index=0: 30_000)
     monkeypatch.setattr(hardware.os, "cpu_count", lambda: 16)
 
-    out = optimize_cluster_layout(vram_mb=500, ram_mb=500, gpu_index=0, max_jobs=3)
+    out = optimize_cluster_layout(
+        vram_mb=500,
+        ram_mb=500,
+        gpu_index=0,
+        max_jobs=3,
+        process_vram_mb=150,
+        worker_ram_mb=200,
+    )
     assert out["jobs"] == 3
 
 

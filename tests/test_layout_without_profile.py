@@ -15,6 +15,8 @@ from fugue.core.executors.base import ExecutionStrategy
 from fugue.helpers.hardware import workers_for_concurrency
 from fugue.helpers.models import MLP
 from fugue.helpers.registries import ModelSpec, Registries
+from fugue.helpers.splitting import SplitSpec
+from fugue.helpers.training import JobSpec
 
 
 class _Strategy(ExecutionStrategy):
@@ -24,26 +26,52 @@ class _Strategy(ExecutionStrategy):
         raise NotImplementedError
 
 
-def test_no_profile_runs_everything_at_once(capsys: pytest.CaptureFixture) -> None:
-    units, workers = _Strategy().resolve_layout(
-        K=7, gpu_index=0, vram_mb=None, ram_mb=None
-    )
+def _jobs(k: int) -> list[JobSpec]:
+    return [
+        JobSpec(
+            job_id=f"j{i}",
+            exp_id="E01",
+            dataset="cifar10",
+            model="resnet18",
+            batch_size=64,
+            epochs=1,
+            lr=0.01,
+            split=SplitSpec(kind="fixed"),
+        )
+        for i in range(k)
+    ]
+
+
+COMPLETE = {
+    "resnet18__cifar10": {"vram_mb": 100.0, "ram_mb": 1000.0, "vram_process_mb": 140.0}
+}
+HOST = {"ram_worker_mb": 200.0}
+
+
+@pytest.fixture
+def unprofiled(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Registries, "_profiles", {}, raising=False)
+    monkeypatch.setattr(Registries, "_host_profile", {}, raising=False)
+
+
+def test_no_profile_runs_everything_at_once(
+    unprofiled: None, capsys: pytest.CaptureFixture
+) -> None:
+    units, workers = _Strategy().resolve_layout(_jobs(7), gpu_index=0)
     assert units == 7
     assert workers == workers_for_concurrency(7)
-    assert "without a memory check" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "without a memory check" in out
+    assert "resnet18__cifar10 (not profiled)" in out
 
 
-def test_max_parallel_caps_an_unprofiled_run() -> None:
-    units, _ = _Strategy(max_parallel=2).resolve_layout(
-        K=7, gpu_index=0, vram_mb=None, ram_mb=None
-    )
+def test_max_parallel_caps_an_unprofiled_run(unprofiled: None) -> None:
+    units, _ = _Strategy(max_parallel=2).resolve_layout(_jobs(7), gpu_index=0)
     assert units == 2
 
 
-def test_num_workers_is_honoured_without_a_profile() -> None:
-    _, workers = _Strategy(num_workers=3).resolve_layout(
-        K=7, gpu_index=0, vram_mb=None, ram_mb=None
-    )
+def test_num_workers_is_honoured_without_a_profile(unprofiled: None) -> None:
+    _, workers = _Strategy(num_workers=3).resolve_layout(_jobs(7), gpu_index=0)
     assert workers == 3
 
 
@@ -112,8 +140,8 @@ def test_pinned_workers_re_estimate_the_unit_count(monkeypatch) -> None:
     )
     assert hw.estimate_max_parallel is not fake_estimate  # only base is patched
 
-    units, workers = _Strategy(num_workers=6).resolve_layout(
-        K=10, gpu_index=0, vram_mb=100.0, ram_mb=1000.0
-    )
+    monkeypatch.setattr(Registries, "_profiles", COMPLETE, raising=False)
+    monkeypatch.setattr(Registries, "_host_profile", HOST, raising=False)
+    units, workers = _Strategy(num_workers=6).resolve_layout(_jobs(10), gpu_index=0)
     assert (units, workers) == (3, 6)
     assert seen["num_workers"] == 6

@@ -81,7 +81,12 @@ def test_profiles_are_memoised() -> None:
 
 
 def test_profiles_are_the_active_gpu_slice() -> None:
-    assert Registries.PROFILES is Registries.ALL_PROFILES[Registries.GPU_KEY]
+    """The active bucket's pairs; its `_host` section is read through HOST."""
+    from fugue.helpers.registries import HOST_KEY
+
+    bucket = Registries.ALL_PROFILES[Registries.GPU_KEY]
+    assert {k: v for k, v in bucket.items() if k != HOST_KEY} == Registries.PROFILES
+    assert bucket.get(HOST_KEY, {}) == Registries.HOST
 
 
 def test_reset_profile_cache_forces_re_resolution(
