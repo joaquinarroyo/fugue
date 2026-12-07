@@ -22,25 +22,31 @@ def test_runs_dict_contains_known_experiments() -> None:
 
 
 def test_profiles_loaded() -> None:
+    """Whatever is on disk, if anything: the repository ships no profiles
+    (``fugue profile`` creates the file), so this checks the shape only."""
     assert isinstance(Registries.PROFILES, dict)
-    assert len(Registries.PROFILES) > 0
     # Every profile entry must carry vram_mb + ram_mb
     for key, prof in Registries.PROFILES.items():
         assert "vram_mb" in prof, key
         assert "ram_mb" in prof, key
 
 
+def test_a_missing_profile_file_reads_as_empty(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """No ``ram_profiles.json`` is the state of a fresh checkout: no profiles,
+    not an error. The profiler creates it."""
+    monkeypatch.setenv("FUGUE_PROFILES_DIR", str(tmp_path / "nowhere"))
+    assert Registries._load_json("ram_profiles.json") == {}
+
+
 def test_profiles_are_nested_by_gpu_key() -> None:
     """``ALL_PROFILES`` must be a 2-level dict keyed by GPU slug, then by
-    ``model__dataset``.  Each GPU bucket must be non-empty so the active-key
-    lookup never lands on an empty slice.
+    ``model__dataset`` (plus the bucket's ``_host`` section).
     """
     assert isinstance(Registries.ALL_PROFILES, dict)
-    assert "nvidia-t4" in Registries.ALL_PROFILES
-    assert "nvidia-l4" in Registries.ALL_PROFILES
     for gpu_key, bucket in Registries.ALL_PROFILES.items():
         assert isinstance(bucket, dict), gpu_key
-        assert len(bucket) > 0, gpu_key
         for key, prof in bucket.items():
             if key == HOST_KEY:  # machine-level section, not a pair
                 continue
@@ -52,7 +58,7 @@ def test_active_profiles_match_gpu_key() -> None:
     """``Registries.PROFILES`` must equal ``ALL_PROFILES[GPU_KEY]`` — i.e. it's
     the active GPU's slice, not the full nested dict.
     """
-    bucket = Registries.ALL_PROFILES[Registries.GPU_KEY]
+    bucket = Registries.ALL_PROFILES.get(Registries.GPU_KEY, {})
     assert {k: v for k, v in bucket.items() if k != HOST_KEY} == Registries.PROFILES
 
 
