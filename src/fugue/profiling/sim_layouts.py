@@ -19,6 +19,11 @@ K from ``Registries.RUNS`` and the workloads, the RAM field per executor from
 the executors themselves. The hardware is measured, and overridable when the
 question is about a machine you are not sitting in front of.
 
+Each candidate file carries its own ``_host`` section (RAM per DataLoader
+worker, per Ray actor, Ray's head), read like the executors read it. A profile
+that is incomplete for an executor gets what that executor would do with it —
+every job at once, unchecked — and is marked in the table.
+
 Usage:
     fugue simulate                                     # this GPU, current profiles
     fugue simulate --against /tmp/new.json             # what a re-profile would change
@@ -30,12 +35,14 @@ from __future__ import annotations
 import argparse
 import inspect
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fugue.core.executors import baseline_slug, get_executor, parallel_slugs
+from fugue.core.parser import add_safety_arguments
 from fugue.core.workloads import workload_class
+from fugue.helpers.safety import DEFAULT_SAFETY
 
 # `HardwareBudget` and `Registries` are imported where they are used, not here:
 # both pull torch, and `fugue simulate --help` is a page of flags. The
@@ -44,30 +51,8 @@ from fugue.core.workloads import workload_class
 if TYPE_CHECKING:
     from fugue.helpers.hardware import HardwareBudget
 
-#: Ray's fixed head cost (``ray.init()`` plus dashboard). The executor measures
-#: it at runtime; here it is an assumption, so it is a flag.
-DEFAULT_RAY_HEAD_MB = 400.0
-
-#: What one CUDA context costs when the GPU cannot be asked. Planning for a
-#: machine you are not sitting in front of is the point of the overrides, and
-#: on a host without NVML the measurement raises — so this is the stated
-#: assumption it falls back to, announced when used.
-FALLBACK_CUDA_CONTEXT_MB = 250.0
-
-
-def cuda_context_mb(gpu_index: int) -> float:
-    """Measured VRAM cost of one CUDA context, or a stated assumption."""
-    from fugue.helpers.hardware import get_cuda_context_mb
-
-    try:
-        return get_cuda_context_mb(gpu_index)
-    except Exception as exc:  # no NVML, no GPU, no driver
-        print(
-            f"note: cannot measure the CUDA context on GPU {gpu_index} ({exc}).\n"
-            f"      Assuming {FALLBACK_CUDA_CONTEXT_MB:.0f} MB; "
-            f"pass --cuda-context-mb to state your own."
-        )
-        return FALLBACK_CUDA_CONTEXT_MB
+#: Same value as ``helpers.registries.HOST_KEY``, which imports torch.
+HOST_KEY = "_host"
 
 
 def experiment_plan(
@@ -125,59 +110,66 @@ def experiment_loaders(exp_id: str) -> int:
 
 
 def layout_for(
-    profile: dict[str, float],
+    profile: Mapping[str, Any],
     executor: str,
     K: int,
     *,
     compiled: bool,
     hardware: HardwareBudget,
+    host: Mapping[str, Any],
     gpu_index: int = 0,
-    ray_head_mb: float = DEFAULT_RAY_HEAD_MB,
     loaders: int = 1,
-) -> dict[str, int]:
-    """The layout the estimator would grant for one profile under one executor.
+    ram_safety: float = DEFAULT_SAFETY,
+    vram_safety: float = DEFAULT_SAFETY,
+) -> dict[str, Any]:
+    """The layout the executor would run for one profile.
 
-    Asked of the executor rather than decided here. A profile written for
-    compiled Ray is read the way Ray reads it, and Ray's two-pass head cost is
-    Ray's business — this used to be ``if executor == "ray"`` reaching into
-    private statics on the base class, so the unified model and any executor
-    somebody else registers could not be simulated at all.
+    Asked of the executor rather than decided here: which fields it needs,
+    how it reads them and how it charges its processes are its business.
+    ``"estimated"`` is False when the profile is incomplete for it, and the
+    layout is then the executor's fallback, every job at once.
     """
-    cls = get_executor(executor).load()
-    kwargs: dict[str, Any] = {}
     if executor == baseline_slug():
         # One job at a time: there is no layout to estimate.
-        return {"jobs": 1, "workers": 0}
-    params = inspect.signature(cls.plan_layout).parameters
-    if "head_overhead_mb" in params:
-        kwargs["head_overhead_mb"] = ray_head_mb
+        return {"jobs": 1, "workers": 0, "estimated": True}
+    cls = get_executor(executor).load()
+    if cls.missing_profile_fields({"pair": profile}, host, compiled):
+        fallback = cls.unprofiled_plan(K, loaders=loaders, cpus=hardware.cpus)
+        return {**fallback, "estimated": False}
+    kwargs: dict[str, Any] = {}
     # Only an executor that feeds several loaders from one unit takes it.
-    if "loaders" in params:
+    if "loaders" in inspect.signature(cls.plan_layout).parameters:
         kwargs["loaders"] = loaders
-    return cls.plan_layout(
-        vram_mb=profile["vram_mb"],
-        ram_mb=cls.ram_first(profile, compiled),
-        ram_marginal_mb=cls.ram_marginal(profile, compiled),
+    budget = cls.budget_from_profiles([profile], host, compiled)
+    layout = cls.plan_layout(
+        budget,
         K=K,
         gpu_index=gpu_index,
         hardware=hardware,
         verbose=False,
+        ram_safety=ram_safety,
+        vram_safety=vram_safety,
         **kwargs,
     )
+    return {**layout, "estimated": True}
 
 
 def compare(
-    current: dict[str, dict[str, float]],
-    candidate: dict[str, dict[str, float]] | None = None,
+    current: Mapping[str, Any],
+    candidate: Mapping[str, Any] | None = None,
     *,
     hardware: HardwareBudget,
     executors: Sequence[str] | None = None,
     gpu_index: int = 0,
-    ray_head_mb: float = DEFAULT_RAY_HEAD_MB,
     registry: dict[str, Any] | None = None,
     plan: list[tuple[str, str, int]] | None = None,
+    ram_safety: float = DEFAULT_SAFETY,
+    vram_safety: float = DEFAULT_SAFETY,
 ) -> list[dict[str, Any]]:
     """One row per (experiment, executor, compile), with both layouts.
+
+    ``current`` and ``candidate`` are GPU buckets as stored: pairs by
+    ``model__dataset``, plus their own ``_host`` section.
 
     ``plan`` overrides what to plan for, which is how a pair that belongs to no
     experiment gets simulated: you can run it ad hoc and profile it ad hoc, so
@@ -186,6 +178,8 @@ def compare(
     # Every executor that runs more than one job at a time, from the registry:
     # naming two of them here left the unified model out of its own simulator.
     executors = executors if executors is not None else parallel_slugs()
+    now_host = current.get(HOST_KEY, {})
+    later_host = (candidate or {}).get(HOST_KEY, {})
     rows: list[dict[str, Any]] = []
     for exp_id, key, K in plan if plan is not None else experiment_plan(registry):
         now = current.get(key)
@@ -201,9 +195,11 @@ def compare(
                     K,
                     compiled=compiled,
                     hardware=hardware,
+                    host=now_host,
                     gpu_index=gpu_index,
-                    ray_head_mb=ray_head_mb,
                     loaders=loaders,
+                    ram_safety=ram_safety,
+                    vram_safety=vram_safety,
                 )
                 later_layout = (
                     layout_for(
@@ -212,9 +208,11 @@ def compare(
                         K,
                         compiled=compiled,
                         hardware=hardware,
+                        host=later_host,
                         gpu_index=gpu_index,
-                        ray_head_mb=ray_head_mb,
                         loaders=loaders,
+                        ram_safety=ram_safety,
+                        vram_safety=vram_safety,
                     )
                     if later is not None
                     else None
@@ -231,6 +229,11 @@ def compare(
                     }
                 )
     return rows
+
+
+def _jobs_cell(layout: dict[str, Any]) -> str:
+    """The job count, starred when the profile could not estimate it."""
+    return f"{layout['jobs']}{'' if layout.get('estimated', True) else '*'}"
 
 
 def _print_table(rows: list[dict[str, Any]], comparing: bool) -> None:
@@ -253,7 +256,7 @@ def _print_table(rows: list[dict[str, Any]], comparing: bool) -> None:
             row["executor"],
             "yes" if row["compile"] else "no",
             row["K"],
-            now["jobs"],
+            _jobs_cell(now),
             now["workers"],
         )
         if comparing:
@@ -268,10 +271,21 @@ def _print_table(rows: list[dict[str, Any]], comparing: bool) -> None:
                 # is still a different run, and counting only dJ hides it.
                 changed += later != now
                 line += "  {:>5} {:>5}  {:>+4d}".format(
-                    later["jobs"], later["workers"], delta
+                    _jobs_cell(later), later["workers"], delta
                 )
         print(line)
 
+    unestimated = any(
+        not layout.get("estimated", True)
+        for row in rows
+        for layout in (row["now"], row["later"])
+        if layout is not None
+    )
+    if unestimated:
+        print(
+            "\n* incomplete profile for that executor: it would launch every "
+            "job at once, without a memory check."
+        )
     if comparing:
         print(f"\n{changed} of {len(rows)} layouts would change.")
 
@@ -296,13 +310,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     parser.add_argument("--ram", type=float, default=None, metavar="MB")
     parser.add_argument("--vram", type=float, default=None, metavar="MB")
-    parser.add_argument(
-        "--cuda-context-mb",
-        type=float,
-        default=None,
-        metavar="MB",
-        help="VRAM per CUDA context, which Ray actors each pay. Default: measured on this GPU",
-    )
+    add_safety_arguments(parser)
     adhoc = parser.add_argument_group("a pair that is in no experiment")
     adhoc.add_argument("--model", type=str, default=None, help="Model name.")
     adhoc.add_argument("--dataset", type=str, default=None, help="Dataset name.")
@@ -311,13 +319,6 @@ def main(argv: Sequence[str] | None = None) -> None:
         type=int,
         default=4,
         help="How many jobs to plan for (default: 4).",
-    )
-    parser.add_argument(
-        "--ray-head-mb",
-        type=float,
-        default=DEFAULT_RAY_HEAD_MB,
-        metavar="MB",
-        help=f"Ray's fixed head overhead (default: {DEFAULT_RAY_HEAD_MB:.0f})",
     )
     args = parser.parse_args(argv)
 
@@ -329,15 +330,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         cpus=args.cpus or measured.cpus,
         ram_mb=args.ram if args.ram is not None else measured.ram_mb,
         vram_mb=args.vram if args.vram is not None else measured.vram_mb,
-        cuda_context_mb=(
-            args.cuda_context_mb
-            if args.cuda_context_mb is not None
-            else cuda_context_mb(args.gpu)
-        ),
     )
 
-    current = Registries.PROFILES
-    if not current:
+    # The stored bucket, `_host` section included: the simulation reads it the
+    # way the executors do.
+    current = Registries.ALL_PROFILES.get(Registries.GPU_KEY, {})
+    if not Registries.PROFILES:
         raise SystemExit(
             f"fugue simulate: no profiles for GPU {Registries.GPU_KEY!r}. "
             f"Measure them with `fugue profile`."
@@ -354,9 +352,11 @@ def main(argv: Sequence[str] | None = None) -> None:
             raise SystemExit(f"fugue simulate: {args.against} is not a profile file")
 
     print(f"Planning for : {hardware.describe()}")
-    print(f"Profiles     : {Registries.GPU_KEY} ({len(current)} measured)")
+    pairs = len(Registries.PROFILES)
+    print(f"Profiles     : {Registries.GPU_KEY} ({pairs} measured)")
     if candidate is not None:
-        print(f"Against      : {args.against} ({len(candidate)} measured)")
+        n_candidate = len([k for k in candidate if k != HOST_KEY])
+        print(f"Against      : {args.against} ({n_candidate} measured)")
     print()
 
     if bool(args.model) != bool(args.dataset):
@@ -365,7 +365,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     plan = None
     if args.model:
         key = f"{args.model.lower()}__{args.dataset.lower()}"
-        if key not in current:
+        if key not in Registries.PROFILES:
             raise SystemExit(
                 f"fugue simulate: no profile for {key!r}. Measure it with "
                 f"`fugue profile --model {args.model} --dataset {args.dataset}`."
@@ -377,8 +377,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         candidate,
         hardware=hardware,
         gpu_index=args.gpu,
-        ray_head_mb=args.ray_head_mb,
         plan=plan,
+        ram_safety=args.ram_safety,
+        vram_safety=args.vram_safety,
     )
     if not rows:
         raise SystemExit(

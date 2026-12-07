@@ -105,6 +105,12 @@ class ModelSpec(nn.Module):
         return self.module(*args, **kwargs)
 
 
+#: Reserved key inside a GPU bucket of ``ram_profiles.json`` for what is
+#: measured per machine rather than per (model, dataset). Not a pair: it never
+#: matches ``model__dataset`` and ``Registries.PROFILES`` leaves it out.
+HOST_KEY = "_host"
+
+
 class _RegistriesMeta(type):
     """Resolves ``GPU_KEY`` / ``PROFILES`` on first access instead of at import.
 
@@ -122,6 +128,7 @@ class _RegistriesMeta(type):
 
     _gpu_key: str | None = None
     _profiles: dict[str, dict[str, float]] | None = None
+    _host_profile: dict[str, float] | None = None
     _runs: dict[str, dict[str, Any]] | None = None
 
     @property
@@ -163,13 +170,29 @@ class _RegistriesMeta(type):
         accuracy in the concurrency estimate, not the ability to run.
         """
         if cls._profiles is None:
-            cls._profiles = cls.ALL_PROFILES.get(cls.GPU_KEY, {})  # type: ignore[attr-defined]
+            bucket = cls.ALL_PROFILES.get(cls.GPU_KEY, {})  # type: ignore[attr-defined]
+            cls._profiles = {k: v for k, v in bucket.items() if k != HOST_KEY}
         return cls._profiles
+
+    @property
+    def HOST(cls) -> dict[str, float]:
+        """Host-level measurements for the active GPU's machine (``_host``).
+
+        What the machine costs per process rather than per (model, dataset):
+        RAM per DataLoader worker, per Ray actor, Ray's head node. Empty when
+        never measured, which leaves every executor that needs one of them
+        without an estimate (see ``ExecutionStrategy.missing_profile_fields``).
+        """
+        if cls._host_profile is None:
+            bucket = cls.ALL_PROFILES.get(cls.GPU_KEY, {})  # type: ignore[attr-defined]
+            cls._host_profile = dict(bucket.get(HOST_KEY, {}))
+        return cls._host_profile
 
     def reset_profile_cache(cls) -> None:
         """Forget the resolved GPU. Used by tests that simulate other hardware."""
         cls._gpu_key = None
         cls._profiles = None
+        cls._host_profile = None
 
     def reset_runs_cache(cls) -> None:
         """Forget the resolved experiments. Used by tests that swap the file."""
@@ -187,10 +210,13 @@ class Registries(metaclass=_RegistriesMeta):
         hyperparameters and free-form notes.
 
     ALL_PROFILES: Every measured resource profile, nested by GPU slug and then
-        by ``model__dataset``.
+        by ``model__dataset``. Each bucket may also hold ``_host``
+        (:data:`HOST_KEY`), the machine-level measurements.
 
-    PROFILES / GPU_KEY: The bucket for the GPU this process is running on.
-        Resolved lazily — see :class:`_RegistriesMeta`.
+    PROFILES / GPU_KEY: The pairs of the GPU this process is running on, and
+        its slug. Resolved lazily — see :class:`_RegistriesMeta`.
+
+    HOST: That bucket's ``_host`` section.
 
     Methods:
         - build_module(): Instantiate a bare nn.Module by name (no profile needed)

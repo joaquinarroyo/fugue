@@ -44,6 +44,7 @@ from fugue.core.executors.registry import register_executor
 from fugue.core.workloads import WorkloadStrategy, register_workload
 from fugue.helpers.extensions import DatasetBundle, register_dataset, register_model
 from fugue.helpers.hardware import GPUMonitor
+from fugue.helpers.safety import DEFAULT_SAFETY
 from fugue.helpers.splitting import SplitSpec
 from fugue.helpers.training import JobSpec, TrainingManager
 
@@ -185,8 +186,15 @@ class ThreadedExecutor(ExecutionStrategy):
         features: ThreadFeatures | None = None,
         max_parallel: int | None = None,
         num_workers: int | None = None,
+        vram_safety: float = DEFAULT_SAFETY,
+        ram_safety: float = DEFAULT_SAFETY,
     ) -> None:
-        super().__init__(max_parallel=max_parallel, num_workers=num_workers)
+        super().__init__(
+            max_parallel=max_parallel,
+            num_workers=num_workers,
+            vram_safety=vram_safety,
+            ram_safety=ram_safety,
+        )
         self.features = features or ThreadFeatures()
 
     def execute(
@@ -195,18 +203,10 @@ class ThreadedExecutor(ExecutionStrategy):
         gpu_index: int,
         seed: int,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        # How many at once, and with how many DataLoader workers. Measured
-        # profiles decide it when they exist; --max-parallel always wins; with
-        # neither, everything runs at once and says so.
-        budget = self.profile_budget(jobs)
-        vram_mb, ram_mb, ram_marginal = budget or (None, None, None)
-        units, workers = self.resolve_layout(
-            K=len(jobs),
-            gpu_index=gpu_index,
-            vram_mb=vram_mb,
-            ram_mb=ram_mb,
-            ram_marginal_mb=ram_marginal,
-        )
+        # How many at once, and with how many DataLoader workers. A complete
+        # measured profile decides it; --max-parallel always wins; with
+        # neither, everything runs at once and says what is missing.
+        units, workers = self.resolve_layout(jobs, gpu_index)
 
         def run(slot: int, job: JobSpec) -> dict[str, Any]:
             stream = (

@@ -106,6 +106,12 @@ def exclusive_process(gpu_index: int) -> Iterator[None]:
 class MPSExecutor(ExecutionStrategy):
     """Execute jobs in parallel using multiprocessing with CUDA MPS for GPU time-slicing."""
 
+    # The layout charges each client the generic per-process cost, as if it
+    # had a CUDA context of its own. That overestimates a client, which uses
+    # the server's context, and leaves the server's own VRAM (one per group)
+    # to the safety margin. Overriding `process_vram_field(_compiled)` and
+    # `group_vram_mb` with a measured cost is the way to tighten it.
+
     @staticmethod
     def setup_env() -> None:
         """Configure PyTorch and TorchInductor env vars for multi-process MPS execution.
@@ -190,6 +196,8 @@ class MPSExecutor(ExecutionStrategy):
         """Body of :meth:`execute`, with the compute mode already arranged."""
         mps_was_started = False
 
+        # Built before MPS starts, so the server it brings is the group's.
+        group_mon = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)
         if MPSManager.start(gpu_index=gpu_index):
             mps_was_started = True
         else:
@@ -197,15 +205,7 @@ class MPSExecutor(ExecutionStrategy):
 
         # Jointly optimise parallel jobs and DataLoader workers for this hardware
         K = len(jobs)
-        budget = self.profile_budget(jobs)
-        vram_per_job, ram_per_job, ram_marginal = budget or (None, None, None)
-        eff_parallel, effective_nw = self.resolve_layout(
-            K=K,
-            gpu_index=gpu_index,
-            vram_mb=vram_per_job,
-            ram_mb=ram_per_job,
-            ram_marginal_mb=ram_marginal,
-        )
+        eff_parallel, effective_nw = self.resolve_layout(jobs, gpu_index)
         if eff_parallel < K:
             print(f"  [INFO] Pooling {K} jobs with max_parallel={eff_parallel}")
 
@@ -215,7 +215,6 @@ class MPSExecutor(ExecutionStrategy):
             q: mp.Queue = ctx.Queue()
 
             # Group-level GPU monitor (device-wide metrics for the whole group)
-            group_mon = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)
             group_mon.start()
 
             # Measure wall-clock time for entire parallel group

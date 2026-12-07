@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from fugue.core.executors.features import FeatureSet, Sweep
+from fugue.helpers.safety import DEFAULT_SAFETY
 from fugue.helpers.targets import resolve
 
 if TYPE_CHECKING:
@@ -257,12 +258,16 @@ def build_executor(
     features: Any = None,
     max_parallel: int | None = None,
     num_workers: int | None = None,
+    vram_safety: float = DEFAULT_SAFETY,
+    ram_safety: float = DEFAULT_SAFETY,
 ) -> ExecutionStrategy:
     """Instantiate an executor, passing only what its spec says it takes."""
     spec = get_executor(slug)
     kwargs: dict[str, Any] = {
         "max_parallel": max_parallel,
         "num_workers": num_workers,
+        "vram_safety": vram_safety,
+        "ram_safety": ram_safety,
     }
     if spec.supports_scheduler and scheduler is not None:
         kwargs["scheduler"] = scheduler

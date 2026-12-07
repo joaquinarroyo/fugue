@@ -8,7 +8,13 @@ description: How to profile, read, update, and validate RAM/VRAM profiles in the
 ## Overview
 
 RAM profiles are empirical measurements of the host-memory cost per training job, stored in `registry/ram_profiles.json`.
-The file is nested two levels deep: the GPU slug first (`nvidia-t4`, `nvidia-l4`, … — see `HardwareInfo.get_gpu_key()`), then `"{model}__{dataset}"`. `Registries.PROFILES` resolves the active card's bucket and hands back that flat dict, so an entry written at the top level never resolves, and a card with no bucket gets an empty one rather than another card's numbers.
+
+**The repository has no profiles right now.** The ones from the campaign lacked the
+process-VRAM and `_host` fields, so the estimator could never use them, and the file
+was removed. It comes back when the pairs are re-profiled on the T4 and the L4;
+`fugue profile` creates the file and its directory. Until then every parallel run
+launches all its jobs at once, with a warning.
+The file is nested two levels deep: the GPU slug first (`nvidia-t4`, `nvidia-l4`, … — see `HardwareInfo.get_gpu_key()`), then `"{model}__{dataset}"`. Each bucket may also hold a reserved `"_host"` key with the machine-level measurements. `Registries.PROFILES` resolves the active card's pairs and hands back that flat dict (without `_host`, which `Registries.HOST` returns), so an entry written at the top level never resolves, and a card with no bucket gets an empty one rather than another card's numbers.
 Each profile carries executor-specific fields used by `optimize_cluster_layout()` to decide how many jobs can run in parallel.
 
 They are optional: an unprofiled pair runs with every job launched at once and a
@@ -30,6 +36,34 @@ trial and error into an estimate — it is not what makes a run possible.
 | `ram_mb_ray_marginal` | Ray | no | N-actor sequential | Warm marginal per additional Ray actor |
 | `ram_mb_ray_compiled` | Ray | yes | **N-actor concurrent** | True peak per actor when N compile simultaneously |
 | `ram_mb_ray_marginal_compiled` | Ray | yes | — | Written as `null` — compiled Ray uses the uniform model. Older entries in the committed file still carry a number; it is dead data (see below) |
+| `vram_process_mb` | MPS, Ray, unified | no | subprocess, NVML | VRAM the process holds outside PyTorch's allocator: NVML's figure for the pid minus `memory_reserved`, at peak. Context, modules, cuBLAS/cuDNN handles |
+| `vram_process_compiled_mb` | MPS, Ray, unified | yes | subprocess, NVML | The same for a compiled run, which also loads Triton/Inductor modules there |
+
+Every `ram_mb_ray*` figure is the **whole actor** (its Python process, Ray's core
+worker and the job): its baseline is taken after `ray.init` and before the actor
+starts. Only the head node is apart, in `_host`.
+
+Nothing is measured under MPS. An MPS client is charged the generic
+`vram_process[_compiled]_mb`, as if it had a context of its own: that
+overestimates it (clients use the server's context) and leaves the server's own
+VRAM to the safety margin. An executor can override the hooks in
+`ExecutionStrategy` (`process_vram_field[_compiled]`, `group_vram_mb`) with a
+measured cost of its own.
+
+### Host section (`"_host"` in each GPU bucket)
+
+| Field | Executor | How measured | Description |
+|-------|----------|--------------|-------------|
+| `ram_worker_mb` | all | spawned process, fork DataLoader, 2 workers | RAM per DataLoader worker. The largest over the pairs measured; a filtered run can only raise it |
+| `ram_ray_head_mb` | Ray | MemAvailable across `ray.init` | Ray's head node, paid once per group |
+
+The file is saved after each phase, so a later failure keeps what was measured
+before it.
+
+Every figure has the `--margin` applied. A pair or host section that lacks a field
+an executor needs is **incomplete** for it: that executor runs the group with every
+job at once and a warning that names the missing fields, exactly as with no
+profile. Profiles from before these fields existed are incomplete until re-profiled.
 
 ### Why two different methods for Ray compiled?
 
@@ -40,7 +74,7 @@ Ray actors are pre-warmed **all at once** by Tune. When `compile=True`, all N ac
 
 ### How the estimator uses these fields (`src/fugue/core/executors/base.py`)
 
-`ExecutionStrategy._resolve_layout()` turns a profile into `(concurrent_units, num_workers)`; the per-executor field choice below is made by the small `_*_ram_*` static helpers in the same module (e.g. `_ray_ram_marginal`).
+`ExecutionStrategy.resolve_layout()` turns a complete profile into `(concurrent_units, num_workers)`; `missing_profile_fields()` is the completeness check, and the per-executor RAM field choice below is made by the small `_*_ram_*` static helpers in the same module (e.g. `_ray_ram_marginal`).
 
 | Case | Field used | Model |
 |------|-----------|-------|
@@ -120,9 +154,11 @@ Runs the real estimator — the same `optimize_cluster_layout` the executors cal
 and `dJ`, per (experiment, executor, compile). A pair missing from the candidate
 file prints `---`, not a zero: a gap in a re-profile is not an unchanged layout.
 
-Nothing is hardcoded: profiles come from `ram_profiles.json`, experiments and K
-from the registry and the workloads, hardware from the machine. To ask about a
-different box, state it: `--cpus 8 --ram 26500 --vram 15000 --cuda-context-mb 250`.
+Nothing is hardcoded: profiles (with their `_host` section) come from
+`ram_profiles.json`, experiments and K from the registry and the workloads,
+hardware from the machine. To ask about a different box, state it:
+`--cpus 8 --ram 26500 --vram 15000`. A layout an incomplete profile could not
+estimate is starred: it is the executor's fallback, every job at once.
 
 ### Workflow: re-profile → simulate → commit
 

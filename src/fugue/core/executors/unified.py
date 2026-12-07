@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import dataclasses
 import gc
+import os
 import subprocess
 import time
 from collections.abc import Callable
@@ -37,16 +38,16 @@ from torch.func import (  # type: ignore[attr-defined]
 )
 from torch.utils.data import DataLoader
 
-from fugue.core.executors.base import ExecutionStrategy
+from fugue.core.executors.base import ExecutionStrategy, ProfileBudget, _plan_units
 from fugue.core.executors.unified_features import UnifiedModelFeatures
 from fugue.helpers.hardware import (
     HardwareBudget,
     HardwareInfo,
-    optimize_cluster_layout,
     workers_for_concurrency,
 )
 from fugue.helpers.optimizers import build_optimizer, get_optimizer
 from fugue.helpers.registries import Registries
+from fugue.helpers.safety import DEFAULT_SAFETY
 from fugue.helpers.splitting import Splitter
 from fugue.helpers.stacked_optim import (
     NON_VECTORISABLE_FLAGS,
@@ -818,6 +819,7 @@ def _build_job_result(
     return {
         "job_id": job.job_id,
         "exp_id": job.exp_id,
+        "pid": os.getpid(),
         "config": {
             "dataset": job.dataset,
             "model": job.model,
@@ -1073,6 +1075,16 @@ def loader_count(jobs: list[JobSpec]) -> int:
         return 0
     ref = jobs[0].split
     return 1 if all(j.split.same_partition_as(ref) for j in jobs) else len(jobs)
+
+
+def _tensor_vram(jobs: list[JobSpec]) -> float:
+    """Profiled tensor VRAM of ``jobs`` trained together: one ``vram_mb`` each."""
+    total = 0.0
+    for j in jobs:
+        profile = Registries.profile_for(j.model, j.dataset)
+        assert profile is not None  # only called on a complete profile
+        total += float(profile["vram_mb"])
+    return total
 
 
 def _loaders_in(jobs: list[JobSpec]) -> int:
@@ -2530,7 +2542,15 @@ class UnifiedModelExecutor(ExecutionStrategy):
     ``eff_parallel < K``.
     """
 
-    def __init__(self, features=None, *, max_parallel=None, num_workers=None):
+    def __init__(
+        self,
+        features=None,
+        *,
+        max_parallel=None,
+        num_workers=None,
+        vram_safety: float = DEFAULT_SAFETY,
+        ram_safety: float = DEFAULT_SAFETY,
+    ):
         """Args:
         features: Ablation flags (``UnifiedModelFeatures``) controlling which
                   unified-model extensions are enabled.  Defaults to ``full()``
@@ -2538,8 +2558,15 @@ class UnifiedModelExecutor(ExecutionStrategy):
         max_parallel: Sub-models trained together; the rest wait their turn.
         num_workers: DataLoader workers per loader (the unit MPS and Ray
             count per job); overrides the estimate.
+        vram_safety, ram_safety: Fractions of free VRAM / RAM the estimate
+            and the fit check may fill.
         """
-        super().__init__(max_parallel=max_parallel, num_workers=num_workers)
+        super().__init__(
+            max_parallel=max_parallel,
+            num_workers=num_workers,
+            vram_safety=vram_safety,
+            ram_safety=ram_safety,
+        )
         self._features = (
             features if features is not None else UnifiedModelFeatures.full()
         )
@@ -2547,16 +2574,16 @@ class UnifiedModelExecutor(ExecutionStrategy):
     @classmethod
     def plan_layout(
         cls,
+        budget: ProfileBudget,
         *,
-        vram_mb: float,
-        ram_mb: float,
-        ram_marginal_mb: float | None,
         K: int,
         gpu_index: int,
         num_workers: int | None = None,
         hardware: HardwareBudget | None = None,
         verbose: bool = True,
         loaders: int = 1,
+        ram_safety: float = DEFAULT_SAFETY,
+        vram_safety: float = DEFAULT_SAFETY,
     ) -> dict:
         """One process holding K sub-models, which is what this executor runs.
 
@@ -2567,28 +2594,57 @@ class UnifiedModelExecutor(ExecutionStrategy):
         many *processes* fit, and answers with a concurrency below K. That is
         the right model for MPS and for Ray, and the wrong one here — there is
         one process, it holds every sub-model in the bucket, and the memory it
-        needs is the sum of their VRAM against a single copy of the host RAM.
-        `execute` has always known this and called `optimize_cluster_layout`
-        with `max_jobs=1` directly, so the simulator and the executor gave
-        different answers for the same profile — `fugue simulate` reported 2 of
-        7 sub-models for E02 where the executor runs all 7. A predictor that
-        reimplements what it predicts is right only until the two drift, so the
-        prediction is the executor's own call now.
+        needs is the sum of their tensors plus one process's own VRAM (charged
+        once for the group, not per sub-model) against a single copy of the
+        host RAM. The prediction is the executor's own call, so ``fugue
+        simulate`` and ``execute`` cannot drift.
+
+        ``num_workers`` is applied by the caller over the answer, as in
+        ``execute``: the unit count is fixed at one process either way.
         """
-        layout = optimize_cluster_layout(
-            vram_mb=vram_mb * K,
-            ram_mb=ram_mb,
+        layout = _plan_units(
+            budget,
             gpu_index=gpu_index,
             max_jobs=1,
-            ram_marginal_mb=ram_marginal_mb,
+            num_workers=None,
             hardware=hardware,
             verbose=verbose,
-            loaders_per_unit=loaders,
+            vram_mb=budget.vram_mb * K,
+            loaders=loaders,
+            ram_safety=ram_safety,
+            vram_safety=vram_safety,
         )
         # "jobs" is the concurrency the caller reads. One process, but it holds
         # the whole bucket: the unit this executor is measured in is the
         # sub-model, and all K of them are co-resident.
         return {"jobs": K if layout["jobs"] else 0, "workers": layout["workers"]}
+
+    @classmethod
+    def unprofiled_plan(cls, K: int, loaders: int = 1, cpus: int | None = None) -> dict:
+        """All K sub-models in one process: the CPU term is for one unit."""
+        return {"jobs": K, "workers": workers_for_concurrency(1, loaders, cpus=cpus)}
+
+    def _process_workers(self, sub: list[JobSpec], gpu_index: int, loaders: int) -> int:
+        """Workers per loader for one process training ``sub`` together.
+
+        Its VRAM is the sum of the sub-models' tensors plus one process's own
+        VRAM; its RAM, the heaviest pair's. Only called on a complete profile.
+        """
+        profiles = [p for p in self.group_profiles(sub).values() if p is not None]
+        budget = self.budget_from_profiles(profiles, Registries.HOST, sub[0].compile)
+        layout = _plan_units(
+            budget,
+            gpu_index=gpu_index,
+            max_jobs=1,
+            num_workers=None,
+            hardware=None,
+            verbose=True,
+            vram_mb=_tensor_vram(sub),
+            loaders=loaders,
+            ram_safety=self._ram_safety,
+            vram_safety=self._vram_safety,
+        )
+        return self._workers(layout["workers"])
 
     def execute(
         self,
@@ -2634,21 +2690,21 @@ class UnifiedModelExecutor(ExecutionStrategy):
         sizes = [len(b) for b in buckets]
         print(f"  [unified_model] {K_total} jobs → {len(buckets)} bucket(s) {sizes}")
 
-        # Per-bucket VRAM: each bucket may reference a different profile.
-        found = [Registries.profile_for(b[0].model, b[0].dataset) for b in buckets]
-        bucket_profiles = [p for p in found if p is not None]
-
-        profiled = len(bucket_profiles) == len(buckets)
-
-        # Without every profile there is no VRAM total to compare against the
-        # card, so the fit check below cannot run. Train the lot in one go — or
-        # in chunks of --max-parallel, which is the knob for walking the chunk
-        # size down until it fits instead of measuring first.
-        if not profiled:
+        # Without a complete profile there is no VRAM total to compare against
+        # the card, so the fit check below cannot run. Train the lot in one go
+        # — or in chunks of --max-parallel, which is the knob for walking the
+        # chunk size down until it fits instead of measuring first.
+        missing = self.missing_profile_fields(
+            self.group_profiles(jobs), Registries.HOST, jobs[0].compile
+        )
+        if missing:
             chunk = self._max_parallel or K_total
-            workers = self._workers(workers_for_concurrency(1, _loaders_in(jobs)))
+            workers = self._workers(
+                self.unprofiled_plan(K_total, loaders=_loaders_in(jobs))["workers"]
+            )
             print(
-                f"  [WARN] No profile for this workload: training "
+                f"  [WARN] No complete profile for this workload under "
+                f"{self.slug} (missing: {', '.join(missing)}): training "
                 f"{min(chunk, K_total)}/{K_total} sub-models at once, "
                 f"without a memory check."
             )
@@ -2665,56 +2721,30 @@ class UnifiedModelExecutor(ExecutionStrategy):
             print(f"  [unified_model] --max-parallel={chunk}: chunking {K_total} jobs")
             for i in range(0, K_total, chunk):
                 sub = jobs[i : i + chunk]
-                sub_profiles = [
-                    Registries.profile_for(j.model, j.dataset) or {} for j in sub
-                ]
-                layout_c = optimize_cluster_layout(
-                    vram_mb=sum(p.get("vram_mb", 0.0) for p in sub_profiles),
-                    ram_mb=max(
-                        ExecutionStrategy._mps_ram(p, sub[0].compile)
-                        for p in sub_profiles
-                    ),
-                    gpu_index=gpu_index,
-                    max_jobs=1,
-                    loaders_per_unit=_loaders_in(sub),
-                )
-                plan.append(
-                    (sub, self._workers(layout_c["workers"]), UnifiedTrainer.run)
-                )
+                workers = self._process_workers(sub, gpu_index, _loaders_in(sub))
+                plan.append((sub, workers, UnifiedTrainer.run))
             return self._execute_subgrouped(jobs, gpu_index, seed, plan)
 
-        total_vram = sum(
-            p["vram_mb"] * len(b) for p, b in zip(bucket_profiles, buckets)
-        )
-        total_ram = max(
-            ExecutionStrategy._mps_ram(p, b[0].compile)
-            for p, b in zip(bucket_profiles, buckets)
-        )
+        # One process for every bucket: the tensors of all K sub-models, plus
+        # that process's own VRAM once.
+        whole = self.profile_budget(jobs)
+        assert whole is not None  # complete: checked above
+        total_vram = _tensor_vram(jobs) + whole.process_vram_mb
 
-        fits_all = ExecutionStrategy._vram_fits(total_vram, gpu_index)
+        fits_all = ExecutionStrategy._vram_fits(
+            total_vram, gpu_index, safety=self._vram_safety
+        )
         if fits_all:
-            layout = optimize_cluster_layout(
-                vram_mb=total_vram,
-                ram_mb=total_ram,
-                gpu_index=gpu_index,
-                max_jobs=1,
-                loaders_per_unit=_loaders_in(jobs),
-            )
-            plan.append((jobs, self._workers(layout["workers"]), UnifiedTrainer.run))
+            workers = self._process_workers(jobs, gpu_index, _loaders_in(jobs))
+            plan.append((jobs, workers, UnifiedTrainer.run))
         else:
             print(
                 f"  [unified_model] all buckets need {total_vram:.0f} MB "
                 f"— falling back to sequential buckets"
             )
-            for b, bp in zip(buckets, bucket_profiles):
-                layout_b = optimize_cluster_layout(
-                    vram_mb=bp["vram_mb"] * len(b),
-                    ram_mb=ExecutionStrategy._mps_ram(bp, b[0].compile),
-                    gpu_index=gpu_index,
-                    max_jobs=1,
-                    loaders_per_unit=loader_count(b),
-                )
-                plan.append((b, self._workers(layout_b["workers"]), UnifiedTrainer.run))
+            for b in buckets:
+                workers = self._process_workers(b, gpu_index, loader_count(b))
+                plan.append((b, workers, UnifiedTrainer.run))
 
         return self._execute_subgrouped(jobs, gpu_index, seed, plan)
 

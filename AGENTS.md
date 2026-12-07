@@ -130,7 +130,7 @@ Key files, relative to `src/fugue/` — except `registry/`, which is a data
 directory at the repo root:
 ```
 helpers/experiments.py       # The built-in catalogue: E01–E17 (E16–E17 = UnifiedNN paper workloads)
-registry/                    # Yours, not the tool's: experiments.json you write, ram_profiles.json `fugue profile` measures
+registry/                    # Yours, not the tool's: experiments.json you write, ram_profiles.json `fugue profile` measures. Neither is versioned now; created on first write
 
 core/commands.py             # `fugue` dispatcher: the sub-command table, the only entry point
 core/parser.py               # `fugue run`'s command line, and its entry point. Torch-free: `--help` costs nothing
@@ -328,16 +328,46 @@ traceback.
 
 ## Concurrency estimation
 
-`optimize_cluster_layout()` in `src/fugue/helpers/hardware.py` jointly optimises `(jobs, num_workers)`:
-iterates over all feasible DataLoader worker counts, calls `estimate_max_parallel()` at each,
-selects the config that maximises parallel jobs then DataLoader workers.
-MPSExecutor uses one pass; RayExecutor uses two passes (head overhead → worker overhead).
+The estimator measures no job cost at run time. Concurrency is decided, in order:
 
-Profiles are optional. With no profile for a (model, dataset) pair there is no
-memory figure to divide by, so `ExecutionStrategy.resolve_layout()` warns and
-runs every job at once — `--max-parallel N` / `--num-workers N` override the
-layout in that case and in every other. An unprofiled GPU keeps its own key and
-resolves to an empty profile dict; it never borrows another card's numbers.
+1. what the user declares (`--max-parallel`, `--num-workers`), which always wins;
+2. the estimate from the measured profile, when it is complete for the executor;
+3. otherwise every unit at once, with a warning that names the missing fields.
+
+At run time it reads only the machine's budget (free VRAM, available RAM, CPU count),
+of which it plans for a fraction: `--vram-safety` and `--ram-safety` (in (0, 1],
+default `DEFAULT_SAFETY = 0.95` in `src/fugue/helpers/safety.py`, the one place it
+is set). They are not recorded in the CSV and resume does not compare them, like
+`--max-parallel`.
+
+`optimize_cluster_layout()` in `src/fugue/helpers/hardware.py` jointly optimises `(jobs, num_workers)`:
+it iterates over all feasible DataLoader worker counts, calls `estimate_max_parallel()` at each,
+and selects the config that maximises parallel jobs, then DataLoader workers. Each unit
+costs its tensors (`vram_mb`) plus its process's VRAM outside the allocator, both from
+the profile; DataLoader workers cost `_host.ram_worker_mb` each.
+
+What applies is the executor's to declare (`src/fugue/core/executors/base.py`):
+`process_vram_field` / `process_vram_field_compiled`, `required_pair_fields()`,
+`required_host_fields()`, `group_ram_mb()` / `group_vram_mb()` (what the group pays
+once), and `missing_profile_fields()`, the single completeness check. The hooks are
+the extension point: a strategy whose processes do not follow the generic assumption
+(MPS clients share the server's context) can override them with a measured cost. A compiled run
+reads the compiled process field (Triton/Inductor modules live outside the allocator)
+and needs only that one.
+
+| Executor | Process VRAM per unit | Paid once per group |
+|---|---|---|
+| `mp` | `vram_process[_compiled]_mb` per client, as if it had its own context: an overestimate, the server's VRAM left to the safety margin | — |
+| `ray` | `vram_process[_compiled]_mb` per actor; RAM per actor is `ram_mb_ray*`, its runtime included | RAM: `_host.ram_ray_head_mb` (the head node) |
+| `unified_model` | `vram_process[_compiled]_mb` once, for one unit holding `vram_mb × K` | — |
+| `seq` | does not consult the estimator | — |
+
+Profiles from before these fields existed were incomplete, so they were removed:
+**the repository ships no `ram_profiles.json` until the pairs are re-profiled on the
+T4 and the L4**. Until then every parallel run takes path 3. `fugue profile` creates
+the file (and `registry/`) when it is missing; every reader treats a missing file as
+no profiles. An unprofiled GPU keeps its own key and resolves to an
+empty profile dict; it never borrows another card's numbers.
 
 ## `runs/` layout and CSV schema
 

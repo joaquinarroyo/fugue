@@ -227,6 +227,7 @@ Main `fugue run` flags:
 | `--gpu` | 0 | GPU index |
 | `--max-parallel` | estimated | How many jobs at once (sub-models under `unified_model`) |
 | `--num-workers` | estimated | DataLoader workers per job |
+| `--vram-safety` / `--ram-safety` | 0.95 / 0.95 | Fraction of the free VRAM / available RAM the estimate may fill, in (0, 1]. `fugue simulate` takes them too |
 
 ### Concurrency: estimated, or by hand
 
@@ -421,7 +422,7 @@ from core.executors import ExecutionStrategy, register_executor
 @register_executor("mine", label="Mine", records=("my_column",))
 class MyExecutor(ExecutionStrategy):
     def execute(self, jobs, gpu_index, seed):
-        units, workers = self.resolve_layout(K=len(jobs), gpu_index=gpu_index, ...)
+        units, workers = self.resolve_layout(jobs, gpu_index)
         results = [...]                   # however this strategy runs them
         return results, self.finish(
             jobs, results, T_group=t, units=units, workers=workers,
