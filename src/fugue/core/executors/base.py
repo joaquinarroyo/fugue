@@ -35,7 +35,11 @@ class ProfileBudget:
         ram_mb: Host RAM of the first unit (cold page cache).
         ram_marginal_mb: Host RAM of each further unit, or None (uniform model).
         worker_ram_mb: Host RAM per DataLoader worker (``_host``).
-        host: The whole ``_host`` section, for an executor's own fields.
+        fixed_ram_mb: Host RAM the group needs once, beyond its units (Ray's
+            head node), as the executor declares it from ``_host``.
+        fixed_vram_mb: VRAM the group needs once, beyond its units (MPS's
+            server), as the executor declares it from ``_host``.
+        host: The whole ``_host`` section.
     """
 
     vram_mb: float
@@ -43,6 +47,8 @@ class ProfileBudget:
     ram_mb: float
     ram_marginal_mb: float | None
     worker_ram_mb: float
+    fixed_ram_mb: float = 0.0
+    fixed_vram_mb: float = 0.0
     host: Mapping[str, float] = field(default_factory=dict)
 
 
@@ -55,7 +61,6 @@ def _plan_units(
     hardware: HardwareBudget | None,
     verbose: bool,
     vram_mb: float | None = None,
-    fixed_ram_mb: float = 0.0,
     loaders: int = 1,
 ) -> dict:
     """``{"jobs", "workers"}`` for units that each cost ``budget``.
@@ -65,7 +70,9 @@ def _plan_units(
     answers "N units *at W workers*", so a pinned W re-estimates N at W rather
     than swapping W into an answer computed for another one — the way a capped
     run OOMs anyway. ``vram_mb`` overrides the tensor figure for a unit that
-    holds several jobs (the unified model's bucket).
+    holds several jobs (the unified model's bucket). What the group needs
+    once (``budget.fixed_ram_mb``, ``budget.fixed_vram_mb``) is subtracted
+    from the budget before dividing it among the units.
     """
     vram = budget.vram_mb if vram_mb is None else vram_mb
     if num_workers is not None:
@@ -77,7 +84,8 @@ def _plan_units(
             gpu_index=gpu_index,
             process_vram_mb=budget.process_vram_mb,
             worker_ram_mb=budget.worker_ram_mb,
-            fixed_ram_mb=fixed_ram_mb,
+            fixed_ram_mb=budget.fixed_ram_mb,
+            fixed_vram_mb=budget.fixed_vram_mb,
             ram_marginal_mb=budget.ram_marginal_mb,
             verbose=verbose,
             _cached_ram=hw.ram_mb,
@@ -94,7 +102,8 @@ def _plan_units(
         gpu_index=gpu_index,
         process_vram_mb=budget.process_vram_mb,
         worker_ram_mb=budget.worker_ram_mb,
-        fixed_ram_mb=fixed_ram_mb,
+        fixed_ram_mb=budget.fixed_ram_mb,
+        fixed_vram_mb=budget.fixed_vram_mb,
         max_jobs=max_jobs,
         ram_marginal_mb=budget.ram_marginal_mb,
         hardware=hardware,
@@ -241,14 +250,15 @@ class ExecutionStrategy(ABC):
            ``--max-parallel`` (or profile the pair).
         """
         K = len(jobs)
+        compiled = bool(jobs and jobs[0].compile)
         profiles = self.group_profiles(jobs)
-        missing = self.missing_profile_fields(profiles, Registries.HOST)
+        missing = self.missing_profile_fields(profiles, Registries.HOST, compiled)
         if missing:
             return self.unprofiled_layout(K, missing)
         budget = self.budget_from_profiles(
             [p for p in profiles.values() if p is not None],
             Registries.HOST,
-            compiled=bool(jobs and jobs[0].compile),
+            compiled=compiled,
         )
         layout = self.plan_layout(
             budget, K=K, gpu_index=gpu_index, num_workers=self._num_workers
@@ -505,13 +515,20 @@ class ExecutionStrategy(ABC):
     #: Per-pair profile field holding the VRAM each of this executor's
     #: processes holds outside PyTorch's allocator: CUDA context, loaded
     #: modules, library handles. A process with a context of its own by
-    #: default; MPS clients declare their own field.
+    #: default; MPS clients declare their own field. A compiled run also
+    #: loads Triton/Inductor modules there, so it reads its own field.
     process_vram_field: ClassVar[str] = "vram_process_mb"
+    process_vram_field_compiled: ClassVar[str] = "vram_process_compiled_mb"
 
     @classmethod
-    def required_pair_fields(cls) -> tuple[str, ...]:
+    def process_field(cls, compiled: bool) -> str:
+        """The process-VRAM field a run reads, eager or compiled."""
+        return cls.process_vram_field_compiled if compiled else cls.process_vram_field
+
+    @classmethod
+    def required_pair_fields(cls, compiled: bool = False) -> tuple[str, ...]:
         """Fields every (model, dataset) profile needs for this executor's estimate."""
-        return ("vram_mb", "ram_mb", cls.process_vram_field)
+        return ("vram_mb", "ram_mb", cls.process_field(compiled))
 
     @classmethod
     def required_host_fields(cls) -> tuple[str, ...]:
@@ -519,10 +536,21 @@ class ExecutionStrategy(ABC):
         return ("ram_worker_mb",)
 
     @classmethod
+    def group_ram_mb(cls, host: Mapping[str, Any]) -> float:
+        """Host RAM the group needs once, beyond its units. Nothing by default."""
+        return 0.0
+
+    @classmethod
+    def group_vram_mb(cls, host: Mapping[str, Any]) -> float:
+        """VRAM the group needs once, beyond its units. Nothing by default."""
+        return 0.0
+
+    @classmethod
     def missing_profile_fields(
         cls,
         profiles: Mapping[str, Mapping[str, Any] | None],
         host: Mapping[str, Any],
+        compiled: bool = False,
     ) -> list[str]:
         """What the profile lacks for this executor to estimate, as ``key.field``.
 
@@ -533,6 +561,8 @@ class ExecutionStrategy(ABC):
         Args:
             profiles: ``model__dataset`` → its profile, or None if unmeasured.
             host: The GPU bucket's ``_host`` section.
+            compiled: Whether the run compiles, which needs the compiled
+                process-VRAM field instead of the eager one.
         """
         missing: list[str] = []
         for key, profile in profiles.items():
@@ -541,7 +571,7 @@ class ExecutionStrategy(ABC):
                 continue
             missing += [
                 f"{key}.{f}"
-                for f in cls.required_pair_fields()
+                for f in cls.required_pair_fields(compiled)
                 if profile.get(f) is None
             ]
         missing += [
@@ -564,9 +594,10 @@ class ExecutionStrategy(ABC):
         not a guess.
         """
         marginals = [cls.ram_marginal(dict(p), compiled) for p in profiles]
+        process = cls.process_field(compiled)
         return ProfileBudget(
             vram_mb=max(float(p["vram_mb"]) for p in profiles),
-            process_vram_mb=max(float(p[cls.process_vram_field]) for p in profiles),
+            process_vram_mb=max(float(p[process]) for p in profiles),
             ram_mb=max(cls.ram_first(dict(p), compiled) for p in profiles),
             ram_marginal_mb=(
                 max(m for m in marginals if m is not None)
@@ -574,6 +605,8 @@ class ExecutionStrategy(ABC):
                 else None
             ),
             worker_ram_mb=float(host["ram_worker_mb"]),
+            fixed_ram_mb=cls.group_ram_mb(host),
+            fixed_vram_mb=cls.group_vram_mb(host),
             host=dict(host),
         )
 
@@ -590,13 +623,14 @@ class ExecutionStrategy(ABC):
     @classmethod
     def profile_budget(cls, jobs: list[JobSpec]) -> ProfileBudget | None:
         """The group's per-unit cost, or None when the profile is incomplete."""
+        compiled = bool(jobs and jobs[0].compile)
         profiles = cls.group_profiles(jobs)
-        if cls.missing_profile_fields(profiles, Registries.HOST):
+        if cls.missing_profile_fields(profiles, Registries.HOST, compiled):
             return None
         return cls.budget_from_profiles(
             [p for p in profiles.values() if p is not None],
             Registries.HOST,
-            compiled=bool(jobs and jobs[0].compile),
+            compiled=compiled,
         )
 
     @classmethod
@@ -613,8 +647,10 @@ class ExecutionStrategy(ABC):
         """``{"jobs", "workers"}`` this executor would run for a complete profile.
 
         The default is one process per job, each charged its tensors plus its
-        process's own VRAM, capped at K. Ray overrides it to charge its head
-        and actors; the unified model, to charge one process for K sub-models.
+        process's own VRAM, capped at K, after what the group needs once
+        (Ray's head, MPS's server; see :meth:`group_ram_mb`,
+        :meth:`group_vram_mb`). The unified model overrides it to charge one
+        process for K sub-models.
         A classmethod so ``fugue simulate`` asks the executor itself.
         """
         return _plan_units(

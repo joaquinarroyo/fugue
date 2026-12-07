@@ -1,8 +1,9 @@
 """Tests for RayExecutor's scheduling decisions, with the cluster mocked out.
 
 Ray itself needs a GPU host, but what decides how many trials run at once is
-plain arithmetic over the RAM/VRAM profiles: a two-pass layout estimate whose
-second pass charges the per-worker overhead the first pass discovered.
+plain arithmetic over the profile: one process per trial, each charged its
+whole actor (``ram_mb_ray``, which includes Ray's worker runtime) and its own
+process VRAM, after the head node's RAM, which the group pays once.
 
 Getting it wrong is quiet and expensive — too many slots and the campaign OOMs
 mid-run; too few and every reported speedup is understated.
@@ -55,7 +56,7 @@ PROFILES = {
     },
 }
 
-HOST = {"ram_worker_mb": 200.0, "ram_ray_actor_mb": 120.0, "ram_ray_head_mb": 500.0}
+HOST = {"ram_worker_mb": 200.0, "ram_ray_head_mb": 500.0}
 
 
 @pytest.fixture
@@ -80,41 +81,44 @@ def layouts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 # ── Homogeneous jobs ─────────────────────────────────────────────────────────
 
 
-def test_layout_is_estimated_in_two_passes(
+def test_layout_is_estimated_in_one_pass_capped_at_k(
     profiles: None, layouts: list[dict[str, Any]]
 ) -> None:
-    """One pass cannot know the per-actor overhead, because that depends on
-    how many actors the pass itself decides to run."""
-    RayExecutor()._estimate_parallelism([_job()] * 6, gpu_index=0)
-    assert len(layouts) == 2
+    """Each actor's runtime is inside ``ram_mb_ray``, so nothing depends on a
+    preliminary actor count: one pass, capped at the trial count."""
+    RayExecutor()._estimate_parallelism([_job()] * 3, gpu_index=0)
+    assert len(layouts) == 1
+    assert layouts[0]["max_jobs"] == 3
 
 
-def test_the_head_and_actor_ram_come_from_the_profile(
+def test_only_the_head_is_charged_once(
     profiles: None, layouts: list[dict[str, Any]]
 ) -> None:
+    """The head comes from the profile; no per-actor runtime on top, which
+    ``ram_mb_ray`` already holds."""
     RayExecutor()._estimate_parallelism([_job()] * 6, gpu_index=0)
-    first, second = layouts
-    assert first["fixed_ram_mb"] == pytest.approx(500.0)  # _host.ram_ray_head_mb
-    # 4 actors from the first pass, each charged _host.ram_ray_actor_mb.
-    assert second["fixed_ram_mb"] == pytest.approx(500.0 + 4 * 120.0)
+    assert layouts[0]["fixed_ram_mb"] == pytest.approx(500.0)
+    assert layouts[0]["fixed_vram_mb"] == 0.0
 
 
 def test_ray_charges_each_actor_its_own_process_vram(
     profiles: None, layouts: list[dict[str, Any]]
 ) -> None:
     RayExecutor()._estimate_parallelism([_job()] * 6, gpu_index=0)
-    for call in layouts:
-        assert call["process_vram_mb"] == pytest.approx(140.0)
-        assert call["worker_ram_mb"] == pytest.approx(200.0)
+    assert layouts[0]["process_vram_mb"] == pytest.approx(140.0)
+    assert layouts[0]["worker_ram_mb"] == pytest.approx(200.0)
 
 
-def test_the_second_pass_caps_the_slots_at_the_job_count(
-    profiles: None, layouts: list[dict[str, Any]]
+def test_a_compiled_run_reads_the_compiled_process_field(
+    monkeypatch: pytest.MonkeyPatch, layouts: list[dict[str, Any]]
 ) -> None:
-    """Spare headroom should become DataLoader workers, not phantom slots."""
-    RayExecutor()._estimate_parallelism([_job()] * 3, gpu_index=0)
-    assert layouts[1]["max_jobs"] == 3
-    assert layouts[0].get("max_jobs") is None
+    compiled = {
+        k: {**v, "vram_process_compiled_mb": 300.0} for k, v in PROFILES.items()
+    }
+    monkeypatch.setattr(Registries, "_profiles", compiled, raising=False)
+    monkeypatch.setattr(Registries, "_host_profile", HOST, raising=False)
+    RayExecutor()._estimate_parallelism([_job(compile_=True)] * 2, gpu_index=0)
+    assert layouts[0]["process_vram_mb"] == pytest.approx(300.0)
 
 
 def test_homogeneous_jobs_use_their_single_profile(
@@ -149,7 +153,14 @@ def test_ray_needs_its_host_fields(monkeypatch: pytest.MonkeyPatch) -> None:
         {"resnet18__cifar10": PROFILES["resnet18__cifar10"]},
         {"ram_worker_mb": 200.0},
     )
-    assert missing == ["_host.ram_ray_actor_mb", "_host.ram_ray_head_mb"]
+    assert missing == ["_host.ram_ray_head_mb"]
+
+
+def test_a_compiled_run_without_the_compiled_field_is_incomplete() -> None:
+    missing = RayExecutor.missing_profile_fields(
+        {"resnet18__cifar10": PROFILES["resnet18__cifar10"]}, HOST, compiled=True
+    )
+    assert missing == ["resnet18__cifar10.vram_process_compiled_mb"]
 
 
 def test_without_the_head_figure_every_trial_runs(
@@ -228,6 +239,7 @@ def _budget() -> ProfileBudget:
         ram_mb=800.0,
         ram_marginal_mb=None,
         worker_ram_mb=200.0,
+        fixed_ram_mb=500.0,
         host=HOST,
     )
 
@@ -256,8 +268,8 @@ def test_pinned_workers_re_estimate_the_trial_count(
     )
     assert layout == {"jobs": 3, "workers": 6}
     assert seen[0]["num_workers"] == 6
-    # It still pays the per-actor overhead the first pass discovered.
-    assert seen[0]["fixed_ram_mb"] == pytest.approx(500 + 4 * 120.0)
+    assert seen[0]["fixed_ram_mb"] == pytest.approx(500.0)
+    assert layouts == []  # no joint optimisation when W is pinned
 
 
 def test_pinned_workers_cannot_ask_for_more_trials_than_jobs(
@@ -279,10 +291,10 @@ def test_pinned_workers_cannot_ask_for_more_trials_than_jobs(
 def test_without_a_pin_the_layout_is_still_the_joint_optimum(
     profiles: None, layouts: list[dict[str, Any]]
 ) -> None:
-    """The default path must be untouched: two passes, no re-estimation."""
+    """Without a pin, one joint optimisation and no re-estimation."""
     eff, nw, _ = RayExecutor()._estimate_parallelism([_job()] * 6, gpu_index=0)
     assert (eff, nw) == (4, 2)
-    assert len(layouts) == 2
+    assert len(layouts) == 1
 
 
 def test_user_overrides_win_over_the_estimate(

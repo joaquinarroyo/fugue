@@ -92,6 +92,11 @@ def test_fixed_ram_reduces_capacity() -> None:
     assert _est(fixed_ram_mb=5000) < _est()
 
 
+def test_fixed_vram_is_paid_once_before_dividing() -> None:
+    # (10000 - 1000) * 0.95 = 8550 → 8 jobs of 1000 MB (9 without it).
+    assert _est(fixed_vram_mb=1000) == 8
+
+
 def test_the_estimator_measures_no_job_cost() -> None:
     """The run-time CUDA-context probe is gone: every job cost is an argument."""
     assert not hasattr(hardware, "get_cuda_context_mb")

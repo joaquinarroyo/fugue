@@ -129,7 +129,7 @@ def layout_for(
         # One job at a time: there is no layout to estimate.
         return {"jobs": 1, "workers": 0, "estimated": True}
     cls = get_executor(executor).load()
-    if cls.missing_profile_fields({"pair": profile}, host):
+    if cls.missing_profile_fields({"pair": profile}, host, compiled):
         fallback = cls.unprofiled_plan(K, loaders=loaders, cpus=hardware.cpus)
         return {**fallback, "estimated": False}
     kwargs: dict[str, Any] = {}
