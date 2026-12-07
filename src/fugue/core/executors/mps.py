@@ -10,7 +10,7 @@ import queue as _queue
 import shutil
 import subprocess
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 from fugue.core.executors.base import ExecutionStrategy
@@ -106,6 +106,27 @@ def exclusive_process(gpu_index: int) -> Iterator[None]:
 class MPSExecutor(ExecutionStrategy):
     """Execute jobs in parallel using multiprocessing with CUDA MPS for GPU time-slicing."""
 
+    #: A client shares the MPS server's context but still holds memory of its
+    #: own outside the allocator, so it is charged what the profiler measured
+    #: for a process running as an MPS client — not a whole context, and not
+    #: nothing. The server itself is one per group and outside every client.
+    process_vram_field = "vram_process_mps_mb"
+    process_vram_field_compiled = "vram_process_mps_compiled_mb"
+
+    @classmethod
+    def required_host_fields(cls) -> tuple[str, ...]:
+        """MPS also needs its server's VRAM, which the group pays once."""
+        return (*super().required_host_fields(), "vram_mps_server_mb")
+
+    @classmethod
+    def group_vram_mb(cls, host: Mapping[str, Any]) -> float:
+        """The MPS server's VRAM: one per group, outside every client.
+
+        It is not on the device yet when the layout is planned — the server
+        starts with the first client — so it is charged here, from the profile.
+        """
+        return float(host["vram_mps_server_mb"])
+
     @staticmethod
     def setup_env() -> None:
         """Configure PyTorch and TorchInductor env vars for multi-process MPS execution.
@@ -199,15 +220,7 @@ class MPSExecutor(ExecutionStrategy):
 
         # Jointly optimise parallel jobs and DataLoader workers for this hardware
         K = len(jobs)
-        budget = self.profile_budget(jobs)
-        vram_per_job, ram_per_job, ram_marginal = budget or (None, None, None)
-        eff_parallel, effective_nw = self.resolve_layout(
-            K=K,
-            gpu_index=gpu_index,
-            vram_mb=vram_per_job,
-            ram_mb=ram_per_job,
-            ram_marginal_mb=ram_marginal,
-        )
+        eff_parallel, effective_nw = self.resolve_layout(jobs, gpu_index)
         if eff_parallel < K:
             print(f"  [INFO] Pooling {K} jobs with max_parallel={eff_parallel}")
 

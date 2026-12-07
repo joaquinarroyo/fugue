@@ -37,7 +37,8 @@ DOCS = [
 ]
 
 #: Paths under here are what a *user* creates — an experiments.json of their
-#: own, profiles they measure. The directory is what must exist, not the file.
+#: own, profiles they measure. Neither ships, and the directory is created by
+#: whichever writes first, so a fresh checkout has nothing there to check.
 USER_DATA = "registry/"
 
 #: Any backticked token that looks like a repo-relative path. Listing the
@@ -117,7 +118,6 @@ def test_every_path_the_docs_name_exists() -> None:
             if not _is_a_path_claim(raw):
                 continue
             if raw.startswith(USER_DATA):
-                assert (REPO / USER_DATA).is_dir()
                 continue
             if not (REPO / raw.rstrip("/")).exists():
                 missing.append(f"{doc.relative_to(REPO)} → {raw}")

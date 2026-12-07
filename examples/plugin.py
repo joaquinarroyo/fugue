@@ -195,18 +195,10 @@ class ThreadedExecutor(ExecutionStrategy):
         gpu_index: int,
         seed: int,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        # How many at once, and with how many DataLoader workers. Measured
-        # profiles decide it when they exist; --max-parallel always wins; with
-        # neither, everything runs at once and says so.
-        budget = self.profile_budget(jobs)
-        vram_mb, ram_mb, ram_marginal = budget or (None, None, None)
-        units, workers = self.resolve_layout(
-            K=len(jobs),
-            gpu_index=gpu_index,
-            vram_mb=vram_mb,
-            ram_mb=ram_mb,
-            ram_marginal_mb=ram_marginal,
-        )
+        # How many at once, and with how many DataLoader workers. A complete
+        # measured profile decides it; --max-parallel always wins; with
+        # neither, everything runs at once and says what is missing.
+        units, workers = self.resolve_layout(jobs, gpu_index)
 
         def run(slot: int, job: JobSpec) -> dict[str, Any]:
             stream = (

@@ -21,7 +21,7 @@ from fugue.helpers.hardware import (
 from fugue.helpers.splitting import SplitSpec
 from fugue.helpers.training import JobSpec
 
-BOX = HardwareBudget(cpus=8, ram_mb=28000, vram_mb=15000, cuda_context_mb=250)
+BOX = HardwareBudget(cpus=8, ram_mb=28000, vram_mb=15000)
 
 
 def _job(split: SplitSpec, i: int = 0) -> JobSpec:
@@ -59,6 +59,8 @@ def test_workers_are_charged_per_loader() -> None:
             _cached_vram=15000,
             _cached_cpus=8,
             loaders_per_unit=loaders,
+            process_vram_mb=150,
+            worker_ram_mb=200,
         )
 
     one, five = at(1), at(5)
@@ -79,6 +81,8 @@ def test_one_process_with_five_loaders_gets_its_own_per_loader_count() -> None:
         hardware=BOX,
         verbose=False,
         loaders_per_unit=5,
+        process_vram_mb=150,
+        worker_ram_mb=200,
     )
     one = optimize_cluster_layout(
         vram_mb=1200,
@@ -87,6 +91,8 @@ def test_one_process_with_five_loaders_gets_its_own_per_loader_count() -> None:
         max_jobs=1,
         hardware=BOX,
         verbose=False,
+        process_vram_mb=150,
+        worker_ram_mb=200,
     )
     assert five == {"jobs": 1, "workers": 6}
     assert one == {"jobs": 1, "workers": 8}

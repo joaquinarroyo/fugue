@@ -6,8 +6,22 @@ run inside real Ray actors, and the unified model has a placeholder for future w
 MemAvailable deltas from the parent capture the true system-level cost (RSS +
 mmap, page cache, triton .so caches, etc.).
 
+Besides the tensors (``vram_mb``) each pair records what a training process
+holds on the device outside PyTorch's allocator — its CUDA context, loaded
+modules, library handles — as a process of its own (``vram_process_mb``,
+``vram_process_compiled_mb``) and as an MPS client (``vram_process_mps_mb``,
+``vram_process_mps_compiled_mb``, measured under an MPS daemon this profiler
+starts). The machine-level costs go in the bucket's ``_host`` section: RAM per
+DataLoader worker (``ram_worker_mb``), Ray's head node (``ram_ray_head_mb``)
+and the MPS server's VRAM (``vram_mps_server_mb``). Each Ray actor's own
+runtime is inside ``ram_mb_ray*``, not apart. The concurrency estimator reads
+all of them from here and measures none of them at run time.
+
+The file and its directory are created if missing, and written after each
+phase, so a phase that fails keeps what the earlier ones measured.
+
 Usage:
-    fugue profile [--gpu 0] [--output PATH] [--margin 1.1]
+    fugue profile [--gpu 0] [--output PATH] [--margin 1.1] [--no-mps]
 """
 
 from __future__ import annotations
@@ -26,7 +40,7 @@ import os
 import resource
 import subprocess
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -40,8 +54,16 @@ from fugue.core.executors import MPSExecutor, RayExecutor
 from fugue.core.workloads import workload_class
 from fugue.helpers import paths
 from fugue.helpers.compiling import COMPILE_MODES, DEFAULT_COMPILE_MODE
-from fugue.helpers.hardware import HardwareInfo
-from fugue.helpers.registries import Registries
+from fugue.helpers.hardware import (
+    HardwareInfo,
+    _compute_processes,
+    gpu_compute_mode,
+    process_vram_mb,
+)
+from fugue.helpers.registries import HOST_KEY, Registries
+
+#: How NVML names the MPS server process (its path ends in this).
+_MPS_SERVER = "nvidia-cuda-mps-server"
 
 # ============================================================
 # Config extraction
@@ -185,6 +207,32 @@ def hwm_mb() -> float:
     return _proc_field("VmHWM:")
 
 
+def non_allocator_vram_mb(gpu: int) -> float | None:
+    """VRAM this process holds on ``gpu`` outside PyTorch's caching allocator.
+
+    What NVML attributes to the process minus what the allocator has reserved,
+    read at the same moment: the CUDA context, loaded modules, cuBLAS/cuDNN
+    handles and workspaces. Under MPS the process is a client and the figure
+    is the client's share, the server's context being outside it. None when
+    NVML cannot attribute memory to the process.
+    """
+    torch.cuda.synchronize(gpu)
+    held = process_vram_mb(gpu, os.getpid())
+    if held is None:
+        return None
+    return max(0.0, held - torch.cuda.memory_reserved(gpu) / 2**20)
+
+
+def mps_server_vram_mb(gpu: int) -> float | None:
+    """VRAM NVML attributes to the MPS server on ``gpu``, or None if none is listed.
+
+    The server starts with its first client, so a client asking while it
+    trains sees it — which is also the proof that it is a client.
+    """
+    servers = [mb for _pid, name, mb in _compute_processes(gpu) if _MPS_SERVER in name]
+    return max(servers) if servers else None
+
+
 # ============================================================
 # Profile one config
 # ============================================================
@@ -273,6 +321,9 @@ def profile_one(
     # Baseline runs: use current RSS — no transient spike to worry about.
     ram_net = (hwm_mb() if compile_ else rss_mb()) - ram_before
     vram_peak = torch.cuda.max_memory_allocated(gpu) / (1024**2)
+    # Read while the model and optimizer are still alive, as in a training run.
+    vram_process = non_allocator_vram_mb(gpu)
+    mps_server = mps_server_vram_mb(gpu)
 
     # Pause at peak (model + optimizer still allocated) so the parent can
     # sample MemAvailable before we free anything.
@@ -287,6 +338,8 @@ def profile_one(
     return {
         "ram_net_mb": round(ram_net, 1),
         "vram_peak_mb": round(vram_peak, 1),
+        "vram_process_mb": None if vram_process is None else round(vram_process, 1),
+        "mps_server_mb": None if mps_server is None else round(mps_server, 1),
         "epoch_s": round(elapsed, 1),
         "samples": samples,
     }
@@ -654,11 +707,16 @@ def profile_subprocess_n(
 
     costs, ram_marginal = _compute_marginal_costs(baseline, mem_samples)
     first_result = results[0]
+    # The largest of the n processes: each holds a context of its own.
+    held = [
+        r["vram_process_mb"] for r in results if r.get("vram_process_mb") is not None
+    ]
     return {
         "costs_mb": [round(c, 1) for c in costs],
         "ram_first_mb": round(costs[0], 1),
         "ram_marginal_mb": round(ram_marginal, 1),
         "vram_peak_mb": first_result["vram_peak_mb"],
+        "vram_process_mb": max(held) if held else None,
         "epoch_s": first_result["epoch_s"],
     }
 
@@ -839,6 +897,148 @@ def profile_ray_concurrent(
     }
 
 
+def profile_mps_clients(
+    configs: list[dict[str, Any]], gpu: int, compile_mode: str = DEFAULT_COMPILE_MODE
+) -> tuple[dict[str, dict[str, float | None]], float | None] | None:
+    """Non-allocator VRAM of one process as an MPS client, eager and compiled.
+
+    Returns ``({model__dataset: {"eager": MB, "compiled": MB}}, server_MB)``,
+    or None, with a warning, when MPS cannot be set up here (no root, no
+    ``nvidia-cuda-mps-control``, a PROHIBITED GPU): a missing measurement
+    leaves the mp executor unestimated, which is better than losing the rest.
+
+    The profiler starts the MPS daemon itself, under EXCLUSIVE_PROCESS like
+    the executor does, so whether the process was a client is known rather
+    than guessed. A measurement counts only when that is confirmed: the GPU
+    was in EXCLUSIVE_PROCESS (a non-client could not have started), or the
+    client saw the MPS server in NVML. Otherwise the process may have had a
+    context of its own, and the value is dropped with a warning.
+    ``server_MB`` is the largest VRAM NVML attributed to the server while a
+    client trained, or None if it was never listed.
+    """
+    from fugue.core.executors.mps import MPSManager, exclusive_process
+
+    out: dict[str, dict[str, float | None]] = {}
+    servers: list[float] = []
+    try:
+        with exclusive_process(gpu):
+            exclusive = gpu_compute_mode(gpu) == "EXCLUSIVE_PROCESS"
+            if not MPSManager.start(gpu_index=gpu):
+                print("  [warn] MPS did not start: skipping the MPS-client pass")
+                return None
+            try:
+                for cfg in configs:
+                    key = f"{cfg['model']}__{cfg['dataset']}"
+                    fields: dict[str, float | None] = {}
+                    for label, compiled in (("eager", False), ("compiled", True)):
+                        r = profile_subprocess(
+                            cfg, gpu, compile_=compiled, compile_mode=compile_mode
+                        )
+                        server = r.get("mps_server_mb")
+                        if server is not None:
+                            servers.append(server)
+                        if exclusive or server is not None:
+                            fields[label] = r.get("vram_process_mb")
+                        else:
+                            print(
+                                f"  [warn] {key} ({label}): not confirmed as an MPS "
+                                "client (GPU not in EXCLUSIVE_PROCESS, no MPS server "
+                                "in NVML); not recorded"
+                            )
+                            fields[label] = None
+                    out[key] = fields
+            finally:
+                MPSManager.stop()
+    except Exception as exc:  # setting the mode, the daemon, a client failing
+        print(f"  [warn] MPS-client pass failed ({exc}): skipping it")
+        return None
+    return out, (max(servers) if servers else None)
+
+
+def _worker_ram_child(cfg: dict[str, Any], n_workers: int, out_q: mp.Queue) -> None:
+    """Spawned: RAM that ``n_workers`` DataLoader workers add, per worker.
+
+    The loader is built the way training builds it (fork, persistent workers)
+    in a process that never touches the GPU. MemAvailable is sampled while the
+    workers feed up to 200 batches, and the deepest drop below the moment
+    before they started is divided among them.
+    """
+    try:
+        train_ds, _, _, _ = Registries.get_dataset(cfg["dataset"])
+        loader = DataLoader(
+            train_ds,
+            batch_size=cfg["batch_size"],
+            shuffle=True,
+            num_workers=n_workers,
+            persistent_workers=True,
+            multiprocessing_context="fork",
+        )
+        gc.collect()
+        time.sleep(0.5)
+        sampler = _MemSampler(interval_s=0.1).start()
+        it = iter(loader)
+        for _ in range(min(len(loader), 200)):
+            next(it)
+        time.sleep(0.5)
+        sampler.stop()
+        peak = sampler.peak_consumption_mb
+        del it, loader
+        out_q.put(("ok", None if peak is None else peak / n_workers))
+    except Exception as exc:
+        out_q.put(("error", repr(exc)))
+
+
+def profile_worker_ram(cfg: dict[str, Any], n_workers: int = 2) -> float | None:
+    """RAM per DataLoader worker process for this pair's dataset, or None."""
+    ctx = mp.get_context("spawn")
+    q: mp.Queue = ctx.Queue()
+    proc = ctx.Process(target=_worker_ram_child, args=(cfg, n_workers, q))
+    proc.start()
+    try:
+        kind, payload = q.get(timeout=600)
+    finally:
+        proc.join(timeout=30)
+    if kind == "error":
+        raise RuntimeError(f"worker RAM measurement failed: {payload}")
+    return payload
+
+
+def profile_ray_head() -> float:
+    """RAM of Ray's head node: the MemAvailable drop across ``ray.init``.
+
+    With the executor's arguments, and nothing else started. What each actor
+    costs is not measured here: ``ram_mb_ray`` already holds it, runtime
+    included, because its baseline is taken after ``ray.init`` and before the
+    actor exists. Needs a Ray that is not running yet.
+    """
+    import ray
+
+    if ray.is_initialized():
+        raise RuntimeError("Ray is already running: its head cannot be measured")
+    RayExecutor.setup_env()
+    gc.collect()
+    time.sleep(0.3)
+    before = _get_mem_available_mb()
+    ray.init(
+        num_cpus=os.cpu_count() or 4,
+        num_gpus=1,
+        object_store_memory=78 * 1024 * 1024,
+        ignore_reinit_error=True,
+        logging_level="error",
+        configure_logging=False,
+        log_to_driver=False,
+        include_dashboard=False,
+    )
+    try:
+        time.sleep(1.0)
+        after = _get_mem_available_mb()
+    finally:
+        ray.shutdown()
+    if before is None or after is None:
+        raise RuntimeError("Cannot read /proc/meminfo")
+    return max(0.0, before - after)
+
+
 def profile_unified_model(
     cfg: dict[str, Any], gpu: int, compile_: bool = False
 ) -> dict[str, Any]:
@@ -912,6 +1112,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--n", type=int, default=3, help="Number of simultaneous processes to profile"
     )
     parser.add_argument(
+        "--no-mps",
+        action="store_true",
+        help="Skip the MPS-client pass (it starts the MPS daemon and sets the "
+        "GPU to EXCLUSIVE_PROCESS; if that fails the pass is skipped anyway). "
+        "Without it the MPS fields are missing and the mp executor runs the "
+        "pairs unestimated.",
+    )
+    parser.add_argument(
         "--filter",
         type=str,
         default=None,
@@ -940,47 +1148,14 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    """
-    Main entry point for profiling resources.
-
-    For each (model, dataset) config, launches 3 processes sequentially (each
-    staying alive) and measures incremental MemAvailable drops.  This separates
-    the cold page-cache cost (ram_mb / ram_mb_ray — first process) from the
-    warm marginal cost (ram_mb_marginal / ram_mb_ray_marginal — subsequent
-    processes).  The estimator uses N = 1 + floor((RAM - first) / marginal).
-    """
-    args = build_parser().parse_args(argv)
-
-    configs = select_configs(args)
-    if not torch.cuda.is_available():
-        raise SystemExit(
-            "fugue profile: measuring what a workload costs needs a CUDA GPU — "
-            "it reads VRAM and host RAM while the model actually trains. "
-            "Without one, run unprofiled: every job at once, or cap it with "
-            "--max-parallel."
-        )
-    gpu_name = torch.cuda.get_device_name(args.gpu)
-    gpu_key = HardwareInfo.get_gpu_key(args.gpu)
-
-    print(
-        f"GPU: {gpu_name} (key={gpu_key}) | Configs: {len(configs)} "
-        f"| Margin: {args.margin:.0%} | N={args.n}"
-    )
-    print("Phase 1: subprocess profiler (MPS) — 3-process incremental")
-    print("Phase 2: Ray actor profiler — 3-actor incremental\n")
-
-    # Load existing profiles so a partial run (e.g. --filter) merges into
-    # the file instead of overwriting unrelated entries.  The file is nested
-    # by GPU key: { "nvidia-t4": { "model__dataset": {...} }, ... }.
-    all_profiles: dict[str, dict[str, dict[str, Any]]] = {}
-    output_path = Path(args.output)
-    if output_path.exists():
-        with output_path.open("r") as f:
-            all_profiles = json.load(f)
-    profiles: dict[str, dict[str, Any]] = all_profiles.setdefault(gpu_key, {})
-
-    # --- Phase 1: subprocess (MPS) ---
+def _measure_subprocesses(
+    configs: list[dict[str, Any]],
+    args: argparse.Namespace,
+    profiles: dict[str, dict[str, Any]],
+    host: dict[str, Any],
+    with_margin: Callable[[float | None], int | None],
+) -> None:
+    """Phase 1: plain subprocesses — RAM, tensors, process VRAM, worker RAM."""
     MPSExecutor.setup_env()
     for i, cfg in enumerate(configs):
         key = f"{cfg['model']}__{cfg['dataset']}"
@@ -1023,9 +1198,77 @@ def main(argv: Sequence[str] | None = None) -> None:
             "compile_mode": args.compile_mode,
             "vram_peak_mb_compiled": round(rc["vram_peak_mb"], 1),
         }
+        # What a process with its own CUDA context holds outside the
+        # allocator (Ray actors, the unified model's one process), eager and
+        # compiled: a compiled run also loads Triton/Inductor modules there.
+        # Left out when NVML could not attribute memory to the process: a
+        # missing field leaves the pair unestimated, a zero would not.
+        for field_name, result in (
+            ("vram_process_mb", r),
+            ("vram_process_compiled_mb", rc),
+        ):
+            measured = with_margin(result["vram_process_mb"])
+            if measured is None:
+                print(f"    [warn] NVML did not attribute memory: no {field_name}")
+            else:
+                profiles[key][field_name] = measured
+                print(f"    {field_name} = {measured}MB")
 
-    # --- Phase 2: Ray actor ---
+        # RAM per DataLoader worker: a machine cost, kept as the largest seen
+        # over the pairs measured (a filtered run can only raise it).
+        print("    DataLoader worker RAM ... ", end="", flush=True)
+        worker_mb = with_margin(profile_worker_ram(cfg))
+        print(f"{worker_mb}MB/worker")
+        if worker_mb is not None:
+            host["ram_worker_mb"] = max(worker_mb, host.get("ram_worker_mb") or 0)
+
+
+def _measure_mps_clients(
+    configs: list[dict[str, Any]],
+    args: argparse.Namespace,
+    profiles: dict[str, dict[str, Any]],
+    host: dict[str, Any],
+    with_margin: Callable[[float | None], int | None],
+) -> None:
+    """Phase 1b: the same processes as MPS clients, and the server's VRAM."""
+    if args.no_mps:
+        print("\n[skip] MPS-client pass (--no-mps): no MPS fields written")
+        return
+    print("\n--- MPS client profiling (daemon started by the profiler) ---\n")
+    measured = profile_mps_clients(configs, args.gpu, args.compile_mode)
+    if measured is None:
+        print("  No MPS fields written: the mp executor runs these pairs unestimated.")
+        return
+    clients, server = measured
+    for key, fields in clients.items():
+        for label, field_name in (
+            ("eager", "vram_process_mps_mb"),
+            ("compiled", "vram_process_mps_compiled_mb"),
+        ):
+            mb = with_margin(fields.get(label))
+            print(f"  {key}: {field_name} = {mb}MB")
+            if mb is not None:
+                profiles[key][field_name] = mb
+    server_mb = with_margin(server)
+    if server_mb is None:
+        print("  [warn] the MPS server was never listed by NVML: no vram_mps_server_mb")
+    else:
+        host["vram_mps_server_mb"] = max(server_mb, host.get("vram_mps_server_mb") or 0)
+        print(f"  {HOST_KEY}.vram_mps_server_mb = {host['vram_mps_server_mb']}MB")
+
+
+def _measure_ray(
+    configs: list[dict[str, Any]],
+    args: argparse.Namespace,
+    profiles: dict[str, dict[str, Any]],
+    host: dict[str, Any],
+    with_margin: Callable[[float | None], int | None],
+) -> None:
+    """Phase 2: Ray's head node, then each pair inside real actors."""
     RayExecutor.setup_env()
+    print("\n--- Ray head node ---\n")
+    host["ram_ray_head_mb"] = with_margin(profile_ray_head())
+    print(f"  {HOST_KEY}.ram_ray_head_mb = {host['ram_ray_head_mb']}MB")
     print("\n--- Ray actor profiling ---\n")
     for i, cfg in enumerate(configs):
         key = f"{cfg['model']}__{cfg['dataset']}"
@@ -1058,6 +1301,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         # so clamp it to the subprocess floor.
         # Ray-compiled uses concurrent measurement — no clamping needed, it
         # measures the true concurrent peak directly.
+        # Every ram_mb_ray* figure is the whole actor — its Python process,
+        # Ray's core worker and the job — because its baseline is taken after
+        # ray.init and before the actor starts. Only the head is apart.
         profiles[key]["ram_mb_ray"] = max(ram_ray, profiles[key]["ram_mb"])
         profiles[key]["ram_mb_ray_marginal"] = max(
             ram_ray_m, profiles[key]["ram_mb_marginal"]
@@ -1069,7 +1315,10 @@ def main(argv: Sequence[str] | None = None) -> None:
             None  # not used: executor forces uniform for compiled Ray
         )
 
-    # Summary
+
+def _print_summary(
+    gpu_key: str, profiles: dict[str, dict[str, Any]], host: dict[str, Any]
+) -> None:
     print(f"\n=== {gpu_key} ===")
     print(
         f"\n{'Key':<35} {'VRAM':>5} {'MPS-1st':>8} {'MPS-mrg':>8} {'MPS(c)-1st':>11} {'MPS(c)-mrg':>11}"
@@ -1077,6 +1326,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     print("-" * 120)
     for k, p in profiles.items():
+        if k == HOST_KEY or "ram_mb_marginal_compiled" not in p:
+            continue
         print(
             f"{k:<35} {p['vram_mb']:>4}M"
             f" {p['ram_mb']:>7}M {p['ram_mb_marginal']:>7}M"
@@ -1084,12 +1335,73 @@ def main(argv: Sequence[str] | None = None) -> None:
             f" {p.get('ram_mb_ray', 0):>7}M {p.get('ram_mb_ray_marginal', 0):>7}M"
             f" {p.get('ram_mb_ray_compiled', 0):>10}M {p.get('ram_mb_ray_marginal_compiled') or '-':>10}"
         )
+    print(f"\n{HOST_KEY}: {host}")
 
-    all_profiles[gpu_key] = profiles
-    # The directory may not exist yet: it holds what you define and measure,
-    # and measuring is often the first thing that puts anything in it.
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    with output_path.open("w") as f:
-        json.dump(all_profiles, f, indent=2)
 
+def main(argv: Sequence[str] | None = None) -> None:
+    """
+    Main entry point for profiling resources.
+
+    For each (model, dataset) config, launches 3 processes sequentially (each
+    staying alive) and measures incremental MemAvailable drops.  This separates
+    the cold page-cache cost (ram_mb / ram_mb_ray — first process) from the
+    warm marginal cost (ram_mb_marginal / ram_mb_ray_marginal — subsequent
+    processes).  The estimator uses N = 1 + floor((RAM - first) / marginal).
+    """
+    args = build_parser().parse_args(argv)
+
+    configs = select_configs(args)
+    if not torch.cuda.is_available():
+        raise SystemExit(
+            "fugue profile: measuring what a workload costs needs a CUDA GPU — "
+            "it reads VRAM and host RAM while the model actually trains. "
+            "Without one, run unprofiled: every job at once, or cap it with "
+            "--max-parallel."
+        )
+    gpu_name = torch.cuda.get_device_name(args.gpu)
+    gpu_key = HardwareInfo.get_gpu_key(args.gpu)
+
+    print(
+        f"GPU: {gpu_name} (key={gpu_key}) | Configs: {len(configs)} "
+        f"| Margin: {args.margin:.0%} | N={args.n}"
+    )
+    print("Phase 1: subprocess profiler — 3-process incremental, worker RAM")
+    print("Phase 1b: the same processes as MPS clients (unless --no-mps)")
+    print("Phase 2: Ray head node, then 3-actor incremental\n")
+
+    # Load existing profiles so a partial run (e.g. --filter) merges into
+    # the file instead of overwriting unrelated entries.  The file is nested
+    # by GPU key: { "nvidia-t4": { "model__dataset": {...} }, ... }.
+    all_profiles: dict[str, dict[str, dict[str, Any]]] = {}
+    output_path = Path(args.output)
+    if output_path.exists():
+        with output_path.open("r") as f:
+            all_profiles = json.load(f)
+    profiles: dict[str, dict[str, Any]] = all_profiles.setdefault(gpu_key, {})
+    host: dict[str, Any] = profiles.setdefault(HOST_KEY, {})
+
+    def _with_margin(mb: float | None) -> int | None:
+        return None if mb is None else math.ceil(mb * args.margin)
+
+    def _save() -> None:
+        all_profiles[gpu_key] = profiles
+        # The directory may not exist yet: it holds what you define and
+        # measure, and measuring is often the first thing that puts anything
+        # in it.
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        with output_path.open("w") as f:
+            json.dump(all_profiles, f, indent=2)
+
+    # Saved after each phase, and on the way out of a failure: a later phase
+    # failing (MPS, Ray) must not throw away what the earlier ones measured.
+    try:
+        _measure_subprocesses(configs, args, profiles, host, _with_margin)
+        _save()
+        _measure_mps_clients(configs, args, profiles, host, _with_margin)
+        _save()
+        _measure_ray(configs, args, profiles, host, _with_margin)
+    finally:
+        _save()
+
+    _print_summary(gpu_key, profiles, host)
     print(f"\nSaved: {args.output} (under key {gpu_key!r})")
