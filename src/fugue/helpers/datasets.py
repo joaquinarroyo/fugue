@@ -318,7 +318,10 @@ def _load_cal_housing(root: Path, download: bool) -> DatasetBundle:
     # Standardize features
     X = (X - X.mean(dim=0)) / (X.std(dim=0) + 1e-7)
     ds = torch.utils.data.TensorDataset(X, y)
-    return DatasetBundle(ds, ds, 1, (8,))
+    # No test split ships with the dataset, so none is declared: the splitter
+    # holds one out of the training rows (see Splitter.resolve) instead of
+    # evaluating on what the model trains on.
+    return DatasetBundle(ds, None, 1, (8,))
 
 
 @register_dataset("wikitext")
