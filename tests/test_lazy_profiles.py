@@ -84,7 +84,7 @@ def test_profiles_are_the_active_gpu_slice() -> None:
     """The active bucket's pairs; its `_host` section is read through HOST."""
     from fugue.helpers.registries import HOST_KEY
 
-    bucket = Registries.ALL_PROFILES[Registries.GPU_KEY]
+    bucket = Registries.ALL_PROFILES.get(Registries.GPU_KEY, {})
     assert {k: v for k, v in bucket.items() if k != HOST_KEY} == Registries.PROFILES
     assert bucket.get(HOST_KEY, {}) == Registries.HOST
 

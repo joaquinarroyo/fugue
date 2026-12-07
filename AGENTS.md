@@ -130,7 +130,7 @@ Key files, relative to `src/fugue/` — except `registry/`, which is a data
 directory at the repo root:
 ```
 helpers/experiments.py       # The built-in catalogue: E01–E17 (E16–E17 = UnifiedNN paper workloads)
-registry/                    # Yours, not the tool's: experiments.json you write, ram_profiles.json `fugue profile` measures
+registry/                    # Yours, not the tool's: experiments.json you write, ram_profiles.json `fugue profile` measures. Neither is versioned now; created on first write
 
 core/commands.py             # `fugue` dispatcher: the sub-command table, the only entry point
 core/parser.py               # `fugue run`'s command line, and its entry point. Torch-free: `--help` costs nothing
@@ -356,8 +356,11 @@ and needs only that one.
 | `unified_model` | `vram_process[_compiled]_mb` once, for one unit holding `vram_mb × K` | — |
 | `seq` | does not consult the estimator | — |
 
-Profiles from before these fields existed are incomplete, so they take path 3, the
-same as a missing profile. An unprofiled GPU keeps its own key and resolves to an
+Profiles from before these fields existed were incomplete, so they were removed:
+**the repository ships no `ram_profiles.json` until the pairs are re-profiled on the
+T4 and the L4**. Until then every parallel run takes path 3. `fugue profile` creates
+the file (and `registry/`) when it is missing; every reader treats a missing file as
+no profiles. An unprofiled GPU keeps its own key and resolves to an
 empty profile dict; it never borrows another card's numbers.
 
 ## `runs/` layout and CSV schema
