@@ -36,3 +36,24 @@ def test_off_the_gpu_there_is_nothing_to_measure() -> None:
     cpu = torch.device("cpu")
     TrainingManager.mark_warmup_done(cpu)
     assert TrainingManager.steady_vram_mb(cpu) is None
+
+
+def test_a_trial_stopped_at_its_first_epoch_is_left_out():
+    stopped = {"vram_steady_mb": None, "early_stopped": True, "epochs_run": 1}
+    assert _group_steady_vram("ray", [*ROWS, stopped], None) == 830.0
+
+
+def test_a_trial_stopped_later_without_a_figure_still_blanks_the_group():
+    odd = {"vram_steady_mb": None, "early_stopped": True, "epochs_run": 3}
+    assert _group_steady_vram("ray", [*ROWS, odd], None) is None
+
+
+def test_a_process_no_job_owns_adds_its_memory_once():
+    rows = [{**r, "pid": 10 + i} for i, r in enumerate(ROWS)]
+    seen = {10: 300.0, 11: 250.0, 12: 280.0, 99: 150.0}
+    assert _group_steady_vram("mp", rows, 3, seen) == 980.0
+
+
+def test_without_other_processes_nothing_is_added():
+    rows = [{**r, "pid": 10 + i} for i, r in enumerate(ROWS)]
+    assert _group_steady_vram("mp", rows, 3, {10: 300.0}) == 830.0

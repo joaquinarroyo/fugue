@@ -13,6 +13,7 @@ from typing import Any
 import torch
 
 from fugue.helpers.gpu import gpu_key_from_name
+from fugue.helpers.safety import DEFAULT_SAFETY
 
 _NVML_OK = False
 pynvml: object | None = None
@@ -30,6 +31,43 @@ except Exception:
         _NVML_OK = True
     except Exception:
         _NVML_OK = False
+
+
+def process_vram_mb(gpu_index: int, pid: int) -> float | None:
+    """What NVML attributes to ``pid`` on the device, in MiB, or None.
+
+    Everything the process holds: its CUDA context and loaded modules, the
+    libraries' handles and workspaces, and PyTorch's caching allocator. None
+    when NVML is missing or does not list the process.
+    """
+    for proc_pid, _name, mb in _compute_processes(gpu_index):
+        if proc_pid == pid:
+            return mb
+    return None
+
+
+def _compute_processes(gpu_index: int) -> list[tuple[int, str, float]]:
+    """``(pid, name, MiB)`` for every compute process NVML lists on the device."""
+    if not _NVML_OK:
+        return []
+    try:
+        handle = pynvml.nvmlDeviceGetHandleByIndex(gpu_index)  # type: ignore[attr-defined]
+        procs = pynvml.nvmlDeviceGetComputeRunningProcesses(handle)  # type: ignore[attr-defined]
+    except Exception:
+        return []
+    out = []
+    for p in procs:
+        used = getattr(p, "usedGpuMemory", None)
+        if used is None:
+            continue
+        try:
+            name = pynvml.nvmlSystemGetProcessName(p.pid)  # type: ignore[attr-defined]
+        except Exception:
+            name = ""
+        if isinstance(name, bytes):
+            name = name.decode(errors="replace")
+        out.append((int(p.pid), str(name), used / 2**20))
+    return out
 
 
 # NVML compute modes. Which one the GPU is in decides whether several
@@ -171,59 +209,12 @@ class HardwareInfo:
 
 
 # ── Resource-aware concurrency estimation ────────────────────────────────
-
-# Each DataLoader worker (forked process) holds its own copy of transforms + batch buffer
-_WORKER_RAM_MB = 200  # ~200 MB per worker process overhead
-
-# Measured once per GPU via subprocess (see get_cuda_context_mb).
-# Each independent CUDA context (Ray actors) costs this much VRAM;
-# MPS clients share a single context so this only applies to Ray.
-_cuda_context_cache: dict[int, float] = {}
-
-
-def _cuda_context_worker(gpu_index: int, out_q: object) -> None:
-    """Subprocess entry: measure VRAM consumed by creating a CUDA context."""
-    try:
-        import pynvml as _pynvml  # type: ignore
-
-        _pynvml.nvmlInit()
-        handle = _pynvml.nvmlDeviceGetHandleByIndex(gpu_index)
-        before = _pynvml.nvmlDeviceGetMemoryInfo(handle).free / (1024**2)
-        import torch as _torch
-
-        _torch.zeros(1, device=f"cuda:{gpu_index}")  # triggers context creation
-        after = _pynvml.nvmlDeviceGetMemoryInfo(handle).free / (1024**2)
-        out_q.put(max(0.0, before - after))  # type: ignore[attr-defined]
-    except Exception as exc:
-        out_q.put(exc)  # type: ignore[attr-defined]
-
-
-def get_cuda_context_mb(gpu_index: int = 0) -> float:
-    """Return VRAM (MB) consumed by creating one CUDA context on *gpu_index*.
-
-    Measured once per GPU in a fresh subprocess (no prior CUDA state) and
-    cached for subsequent calls.  Raises RuntimeError if NVML is unavailable
-    or the measurement fails.
-    """
-    if gpu_index in _cuda_context_cache:
-        return _cuda_context_cache[gpu_index]
-
-    import multiprocessing as _mp
-
-    ctx = _mp.get_context("spawn")
-    q: _mp.Queue = ctx.Queue()
-    p = ctx.Process(target=_cuda_context_worker, args=(gpu_index, q))
-    p.start()
-    result = q.get(timeout=30)
-    p.join()
-
-    if isinstance(result, Exception):
-        raise RuntimeError(
-            f"Failed to measure CUDA context VRAM on GPU {gpu_index}: {result}"
-        ) from result
-    _cuda_context_cache[gpu_index] = float(result)
-    print(f"  [HW] cuda_context_mb={result:.0f} MB (GPU {gpu_index})")
-    return _cuda_context_cache[gpu_index]
+#
+# Nothing below measures what a job costs. Every per-unit and per-group cost
+# (tensors, the VRAM a process holds outside PyTorch's allocator, the RAM of a
+# DataLoader worker, Ray's head and actors) is read from the measured profile
+# by the executor and passed in. What is read here at run time is the machine's
+# budget: free VRAM, available RAM, the CPU count.
 
 
 def get_available_ram_mb() -> float | None:
@@ -280,42 +271,59 @@ def estimate_max_parallel(
     ram_mb: float,
     num_workers: int,
     gpu_index: int,
-    ram_safety: float = 0.95,
-    vram_safety: float = 0.95,
-    ray_overhead_mb: float = 0.0,
+    *,
+    process_vram_mb: float,
+    worker_ram_mb: float,
+    fixed_ram_mb: float = 0.0,
+    fixed_vram_mb: float = 0.0,
+    ram_safety: float = DEFAULT_SAFETY,
+    vram_safety: float = DEFAULT_SAFETY,
     verbose: bool = True,
     _cached_ram: float | None = None,
     _cached_vram: float | None = None,
     _cached_cpus: int | None = None,
     ram_marginal_mb: float | None = None,
-    _cuda_context_mb: float | None = None,
     floor_at_one: bool = True,
     loaders_per_unit: int = 1,
 ) -> int:
-    (
-        """
-    Estimate the maximum number of parallel training processes the machine can handle without triggering OOM.
+    """
+    Estimate the maximum number of concurrent units the machine can hold without OOM.
     Considers CPU cores, RAM, and VRAM bottlenecks.
 
+    A unit costs, in VRAM, its tensors (``vram_mb``) plus what its process
+    holds outside PyTorch's allocator (``process_vram_mb``): the CUDA context,
+    loaded modules, library handles. The same rule for every executor; which
+    figure applies is the executor's to say, from the profile.
+
     When ram_marginal_mb is provided and less than ram_mb, uses a two-value
-    model: first job pays ram_mb (cold page-cache), subsequent jobs pay
+    model: first unit pays ram_mb (cold page-cache), subsequent units pay
     ram_marginal_mb (warm).  N = 1 + floor((usable - first) / marginal).
     Otherwise falls back to the uniform model: N = usable / ram_mb.
 
     Args:
-        vram_mb: Estimated peak GPU VRAM per job (from ModelSpec)
-        ram_mb: Estimated RAM per job — first-process cost (cold page-cache)
-        ram_marginal_mb: Marginal RAM per additional job (warm page-cache).
-            When None or >= ram_mb, falls back to uniform model.
-        num_workers: DataLoader workers per job
+        vram_mb: Tensor VRAM per unit (profile ``vram_mb``)
+        ram_mb: RAM per unit — first-process cost (cold page-cache)
+        num_workers: DataLoader workers per loader
         gpu_index: CUDA device ordinal
+        process_vram_mb: Non-allocator VRAM per unit, from the profile. The
+            executor picks the field (eager or compiled, or its own if it
+            overrides the hook); there is no default, so a caller cannot
+            forget it.
+        worker_ram_mb: Host RAM per DataLoader worker process, from the profile
+        fixed_ram_mb: RAM the group needs once, beyond its units (Ray's head
+            node). From the profile, via the executor.
+        fixed_vram_mb: VRAM the group needs once, beyond its units (MPS's
+            server). From the profile, via the executor.
         ram_safety: Fraction of available RAM to consider usable
+            (``--ram-safety``; default :data:`helpers.safety.DEFAULT_SAFETY`)
         vram_safety: Fraction of free VRAM to consider usable
-        ray_overhead_mb: Fixed RAM overhead for Ray infrastructure (head, dashboard)
+            (``--vram-safety``; same default)
         verbose: Print per-limit breakdown (set False when called in a sweep loop)
         _cached_ram: Pre-read available RAM in MB (skips /proc/meminfo read)
         _cached_vram: Pre-read free VRAM in MB (skips NVML call)
         _cached_cpus: Pre-read CPU count (skips os.cpu_count())
+        ram_marginal_mb: Marginal RAM per additional unit (warm page-cache).
+            When None or >= ram_mb, falls back to uniform model.
         loaders_per_unit: DataLoaders each unit feeds, each with ``num_workers``
             workers. One for a process per job (MPS, Ray); the unified model's
             single process feeds one per data partition it trains on. Workers
@@ -325,10 +333,8 @@ def estimate_max_parallel(
             way to learn that not even one job fits — `optimize_cluster_layout`
             needs that to tell a worker count that fits from one that does not.
     Returns:
-        Maximum number of parallel jobs (0 only when floor_at_one is False)
+        Maximum number of concurrent units (0 only when floor_at_one is False)
     """
-        ""
-    )
     limits: list[int] = []
     reasons: list[str] = []
 
@@ -360,12 +366,10 @@ def estimate_max_parallel(
     # 2. RAM limit
     avail_ram = _cached_ram if _cached_ram is not None else get_available_ram_mb()
     if avail_ram is not None:
-        usable_ram = (avail_ram - ray_overhead_mb) * ram_safety
+        usable_ram = (avail_ram - fixed_ram_mb) * ram_safety
         # train+val loaders, per loader the unit feeds
-        worker_overhead = num_workers * 2 * _WORKER_RAM_MB * loaders
-        overhead_note = (
-            f" (- {ray_overhead_mb:.0f}MB overhead)" if ray_overhead_mb > 0 else ""
-        )
+        worker_overhead = num_workers * 2 * worker_ram_mb * loaders
+        overhead_note = f" (- {fixed_ram_mb:.0f}MB fixed)" if fixed_ram_mb > 0 else ""
         # A marginal of 0 is not a cheap second job, it is a broken profile:
         # `_compute_marginal_costs` clamps each delta at 0 and feeds on a
         # running minimum, so one deep transient during the first process can
@@ -402,20 +406,14 @@ def estimate_max_parallel(
         _cached_vram if _cached_vram is not None else get_free_vram_mb(gpu_index)
     )
     if free_vram is not None:
-        usable_vram = free_vram * vram_safety
-        # Ray actors each create an independent CUDA context; MPS shares one.
-        if ray_overhead_mb <= 0:
-            ctx_overhead: float = 0.0
-        elif _cuda_context_mb is not None:
-            ctx_overhead = _cuda_context_mb
-        else:
-            ctx_overhead = get_cuda_context_mb(gpu_index)
-        vram_per_job = vram_mb + ctx_overhead
+        usable_vram = (free_vram - fixed_vram_mb) * vram_safety
+        vram_per_job = vram_mb + process_vram_mb
         vram_limit = max(floor, math.floor(usable_vram / vram_per_job))
         limits.append(vram_limit)
+        vram_note = f" (- {fixed_vram_mb:.0f}MB fixed)" if fixed_vram_mb > 0 else ""
         reasons.append(
-            f"VRAM: {free_vram:.0f} MB free × {vram_safety:.0%} / "
-            f"{vram_per_job:.0f} MB/job = {vram_limit}"
+            f"VRAM: {free_vram:.0f} MB free{vram_note} × {vram_safety:.0%} / "
+            f"({vram_mb:.0f} + {process_vram_mb:.0f} process) MB/job = {vram_limit}"
         )
 
     result = min(limits) if limits else 1
@@ -436,16 +434,13 @@ class HardwareBudget:
 
     Measured from the running machine by default. It exists as a value so the
     same estimator can answer for hardware you are not sitting in front of —
-    which is the whole of what ``fugue simulate`` needs from it.
+    which is the whole of what ``fugue simulate`` needs from it. It holds the
+    machine only: what a job or a process costs comes from the profile.
     """
 
     cpus: int
     ram_mb: float | None
     vram_mb: float | None
-    #: VRAM one independent CUDA context costs (Ray actors pay it, MPS clients
-    #: share one). None means "measure it", which needs the GPU: planning for a
-    #: machine you are not on has to state it instead.
-    cuda_context_mb: float | None = None
 
     @classmethod
     def measured(cls, gpu_index: int = 0) -> HardwareBudget:
@@ -465,7 +460,13 @@ def optimize_cluster_layout(
     vram_mb: float,
     ram_mb: float,
     gpu_index: int,
-    ray_overhead_mb: float = 0.0,
+    *,
+    process_vram_mb: float,
+    worker_ram_mb: float,
+    fixed_ram_mb: float = 0.0,
+    fixed_vram_mb: float = 0.0,
+    ram_safety: float = DEFAULT_SAFETY,
+    vram_safety: float = DEFAULT_SAFETY,
     max_jobs: int | None = None,
     ram_marginal_mb: float | None = None,
     hardware: HardwareBudget | None = None,
@@ -477,19 +478,21 @@ def optimize_cluster_layout(
 
     A "concurrent unit" is whatever the caller treats as one parallel
     consumer of VRAM/RAM/CPU: a process for ``MPSExecutor`` / ``RayExecutor``,
-    or a sub-model living inside the single process for ``UnifiedModelExecutor``.
-    The estimator does not distinguish — it just counts how many such units
-    fit under the hardware constraints.
+    or the single process holding a bucket of sub-models for
+    ``UnifiedModelExecutor``. The estimator does not distinguish — it just
+    counts how many such units fit under the hardware constraints.
 
     Iterates over all feasible DataLoader worker counts and selects the
     configuration that maximises concurrent units (GPU saturation), breaking
     ties by maximising num_workers (I/O throughput).
 
     Args:
-        vram_mb: Peak GPU VRAM per concurrent unit (from ModelSpec / profile)
+        vram_mb: Tensor VRAM per concurrent unit (from the profile)
         ram_mb: RAM per concurrent unit (executor-specific — subprocess for MPS, actor for Ray)
         gpu_index: CUDA device ordinal
-        ray_overhead_mb: Fixed RAM overhead for Ray infrastructure (pass 0 for MPS)
+        process_vram_mb, worker_ram_mb, fixed_ram_mb, fixed_vram_mb,
+        ram_safety, vram_safety: See
+            :func:`estimate_max_parallel`. All from the profile.
         max_jobs: Hard cap on concurrent units (e.g. K, the number of actual jobs in the
             group). When set, the search re-optimises worker count for this cap so that
             spare RAM/CPU headroom is allocated to DataLoader workers instead of being
@@ -511,7 +514,6 @@ def optimize_cluster_layout(
     _cached_cpus = budget.cpus
     _cached_ram = budget.ram_mb
     _cached_vram = budget.vram_mb
-    _cuda_context_mb = budget.cuda_context_mb
 
     best: dict = {"jobs": 1, "workers": 0}
 
@@ -525,13 +527,17 @@ def optimize_cluster_layout(
             ram_mb=ram_mb,
             num_workers=w,
             gpu_index=gpu_index,
-            ray_overhead_mb=ray_overhead_mb,
+            process_vram_mb=process_vram_mb,
+            worker_ram_mb=worker_ram_mb,
+            fixed_ram_mb=fixed_ram_mb,
+            fixed_vram_mb=fixed_vram_mb,
+            ram_safety=ram_safety,
+            vram_safety=vram_safety,
             verbose=False,
             _cached_ram=_cached_ram,
             _cached_vram=_cached_vram,
             _cached_cpus=_cached_cpus,
             ram_marginal_mb=ram_marginal_mb,
-            _cuda_context_mb=_cuda_context_mb,
             floor_at_one=False,
             loaders_per_unit=loaders_per_unit,
         )
@@ -560,8 +566,10 @@ def optimize_cluster_layout(
     return best
 
 
-def workers_for_concurrency(concurrent_units: int, loaders_per_unit: int = 1) -> int:
-    """DataLoader workers per unit when no RAM/VRAM profile exists.
+def workers_for_concurrency(
+    concurrent_units: int, loaders_per_unit: int = 1, cpus: int | None = None
+) -> int:
+    """DataLoader workers per unit when there is no complete profile.
 
     Inverts the CPU term of :func:`estimate_max_parallel`. That function asks
     "how many units fit given W workers"; here the unit count is already fixed
@@ -575,8 +583,10 @@ def workers_for_concurrency(concurrent_units: int, loaders_per_unit: int = 1) ->
 
     Per loader when a unit feeds several (the unified model's one process
     with a loader per data partition): the same CPU term, divided among them.
+
+    ``cpus`` defaults to this machine's; the simulator passes the box it plans for.
     """
-    cpus = os.cpu_count() or 1
+    cpus = cpus or os.cpu_count() or 1
     per_unit = 4 * cpus / max(1, concurrent_units) - 1
     return max(0, min(cpus, math.floor(per_unit / max(1, loaders_per_unit))))
 
@@ -593,6 +603,16 @@ class GPUMonitor:
     def __init__(self, interval_s: float = 0.2, gpu_index: int = 0):
         self.interval_s = interval_s
         self.gpu_index = gpu_index
+        # Every process that comes onto the device during the group, with its
+        # peak: the group's jobs, and any process it needs that no job owns,
+        # such as MPS's server. Those already there when the monitor is built
+        # belong to someone else: build it when the group begins, before the
+        # executor sets anything up.
+        self._before: set[int] = {
+            pid for pid, _name, _mb in _compute_processes(gpu_index)
+        }
+        self._proc_peak: dict[int, float] = {}
+        self._proc_last: set[int] = set()
         self._stop = threading.Event()
         self.samples: list[dict[str, Any]] = []
         self._handle = None
@@ -610,6 +630,8 @@ class GPUMonitor:
         """
         self._stop.clear()
         self.samples = []
+        self._proc_peak = {}
+        self._proc_last = set()
         self._t0 = time.time()
         self._thr = threading.Thread(target=self._run, daemon=True)
         self._thr.start()
@@ -641,6 +663,13 @@ class GPUMonitor:
                     mem_mb = mem.used / (1024**2)
                 except Exception:
                     pass
+            seen = set()
+            for pid, _name, mb in _compute_processes(self.gpu_index):
+                if pid in self._before:
+                    continue
+                seen.add(pid)
+                self._proc_peak[pid] = max(self._proc_peak.get(pid, 0.0), mb)
+            self._proc_last = seen
 
             self.samples.append(
                 {
@@ -659,12 +688,21 @@ class GPUMonitor:
         Returns:
             Dictionary containing gpu_util_mean, gpu_util_max, vram_peak_mb, and energy_j
         """
+        # Only the processes still on the device at the end: one that left
+        # early (a compile helper, a crashed worker) was not part of the
+        # steady state.
+        shared = {
+            "device_processes": {
+                pid: mb for pid, mb in self._proc_peak.items() if pid in self._proc_last
+            }
+        }
         if not self.samples:
             return {
                 "gpu_util_mean": None,
                 "gpu_util_max": None,
                 "vram_peak_mb": None,
                 "energy_j": None,
+                **shared,
             }
 
         # Extract non-null values
@@ -694,4 +732,5 @@ class GPUMonitor:
             "gpu_util_max": gpu_util_max,
             "vram_peak_mb": vram_peak_mb,
             "energy_j": energy_j,
+            **shared,
         }

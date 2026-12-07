@@ -31,6 +31,7 @@ from fugue.core.executors import (
 )
 from fugue.core.workloads import workload_slugs
 from fugue.helpers.compiling import COMPILE_MODES, DEFAULT_COMPILE_MODE
+from fugue.helpers.safety import DEFAULT_SAFETY, safety_fraction
 from fugue.helpers.tasks import task_slugs
 
 
@@ -47,6 +48,29 @@ def _non_negative_int(raw: str) -> int:
     if value < 0:
         raise argparse.ArgumentTypeError(f"expected 0 or more, got {raw!r}")
     return value
+
+
+def add_safety_arguments(p: argparse.ArgumentParser) -> None:
+    """``--vram-safety`` / ``--ram-safety``: how much of the free memory to plan for.
+
+    Shared with ``fugue simulate``, which runs the same estimator.
+    """
+    p.add_argument(
+        "--vram-safety",
+        type=safety_fraction,
+        default=DEFAULT_SAFETY,
+        metavar="F",
+        help="Fraction of the free VRAM the concurrency estimate may fill, "
+        f"in (0, 1] (default: {DEFAULT_SAFETY})",
+    )
+    p.add_argument(
+        "--ram-safety",
+        type=safety_fraction,
+        default=DEFAULT_SAFETY,
+        metavar="F",
+        help="Fraction of the available RAM the concurrency estimate may fill, "
+        f"in (0, 1] (default: {DEFAULT_SAFETY})",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -149,6 +173,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help="DataLoader workers per job. Default: estimated",
     )
+    add_safety_arguments(p)
     p.add_argument(
         "--no-save-results", action="store_true", help="Whether to save results to disk"
     )

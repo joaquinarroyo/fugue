@@ -168,6 +168,7 @@ def test_summary_of_no_samples_is_all_none() -> None:
         "gpu_util_max": None,
         "vram_peak_mb": None,
         "energy_j": None,
+        "device_processes": {},
     }
 
 
