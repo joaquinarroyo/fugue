@@ -20,6 +20,7 @@ from fugue.helpers.hardware import (
     gpu_compute_mode,
 )
 from fugue.helpers.registries import Registries
+from fugue.helpers.safety import DEFAULT_SAFETY
 from fugue.helpers.splitting import Splitter
 from fugue.helpers.training import JobSpec, TrainingManager
 from fugue.helpers.utils import Utils
@@ -76,14 +77,23 @@ class RayExecutor(ExecutionStrategy):
         *,
         max_parallel: int | None = None,
         num_workers: int | None = None,
+        vram_safety: float = DEFAULT_SAFETY,
+        ram_safety: float = DEFAULT_SAFETY,
     ) -> None:
         """Args:
         scheduler: Ray Tune trial scheduler for HPO runs.
                    Supported values: fifo, asha, median, hyperband.
         max_parallel: Concurrent trials, overriding the estimate.
         num_workers: DataLoader workers per trial, overriding the estimate.
+        vram_safety, ram_safety: Fractions of free VRAM / RAM the estimate
+            may fill.
         """
-        super().__init__(max_parallel=max_parallel, num_workers=num_workers)
+        super().__init__(
+            max_parallel=max_parallel,
+            num_workers=num_workers,
+            vram_safety=vram_safety,
+            ram_safety=ram_safety,
+        )
         self._scheduler = scheduler
 
     @classmethod

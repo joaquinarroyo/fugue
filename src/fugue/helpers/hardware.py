@@ -13,6 +13,7 @@ from typing import Any
 import torch
 
 from fugue.helpers.gpu import gpu_key_from_name
+from fugue.helpers.safety import DEFAULT_SAFETY
 
 _NVML_OK = False
 pynvml: object | None = None
@@ -275,8 +276,8 @@ def estimate_max_parallel(
     worker_ram_mb: float,
     fixed_ram_mb: float = 0.0,
     fixed_vram_mb: float = 0.0,
-    ram_safety: float = 0.95,
-    vram_safety: float = 0.95,
+    ram_safety: float = DEFAULT_SAFETY,
+    vram_safety: float = DEFAULT_SAFETY,
     verbose: bool = True,
     _cached_ram: float | None = None,
     _cached_vram: float | None = None,
@@ -313,7 +314,9 @@ def estimate_max_parallel(
         fixed_vram_mb: VRAM the group needs once, beyond its units (MPS's
             server). From the profile, via the executor.
         ram_safety: Fraction of available RAM to consider usable
+            (``--ram-safety``; default :data:`helpers.safety.DEFAULT_SAFETY`)
         vram_safety: Fraction of free VRAM to consider usable
+            (``--vram-safety``; same default)
         verbose: Print per-limit breakdown (set False when called in a sweep loop)
         _cached_ram: Pre-read available RAM in MB (skips /proc/meminfo read)
         _cached_vram: Pre-read free VRAM in MB (skips NVML call)
@@ -461,6 +464,8 @@ def optimize_cluster_layout(
     worker_ram_mb: float,
     fixed_ram_mb: float = 0.0,
     fixed_vram_mb: float = 0.0,
+    ram_safety: float = DEFAULT_SAFETY,
+    vram_safety: float = DEFAULT_SAFETY,
     max_jobs: int | None = None,
     ram_marginal_mb: float | None = None,
     hardware: HardwareBudget | None = None,
@@ -484,7 +489,8 @@ def optimize_cluster_layout(
         vram_mb: Tensor VRAM per concurrent unit (from the profile)
         ram_mb: RAM per concurrent unit (executor-specific — subprocess for MPS, actor for Ray)
         gpu_index: CUDA device ordinal
-        process_vram_mb, worker_ram_mb, fixed_ram_mb, fixed_vram_mb: See
+        process_vram_mb, worker_ram_mb, fixed_ram_mb, fixed_vram_mb,
+        ram_safety, vram_safety: See
             :func:`estimate_max_parallel`. All from the profile.
         max_jobs: Hard cap on concurrent units (e.g. K, the number of actual jobs in the
             group). When set, the search re-optimises worker count for this cap so that
@@ -524,6 +530,8 @@ def optimize_cluster_layout(
             worker_ram_mb=worker_ram_mb,
             fixed_ram_mb=fixed_ram_mb,
             fixed_vram_mb=fixed_vram_mb,
+            ram_safety=ram_safety,
+            vram_safety=vram_safety,
             verbose=False,
             _cached_ram=_cached_ram,
             _cached_vram=_cached_vram,

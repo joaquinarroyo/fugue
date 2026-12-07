@@ -30,6 +30,7 @@ from fugue.core.workloads import build_workload, workload_class
 from fugue.helpers import paths
 from fugue.helpers.compiling import DEFAULT_COMPILE_MODE
 from fugue.helpers.registries import Registries
+from fugue.helpers.safety import DEFAULT_SAFETY
 
 if TYPE_CHECKING:
     from fugue.core.executors import ExecutionStrategy
@@ -246,6 +247,8 @@ class ExperimentRunner:
         features=None,
         max_parallel: int | None = None,
         num_workers: int | None = None,
+        vram_safety: float = DEFAULT_SAFETY,
+        ram_safety: float = DEFAULT_SAFETY,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """
         Run a complete experiment: configure, generate jobs, and execute.
@@ -266,6 +269,8 @@ class ExperimentRunner:
             features: The executor's own feature object, when it declares one
             max_parallel: Cap on concurrent units, overriding the estimate
             num_workers: DataLoader workers per unit, overriding the estimate
+            vram_safety: Fraction of the free VRAM the estimate may fill
+            ram_safety: Fraction of the available RAM the estimate may fill
 
         Returns:
             Tuple of (results list, group_metrics dict)
@@ -285,6 +290,8 @@ class ExperimentRunner:
                 features=features,
                 max_parallel=max_parallel,
                 num_workers=num_workers,
+                vram_safety=vram_safety,
+                ram_safety=ram_safety,
             )
         )
 
@@ -597,6 +604,13 @@ def execute(args: argparse.Namespace) -> int:
             shared += ["--max-parallel", str(args.max_parallel)]
         if args.num_workers is not None:
             shared += ["--num-workers", str(args.num_workers)]
+        # Only when changed, so a default run's child argv is what it was.
+        vram_safety = getattr(args, "vram_safety", DEFAULT_SAFETY)
+        ram_safety = getattr(args, "ram_safety", DEFAULT_SAFETY)
+        if vram_safety != DEFAULT_SAFETY:
+            shared += ["--vram-safety", repr(vram_safety)]
+        if ram_safety != DEFAULT_SAFETY:
+            shared += ["--ram-safety", repr(ram_safety)]
         # Feature flags travel too, except when a sweep is walking them:
         # there each cell carries its own. Without this a matrix run of
         # --unified-model-baseline silently ran with every extension ON.
@@ -652,5 +666,7 @@ def execute(args: argparse.Namespace) -> int:
         features=features,
         max_parallel=args.max_parallel,
         num_workers=args.num_workers,
+        vram_safety=getattr(args, "vram_safety", DEFAULT_SAFETY),
+        ram_safety=getattr(args, "ram_safety", DEFAULT_SAFETY),
     )
     return 0

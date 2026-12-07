@@ -40,7 +40,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fugue.core.executors import baseline_slug, get_executor, parallel_slugs
+from fugue.core.parser import add_safety_arguments
 from fugue.core.workloads import workload_class
+from fugue.helpers.safety import DEFAULT_SAFETY
 
 # `HardwareBudget` and `Registries` are imported where they are used, not here:
 # both pull torch, and `fugue simulate --help` is a page of flags. The
@@ -117,6 +119,8 @@ def layout_for(
     host: Mapping[str, Any],
     gpu_index: int = 0,
     loaders: int = 1,
+    ram_safety: float = DEFAULT_SAFETY,
+    vram_safety: float = DEFAULT_SAFETY,
 ) -> dict[str, Any]:
     """The layout the executor would run for one profile.
 
@@ -143,6 +147,8 @@ def layout_for(
         gpu_index=gpu_index,
         hardware=hardware,
         verbose=False,
+        ram_safety=ram_safety,
+        vram_safety=vram_safety,
         **kwargs,
     )
     return {**layout, "estimated": True}
@@ -157,6 +163,8 @@ def compare(
     gpu_index: int = 0,
     registry: dict[str, Any] | None = None,
     plan: list[tuple[str, str, int]] | None = None,
+    ram_safety: float = DEFAULT_SAFETY,
+    vram_safety: float = DEFAULT_SAFETY,
 ) -> list[dict[str, Any]]:
     """One row per (experiment, executor, compile), with both layouts.
 
@@ -190,6 +198,8 @@ def compare(
                     host=now_host,
                     gpu_index=gpu_index,
                     loaders=loaders,
+                    ram_safety=ram_safety,
+                    vram_safety=vram_safety,
                 )
                 later_layout = (
                     layout_for(
@@ -201,6 +211,8 @@ def compare(
                         host=later_host,
                         gpu_index=gpu_index,
                         loaders=loaders,
+                        ram_safety=ram_safety,
+                        vram_safety=vram_safety,
                     )
                     if later is not None
                     else None
@@ -298,6 +310,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     parser.add_argument("--ram", type=float, default=None, metavar="MB")
     parser.add_argument("--vram", type=float, default=None, metavar="MB")
+    add_safety_arguments(parser)
     adhoc = parser.add_argument_group("a pair that is in no experiment")
     adhoc.add_argument("--model", type=str, default=None, help="Model name.")
     adhoc.add_argument("--dataset", type=str, default=None, help="Dataset name.")
@@ -365,6 +378,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         hardware=hardware,
         gpu_index=args.gpu,
         plan=plan,
+        ram_safety=args.ram_safety,
+        vram_safety=args.vram_safety,
     )
     if not rows:
         raise SystemExit(
