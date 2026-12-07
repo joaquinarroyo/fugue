@@ -31,15 +31,25 @@ trial and error into an estimate — it is not what makes a run possible.
 | `ram_mb_ray_compiled` | Ray | yes | **N-actor concurrent** | True peak per actor when N compile simultaneously |
 | `ram_mb_ray_marginal_compiled` | Ray | yes | — | Written as `null` — compiled Ray uses the uniform model. Older entries in the committed file still carry a number; it is dead data (see below) |
 | `vram_process_mb` | Ray, unified | no | subprocess, NVML | VRAM the process holds outside PyTorch's allocator: NVML's figure for the pid minus `memory_reserved`, at peak. Context, modules, cuBLAS/cuDNN handles |
-| `vram_process_mps_mb` | MPS | no | subprocess as MPS client | The same, with the MPS daemon the profiler starts (skipped by `--no-mps`) |
+| `vram_process_compiled_mb` | Ray, unified | yes | subprocess, NVML | The same for a compiled run, which also loads Triton/Inductor modules there |
+| `vram_process_mps_mb` | MPS | no | subprocess as MPS client | The same, under the MPS daemon the profiler starts. Kept only if the process was confirmed a client: EXCLUSIVE_PROCESS in effect, or the MPS server listed by NVML |
+| `vram_process_mps_compiled_mb` | MPS | yes | subprocess as MPS client | The same for a compiled run |
+
+Every `ram_mb_ray*` figure is the **whole actor** (its Python process, Ray's core
+worker and the job): its baseline is taken after `ray.init` and before the actor
+starts. Only the head node is apart, in `_host`.
 
 ### Host section (`"_host"` in each GPU bucket)
 
 | Field | Executor | How measured | Description |
 |-------|----------|--------------|-------------|
 | `ram_worker_mb` | all | spawned process, fork DataLoader, 2 workers | RAM per DataLoader worker. The largest over the pairs measured; a filtered run can only raise it |
-| `ram_ray_head_mb` | Ray | MemAvailable across `ray.init` | Ray's head node |
-| `ram_ray_actor_mb` | Ray | MemAvailable across N idle actors, per actor | Ray's worker runtime, which each actor pays |
+| `ram_ray_head_mb` | Ray | MemAvailable across `ray.init` | Ray's head node, paid once per group |
+| `vram_mps_server_mb` | MPS | NVML's figure for `nvidia-cuda-mps-server` while a client trains | The MPS server, paid once per group |
+
+If MPS cannot be started (no root, no `nvidia-cuda-mps-control`), the MPS pass is
+skipped with a warning and no MPS field is written. The file is saved after each
+phase, so a later failure keeps what was measured before it.
 
 Every figure has the `--margin` applied. A pair or host section that lacks a field
 an executor needs is **incomplete** for it: that executor runs the group with every

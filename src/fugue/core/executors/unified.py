@@ -2673,7 +2673,7 @@ class UnifiedModelExecutor(ExecutionStrategy):
         # — or in chunks of --max-parallel, which is the knob for walking the
         # chunk size down until it fits instead of measuring first.
         missing = self.missing_profile_fields(
-            self.group_profiles(jobs), Registries.HOST
+            self.group_profiles(jobs), Registries.HOST, jobs[0].compile
         )
         if missing:
             chunk = self._max_parallel or K_total

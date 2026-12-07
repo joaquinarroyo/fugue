@@ -23,8 +23,14 @@ from fugue.helpers.training import JobSpec
 #: A profile as measured before the process fields existed.
 OLD = {"vram_mb": 1000.0, "ram_mb": 1000.0, "ram_mb_marginal": 800.0}
 #: The same pair, re-profiled.
-NEW = {**OLD, "vram_process_mb": 140.0, "vram_process_mps_mb": 60.0}
-HOST = {"ram_worker_mb": 200.0, "ram_ray_actor_mb": 120.0, "ram_ray_head_mb": 400.0}
+NEW = {
+    **OLD,
+    "vram_process_mb": 140.0,
+    "vram_process_compiled_mb": 300.0,
+    "vram_process_mps_mb": 60.0,
+    "vram_process_mps_compiled_mb": 90.0,
+}
+HOST = {"ram_worker_mb": 200.0, "ram_ray_head_mb": 400.0, "vram_mps_server_mb": 30.0}
 
 #: Plenty of RAM and cores: VRAM is the only limit that binds.
 BOX = HardwareBudget(cpus=8, ram_mb=1_000_000, vram_mb=10_000)
@@ -85,17 +91,39 @@ def test_an_old_profile_is_incomplete_and_says_what_it_lacks() -> None:
     assert MPSExecutor.missing_profile_fields({"p": OLD}, {}) == [
         "p.vram_process_mps_mb",
         "_host.ram_worker_mb",
+        "_host.vram_mps_server_mb",
     ]
     assert RayExecutor.missing_profile_fields({"p": OLD}, {}) == [
         "p.vram_process_mb",
         "_host.ram_worker_mb",
-        "_host.ram_ray_actor_mb",
         "_host.ram_ray_head_mb",
     ]
     assert UnifiedModelExecutor.missing_profile_fields({"p": OLD}, {}) == [
         "p.vram_process_mb",
         "_host.ram_worker_mb",
     ]
+
+
+def test_a_compiled_run_needs_the_compiled_field_only() -> None:
+    eager_only = {k: v for k, v in NEW.items() if "compiled" not in k}
+    for cls in (MPSExecutor, RayExecutor, UnifiedModelExecutor):
+        assert not cls.missing_profile_fields({"p": eager_only}, HOST), cls
+        assert cls.missing_profile_fields({"p": eager_only}, HOST, compiled=True)
+    assert MPSExecutor.missing_profile_fields(
+        {"p": eager_only}, HOST, compiled=True
+    ) == ["p.vram_process_mps_compiled_mb"]
+    # And a compiled-only profile is incomplete for an eager run.
+    no_eager = {k: v for k, v in NEW.items() if k != "vram_process_mb"}
+    assert not RayExecutor.missing_profile_fields({"p": no_eager}, HOST, True)
+    assert RayExecutor.missing_profile_fields({"p": no_eager}, HOST)
+
+
+def test_mps_needs_its_server_figure() -> None:
+    host = {k: v for k, v in HOST.items() if k != "vram_mps_server_mb"}
+    assert MPSExecutor.missing_profile_fields({"p": NEW}, host) == [
+        "_host.vram_mps_server_mb"
+    ]
+    assert not RayExecutor.missing_profile_fields({"p": NEW}, host)
 
 
 def test_an_unmeasured_pair_is_named_as_such() -> None:
@@ -121,6 +149,36 @@ def test_mps_reads_the_client_field_and_ray_the_own_process_one() -> None:
     assert mps.process_vram_mb == 60.0
     assert ray.process_vram_mb == 140.0
     assert mps.worker_ram_mb == ray.worker_ram_mb == 200.0
+    mps_c = MPSExecutor.budget_from_profiles([NEW], HOST, compiled=True)
+    ray_c = RayExecutor.budget_from_profiles([NEW], HOST, compiled=True)
+    assert mps_c.process_vram_mb == 90.0
+    assert ray_c.process_vram_mb == 300.0
+
+
+def test_what_the_group_pays_once_is_declared_by_the_executor() -> None:
+    """MPS's server in VRAM, Ray's head in RAM, nothing for the unified model."""
+    mps = MPSExecutor.budget_from_profiles([NEW], HOST, compiled=False)
+    ray = RayExecutor.budget_from_profiles([NEW], HOST, compiled=False)
+    unified = UnifiedModelExecutor.budget_from_profiles([NEW], HOST, compiled=False)
+    assert (mps.fixed_vram_mb, mps.fixed_ram_mb) == (30.0, 0.0)
+    assert (ray.fixed_vram_mb, ray.fixed_ram_mb) == (0.0, 400.0)
+    assert (unified.fixed_vram_mb, unified.fixed_ram_mb) == (0.0, 0.0)
+
+
+def test_the_mps_server_is_subtracted_once_from_the_vram() -> None:
+    budget = ProfileBudget(
+        vram_mb=1000.0,
+        process_vram_mb=60.0,
+        ram_mb=1000.0,
+        ram_marginal_mb=None,
+        worker_ram_mb=200.0,
+        fixed_vram_mb=1520.0,
+    )
+    # (10000 - 1520) x 0.95 = 8056 -> 8056 / 1060 = 7 clients (8 without it).
+    layout = MPSExecutor.plan_layout(
+        budget, K=20, gpu_index=0, hardware=BOX, verbose=False
+    )
+    assert layout["jobs"] == 7
 
 
 def test_a_process_per_job_pays_its_process_vram_per_unit() -> None:
@@ -164,24 +222,27 @@ def test_the_unified_model_pays_its_process_vram_once(
     assert seen[0]["process_vram_mb"] == 500.0
 
 
-def test_ray_charges_the_profiled_head_and_actors() -> None:
-    """Head and actors come from `_host`: a tight RAM budget shows them."""
-    # Tensors are free here; RAM binds. Without the head, 9500/1000 = 9 actors.
+def test_ray_charges_the_profiled_head_once_and_each_whole_actor() -> None:
+    """The head comes from `_host`; each actor costs ``ram_mb_ray``, which
+    already holds its runtime, so nothing is added per actor."""
     budget = ProfileBudget(
         vram_mb=1.0,
         process_vram_mb=1.0,
         ram_mb=1000.0,
         ram_marginal_mb=None,
         worker_ram_mb=200.0,
-        host={**HOST, "ram_ray_head_mb": 2000.0, "ram_ray_actor_mb": 500.0},
+        fixed_ram_mb=2000.0,
     )
     box = HardwareBudget(cpus=8, ram_mb=10_000, vram_mb=100_000)
     layout = RayExecutor.plan_layout(
         budget, K=20, gpu_index=0, num_workers=0, hardware=box, verbose=False
     )
-    # Pass 1: (10000 - 2000) x 0.95 = 7600 -> 7 actors.
-    # Pass 2: (10000 - 2000 - 7 x 500) x 0.95 = 4275 -> 4 actors.
-    assert layout == {"jobs": 4, "workers": 0}
+    # (10000 - 2000) x 0.95 = 7600 -> 7 actors of 1000 MB.
+    assert layout == {"jobs": 7, "workers": 0}
+    capped = RayExecutor.plan_layout(
+        budget, K=3, gpu_index=0, num_workers=0, hardware=box, verbose=False
+    )
+    assert capped["jobs"] == 3
 
 
 # ── The three paths, in order ────────────────────────────────────────────────

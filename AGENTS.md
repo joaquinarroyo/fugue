@@ -343,14 +343,17 @@ costs its tensors (`vram_mb`) plus its process's VRAM outside the allocator, bot
 the profile; DataLoader workers cost `_host.ram_worker_mb` each.
 
 What applies is the executor's to declare (`src/fugue/core/executors/base.py`):
-`process_vram_field`, `required_pair_fields()`, `required_host_fields()`, and
-`missing_profile_fields()`, the single completeness check.
+`process_vram_field` / `process_vram_field_compiled`, `required_pair_fields()`,
+`required_host_fields()`, `group_ram_mb()` / `group_vram_mb()` (what the group pays
+once), and `missing_profile_fields()`, the single completeness check. A compiled run
+reads the compiled process field (Triton/Inductor modules live outside the allocator)
+and needs only that one.
 
-| Executor | Process VRAM per unit | Extra |
+| Executor | Process VRAM per unit | Paid once per group |
 |---|---|---|
-| `mp` | `vram_process_mps_mb` per client | — |
-| `ray` | `vram_process_mb` per actor | two passes: `_host.ram_ray_head_mb`, then `_host.ram_ray_actor_mb` per actor |
-| `unified_model` | `vram_process_mb` once for the group | one unit holding `vram_mb × K` |
+| `mp` | `vram_process_mps[_compiled]_mb` per client | VRAM: `_host.vram_mps_server_mb` (the MPS server) |
+| `ray` | `vram_process[_compiled]_mb` per actor; RAM per actor is `ram_mb_ray*`, its runtime included | RAM: `_host.ram_ray_head_mb` (the head node) |
+| `unified_model` | `vram_process[_compiled]_mb` once, for one unit holding `vram_mb × K` | — |
 | `seq` | does not consult the estimator | — |
 
 Profiles from before these fields existed are incomplete, so they take path 3, the

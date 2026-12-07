@@ -10,7 +10,7 @@ import queue as _queue
 import shutil
 import subprocess
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 from fugue.core.executors.base import ExecutionStrategy
@@ -111,6 +111,21 @@ class MPSExecutor(ExecutionStrategy):
     #: for a process running as an MPS client — not a whole context, and not
     #: nothing. The server itself is one per group and outside every client.
     process_vram_field = "vram_process_mps_mb"
+    process_vram_field_compiled = "vram_process_mps_compiled_mb"
+
+    @classmethod
+    def required_host_fields(cls) -> tuple[str, ...]:
+        """MPS also needs its server's VRAM, which the group pays once."""
+        return (*super().required_host_fields(), "vram_mps_server_mb")
+
+    @classmethod
+    def group_vram_mb(cls, host: Mapping[str, Any]) -> float:
+        """The MPS server's VRAM: one per group, outside every client.
+
+        It is not on the device yet when the layout is planned — the server
+        starts with the first client — so it is charged here, from the profile.
+        """
+        return float(host["vram_mps_server_mb"])
 
     @staticmethod
     def setup_env() -> None:

@@ -7,15 +7,15 @@ import math
 import os
 import time
 import uuid
+from collections.abc import Mapping
 from typing import Any
 
 import torch
 from torch.utils.data import DataLoader
 
-from fugue.core.executors.base import ExecutionStrategy, ProfileBudget, _plan_units
+from fugue.core.executors.base import ExecutionStrategy
 from fugue.helpers.hardware import (
     GPUMonitor,
-    HardwareBudget,
     HardwareInfo,
     gpu_compute_mode,
 )
@@ -97,67 +97,28 @@ class RayExecutor(ExecutionStrategy):
 
     @classmethod
     def required_host_fields(cls) -> tuple[str, ...]:
-        """Ray also needs its head node's RAM and each actor's own, measured."""
-        return (*super().required_host_fields(), "ram_ray_actor_mb", "ram_ray_head_mb")
+        """Ray also needs its head node's RAM, measured."""
+        return (*super().required_host_fields(), "ram_ray_head_mb")
 
     @classmethod
-    def plan_layout(
-        cls,
-        budget: ProfileBudget,
-        *,
-        K: int,
-        gpu_index: int,
-        num_workers: int | None = None,
-        hardware: HardwareBudget | None = None,
-        verbose: bool = True,
-    ) -> dict:
-        """Ray's two-pass layout: head node first, then one fixed cost per actor.
+    def group_ram_mb(cls, host: Mapping[str, Any]) -> float:
+        """The head node's RAM, paid once per group.
 
-        Both figures come from the profile's ``_host`` section
-        (``ram_ray_head_mb``, ``ram_ray_actor_mb``). The actors' cost depends
-        on how many actors run, which is what the first pass decides; the
-        second charges it and caps the trials at K, so spare headroom goes to
-        DataLoader workers instead of phantom extra trials.
-
-        A classmethod because the layout simulator has to answer "what would
-        Ray do with these profiles" without starting Ray.
-
-        ``num_workers`` pins the DataLoader worker count, which is a different
-        question from the one pass 2 answers: it optimises jobs and workers
-        jointly, so its trial count belongs to *its* worker count. The pinned
-        case re-estimates the trials at W (see ``_plan_units``).
+        Each actor's own runtime (its Python process and Ray's core worker) is
+        not charged here: ``ram_mb_ray`` is measured from a baseline taken
+        after ``ray.init`` and before the actor exists, so it already holds
+        it. Charging it again per actor was a double count.
         """
-        head_mb = float(budget.host["ram_ray_head_mb"])
-        actor_mb = float(budget.host["ram_ray_actor_mb"])
-        # Pass 1: how many actors the head alone leaves room for.
-        preliminary = _plan_units(
-            budget,
-            gpu_index=gpu_index,
-            max_jobs=None,
-            num_workers=None,
-            hardware=hardware,
-            verbose=verbose,
-            fixed_ram_mb=head_mb,
-        )
-        # Pass 2: charge those actors and cap at K.
-        return _plan_units(
-            budget,
-            gpu_index=gpu_index,
-            max_jobs=K,
-            num_workers=num_workers,
-            hardware=hardware,
-            verbose=verbose,
-            fixed_ram_mb=head_mb + preliminary["jobs"] * actor_mb,
-        )
+        return float(host["ram_ray_head_mb"])
 
     def _estimate_parallelism(
         self, jobs: list[JobSpec], gpu_index: int
     ) -> tuple[int, int, int]:
         """``(eff_parallel, effective_nw, cpu_per_trial)`` for this group.
 
-        The layout is the shared policy (:meth:`resolve_layout`), which reaches
-        Ray's two passes through :meth:`plan_layout` when the profile is
-        complete and launches every trial otherwise. Heterogeneous jobs
+        The layout is the shared policy (:meth:`resolve_layout`): with a
+        complete profile, one process per trial after the head node's RAM;
+        otherwise every trial at once. Heterogeneous jobs
         (multi_model) use the heaviest per-job VRAM/RAM as the slot cost.
         """
         eff_parallel, effective_nw = self.resolve_layout(jobs, gpu_index)

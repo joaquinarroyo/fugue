@@ -274,6 +274,7 @@ def estimate_max_parallel(
     process_vram_mb: float,
     worker_ram_mb: float,
     fixed_ram_mb: float = 0.0,
+    fixed_vram_mb: float = 0.0,
     ram_safety: float = 0.95,
     vram_safety: float = 0.95,
     verbose: bool = True,
@@ -308,7 +309,9 @@ def estimate_max_parallel(
             default, so a caller cannot forget it.
         worker_ram_mb: Host RAM per DataLoader worker process, from the profile
         fixed_ram_mb: RAM the group needs once, beyond its units (Ray's head
-            node and actors). From the profile, via the executor.
+            node). From the profile, via the executor.
+        fixed_vram_mb: VRAM the group needs once, beyond its units (MPS's
+            server). From the profile, via the executor.
         ram_safety: Fraction of available RAM to consider usable
         vram_safety: Fraction of free VRAM to consider usable
         verbose: Print per-limit breakdown (set False when called in a sweep loop)
@@ -399,12 +402,13 @@ def estimate_max_parallel(
         _cached_vram if _cached_vram is not None else get_free_vram_mb(gpu_index)
     )
     if free_vram is not None:
-        usable_vram = free_vram * vram_safety
+        usable_vram = (free_vram - fixed_vram_mb) * vram_safety
         vram_per_job = vram_mb + process_vram_mb
         vram_limit = max(floor, math.floor(usable_vram / vram_per_job))
         limits.append(vram_limit)
+        vram_note = f" (- {fixed_vram_mb:.0f}MB fixed)" if fixed_vram_mb > 0 else ""
         reasons.append(
-            f"VRAM: {free_vram:.0f} MB free × {vram_safety:.0%} / "
+            f"VRAM: {free_vram:.0f} MB free{vram_note} × {vram_safety:.0%} / "
             f"({vram_mb:.0f} + {process_vram_mb:.0f} process) MB/job = {vram_limit}"
         )
 
@@ -456,6 +460,7 @@ def optimize_cluster_layout(
     process_vram_mb: float,
     worker_ram_mb: float,
     fixed_ram_mb: float = 0.0,
+    fixed_vram_mb: float = 0.0,
     max_jobs: int | None = None,
     ram_marginal_mb: float | None = None,
     hardware: HardwareBudget | None = None,
@@ -479,7 +484,7 @@ def optimize_cluster_layout(
         vram_mb: Tensor VRAM per concurrent unit (from the profile)
         ram_mb: RAM per concurrent unit (executor-specific — subprocess for MPS, actor for Ray)
         gpu_index: CUDA device ordinal
-        process_vram_mb, worker_ram_mb, fixed_ram_mb: See
+        process_vram_mb, worker_ram_mb, fixed_ram_mb, fixed_vram_mb: See
             :func:`estimate_max_parallel`. All from the profile.
         max_jobs: Hard cap on concurrent units (e.g. K, the number of actual jobs in the
             group). When set, the search re-optimises worker count for this cap so that
@@ -518,6 +523,7 @@ def optimize_cluster_layout(
             process_vram_mb=process_vram_mb,
             worker_ram_mb=worker_ram_mb,
             fixed_ram_mb=fixed_ram_mb,
+            fixed_vram_mb=fixed_vram_mb,
             verbose=False,
             _cached_ram=_cached_ram,
             _cached_vram=_cached_vram,

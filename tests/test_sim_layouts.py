@@ -25,10 +25,12 @@ PROFILE = {
     "ram_mb_ray": 1400.0,
     "ram_mb_ray_marginal": 1300.0,
     "vram_process_mb": 140.0,
+    "vram_process_compiled_mb": 300.0,
     "vram_process_mps_mb": 60.0,
+    "vram_process_mps_compiled_mb": 90.0,
 }
 
-HOST = {"ram_worker_mb": 200.0, "ram_ray_actor_mb": 150.0, "ram_ray_head_mb": 400.0}
+HOST = {"ram_worker_mb": 200.0, "ram_ray_head_mb": 400.0, "vram_mps_server_mb": 30.0}
 
 
 def _bucket(**pairs: dict) -> dict:
@@ -91,8 +93,8 @@ def test_the_layout_is_capped_by_the_job_count() -> None:
 
 
 def test_ray_fits_fewer_jobs_than_mps_for_the_same_profile() -> None:
-    """Ray pays a head process, a whole process's VRAM per actor and per-actor
-    RAM; an MPS client holds less. Same numbers, fewer slots."""
+    """Ray pays a head process and a whole actor per trial; an MPS client
+    holds less. Same numbers, fewer slots."""
     mps = sim.layout_for(PROFILE, "mp", K=64, compiled=False, hardware=BOX, host=HOST)
     ray = sim.layout_for(PROFILE, "ray", K=64, compiled=False, hardware=BOX, host=HOST)
     assert ray["jobs"] < mps["jobs"]
