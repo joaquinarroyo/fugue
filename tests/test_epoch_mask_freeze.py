@@ -230,10 +230,16 @@ def test_freezing_stops_coupled_weight_decay_too() -> None:
     assert not torch.allclose(param[1], active), "the others must keep decaying"
 
 
-def test_adamw_decoupled_weight_decay_is_stopped_too() -> None:
-    """AdamW shrinks weights from p alone, so a member with zero gradients and
-    zeroed moments would still decay. The benchmark's adamw entries carry no
-    kwargs, i.e. PyTorch's default weight_decay=0.01."""
+@pytest.mark.parametrize("decoupled", [False, True], ids=["adam", "adamw"])
+def test_freezing_stops_adam_and_adamw(decoupled: bool) -> None:
+    """Adam keeps stepping from its moving averages, and AdamW also shrinks
+    weights from p alone. The benchmark's adamw entries carry no kwargs, i.e.
+    PyTorch's default weight_decay=0.01.
+
+    The real step first is what gives the test its teeth: it fills the moments
+    and materialises ``.grad``. PyTorch skips a parameter whose ``.grad`` is
+    None, so without it nothing moves, frozen or not.
+    """
     param = torch.nn.Parameter(torch.ones(K, 4))
     opt = StackedAdam(
         [param],
@@ -241,15 +247,21 @@ def test_adamw_decoupled_weight_decay_is_stopped_too() -> None:
         beta1=torch.full((K,), 0.9),
         beta2=torch.full((K,), 0.999),
         eps=torch.full((K,), 1e-8),
-        weight_decay=torch.full((K,), 0.01),
-        decoupled=True,
+        weight_decay=torch.full((K,), 0.01 if decoupled else 0.0),
+        decoupled=decoupled,
     )
+    param.sum().backward()
+    opt.step()
+
     opt.freeze_sub(0)
     frozen = param[0].clone()
+    active = param[1].clone()
     for _ in range(4):
         opt.zero_grad(set_to_none=False)
         opt.step()
-    assert torch.equal(param[0], frozen)
+
+    assert torch.equal(param[0], frozen), "the frozen member moved"
+    assert not torch.allclose(param[1], active), "a zero gradient must not stop it"
 
 
 def test_freezing_one_member_leaves_the_others_untouched() -> None:
