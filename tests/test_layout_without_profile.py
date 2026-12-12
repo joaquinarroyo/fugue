@@ -70,13 +70,22 @@ def test_max_parallel_caps_an_unprofiled_run(unprofiled: None) -> None:
     assert units == 2
 
 
+def test_max_parallel_never_exceeds_the_jobs(unprofiled: None) -> None:
+    """Ray and MPS divide the card by this figure, and the CSV records it."""
+    strategy = _Strategy(max_parallel=8)
+    assert strategy.resolve_layout(_jobs(4), gpu_index=0)[0] == 4
+    assert strategy._apply_overrides(2, 1, K=4)[0] == 4
+
+
 def test_num_workers_is_honoured_without_a_profile(unprofiled: None) -> None:
     _, workers = _Strategy(num_workers=3).resolve_layout(_jobs(7), gpu_index=0)
     assert workers == 3
 
 
 def test_overrides_win_over_an_estimate(capsys: pytest.CaptureFixture) -> None:
-    units, workers = _Strategy(max_parallel=5, num_workers=1)._apply_overrides(2, 8)
+    units, workers = _Strategy(max_parallel=5, num_workers=1)._apply_overrides(
+        2, 8, K=7
+    )
     assert (units, workers) == (5, 1)
     out = capsys.readouterr().out
     assert "--max-parallel=5 overrides 2" in out

@@ -1289,34 +1289,26 @@ class _BucketState:
                     f"  [compile] {ref.model}: channels_last, as for one member",
                     flush=True,
                 )
-            try:
-                setattr(
-                    multi,
-                    target,
-                    _compile_forward(multi, target, ref.compile_mode, force_layout),
-                )
-                multi._compiled = True
-                print(
-                    f"  [compile] ok ({ref.model}.{target})",
-                    flush=True,
-                )
-            except Exception as exc:
-                print(
-                    f"  [compile] failed ({ref.model}.{target}): {exc}",
-                    flush=True,
-                )
-            if multi._compiled:
-                self.precompile_spec = _precompile_spec(
-                    multi,
-                    ref,
-                    target,
-                    force_layout,
-                    n_classes,
-                    in_shape,
-                    len(jobs),
-                    device,
-                    train_ds,
-                )
+            # A failure is raised, as in TrainingManager.maybe_compile: the row
+            # says compile=True and an eager bucket would not be that.
+            setattr(
+                multi,
+                target,
+                _compile_forward(multi, target, ref.compile_mode, force_layout),
+            )
+            multi._compiled = True
+            print(f"  [compile] ok ({ref.model}.{target})", flush=True)
+            self.precompile_spec = _precompile_spec(
+                multi,
+                ref,
+                target,
+                force_layout,
+                n_classes,
+                in_shape,
+                len(jobs),
+                device,
+                train_ds,
+            )
 
         rules = _adapt_template(multi)
         if rules:
@@ -1548,11 +1540,9 @@ class UnifiedTrainer:
         # Covers ensemble (E01-E06) and same-split HPO whenever they collapse
         # to one bucket.
         if single_bucket and states[0].can_run_lockstep:
-            t0 = time.time()
+            t0 = TrainingManager.clock(device)
             _run_lockstep(states[0], device)
-            if device.type == "cuda":
-                torch.cuda.synchronize(device)
-            T_group = time.time() - t0
+            T_group = TrainingManager.clock(device) - t0
             return _finalize(
                 states,
                 gpu_index,
@@ -1561,7 +1551,7 @@ class UnifiedTrainer:
                 _steady_after(states, device),
             )
 
-        t0 = time.time()
+        t0 = TrainingManager.clock(device)
         helpers: dict[int, subprocess.Popen[bytes]] = {}
         try:
             _launch_precompiles(states, helpers)
@@ -1585,11 +1575,9 @@ class UnifiedTrainer:
                     TrainingManager.mark_warmup_done(device)
         finally:
             _stop_precompiles(helpers)
-        # All bucket ambient streams may still hold pending kernels;
-        # synchronise once before eval reads weights.
-        if device.type == "cuda":
-            torch.cuda.synchronize(device)
-        T_group = time.time() - t0
+        # All bucket ambient streams may still hold pending kernels; the clock
+        # synchronises them, which eval also needs before it reads weights.
+        T_group = TrainingManager.clock(device) - t0
         return _finalize(
             states, gpu_index, T_group, device, _steady_after(states, device)
         )
@@ -2364,7 +2352,7 @@ def _step_bucket(
         )
 
     def _finish_sub(i: int) -> None:
-        s.finish_times[i] = time.time() - t0
+        s.finish_times[i] = TrainingManager.clock(device) - t0
         s.epoch_mask[i] = 0.0
         # Normalisation statistics are the case neither the mask nor the lr
         # covers: BatchNorm writes its buffers from the forward, and the
