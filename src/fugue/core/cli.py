@@ -29,6 +29,7 @@ from fugue.core.executors import (
 from fugue.core.workloads import build_workload, workload_class
 from fugue.helpers import paths
 from fugue.helpers.compiling import DEFAULT_COMPILE_MODE
+from fugue.helpers.experiments import config_id
 from fugue.helpers.registries import Registries
 from fugue.helpers.safety import DEFAULT_SAFETY
 
@@ -200,10 +201,6 @@ class ExperimentRunner:
         runs_dir = paths.runs_dir()
 
         for result in results:
-            if "error" in result:
-                print(f"  [ERROR] {result.get('job_id')}: {result.get('error')}")
-                continue
-
             if save_results:
                 ArtifactManager.append_individual(
                     result,
@@ -329,6 +326,10 @@ class ExperimentRunner:
             gpu_index=gpu_index,
             seed=seed,
         )
+
+        group_metrics["seed"] = seed
+        group_metrics["split_seed"] = split_seed
+        group_metrics["config_id"] = config_id(self._exp_config)
 
         # Save metrics and artifacts
         self.save_metrics(
