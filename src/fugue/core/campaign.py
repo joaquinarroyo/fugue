@@ -6,8 +6,8 @@ watchdog. They were bash because the CLI took one experiment at a time.
 
 WHY A SUBPROCESS PER CELL. Every measurement in this project was taken by a
 fresh process, and several of the numbers only mean anything under that
-assumption: ``core.cli`` wipes the TorchInductor cache at import so compile
-warmup is measured cold, the CUDA context starts clean, and the allocator has
+assumption: a compiled run wipes its TorchInductor cache before training so
+compile warmup is measured cold, the CUDA context starts clean, and the allocator has
 no fragmentation left over from the previous experiment. Looping in-process
 would quietly change all three. It is also what makes the watchdog possible:
 a hung cell can be killed and retried, which is not something a thread stuck

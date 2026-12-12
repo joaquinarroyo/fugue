@@ -198,7 +198,9 @@ class WorkloadStrategy(ABC):
             exp_id: Experiment ID (e.g., "E01")
             job_id: Unique job identifier
             split: SplitSpec defining data split strategy
-            overrides: Optional dictionary of config overrides
+            overrides: What this job sets differently from the experiment:
+                any hyperparameter, and its model or dataset when the
+                experiment trains several.
 
         Returns:
             JobSpec instance with complete training configuration
@@ -214,9 +216,9 @@ class WorkloadStrategy(ABC):
         lr = overrides.get("lr", cfg.get("lr"))
         amp = overrides.get("amp", cfg.get("amp", False))
 
-        if not batch_size or not epochs or not lr:
+        if not batch_size or not epochs or lr is None:
             raise ValueError(
-                f"Missing required training config for experiment {exp_id}. "
+                f"Missing required training config for {job_id} (experiment {exp_id}). "
                 f"Got batch_size={batch_size}, epochs={epochs}, lr={lr}. "
                 f"Please provide these in the registry or as overrides."
             )
@@ -235,8 +237,8 @@ class WorkloadStrategy(ABC):
         return JobSpec(
             job_id=job_id,
             exp_id=exp_id,
-            dataset=cfg["dataset"],
-            model=cfg["model"],
+            dataset=overrides.get("dataset") or cfg["dataset"],
+            model=overrides.get("model") or cfg["model"],
             batch_size=batch_size,
             epochs=epochs,
             lr=lr,
@@ -246,6 +248,7 @@ class WorkloadStrategy(ABC):
             optimizer_kwargs=opt_kw,
             task=task,
             compile=compile,
+            grad_clip=overrides.get("grad_clip", cfg.get("grad_clip")),
             # Sorted so the same call builds the same frozen job twice, which
             # is what lets two of them compare equal.
             extra=tuple(sorted((extra or {}).items())),
@@ -409,7 +412,6 @@ class MultiModelWorkload(WorkloadStrategy):
         """
         from fugue.helpers.registries import Registries
         from fugue.helpers.splitting import SplitSpec
-        from fugue.helpers.training import JobSpec
 
         cfg = Registries.RUNS[exp_id]
         models = cfg.get("models")
@@ -429,48 +431,14 @@ class MultiModelWorkload(WorkloadStrategy):
                     f"(experiment {exp_id}, index {idx})"
                 )
 
-            batch_size = entry.get("batch_size", cfg.get("batch_size"))
-            epochs = entry.get("epochs", cfg.get("epochs"))
-            lr = entry.get("lr", cfg.get("lr"))
-            amp = entry.get("amp", cfg.get("amp", False))
-            opt_name = entry.get("optimizer", cfg.get("optimizer", "adamw"))
-            raw_opt_kw = entry.get("optimizer_kwargs", cfg.get("optimizer_kwargs", {}))
-            task = entry.get("task", cfg.get("task", "classification"))
-            grad_clip = entry.get("grad_clip", cfg.get("grad_clip"))
-
-            if not batch_size or not epochs or lr is None:
-                raise ValueError(
-                    f"Missing batch_size/epochs/lr for entry {idx} of {exp_id}"
-                )
-
-            opt_kw = (
-                tuple(raw_opt_kw.items())
-                if isinstance(raw_opt_kw, dict)
-                else tuple(raw_opt_kw)
-            )
-
             jobs.append(
-                JobSpec(
-                    job_id=f"{exp_id}_m{idx}_{model_name}",
+                self._make_job(
                     exp_id=exp_id,
-                    dataset=dataset,
-                    model=model_name,
-                    batch_size=batch_size,
-                    epochs=epochs,
-                    lr=lr,
+                    job_id=f"{exp_id}_m{idx}_{model_name}",
                     split=SplitSpec(kind="fixed"),
-                    amp=amp,
-                    optimizer=opt_name,
-                    optimizer_kwargs=opt_kw,
-                    task=task,
+                    overrides={**entry, "model": model_name},
                     compile=compile,
-                    grad_clip=grad_clip,
-                    # This workload builds its jobs itself — each entry brings
-                    # its own model, dataset and hyperparameters, which is what
-                    # ``_make_job`` cannot express. The ``extra`` channel is
-                    # still wired, so a workload written from this one as a
-                    # template can declare ``records`` and have it arrive.
-                    extra=tuple(sorted((entry.get("extra") or {}).items())),
+                    extra=entry.get("extra"),
                 )
             )
         return jobs

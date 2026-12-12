@@ -183,9 +183,6 @@ def test_the_mode_survives_the_trip_through_ray() -> None:
     d = TrainingManager.job_to_ray_dict(job, seed=0, gpu_index=0)
     restored, _, _ = TrainingManager.ray_dict_to_job(d)
     assert restored.compile_mode == "max-autotune"
-    assert TrainingManager.serialized_job_record_fields(d)["compile_mode"] == (
-        "max-autotune"
-    )
 
 
 def test_a_compile_failure_is_raised(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -298,3 +295,52 @@ def test_the_round_trip_keeps_keep_last_batch() -> None:
     )
     assert restored.drop_last is False
     assert TrainingManager.job_record_fields(job)["drop_last"] is False
+
+
+def test_an_epoch_hook_stays_out_of_the_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pruning scheduler's validation runs between epochs: the time and the
+    memory window stop before it and restart after it."""
+    now = [0.0]
+    steady = iter([100.0, 90.0])
+    windows: list[float] = []
+
+    def epoch(*args: object) -> None:
+        now[0] += 10
+
+    monkeypatch.setattr(TrainingManager, "clock", lambda device: now[0])
+    monkeypatch.setattr(TrainingManager, "_run_one_epoch", epoch)
+    monkeypatch.setattr(TrainingManager, "steady_vram_mb", lambda device: next(steady))
+    monkeypatch.setattr(
+        TrainingManager, "mark_warmup_done", lambda device: windows.append(now[0])
+    )
+    seen: list[tuple] = []
+
+    def validate(*figures: object) -> None:
+        seen.append(figures)
+        now[0] += 5
+
+    job = dataclasses.replace(_job(), epochs=3)
+    model = torch.nn.Linear(2, 2)
+    result = TrainingManager.train_epochs(
+        job, model, [], CPU, "cpu", after_epoch=validate
+    )
+    assert seen == [(0, 10.0, None), (1, 20.0, 100.0), (2, 30.0, 100.0)]
+    assert windows == [15.0, 30.0, 45.0]
+    assert result == (30.0, 100.0)
+
+
+def test_without_a_hook_the_window_opens_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    windows: list[int] = []
+    monkeypatch.setattr(TrainingManager, "_run_one_epoch", lambda *a: None)
+    monkeypatch.setattr(TrainingManager, "steady_vram_mb", lambda device: 70.0)
+    monkeypatch.setattr(
+        TrainingManager, "mark_warmup_done", lambda device: windows.append(1)
+    )
+    model = torch.nn.Linear(2, 2)
+    for epochs, steady in ((3, 70.0), (1, None)):
+        windows.clear()
+        job = dataclasses.replace(_job(), epochs=epochs)
+        _, got = TrainingManager.train_epochs(job, model, [], CPU, "cpu")
+        assert (got, windows) == (steady, [1])

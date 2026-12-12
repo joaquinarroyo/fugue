@@ -10,6 +10,7 @@ import pytest
 
 from fugue.helpers import hardware
 from fugue.helpers.hardware import (
+    HardwareBudget,
     HardwareInfo,
     estimate_max_parallel,
     optimize_cluster_layout,
@@ -191,3 +192,18 @@ def test_get_gpu_key_handles_unknown_vendor(monkeypatch) -> None:
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda i=0: "Some Random GPU")
     assert HardwareInfo.get_gpu_key(0) == "nvidia-some-random-gpu"
+
+
+def test_a_layout_where_nothing_fits_says_so(capsys) -> None:
+    """It launches one unit anyway, and the OOM came with no explanation."""
+    tight = HardwareBudget(cpus=4, ram_mb=100_000, vram_mb=500)
+    out = optimize_cluster_layout(
+        vram_mb=1000,
+        ram_mb=1000,
+        gpu_index=0,
+        process_vram_mb=100,
+        worker_ram_mb=100,
+        hardware=tight,
+    )
+    assert out == {"jobs": 1, "workers": 0}
+    assert "Not even one unit fits" in capsys.readouterr().out

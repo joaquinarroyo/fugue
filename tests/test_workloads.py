@@ -256,3 +256,20 @@ def test_an_hpo_config_without_a_search_space_is_refused() -> None:
     args = argparse.Namespace(k=3, search_space=None, model=["m"], dataset=["d"])
     with _pytest.raises(SystemExit, match="--search-space"):
         workload_class("hpo").adhoc_config({"model": "m", "dataset": "d"}, args)
+
+
+def test_a_top_level_grad_clip_reaches_every_workload(monkeypatch) -> None:
+    """Only multi_model read it: the others trained without clipping."""
+    base = {"dataset": "mnist", "model": "mlp", "batch_size": 8, "epochs": 1}
+    cfg = {**base, "lr": 0.1, "committee_size": 2, "grad_clip": 0.5}
+    monkeypatch.setitem(Registries.RUNS, "E_FAKE_CLIP", cfg)
+    jobs = EnsembleWorkload().generate_jobs("E_FAKE_CLIP")
+    assert [j.grad_clip for j in jobs] == [0.5, 0.5]
+
+
+def test_multi_model_rejects_an_unknown_task(monkeypatch) -> None:
+    entry = {"name": "mlp", "dataset": "mnist", "task": "nope"}
+    cfg = {"type": "multi_model", "batch_size": 8, "epochs": 1, "lr": 0.1}
+    monkeypatch.setitem(Registries.RUNS, "E_FAKE_TASK", {**cfg, "models": [entry]})
+    with pytest.raises(ValueError, match="nope"):
+        MultiModelWorkload().generate_jobs("E_FAKE_TASK")

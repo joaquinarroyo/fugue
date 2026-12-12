@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import torch
@@ -97,12 +97,23 @@ class RayExecutor(ExecutionStrategy):
 
     @classmethod
     def ram_first(cls, profile: dict, compiled: bool) -> float:
-        """An actor costs more than a subprocess; falls back when unprofiled."""
-        return cls._ray_ram(profile, compiled)
+        """An actor costs more than a subprocess; falls back to the
+        subprocess's figure when the actor's was not profiled."""
+        if compiled and "ram_mb_ray_compiled" in profile:
+            return profile["ram_mb_ray_compiled"]
+        if not compiled and "ram_mb_ray" in profile:
+            return profile["ram_mb_ray"]
+        return super().ram_first(profile, compiled)
 
     @classmethod
     def ram_marginal(cls, profile: dict, compiled: bool) -> float | None:
-        return cls._ray_ram_marginal(profile, compiled)
+        """None for compiled jobs, so each actor is charged ``ram_first``.
+
+        torch.compile spawns triton daemon subprocesses per actor; when N
+        actors compile simultaneously each pays the full compilation spike
+        independently, so there is no page-cache sharing to model.
+        """
+        return None if compiled else profile.get("ram_mb_ray_marginal")
 
     @classmethod
     def required_host_fields(cls) -> tuple[str, ...]:
@@ -120,20 +131,6 @@ class RayExecutor(ExecutionStrategy):
         """
         return float(host["ram_ray_head_mb"])
 
-    def _estimate_parallelism(
-        self, jobs: list[JobSpec], gpu_index: int
-    ) -> tuple[int, int, int]:
-        """``(eff_parallel, effective_nw, cpu_per_trial)`` for this group.
-
-        The layout is the shared policy (:meth:`resolve_layout`): with a
-        complete profile, one process per trial after the head node's RAM;
-        otherwise every trial at once. Heterogeneous jobs
-        (multi_model) use the heaviest per-job VRAM/RAM as the slot cost.
-        """
-        eff_parallel, effective_nw = self.resolve_layout(jobs, gpu_index)
-        cpu_per_trial = max(1, (os.cpu_count() or 4) // max(1, eff_parallel))
-        return eff_parallel, effective_nw, cpu_per_trial
-
     def _execute_tasks(
         self,
         jobs: list[JobSpec],
@@ -141,7 +138,6 @@ class RayExecutor(ExecutionStrategy):
         seed: int,
         effective_nw: int,
         eff_parallel: int,
-        cpu_per_trial: int,
     ) -> list[dict[str, Any]]:
         """All workloads: eff_parallel pre-warmed actors share CUDA context
         and dataset across all K jobs, eliminating per-job cold-start overhead."""
@@ -197,40 +193,30 @@ class RayExecutor(ExecutionStrategy):
             median    – MedianStoppingRule (stops trials below running median).
             hyperband – HyperBandScheduler (synchronous successive halving).
         """
-        from ray.tune.schedulers import (
-            ASHAScheduler,
-            FIFOScheduler,
-            HyperBandScheduler,
-            MedianStoppingRule,
-        )
+        from ray.tune import schedulers
 
-        name = name.lower()
-        if name == "fifo":
-            return FIFOScheduler()
-        elif name == "asha":
-            return ASHAScheduler(
-                metric="val_loss",
-                mode="min",
+        judged = {"metric": "val_loss", "mode": "min"}
+        makers: dict[str, Callable[[], Any]] = {
+            "fifo": lambda: schedulers.FIFOScheduler(),
+            "asha": lambda: schedulers.ASHAScheduler(
                 max_t=max_epochs,
                 grace_period=grace_period,
                 reduction_factor=2,
-            )
-        elif name == "median":
-            return MedianStoppingRule(
-                metric="val_loss",
-                mode="min",
-                grace_period=grace_period,
-            )
-        elif name == "hyperband":
-            return HyperBandScheduler(
-                metric="val_loss",
-                mode="min",
-                max_t=max_epochs,
-            )
-        else:
+                **judged,
+            ),
+            "median": lambda: schedulers.MedianStoppingRule(
+                grace_period=grace_period, **judged
+            ),
+            "hyperband": lambda: schedulers.HyperBandScheduler(
+                max_t=max_epochs, **judged
+            ),
+        }
+        maker = makers.get(name.lower())
+        if maker is None:
             raise ValueError(
-                f"Unknown scheduler '{name}'. Supported: fifo, asha, median, hyperband"
+                f"Unknown scheduler {name!r}. Supported: {', '.join(makers)}"
             )
+        return maker()
 
     def _execute_hpo(
         self,
@@ -318,53 +304,31 @@ class RayExecutor(ExecutionStrategy):
             job_id = (tune_result.config or {}).get("job_dict", {}).get("job_id", "?")
             raise RuntimeError(f"Ray Tune trial {job_id} failed: {error}")
         metrics = tune_result.metrics or {}
-        config = tune_result.config or {}
-        job_dict = config.get("job_dict", {})
-        epochs_run = int(metrics.get("epoch", 0)) + 1
-        max_epochs = job_dict.get("epochs", epochs_run)
-        early_stopped = epochs_run < max_epochs
-        total_time_s = float(metrics.get("total_time_s", 0.0))
-        total_samples = int(metrics.get("total_samples", 0))
-        throughput_sps = total_samples / total_time_s if total_time_s > 0 else 0.0
-        return {
-            "job_id": job_dict.get("job_id"),
-            "exp_id": job_dict.get("exp_id"),
-            "config": {
-                "dataset": job_dict.get("dataset"),
-                "model": job_dict.get("model"),
-                "batch_size": job_dict.get("batch_size"),
-                "epochs": job_dict.get("epochs"),
-                "lr": job_dict.get("lr"),
-                "amp": job_dict.get("amp"),
-            },
-            "compile": job_dict.get("compile", False),
-            "total_time_s": total_time_s,
-            "total_samples": total_samples,
-            "throughput_sps": throughput_sps,
-            "gpu_util_mean": None,
-            "gpu_util_max": None,
-            "vram_peak_mb": None,
-            "vram_steady_mb": metrics.get("vram_steady_mb"),
-            "pid": metrics.get("pid"),
-            "energy_j": None,
+        # The seed the trial ran with, and its split_id, which is the trial id.
+        job, seed, _ = TrainingManager.ray_dict_to_job(tune_result.config["job_dict"])
+        return TrainingManager.job_result(
+            job,
+            seed=seed,
+            pid=metrics.get("pid"),
+            total_time_s=float(metrics.get("total_time_s", 0.0)),
+            total_samples=int(metrics.get("total_samples", 0)),
             # Only FIFO trials evaluate the train side; a pruning scheduler's
             # trials report validation only, every epoch.
-            "final_train_loss": metrics.get("train_loss"),
-            "final_train_acc": metrics.get("train_acc"),
-            "final_val_loss": metrics.get("val_loss"),
-            "final_val_acc": metrics.get("val_acc"),
-            "gpu_samples": [],
+            train_metrics={
+                "loss": metrics.get("train_loss"),
+                "acc": metrics.get("train_acc"),
+            },
+            val_metrics={
+                "loss": metrics.get("val_loss"),
+                "acc": metrics.get("val_acc"),
+            },
+            vram_steady_mb=metrics.get("vram_steady_mb"),
             # The card this ran on, not device 0: hardcoded, every HPO row of a
             # `--gpu 1` run recorded the name, driver and VRAM of a card it
             # never touched.
-            "env": HardwareInfo.get_env_info(gpu_index=gpu_index),
-            "seed": job_dict.get("seed"),
-            "early_stopped": early_stopped,
-            "epochs_run": epochs_run,
-            # Under a scheduler, split_id is the trial id — the value that
-            # should stop living inside job_id as text.
-            **TrainingManager.serialized_job_record_fields(job_dict),
-        }
+            env=HardwareInfo.get_env_info(gpu_index=gpu_index),
+            epochs_run=int(metrics.get("epoch", 0)) + 1,
+        )
 
     def execute(
         self,
@@ -410,9 +374,7 @@ class RayExecutor(ExecutionStrategy):
         head_overhead_mb = (
             float(budget.host["ram_ray_head_mb"]) if budget is not None else None
         )
-        eff_parallel, effective_nw, cpu_per_trial = self._estimate_parallelism(
-            jobs, gpu_index
-        )
+        eff_parallel, effective_nw = self.layout_for(jobs, gpu_index, budget)
 
         _obj_store_mb = 78  # Ray minimum; job dicts are ~1KB each
         # Its own session directory, so removing it below cannot take another
@@ -438,8 +400,7 @@ class RayExecutor(ExecutionStrategy):
             group_mon.start()
             t0 = time.perf_counter()
 
-            exp_type = Registries.RUNS.get(jobs[0].exp_id, {}).get("type")
-            scheduled = _uses_trial_scheduler(exp_type)
+            scheduled = _uses_trial_scheduler(self.workload)
             if scheduled:
                 print(f"  [ray] scheduler={self._scheduler}")
                 results = self._execute_hpo(
@@ -447,7 +408,7 @@ class RayExecutor(ExecutionStrategy):
                 )
             else:
                 results = self._execute_tasks(
-                    jobs, gpu_index, seed, effective_nw, eff_parallel, cpu_per_trial
+                    jobs, gpu_index, seed, effective_nw, eff_parallel
                 )
 
             T_group = time.perf_counter() - t0
@@ -631,38 +592,17 @@ class TrainActor:
             ),
         )
 
-        result = {
-            "job_id": job.job_id,
-            "exp_id": job.exp_id,
-            "pid": os.getpid(),
-            "config": {
-                "dataset": job.dataset,
-                "model": job.model,
-                "batch_size": job.batch_size,
-                "epochs": job.epochs,
-                "lr": job.lr,
-                "amp": job.amp,
-            },
-            "total_time_s": total_time_s,
-            "total_samples": train_size * job.epochs,
-            "throughput_sps": (train_size * job.epochs) / total_time_s,
-            "gpu_util_mean": None,
-            "gpu_util_max": None,
-            "vram_peak_mb": None,
-            "vram_steady_mb": steady_vram_mb,
-            "energy_j": None,
-            "compile": job.compile,
-            "early_stopped": False,
-            "epochs_run": job.epochs,
-            "final_train_loss": train_metrics["loss"],
-            "final_train_acc": train_metrics["acc"],
-            "final_val_loss": val_metrics["loss"],
-            "final_val_acc": val_metrics["acc"],
-            "gpu_samples": [],
-            "env": HardwareInfo.get_env_info(gpu_index=self.gpu_index),
-            "seed": seed,
-            **TrainingManager.job_record_fields(job),
-        }
+        result = TrainingManager.job_result(
+            job,
+            seed=seed,
+            pid=os.getpid(),
+            total_time_s=total_time_s,
+            total_samples=train_size * job.epochs,
+            train_metrics=train_metrics,
+            val_metrics=val_metrics,
+            vram_steady_mb=steady_vram_mb,
+            env=HardwareInfo.get_env_info(gpu_index=self.gpu_index),
+        )
 
         # Free per-job objects; dataset and CUDA context stay alive in actor
         del model
@@ -722,91 +662,57 @@ class HpoTrainable:
             drop_last=job.drop_last,
         )
 
-        opt, scaler, crit = TrainingManager._make_optimizer_scaler_crit(
-            job, model, device
-        )
         train_size = TrainingManager.trained_samples(train_loader, len(train_subset))
-        # Training time only, which is what every other execution path reports.
-        # The per-epoch validation this trainable runs is the scheduler's input,
-        # not the workload: `_run_training_loop` — used by seq, mp and Ray's own
-        # ActorPool — stops its clock before evaluating, so leaving it in here
-        # made `total_time_s` and `throughput_sps` mean one thing for the ray
-        # rows of an experiment and another for the seq and mp rows of the same
-        # one. Accumulated per epoch rather than measured from a single t0,
-        # since the eval has to be excluded once per epoch.
-        elapsed = 0.0
-        # A pruning scheduler decides from the validation of every epoch. FIFO
-        # reads none of it: validating each epoch was work only the ray rows of
-        # an HPO experiment paid, in the one configuration that compares
-        # directly with seq, mp and the unified model, which train every trial
-        # to the end and evaluate once.
-        if not config.get("evaluate_each_epoch", True):
-            for epoch in range(job.epochs):
-                t0 = TrainingManager.clock(device)
-                TrainingManager._run_one_epoch(
-                    model, train_loader, opt, scaler, crit, device, device_type, job
-                )
-                elapsed += TrainingManager.clock(device) - t0
-                print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
-                if epoch == 0:
-                    TrainingManager.mark_warmup_done(device)
-            steady_vram_mb = (
-                TrainingManager.steady_vram_mb(device) if job.epochs > 1 else None
-            )
-            # The same two passes as _run_training_loop, in the same order.
-            train_metrics = TrainingManager._evaluate(
-                model,
-                TrainingManager.make_eval_loader(
-                    train_eval, job.batch_size, num_workers, device, seed
-                ),
-                device,
-                task=job.task,
-                amp=job.amp,
-            )
-            val_metrics = TrainingManager._evaluate(
-                model, val_loader, device, task=job.task, amp=job.amp
-            )
+
+        def report(
+            epoch: int, seconds: float, steady: float | None, **metrics: float
+        ) -> None:
             ray.tune.report(
                 {
-                    "val_loss": val_metrics["loss"],
-                    "val_acc": val_metrics["acc"],
-                    "train_loss": train_metrics["loss"],
-                    "train_acc": train_metrics["acc"],
-                    "epoch": job.epochs - 1,
-                    "total_time_s": elapsed,
-                    "total_samples": train_size * job.epochs,
-                    "vram_steady_mb": steady_vram_mb,
-                    "pid": os.getpid(),
-                }
-            )
-            return
-        # Validated every epoch: the steady peak is read after each epoch's
-        # training and the window restarts after its validation, so the
-        # scheduler's evaluation passes stay out of it as they do elsewhere.
-        steady: float | None = None
-        for epoch in range(job.epochs):
-            t0 = TrainingManager.clock(device)
-            TrainingManager._run_one_epoch(
-                model, train_loader, opt, scaler, crit, device, device_type, job
-            )
-            elapsed += TrainingManager.clock(device) - t0
-            print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
-            if epoch > 0:
-                now = TrainingManager.steady_vram_mb(device)
-                if now is not None:
-                    steady = now if steady is None else max(steady, now)
-            val_metrics = TrainingManager._evaluate(
-                model, val_loader, device, task=job.task, amp=job.amp
-            )
-            TrainingManager.mark_warmup_done(device)
-            ray.tune.report(
-                {
-                    "val_loss": val_metrics["loss"],
-                    "val_acc": val_metrics["acc"],
+                    **metrics,
                     "epoch": epoch,
-                    "total_time_s": elapsed,
+                    "total_time_s": seconds,
                     "total_samples": train_size * (epoch + 1),
                     "vram_steady_mb": steady,
                     "pid": os.getpid(),
                 }
             )
+
+        # A pruning scheduler decides from the validation of every epoch. FIFO
+        # reads none of it: validating each epoch was work only the ray rows of
+        # an HPO experiment paid, in the one configuration that compares
+        # directly with seq, mp and the unified model, which train every trial
+        # to the end and evaluate once.
+        if config.get("evaluate_each_epoch", True):
+
+            def validate(epoch: int, seconds: float, steady: float | None) -> None:
+                val = TrainingManager._evaluate(
+                    model, val_loader, device, task=job.task, amp=job.amp
+                )
+                report(epoch, seconds, steady, val_loss=val["loss"], val_acc=val["acc"])
+
+            TrainingManager.train_epochs(
+                job, model, train_loader, device, device_type, after_epoch=validate
+            )
+            return
+
+        seconds, train, val, steady = TrainingManager._run_training_loop(
+            job,
+            model,
+            train_loader,
+            val_loader,
+            device,
+            device_type,
+            train_eval_loader=TrainingManager.make_eval_loader(
+                train_eval, job.batch_size, num_workers, device, seed
+            ),
+        )
+        report(
+            job.epochs - 1,
+            seconds,
+            steady,
+            val_loss=val["loss"],
+            val_acc=val["acc"],
+            train_loss=train["loss"],
+            train_acc=train["acc"],
+        )
