@@ -479,15 +479,15 @@ class ExecutionStrategy(ABC):
     @staticmethod
     def _vram_fits(
         required_mb: float, gpu_index: int, safety: float = DEFAULT_SAFETY
-    ) -> bool:
+    ) -> bool | None:
         """Whether ``required_mb`` is at most ``safety``× the free VRAM on ``gpu_index``.
 
-        Returns True when NVML cannot be queried (no way to validate, optimistic
-        behaviour matching the rest of the codebase).
+        None when the free VRAM cannot be read: not an answer, and the caller
+        decides what to do without one.
         """
         free = get_free_vram_mb(gpu_index)
         if free is None:
-            return True
+            return None
         return required_mb <= free * safety
 
     # ── What a profiled pair costs this executor ─────────────────────────────
