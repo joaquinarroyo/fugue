@@ -985,6 +985,8 @@ def _homogeneity_key(job: JobSpec) -> tuple:
         job.task,
         job.amp,
         job.optimizer,
+        # Clipping is applied to a bucket as a whole, with one norm.
+        job.grad_clip,
     )
 
 
@@ -992,7 +994,7 @@ def group_by_homogeneity(jobs: list[JobSpec]) -> list[list[JobSpec]]:
     """Partition ``jobs`` into buckets that share architecture and batch shape.
 
     Within a bucket all jobs match on (dataset, model, batch_size, task, amp,
-    optimizer) — i.e. they can be wrapped in a single ``MultiModel`` and fed a
+    optimizer, grad_clip) — i.e. they can be wrapped in a single ``MultiModel`` and fed a
     fused forward.  Fields that the bucket allows to differ are exactly the
     ones CV / HPO need to vary: ``split``, ``lr``, ``optimizer_kwargs``, and
     ``epochs``.
