@@ -12,7 +12,6 @@ from fugue.helpers.compiling import recorded_compile_mode
 from fugue.helpers.hardware import (
     HardwareBudget,
     estimate_max_parallel,
-    get_free_vram_mb,
     optimize_cluster_layout,
     workers_for_concurrency,
 )
@@ -466,20 +465,6 @@ class ExecutionStrategy(ABC):
             "num_workers": effective_nw,
             **recorded,
         }
-
-    @staticmethod
-    def _vram_fits(
-        required_mb: float, gpu_index: int, safety: float = DEFAULT_SAFETY
-    ) -> bool | None:
-        """Whether ``required_mb`` is at most ``safety``× the free VRAM on ``gpu_index``.
-
-        None when the free VRAM cannot be read: not an answer, and the caller
-        decides what to do without one.
-        """
-        free = get_free_vram_mb(gpu_index)
-        if free is None:
-            return None
-        return required_mb <= free * safety
 
     # ── What a profiled pair costs this executor ─────────────────────────────
     # The same measured pair costs different host RAM depending on who runs it:
