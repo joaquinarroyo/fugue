@@ -368,3 +368,16 @@ def test_expand_stamps_the_signature_only_where_it_is_recorded(monkeypatch) -> N
     # Derived from the flags rather than handed in: seq records nothing, and
     # the unified model records what this invocation actually asks for.
     assert [c.signature for c in cells] == ["", "vf:1,s:0,fl:1"]
+
+
+def test_resume_stops_when_the_card_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Another card's rows counted as done, and the cells were skipped."""
+    from fugue.core import campaign
+
+    monkeypatch.setattr(campaign, "_current_gpu_name", lambda gpu_index: None)
+    cell = campaign.Cell(exp="E01", executor="seq", compile=False)
+    matrix = campaign.Matrix(cells=[cell], resume=True)
+    assert campaign.run_matrix(matrix) == 2
+    assert "--resume" in capsys.readouterr().err
