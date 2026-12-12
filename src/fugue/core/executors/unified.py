@@ -799,57 +799,6 @@ class MultiModel(nn.Module):
         return state
 
 
-def _build_job_result(
-    job: JobSpec,
-    *,
-    train_metrics: dict[str, float],
-    val_metrics: dict[str, float],
-    total_time_s: float,
-    total_samples: int,
-    env_info: dict[str, Any],
-    seed: int,
-    vram_steady_mb: float | None = None,
-) -> dict[str, Any]:
-    """Canonical per-job benchmark result dict for the unified executor.
-
-    Schema mirrors ``TrainingManager.train_one`` so ``ArtifactManager`` writes
-    the same columns regardless of executor.  GPU stats are ``None`` because
-    the unified executor only monitors at the group level.
-    """
-    return {
-        "job_id": job.job_id,
-        "exp_id": job.exp_id,
-        "pid": os.getpid(),
-        "config": {
-            "dataset": job.dataset,
-            "model": job.model,
-            "batch_size": job.batch_size,
-            "epochs": job.epochs,
-            "lr": job.lr,
-            "amp": job.amp,
-        },
-        "total_time_s": total_time_s,
-        "total_samples": total_samples,
-        "throughput_sps": (total_samples / total_time_s) if total_time_s > 0 else 0.0,
-        "gpu_util_mean": None,
-        "gpu_util_max": None,
-        "vram_peak_mb": None,
-        "vram_steady_mb": vram_steady_mb,
-        "energy_j": None,
-        "compile": job.compile,
-        "early_stopped": False,
-        "epochs_run": job.epochs,
-        "final_train_loss": train_metrics["loss"],
-        "final_train_acc": train_metrics["acc"],
-        "final_val_loss": val_metrics["loss"],
-        "final_val_acc": val_metrics["acc"],
-        "gpu_samples": [],
-        "env": env_info,
-        "seed": seed,
-        **TrainingManager.job_record_fields(job),
-    }
-
-
 def _setup_device(gpu_index: int) -> tuple[torch.device, str]:
     device, device_type = Utils.get_device(gpu_index)
     if device.type == "cuda":
@@ -1664,13 +1613,14 @@ def _finalize(
                 _ft = s.finish_times[i]
                 t_done = _ft if _ft is not None else T_group
                 results.append(
-                    _build_job_result(
+                    TrainingManager.job_result(
                         job,
+                        pid=os.getpid(),
                         train_metrics=train_metrics_list[i],
                         val_metrics=val_metrics_list[i],
                         total_time_s=t_done,
                         total_samples=s.sizes[i] * job.epochs,
-                        env_info=env_info,
+                        env=env_info,
                         seed=s.seeds[i],
                         vram_steady_mb=steady_vram_mb,
                     )
@@ -1681,13 +1631,14 @@ def _finalize(
                 _ft = s.finish_times[i]
                 t_done = _ft if _ft is not None else T_group
                 results.append(
-                    _build_job_result(
+                    TrainingManager.job_result(
                         job,
+                        pid=os.getpid(),
                         train_metrics=train_metrics_list[i],
                         val_metrics=val_metrics_list[i],
                         total_time_s=t_done,
                         total_samples=s.sizes[i] * job.epochs,
-                        env_info=env_info,
+                        env=env_info,
                         seed=s.seeds[i],
                         vram_steady_mb=steady_vram_mb,
                     )
@@ -1723,13 +1674,14 @@ def _finalize(
                     sub_for_eval, s.val_loaders[i], device, task=job.task, amp=job.amp
                 )
                 results.append(
-                    _build_job_result(
+                    TrainingManager.job_result(
                         job,
+                        pid=os.getpid(),
                         train_metrics=train_m,
                         val_metrics=val_m,
                         total_time_s=t_done,
                         total_samples=s.sizes[i] * job.epochs,
-                        env_info=env_info,
+                        env=env_info,
                         seed=s.seeds[i],
                         vram_steady_mb=steady_vram_mb,
                     )

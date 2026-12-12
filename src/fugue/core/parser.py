@@ -116,7 +116,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     adhoc.add_argument(
         "--k",
-        type=int,
+        type=_positive_int,
         default=3,
         metavar="N",
         help="Committee members / CV folds (HPO takes its count from the search space)",
@@ -127,8 +127,8 @@ def build_parser() -> argparse.ArgumentParser:
         default="classification",
         help="What the model learns: decides the loss and what 'accuracy' means",
     )
-    adhoc.add_argument("--epochs", type=int, default=5, metavar="N")
-    adhoc.add_argument("--batch-size", type=int, default=128, metavar="N")
+    adhoc.add_argument("--epochs", type=_positive_int, default=5, metavar="N")
+    adhoc.add_argument("--batch-size", type=_positive_int, default=128, metavar="N")
     adhoc.add_argument("--lr", type=float, default=0.01, metavar="F")
     adhoc.add_argument("--optimizer", default="adamw", metavar="NAME")
     adhoc.add_argument(

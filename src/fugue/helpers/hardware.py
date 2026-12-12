@@ -516,6 +516,7 @@ def optimize_cluster_layout(
     _cached_vram = budget.vram_mb
 
     best: dict = {"jobs": 1, "workers": 0}
+    fits = False
 
     # Workers per loader top out at the CPU count: the most PyTorch itself
     # suggests for one DataLoader (it warns past len(os.sched_getaffinity(0))).
@@ -547,6 +548,7 @@ def optimize_cluster_layout(
         # feasible count and lost only on having fewer workers.
         if hw_jobs < 1:
             continue
+        fits = True
         effective = min(max_jobs, hw_jobs) if max_jobs is not None else hw_jobs
         # More workers on a tie, which is right once the ties are only between
         # counts that fit: when the cap is what binds rather than the hardware,
@@ -559,6 +561,12 @@ def optimize_cluster_layout(
         if (effective, w) > (best["jobs"], best["workers"]):
             best = {"jobs": effective, "workers": w}
 
+    if verbose and not fits:
+        print(
+            f"  [WARN] Not even one unit fits in what is free "
+            f"({budget.describe()}): launching one with no DataLoader workers "
+            f"anyway, which may run out of memory."
+        )
     if verbose:
         print(
             f"  [AUTO] optimize_cluster_layout -> parallel={best['jobs']}, workers={best['workers']}"

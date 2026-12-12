@@ -76,7 +76,6 @@ class ExperimentRunner:
         self._exp_config: dict[str, Any] = dict()
         self._exp_id: str | None = None
         self._mode: str | None = None
-        self._runs: dict[str, dict[str, Any]] = Registries.RUNS
 
     def set_workload_strategy(self, strategy: WorkloadStrategy):
         """
@@ -159,6 +158,7 @@ class ExperimentRunner:
                 "Executor strategy not set. Call set_executor_strategy() first."
             )
 
+        self._executor_strategy.workload = self._mode
         return self._executor_strategy.execute(
             jobs=jobs,
             gpu_index=gpu_index,
@@ -184,7 +184,7 @@ class ExperimentRunner:
             save_results: Whether to save results to disk
 
         Returns:
-            Tuple of (group_id, group_dir)
+            Tuple of (group_id, the directory the CSVs are in)
         """
         from fugue.helpers.artifacts import ArtifactManager
 
@@ -423,7 +423,7 @@ class ExperimentRunner:
                     errors.append(f"{exp_id}: model {model!r} is not registered")
                 if dataset.lower() not in datasets:
                     errors.append(f"{exp_id}: dataset {dataset!r} is not registered")
-                key = f"{model.lower()}__{dataset.lower()}"
+                key = Registries.pair_key(model, dataset)
                 if key not in profiles:
                     warnings_.append(
                         f"{exp_id}: no RAM/VRAM profile for {key!r} — it will "

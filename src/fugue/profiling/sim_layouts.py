@@ -81,7 +81,7 @@ def experiment_plan(
         model, dataset = pairs[0]
         if not model or not dataset:
             continue
-        key = f"{model.lower()}__{dataset.lower()}"
+        key = Registries.pair_key(model, dataset)
         plan.append((exp_id, key, jobs))
     return plan
 
@@ -373,7 +373,7 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     plan = None
     if args.model:
-        key = f"{args.model.lower()}__{args.dataset.lower()}"
+        key = Registries.pair_key(args.model, args.dataset)
         if key not in profiled:
             raise SystemExit(
                 f"fugue simulate: no profile for {key!r}. Measure it with "

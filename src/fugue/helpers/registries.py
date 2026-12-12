@@ -381,9 +381,14 @@ class Registries(metaclass=_RegistriesMeta):
         )
 
     @staticmethod
+    def pair_key(model: str, dataset: str) -> str:
+        """What identifies a (model, dataset) pair: its key in the profiles."""
+        return f"{model.lower()}__{dataset.lower()}"
+
+    @staticmethod
     def profile_for(model: str, dataset: str) -> dict[str, float] | None:
         """Resource profile for a (model, dataset) pair, or None if unmeasured."""
-        return Registries.PROFILES.get(f"{model.lower()}__{dataset.lower()}")
+        return Registries.PROFILES.get(Registries.pair_key(model, dataset))
 
     @staticmethod
     def get_dataset(
