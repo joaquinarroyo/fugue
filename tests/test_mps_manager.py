@@ -85,13 +85,65 @@ def test_is_running_false_when_pgrep_is_unavailable(
 
 
 def test_start_is_a_noop_when_the_daemon_is_already_healthy(
-    monkeypatch: pytest.MonkeyPatch, calls: list[_Invocation]
+    monkeypatch: pytest.MonkeyPatch, tmp_path, calls: list[_Invocation]
 ) -> None:
     """Restarting a working daemon would tear down every client attached to it."""
+    monkeypatch.setattr(MPSManager, "PIPE_DIR", str(tmp_path))
+    (tmp_path / "control").touch()
     monkeypatch.setattr(MPSManager, "is_running", staticmethod(lambda: True))
-    monkeypatch.setattr(os.path, "exists", lambda p: True)
+    monkeypatch.setenv("CUDA_MPS_PIPE_DIRECTORY", "elsewhere")
+    monkeypatch.setenv("CUDA_MPS_LOG_DIRECTORY", "elsewhere")
     assert MPSManager.start(gpu_index=0) is True
     assert calls == []
+    # Its clients still have to find it.
+    assert os.environ["CUDA_MPS_PIPE_DIRECTORY"] == str(tmp_path)
+
+
+# ── Whose daemon it is ───────────────────────────────────────────────────────
+
+
+def _dead_pid() -> int:
+    proc = subprocess.Popen(["true"])
+    proc.wait()
+    return proc.pid
+
+
+@pytest.mark.parametrize(
+    ("owner", "refused"), [(None, True), ("alive", True), ("dead", False)]
+)
+def test_only_a_dead_runs_daemon_is_taken_over(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, owner: str | None, refused: bool
+) -> None:
+    """A run used to adopt any daemon and stop it at the end, whoever was
+    using it."""
+    monkeypatch.setattr(MPSManager, "PIPE_DIR", str(tmp_path))
+    monkeypatch.setattr(MPSManager, "is_running", staticmethod(lambda: True))
+    if owner is not None:
+        pid = os.getpid() if owner == "alive" else _dead_pid()
+        (tmp_path / MPSManager.OWNER_FILE).write_text(str(pid))
+    if refused:
+        with pytest.raises(RuntimeError, match="did not start"):
+            MPSManager.refuse_a_shared_daemon()
+    else:
+        MPSManager.refuse_a_shared_daemon()
+
+
+def test_a_failed_layout_still_stops_the_daemon(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stopped: list[bool] = []
+    monkeypatch.setattr(MPSManager, "is_running", staticmethod(lambda: False))
+    monkeypatch.setattr(MPSManager, "start", staticmethod(lambda **kw: True))
+    monkeypatch.setattr(MPSManager, "stop", staticmethod(lambda: stopped.append(True)))
+
+    def boom(*a: Any, **k: Any) -> None:
+        raise KeyError("ram_mb")
+
+    executor = mps_mod.MPSExecutor()
+    monkeypatch.setattr(executor, "resolve_layout", boom)
+    with pytest.raises(KeyError):
+        executor._execute_under_mps([], 0, 0, "g")
+    assert stopped == [True]
 
 
 def test_start_restarts_a_healthy_daemon_when_forced(

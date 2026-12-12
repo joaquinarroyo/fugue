@@ -394,8 +394,60 @@ def _cpu_time(pid: int) -> str | None:
         return None
 
 
+#: How long a cell gets to clean up after SIGTERM. Stopping the MPS daemon alone
+#: may take about 30 s.
+_TERMINATE_GRACE_S = 60.0
+
+
+def _terminate(
+    proc: subprocess.Popen,
+    gpu_index: int,
+    mode_before: str | None,
+    grace: float = _TERMINATE_GRACE_S,
+) -> int:
+    """Stop a cell and leave the GPU as it was before it.
+
+    SIGTERM first, which a cell turns into a normal exit that stops MPS and
+    restores the compute mode (see ``cli._exit_on_sigterm``). A cell hung in C
+    code never gets to run the handler, so SIGKILL follows and the cleanup is
+    done from here.
+    """
+    with contextlib.suppress(OSError):
+        os.killpg(proc.pid, signal.SIGTERM)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=grace)
+    # Also after a clean exit: it ends whatever the cell spawned and left. The
+    # cell leads its own session, so its pid names the group even once it is gone.
+    with contextlib.suppress(OSError):
+        os.killpg(proc.pid, signal.SIGKILL)
+    code = proc.wait()
+    _release_gpu(gpu_index, mode_before)
+    return code
+
+
+def _release_gpu(gpu_index: int, mode_before: str | None) -> None:
+    """Undo what a killed MPS cell could not: its daemon and the compute mode."""
+    from fugue.core.executors.mps import MPSManager
+    from fugue.helpers.hardware import gpu_compute_mode
+
+    if MPSManager.is_running() and MPSManager.orphaned():
+        MPSManager.stop()
+    if mode_before == "DEFAULT" and gpu_compute_mode(gpu_index) == "EXCLUSIVE_PROCESS":
+        ok, why = MPSManager.set_compute_mode(gpu_index, mode_before)
+        if not ok:
+            print(
+                f"  [WARN] GPU {gpu_index} is still in EXCLUSIVE_PROCESS ({why}). "
+                f"Run: nvidia-smi -i {gpu_index} -c {mode_before}",
+                file=sys.stderr,
+            )
+
+
 def _wait_with_watchdog(
-    proc: subprocess.Popen, interval: float, strikes: int, gpu_index: int = 0
+    proc: subprocess.Popen,
+    interval: float,
+    strikes: int,
+    gpu_index: int = 0,
+    mode_before: str | None = None,
 ) -> int:
     """Wait for a cell, killing it if it stops using both the CPU and the GPU.
 
@@ -420,9 +472,7 @@ def _wait_with_watchdog(
                     f"  [WATCHDOG] pid {proc.pid} hung (cpu={current}, gpu idle) — killing",
                     file=sys.stderr,
                 )
-                with contextlib.suppress(Exception):
-                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                return proc.wait()
+                return _terminate(proc, gpu_index, mode_before)
         else:
             quiet = 0
         previous = current
@@ -453,6 +503,9 @@ def run_matrix(matrix: Matrix) -> int:
         f"{'=' * 70}"
     )
 
+    from fugue.helpers.hardware import gpu_compute_mode
+
+    mode_before = gpu_compute_mode(matrix.gpu_index)
     failed: list[str] = []
     skipped = 0
     done = 0
@@ -498,14 +551,13 @@ def run_matrix(matrix: Matrix) -> int:
                         matrix.watchdog_interval,
                         matrix.watchdog_strikes,
                         matrix.gpu_index,
+                        mode_before,
                     )
                 except KeyboardInterrupt:
                     print(
                         "\n  interrupted — stopping the running cell", file=sys.stderr
                     )
-                    with contextlib.suppress(Exception):
-                        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-                    proc.wait()
+                    _terminate(proc, matrix.gpu_index, mode_before)
                     raise
                 if code == 0:
                     break

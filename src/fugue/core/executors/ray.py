@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import math
 import os
+import shutil
 import time
 import uuid
 from collections.abc import Mapping
@@ -20,6 +21,7 @@ from fugue.helpers.hardware import (
     gpu_compute_mode,
 )
 from fugue.helpers.registries import Registries
+from fugue.helpers.runtime_env import scratch_dir
 from fugue.helpers.safety import DEFAULT_SAFETY
 from fugue.helpers.splitting import Splitter
 from fugue.helpers.training import JobSpec, TrainingManager
@@ -61,9 +63,6 @@ class RayExecutor(ExecutionStrategy):
         from fugue.helpers.runtime_env import setup_process_env
 
         setup_process_env()
-        os.environ.setdefault(
-            "TORCHINDUCTOR_CACHE_DIR", os.path.expanduser("~/.cache/torchinductor")
-        )
         os.environ.setdefault("RAY_DEDUP_LOGS", "0")
         os.environ.setdefault("RAY_AIR_NEW_OUTPUT", "0")
         os.environ.setdefault("RAY_ACCEL_ENV_VAR_OVERRIDE_ON_ZERO", "0")
@@ -288,7 +287,7 @@ class RayExecutor(ExecutionStrategy):
             ),
             run_config=tune.RunConfig(
                 name=f"hpo_{uuid.uuid4().hex[:8]}",
-                storage_path="/tmp/ray_tune",
+                storage_path=str(scratch_dir() / "ray_tune"),
                 verbose=0,
                 log_to_file=False,
             ),
@@ -416,7 +415,13 @@ class RayExecutor(ExecutionStrategy):
         )
 
         _obj_store_mb = 78  # Ray minimum; job dicts are ~1KB each
+        # Its own session directory, so removing it below cannot take another
+        # Ray session's. Kept short: Ray puts unix sockets in it, and their
+        # paths are limited to 107 characters.
+        ray_tmp = scratch_dir() / "ray"
+        group_mon = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)
         ray.init(
+            _temp_dir=str(ray_tmp),
             num_cpus=os.cpu_count() or 4,
             num_gpus=1,
             object_store_memory=_obj_store_mb * 1024 * 1024,
@@ -430,7 +435,6 @@ class RayExecutor(ExecutionStrategy):
             if eff_parallel < K:
                 print(f"  [INFO] {K} jobs, max_parallel={eff_parallel}")
 
-            group_mon = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)
             group_mon.start()
             t0 = time.perf_counter()
 
@@ -467,10 +471,10 @@ class RayExecutor(ExecutionStrategy):
                 head_overhead_mb=head_overhead_mb,
             )
         finally:
+            group_mon.stop()
             ray.shutdown()
-            import shutil
-
-            shutil.rmtree("/tmp/ray", ignore_errors=True)
+            for leftover in (ray_tmp, scratch_dir() / "ray_tune"):
+                shutil.rmtree(leftover, ignore_errors=True)
 
 
 # ── Ray actor ─────────────────────────────────────────────────────────────────
