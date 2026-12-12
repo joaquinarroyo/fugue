@@ -2722,7 +2722,14 @@ class UnifiedModelExecutor(ExecutionStrategy):
         fits_all = ExecutionStrategy._vram_fits(
             total_vram, gpu_index, safety=self._vram_safety
         )
-        if fits_all:
+        if fits_all is None:
+            # Together, as any group whose memory nobody can check.
+            print(
+                f"  [WARN] free VRAM on GPU {gpu_index} cannot be read: training "
+                f"all {K_total} sub-models at once without checking that the "
+                f"{total_vram:.0f} MB they need fit."
+            )
+        if fits_all is not False:
             workers = self._process_workers(jobs, gpu_index, _loaders_in(jobs))
             plan.append((jobs, workers, UnifiedTrainer.run))
         else:
