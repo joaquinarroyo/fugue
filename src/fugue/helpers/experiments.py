@@ -333,25 +333,25 @@ BUILTIN: dict[str, dict[str, Any]] = {
 _REGISTERED: dict[str, dict[str, Any]] = {}
 
 
-#: Keys that describe an experiment without changing what it trains.
-_DESCRIPTIVE = ("notes", "size", "priority")
-
-
 def config_id(config: dict[str, Any]) -> str:
     """A short hash of what an experiment trains, recorded with each group.
 
     An id does not pin a definition: ``experiments.json`` can redefine one, and
     every ad-hoc run answers to the same default name whatever its flags say.
+
+    Left out is what describes it without changing what it trains: its
+    ``notes`` and ``size``, and the ``priority`` of each entry of ``models``.
+    Only there: a search space may well have a ``size`` of its own.
     """
-
-    def _training(value: Any) -> Any:
-        if isinstance(value, dict):
-            return {k: _training(v) for k, v in value.items() if k not in _DESCRIPTIVE}
-        if isinstance(value, (list, tuple)):
-            return [_training(v) for v in value]
-        return value
-
-    canonical = json.dumps(_training(config), sort_keys=True, default=str)
+    trained = {k: v for k, v in config.items() if k not in ("notes", "size")}
+    if isinstance(models := trained.get("models"), (list, tuple)):
+        trained["models"] = [
+            {k: v for k, v in entry.items() if k != "priority"}
+            if isinstance(entry, dict)
+            else entry
+            for entry in models
+        ]
+    canonical = json.dumps(trained, sort_keys=True, default=str)
     return hashlib.sha256(canonical.encode()).hexdigest()[:10]
 
 
