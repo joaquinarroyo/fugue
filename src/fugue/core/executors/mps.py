@@ -10,7 +10,8 @@ import queue as _queue
 import shutil
 import subprocess
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
+from multiprocessing.process import BaseProcess
 from typing import Any
 
 from fugue.core.executors.base import ExecutionStrategy
@@ -103,6 +104,19 @@ def exclusive_process(gpu_index: int) -> Iterator[None]:
                 )
 
 
+def _stop_workers(procs: Sequence[BaseProcess], grace: float = 5.0) -> None:
+    """End every worker still alive. None is, when the group finished."""
+    alive = [p for p in procs if p.is_alive()]
+    for p in alive:
+        p.terminate()
+    deadline = time.monotonic() + grace
+    for p in alive:
+        p.join(timeout=max(0.0, deadline - time.monotonic()))
+        if p.is_alive():
+            p.kill()
+            p.join(timeout=grace)
+
+
 class MPSExecutor(ExecutionStrategy):
     """Execute jobs in parallel using multiprocessing with CUDA MPS for GPU time-slicing."""
 
@@ -123,9 +137,6 @@ class MPSExecutor(ExecutionStrategy):
         from fugue.helpers.runtime_env import setup_process_env
 
         setup_process_env()
-        os.environ.setdefault(
-            "TORCHINDUCTOR_CACHE_DIR", os.path.expanduser("~/.cache/torchinductor")
-        )
 
     @staticmethod
     def _mp_worker(
@@ -194,22 +205,23 @@ class MPSExecutor(ExecutionStrategy):
         group_id: str,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Body of :meth:`execute`, with the compute mode already arranged."""
-        mps_was_started = False
-
         # Built before MPS starts, so the server it brings is the group's.
         group_mon = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)
-        if MPSManager.start(gpu_index=gpu_index):
-            mps_was_started = True
-        else:
-            raise RuntimeError("MPS start failed, aborting multiprocessing execution")
-
-        # Jointly optimise parallel jobs and DataLoader workers for this hardware
-        K = len(jobs)
-        eff_parallel, effective_nw = self.resolve_layout(jobs, gpu_index)
-        if eff_parallel < K:
-            print(f"  [INFO] Pooling {K} jobs with max_parallel={eff_parallel}")
-
+        MPSManager.refuse_a_shared_daemon()
+        all_procs: list[mp.context.SpawnProcess] = []
         try:
+            if not MPSManager.start(gpu_index=gpu_index):
+                raise RuntimeError(
+                    "MPS start failed, aborting multiprocessing execution"
+                )
+
+            # Jointly optimise parallel jobs and DataLoader workers for this
+            # hardware
+            K = len(jobs)
+            eff_parallel, effective_nw = self.resolve_layout(jobs, gpu_index)
+            if eff_parallel < K:
+                print(f"  [INFO] Pooling {K} jobs with max_parallel={eff_parallel}")
+
             # Use spawn context to avoid inheriting CUDA state
             ctx = mp.get_context("spawn")
             q: mp.Queue = ctx.Queue()
@@ -227,7 +239,6 @@ class MPSExecutor(ExecutionStrategy):
             # eliminating the idle time caused by batch-level stragglers.
             pending = list(enumerate(jobs))  # (seed_offset, job)
             launched = 0
-            all_procs: list[mp.context.SpawnProcess] = []
             running_procs: list[mp.context.SpawnProcess] = []
 
             def _launch(idx: int) -> None:
@@ -322,8 +333,11 @@ class MPSExecutor(ExecutionStrategy):
                 K=K,
             )
         finally:
-            if mps_was_started:
-                MPSManager.stop()
+            group_mon.stop()
+            # Before the server they are clients of, and before this process
+            # exits, which waits for them without a limit.
+            _stop_workers(all_procs)
+            MPSManager.stop()
 
 
 class MPSManager:
@@ -333,6 +347,9 @@ class MPSManager:
 
     PIPE_DIR = "/tmp/mps_pipe"
     LOG_DIR = "/tmp/mps_log"
+    #: In PIPE_DIR while a daemon of ours is up: the pid of the run that
+    #: started it, then the daemon's.
+    OWNER_FILE = "fugue_owner"
 
     @staticmethod
     def _ensure_path() -> None:
@@ -395,6 +412,75 @@ class MPSManager:
             return False
 
     @staticmethod
+    def _daemon_pids() -> set[int]:
+        """The pids of the control daemons running now."""
+        try:
+            out = subprocess.run(
+                ["pgrep", "-f", "nvidia-cuda-mps-control"],
+                capture_output=True,
+                text=True,
+            ).stdout
+            return {int(pid) for pid in out.split()}
+        except Exception:
+            return set()
+
+    @staticmethod
+    def orphaned() -> bool:
+        """Whether the daemon was left behind by a fugue run that is gone.
+
+        True only when a run of ours signed for the daemon that is running,
+        and for no other, and that run no longer exists, i.e. it was killed
+        before it could stop its daemon.
+        """
+        try:
+            path = os.path.join(MPSManager.PIPE_DIR, MPSManager.OWNER_FILE)
+            with open(path) as fh:
+                run, *signed = (int(pid) for pid in fh.read().split())
+        except (OSError, ValueError):
+            return False
+        running = MPSManager._daemon_pids()
+        if not running or not running <= set(signed):
+            return False
+        try:
+            os.kill(run, 0)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            pass
+        return False
+
+    @staticmethod
+    def refuse_a_shared_daemon() -> None:
+        """Raise when a daemon is running that is not this run's to use.
+
+        Another run's, or one somebody started by hand. Sharing it would put
+        foreign clients in the measurement, and stopping it afterwards would
+        take it away from whoever it belongs to. One a dead run of ours left
+        behind is neither, and :meth:`start` reuses or replaces it.
+        """
+        if MPSManager.is_running() and not MPSManager.orphaned():
+            raise RuntimeError(
+                "An MPS daemon that this run did not start is already running. "
+                "Wait for the run that uses it or, if nothing does, stop it: "
+                "echo quit | nvidia-cuda-mps-control (with "
+                "CUDA_MPS_PIPE_DIRECTORY set to its pipe directory; fugue's "
+                f"is {MPSManager.PIPE_DIR})"
+            )
+
+    @staticmethod
+    def _sign() -> None:
+        path = os.path.join(MPSManager.PIPE_DIR, MPSManager.OWNER_FILE)
+        with open(path, "w") as fh:
+            fh.write(" ".join(map(str, [os.getpid(), *MPSManager._daemon_pids()])))
+
+    @staticmethod
+    def _unsign() -> None:
+        """Forget the daemon once it is gone, so that nobody else's is taken
+        for it later."""
+        with contextlib.suppress(OSError):
+            os.remove(os.path.join(MPSManager.PIPE_DIR, MPSManager.OWNER_FILE))
+
+    @staticmethod
     def start(
         gpu_index: int = 0, timeout: float = 10.0, force_restart: bool = False
     ) -> bool:
@@ -414,6 +500,12 @@ class MPSManager:
         control_sock = os.path.join(MPSManager.PIPE_DIR, "control")
         daemon_healthy = MPSManager.is_running() and os.path.exists(control_sock)
         if daemon_healthy and not force_restart:
+            with contextlib.suppress(OSError):
+                MPSManager._sign()
+            # The daemon may come from another process, so this one's children
+            # still have to be told where it listens.
+            os.environ["CUDA_MPS_PIPE_DIRECTORY"] = MPSManager.PIPE_DIR
+            os.environ["CUDA_MPS_LOG_DIRECTORY"] = MPSManager.LOG_DIR
             return True
         if MPSManager.is_running():
             MPSManager.stop()
@@ -446,6 +538,8 @@ class MPSManager:
                 capture_output=True,
                 env={**os.environ, "CUDA_VISIBLE_DEVICES": str(gpu_index)},
             )
+            # It returns once the daemon is in the background.
+            MPSManager._sign()
 
             # Wait until the control socket appears (daemon is ready to accept)
             deadline = time.time() + timeout
@@ -460,6 +554,8 @@ class MPSManager:
 
             # Small extra wait for the daemon to be fully ready
             time.sleep(1)
+            # Again: by now it has the pid it keeps.
+            MPSManager._sign()
 
             print("MPS started successfully")
             return True
@@ -477,6 +573,7 @@ class MPSManager:
             True if stopped successfully or not running, False otherwise
         """
         if not MPSManager.is_running():
+            MPSManager._unsign()
             return True
 
         MPSManager._ensure_path()
@@ -513,6 +610,7 @@ class MPSManager:
         for _ in range(20):
             if not MPSManager.is_running():
                 print("MPS stopped successfully")
+                MPSManager._unsign()
                 return True
             time.sleep(0.5)
 
@@ -526,4 +624,7 @@ class MPSManager:
             )
 
         time.sleep(1)
-        return not MPSManager.is_running()
+        if MPSManager.is_running():
+            return False
+        MPSManager._unsign()
+        return True

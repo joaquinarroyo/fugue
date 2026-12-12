@@ -2766,16 +2766,17 @@ class UnifiedModelExecutor(ExecutionStrategy):
         original_idx = {id(j): i for i, j in enumerate(all_jobs)}
 
         results: list[dict[str, Any]] = []
-        for bucket, nw, trainer in plan:
-            seeds = [seed + original_idx[id(j)] for j in bucket]
-            sg_results, _ = trainer(
-                bucket, gpu_index, seeds, nw, features=self._features
-            )
-            results.extend(sg_results)
-            gc.collect()
-
-        T_group = time.perf_counter() - t0
-        group_mon.stop()
+        try:
+            for bucket, nw, trainer in plan:
+                seeds = [seed + original_idx[id(j)] for j in bucket]
+                sg_results, _ = trainer(
+                    bucket, gpu_index, seeds, nw, features=self._features
+                )
+                results.extend(sg_results)
+                gc.collect()
+        finally:
+            T_group = time.perf_counter() - t0
+            group_mon.stop()
         gpu_group = group_mon.summary()
 
         # Group-level metrics report the largest bucket as max_parallel
