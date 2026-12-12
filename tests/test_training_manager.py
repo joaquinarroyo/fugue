@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 import torch
 import torch.nn as nn
-from torch.utils.data import TensorDataset
+from torch.utils.data import DataLoader, TensorDataset
 
 from fugue.helpers.splitting import SplitSpec
 from fugue.helpers.training import JobSpec, TrainingManager
@@ -324,7 +324,7 @@ def test_an_epoch_hook_stays_out_of_the_clock(
     job = dataclasses.replace(_job(), epochs=3)
     model = torch.nn.Linear(2, 2)
     result = TrainingManager.train_epochs(
-        job, model, [], CPU, "cpu", after_epoch=validate
+        job, model, DataLoader(_dataset(1)), CPU, "cpu", after_epoch=validate
     )
     assert seen == [(0, 10.0, None), (1, 20.0, 100.0), (2, 30.0, 100.0)]
     assert windows == [15.0, 30.0, 45.0]
@@ -342,5 +342,7 @@ def test_without_a_hook_the_window_opens_once(monkeypatch: pytest.MonkeyPatch) -
     for epochs, steady in ((3, 70.0), (1, None)):
         windows.clear()
         job = dataclasses.replace(_job(), epochs=epochs)
-        _, got = TrainingManager.train_epochs(job, model, [], CPU, "cpu")
+        _, got = TrainingManager.train_epochs(
+            job, model, DataLoader(_dataset(1)), CPU, "cpu"
+        )
         assert (got, windows) == (steady, [1])
