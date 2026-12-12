@@ -354,7 +354,7 @@ def done_count(
 
 
 def _current_gpu_name(gpu_index: int) -> str | None:
-    """The card resume compares rows against; None where there is none.
+    """The card resume compares rows against; None when it cannot be read.
 
     Read from nvidia-smi rather than torch: this is the long-lived campaign
     driver, and it should not initialise CUDA (nor hold a context on a card
@@ -504,6 +504,18 @@ def run_matrix(matrix: Matrix) -> int:
     would throw away everything queued behind it — but it is remembered and
     reported at the end, and the exit code reflects it.
     """
+    card = _current_gpu_name(matrix.gpu_index) if matrix.resume else None
+    if matrix.resume and card is None:
+        # Without the name every card's rows would count, and cells that never
+        # ran on this one would be skipped as done.
+        print(
+            f"[ERROR] --resume: nvidia-smi does not say which card GPU "
+            f"{matrix.gpu_index} is, so rows recorded on another one cannot be "
+            f"told apart. Fix nvidia-smi, or run without --resume.",
+            file=sys.stderr,
+        )
+        return 2
+
     if matrix.resume and not matrix.since and any(c.features for c in matrix.cells):
         # A sweep rung records the same signature a plain run of the same
         # configuration does, so resume cannot tell them apart by looking at a
@@ -541,7 +553,7 @@ def run_matrix(matrix: Matrix) -> int:
                 and done_count(
                     cell,
                     matrix.since,
-                    gpu_name=_current_gpu_name(matrix.gpu_index),
+                    gpu_name=card,
                     num_workers=matrix.pinned("--num-workers"),
                     seed=matrix.pinned("--seed"),
                     split_seed=matrix.pinned("--split-seed"),

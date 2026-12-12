@@ -101,6 +101,7 @@ def test_identical_jobs_share_one_bucket() -> None:
         ("batch_size", 128),
         ("amp", True),
         ("optimizer", "sgd"),
+        ("grad_clip", 0.5),
     ],
 )
 def test_a_structural_difference_splits_the_bucket(field: str, value) -> None:
