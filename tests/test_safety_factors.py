@@ -16,6 +16,7 @@ import pytest
 
 from fugue.core.executors import base
 from fugue.core.executors.base import ExecutionStrategy
+from fugue.core.executors.unified import split_to_fit
 from fugue.core.parser import build_parser
 from fugue.helpers import hardware
 from fugue.helpers.registries import Registries
@@ -67,8 +68,7 @@ def test_the_default_is_the_one_constant() -> None:
         assert params["vram_safety"].default == DEFAULT_SAFETY
         assert params["ram_safety"].default == DEFAULT_SAFETY
     assert (
-        inspect.signature(ExecutionStrategy._vram_fits).parameters["safety"].default
-        == DEFAULT_SAFETY
+        inspect.signature(split_to_fit).parameters["safety"].default == DEFAULT_SAFETY
     )
 
 
@@ -158,15 +158,10 @@ def test_the_estimate_scales_with_the_fraction() -> None:
     assert est(1.0) == 10
 
 
-def test_the_fit_check_reads_the_fraction(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(base, "get_free_vram_mb", lambda gpu_index=0: 1000.0)
-    assert ExecutionStrategy._vram_fits(900, 0)  # 900 <= 950
-    assert ExecutionStrategy._vram_fits(900, 0, safety=0.8) is False  # 900 > 800
-
-
-def test_an_unread_device_is_not_a_fit(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(base, "get_free_vram_mb", lambda gpu_index=0: None)
-    assert ExecutionStrategy._vram_fits(900, 0) is None
+def test_the_fit_check_reads_the_fraction() -> None:
+    room = {"process_vram_mb": 100, "free_vram_mb": 1000.0}
+    assert split_to_fit([[400, 400]], **room) is None  # 900 <= 950
+    assert split_to_fit([[400, 400]], safety=0.8, **room) == [1]  # 900 > 800
 
 
 def test_the_unified_model_fit_check_uses_its_own_fraction() -> None:
