@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import multiprocessing
 import os
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -92,3 +94,61 @@ def test_a_cell_that_ignores_sigterm_is_killed(
     assert proc.stdout is not None
     proc.stdout.readline()
     assert campaign._terminate(proc, 0, None, grace=0.5) == -signal.SIGKILL
+
+
+def test_a_second_interrupt_still_kills_and_releases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It escaped from the wait, and the hung cell kept the GPU."""
+    released: list[int] = []
+    monkeypatch.setattr(
+        campaign, "_release_gpu", lambda gpu, mode: released.append(gpu)
+    )
+    proc = _python(
+        "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+        "print('ready', flush=True); time.sleep(60)"
+    )
+    assert proc.stdout is not None
+    proc.stdout.readline()
+    wait = proc.wait
+
+    def interrupted(timeout: float | None = None) -> int:
+        if timeout is not None:
+            raise KeyboardInterrupt
+        return wait()
+
+    monkeypatch.setattr(proc, "wait", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        campaign._terminate(proc, 2, None)
+    assert proc.returncode == -signal.SIGKILL
+    assert released == [2]
+
+
+def test_workers_do_not_outlive_the_group() -> None:
+    from fugue.core.executors.mps import _stop_workers
+
+    ctx = multiprocessing.get_context("spawn")
+    workers = [ctx.Process(target=time.sleep, args=(60,)) for _ in range(2)]
+    for worker in workers:
+        worker.start()
+    _stop_workers(workers)
+    assert not any(worker.is_alive() for worker in workers)
+
+
+@pytest.mark.parametrize(
+    ("scratch", "own"),
+    [
+        ("/tmp/fugue_123456", True),
+        ("/var/folders/1s/" + "x" * 40 + "/T/fugue_1", False),
+    ],
+)
+def test_rays_sockets_fit_in_their_path(
+    monkeypatch: pytest.MonkeyPatch, scratch: str, own: bool
+) -> None:
+    from fugue.helpers.runtime_env import ray_session_dir
+
+    monkeypatch.setenv("FUGUE_SCRATCH_DIR", scratch)
+    path = str(ray_session_dir())
+    assert path.startswith(scratch) is own
+    session = "/session_2026-12-12_00-57-03_053051_1234567/sockets/plasma_store"
+    assert len(path + session) <= 103
