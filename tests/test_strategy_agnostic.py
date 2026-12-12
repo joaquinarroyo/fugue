@@ -199,3 +199,6 @@ def test_the_config_id_follows_what_is_trained() -> None:
     )
     assert config_id(cfg) != config_id({**cfg, "epochs": 6})
     assert config_id(cfg) != config_id({**cfg, "models": [{"lr": 0.2}]})
+    # A hyperparameter that shares the name of a description is still one.
+    sizes = [config_id({"search_space": {"size": [n]}}) for n in (64, 128)]
+    assert sizes[0] != sizes[1]
