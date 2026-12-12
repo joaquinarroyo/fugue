@@ -303,6 +303,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     parser.add_argument("--gpu", type=int, default=0, help="GPU index (default: 0)")
     parser.add_argument(
+        "--card",
+        default=None,
+        metavar="SLUG",
+        help="Whose profiles to read, e.g. nvidia-t4 (default: the card in --gpu)",
+    )
+    parser.add_argument(
         "--cpus",
         type=int,
         default=None,
@@ -334,11 +340,15 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     # The stored bucket, `_host` section included: the simulation reads it the
     # way the executors do.
-    current = Registries.ALL_PROFILES.get(Registries.GPU_KEY, {})
-    if not Registries.PROFILES:
+    Registries.use_gpu(args.gpu)
+    card = args.card or Registries.GPU_KEY
+    current = Registries.ALL_PROFILES.get(card, {})
+    profiled = [k for k in current if k != HOST_KEY]
+    if not profiled:
+        known = ", ".join(Registries.ALL_PROFILES) or "none"
         raise SystemExit(
-            f"fugue simulate: no profiles for GPU {Registries.GPU_KEY!r}. "
-            f"Measure them with `fugue profile`."
+            f"fugue simulate: no profiles for GPU {card!r} (profiled: {known}). "
+            f"Pick one with --card, or measure this one with `fugue profile`."
         )
 
     candidate = None
@@ -347,13 +357,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         # A profile file is keyed by GPU slug, a single bucket by
         # model__dataset. Accept both, so what `fugue profile --output` writes
         # needs no editing to be compared.
-        candidate = raw.get(Registries.GPU_KEY, raw)
+        candidate = raw.get(card, raw)
         if not isinstance(next(iter(candidate.values()), {}), dict):
             raise SystemExit(f"fugue simulate: {args.against} is not a profile file")
 
     print(f"Planning for : {hardware.describe()}")
-    pairs = len(Registries.PROFILES)
-    print(f"Profiles     : {Registries.GPU_KEY} ({pairs} measured)")
+    print(f"Profiles     : {card} ({len(profiled)} measured)")
     if candidate is not None:
         n_candidate = len([k for k in candidate if k != HOST_KEY])
         print(f"Against      : {args.against} ({n_candidate} measured)")
@@ -365,7 +374,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     plan = None
     if args.model:
         key = f"{args.model.lower()}__{args.dataset.lower()}"
-        if key not in Registries.PROFILES:
+        if key not in profiled:
             raise SystemExit(
                 f"fugue simulate: no profile for {key!r}. Measure it with "
                 f"`fugue profile --model {args.model} --dataset {args.dataset}`."

@@ -96,6 +96,18 @@ class TrainingManager:
             return get_task(task).evaluate(model, loader, device)
 
     @staticmethod
+    def clock(device: torch.device) -> float:
+        """The time once the device has finished what was queued on it.
+
+        CUDA calls return before their kernels run, so a clock read straight
+        after the last step misses whatever is still in the queue. Every
+        executor times training with this one, at both ends.
+        """
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+        return time.perf_counter()
+
+    @staticmethod
     def mark_warmup_done(device: torch.device) -> None:
         """Start the steady-state memory window: called after the first epoch.
 
@@ -243,7 +255,7 @@ class TrainingManager:
         opt, scaler, crit = TrainingManager._make_optimizer_scaler_crit(
             job, model, device
         )
-        t0 = time.time()
+        t0 = TrainingManager.clock(device)
         for epoch in range(job.epochs):
             TrainingManager._run_one_epoch(
                 model, train_loader, opt, scaler, crit, device, device_type, job
@@ -251,7 +263,7 @@ class TrainingManager:
             print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
             if epoch == 0:
                 TrainingManager.mark_warmup_done(device)
-        total_time_s = time.time() - t0
+        total_time_s = TrainingManager.clock(device) - t0
         # One epoch has no steady state to measure: blank, as for every executor.
         steady_vram_mb = (
             TrainingManager.steady_vram_mb(device) if job.epochs > 1 else None
@@ -457,22 +469,20 @@ class TrainingManager:
         The mode comes from the job, not from the caller: every executor
         compiles the same way, so a comparison between them is a comparison
         between strategies.
+
+        A failure is raised: the job's row says ``compile=True``, and training
+        it eagerly would record a measurement of something else. A campaign
+        survives it, since ``campaign.run_matrix`` moves on to the next cell.
         """
         if not (job.compile and device.type == "cuda"):
             return model
         mode = job.compile_mode
-        try:
-            print(
-                f"  [compile] torch.compile({job.model}, mode={mode}) [{job.job_id}]",
-                flush=True,
-            )
-            model = cast(nn.Module, torch.compile(model, mode=mode))
-            print(f"  [compile] ok ({job.model}) [{job.job_id}]", flush=True)
-        except Exception as exc:
-            print(
-                f"  [compile] failed ({job.model}) [{job.job_id}]: {exc}",
-                flush=True,
-            )
+        print(
+            f"  [compile] torch.compile({job.model}, mode={mode}) [{job.job_id}]",
+            flush=True,
+        )
+        model = cast(nn.Module, torch.compile(model, mode=mode))
+        print(f"  [compile] ok ({job.model}) [{job.job_id}]", flush=True)
         return model
 
     @staticmethod
@@ -498,6 +508,7 @@ class TrainingManager:
         """
         # An MPS child is a fresh interpreter: the mode the CLI chose reaches it
         # only through the environment. A no-op in the launching process.
+        Registries.use_gpu(gpu_index)
         Utils.apply_inherited_determinism()
         Utils.set_seed(seed)
         device, device_type = Utils.get_device(gpu_index)

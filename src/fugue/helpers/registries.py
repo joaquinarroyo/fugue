@@ -126,6 +126,7 @@ class _RegistriesMeta(type):
     reads a profile pays the check, and the profiler never does.
     """
 
+    _gpu_index: int = 0
     _gpu_key: str | None = None
     _profiles: dict[str, dict[str, float]] | None = None
     _host_profile: dict[str, float] | None = None
@@ -159,7 +160,10 @@ class _RegistriesMeta(type):
     def GPU_KEY(cls) -> str:
         """Slug of the active GPU, e.g. ``nvidia-t4``. Resolved once."""
         if cls._gpu_key is None:
-            cls._gpu_key = cls._resolve_active_gpu_key(cls.ALL_PROFILES)  # type: ignore[attr-defined]
+            cls._gpu_key = cls._resolve_active_gpu_key(  # type: ignore[attr-defined]
+                cls.ALL_PROFILES,  # type: ignore[attr-defined]
+                cls._gpu_index,
+            )
         return cls._gpu_key
 
     @property
@@ -187,6 +191,17 @@ class _RegistriesMeta(type):
             bucket = cls.ALL_PROFILES.get(cls.GPU_KEY, {})  # type: ignore[attr-defined]
             cls._host_profile = dict(bucket.get(HOST_KEY, {}))
         return cls._host_profile
+
+    def use_gpu(cls, gpu_index: int) -> None:
+        """Read the profiles of this card from now on (``--gpu``).
+
+        On a machine with two different cards, device 0's measurements would
+        otherwise plan a run on device 1, while ``fugue profile --gpu 1``
+        stores them under the right one.
+        """
+        if gpu_index != cls._gpu_index:
+            cls._gpu_index = gpu_index
+            cls.reset_profile_cache()
 
     def reset_profile_cache(cls) -> None:
         """Forget the resolved GPU. Used by tests that simulate other hardware."""
@@ -258,13 +273,14 @@ class Registries(metaclass=_RegistriesMeta):
     @staticmethod
     def _resolve_active_gpu_key(
         all_profiles: dict[str, dict[str, dict[str, float]]],
+        gpu_index: int = 0,
     ) -> str:
         """
         Pick the GPU key whose profiles should be used at runtime.
 
-        Uses ``HardwareInfo.get_gpu_key()`` when CUDA is available; otherwise
-        falls back to the first GPU bucket in the JSON so non-GPU contexts
-        (CI, static analysis, docs builds) still get a valid flat dict.
+        Uses ``HardwareInfo.get_gpu_key()``. Without CUDA there is no card to
+        have profiles, so the key matches no bucket and everything reads as
+        unprofiled; ``fugue simulate --card`` names one to plan for.
 
         A GPU with no bucket keeps its own key, which resolves to an empty
         profile dict. It never falls back to another card's numbers:
@@ -274,12 +290,9 @@ class Registries(metaclass=_RegistriesMeta):
         from fugue.helpers.hardware import HardwareInfo
 
         try:
-            gpu_key = HardwareInfo.get_gpu_key()
+            gpu_key = HardwareInfo.get_gpu_key(gpu_index)
         except Exception:
-            # No CUDA here (CI, static analysis, docs). Any bucket gives the
-            # callers a valid flat dict; an empty file gives a key that matches
-            # nothing, which reads as "unprofiled" rather than raising.
-            return next(iter(all_profiles), "unknown-gpu")
+            return "unknown-gpu"
         if gpu_key not in all_profiles:
             print(
                 f"  [WARN] No RAM/VRAM profiles for GPU {gpu_key!r} "

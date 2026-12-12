@@ -139,7 +139,7 @@ def test_missing_profile_is_a_warning_not_an_error(
     # `cls._profiles = ...` with cls=Registries, so after the first read the
     # class carries its own attribute and it shadows the metaclass one forever.
     # Patching the metaclass here silently did nothing, and the assertion below
-    # passed only because this host's fallback bucket happens to lack the key.
+    # passed only because this host's bucket happens to lack the key.
     monkeypatch.setattr(
         Registries, "_profiles", {"resnet18__cifar10": {"vram_mb": 1.0}}, raising=False
     )
