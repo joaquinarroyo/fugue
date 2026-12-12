@@ -167,3 +167,35 @@ def test_resume_compares_the_pinned_layout_as_numbers(tmp_path: Path) -> None:
     cell = Cell(exp="E01", executor="mp", compile=False)
     assert done_count(cell, "2026", path, num_workers="8") == 1
     assert done_count(cell, "2026", path, num_workers="5") == 0
+
+
+def test_resume_does_not_count_another_seed_or_definition(tmp_path: Path) -> None:
+    from fugue.core.campaign import Cell, done_count
+
+    path = _groups_csv(tmp_path, seed="7", split_seed="1", config_id="abc")
+    cell = Cell(exp="E01", executor="mp", compile=False)
+    same = {"seed": "7", "split_seed": "1", "config": "abc"}
+    assert done_count(cell, "2026", path, **same) == 1
+    for other in ({"seed": "42"}, {"split_seed": "0"}, {"config": "def"}):
+        assert done_count(cell, "2026", path, **{**same, **other}) == 0
+
+
+def test_rows_without_a_seed_count_for_the_default_one(tmp_path: Path) -> None:
+    from fugue.core.campaign import Cell, done_count
+
+    path = _groups_csv(tmp_path)
+    cell = Cell(exp="E01", executor="mp", compile=False)
+    default = {"seed": "42", "split_seed": "0", "config": "abc"}
+    assert done_count(cell, "2026", path, **default) == 1
+    assert done_count(cell, "2026", path, **{**default, "seed": "7"}) == 0
+
+
+def test_the_config_id_follows_what_is_trained() -> None:
+    from fugue.helpers.experiments import config_id
+
+    cfg = {"model": "mlp", "epochs": 5, "models": [{"lr": 0.1, "priority": 1}]}
+    assert config_id(cfg) == config_id(
+        {**cfg, "notes": "x", "models": [{"lr": 0.1, "priority": 2}]}
+    )
+    assert config_id(cfg) != config_id({**cfg, "epochs": 6})
+    assert config_id(cfg) != config_id({**cfg, "models": [{"lr": 0.2}]})

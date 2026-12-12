@@ -28,8 +28,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from fugue.core.executors import default_scheduler, get_executor
+from fugue.core.parser import DEFAULT_SEED, DEFAULT_SPLIT_SEED
 from fugue.helpers import paths
 from fugue.helpers.compiling import DEFAULT_COMPILE_MODE, recorded_compile_mode
+from fugue.helpers.experiments import config_id
 
 _EXP_ID = re.compile(r"^E?(\d+)$")
 
@@ -285,6 +287,12 @@ def _same_number(recorded: str | None, wanted: str | None) -> bool:
         return False
 
 
+def _same_seed(recorded: str | None, wanted: str | None, default: int) -> bool:
+    """Whether a row ran with this seed. Blank is a row from before the column,
+    which counts only for a run that did not ask for another seed."""
+    return _same_number(recorded or str(default), wanted)
+
+
 def done_count(
     cell: Cell,
     since: str,
@@ -292,6 +300,9 @@ def done_count(
     *,
     gpu_name: str | None = None,
     num_workers: str | None = None,
+    seed: str | None = None,
+    split_seed: str | None = None,
+    config: str | None = None,
 ) -> int:
     """How many runs of this cell are already recorded.
 
@@ -327,6 +338,14 @@ def done_count(
                     # the unified model records the chunk it ran, not the flag.)
                     and (gpu_name is None or row.get("gpu_name") == gpu_name)
                     and _same_number(row.get("num_workers"), num_workers)
+                    and _same_seed(row.get("seed"), seed, DEFAULT_SEED)
+                    and _same_seed(
+                        row.get("split_seed"), split_seed, DEFAULT_SPLIT_SEED
+                    )
+                    # The definition behind the id, ad-hoc flags included.
+                    # Blank in rows from before the column: the id is all they
+                    # have, and all that was ever compared.
+                    and (config is None or row.get("config_id") in (None, "", config))
                 ):
                     n += 1
     except (FileNotFoundError, KeyError):
@@ -504,6 +523,7 @@ def run_matrix(matrix: Matrix) -> int:
     )
 
     from fugue.helpers.hardware import gpu_compute_mode
+    from fugue.helpers.registries import Registries
 
     mode_before = gpu_compute_mode(matrix.gpu_index)
     failed: list[str] = []
@@ -523,6 +543,9 @@ def run_matrix(matrix: Matrix) -> int:
                     matrix.since,
                     gpu_name=_current_gpu_name(matrix.gpu_index),
                     num_workers=matrix.pinned("--num-workers"),
+                    seed=matrix.pinned("--seed"),
+                    split_seed=matrix.pinned("--split-seed"),
+                    config=config_id(Registries.RUNS[cell.exp]),
                 )
                 >= pass_no
             ):

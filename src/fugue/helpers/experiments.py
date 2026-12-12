@@ -18,6 +18,7 @@ renaming one orphans its results.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -330,6 +331,28 @@ BUILTIN: dict[str, dict[str, Any]] = {
 #: Added at runtime by a plugin. Kept apart from BUILTIN so that what shipped
 #: and what somebody added stay tellable apart in an error message.
 _REGISTERED: dict[str, dict[str, Any]] = {}
+
+
+#: Keys that describe an experiment without changing what it trains.
+_DESCRIPTIVE = ("notes", "size", "priority")
+
+
+def config_id(config: dict[str, Any]) -> str:
+    """A short hash of what an experiment trains, recorded with each group.
+
+    An id does not pin a definition: ``experiments.json`` can redefine one, and
+    every ad-hoc run answers to the same default name whatever its flags say.
+    """
+
+    def _training(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {k: _training(v) for k, v in value.items() if k not in _DESCRIPTIVE}
+        if isinstance(value, (list, tuple)):
+            return [_training(v) for v in value]
+        return value
+
+    canonical = json.dumps(_training(config), sort_keys=True, default=str)
+    return hashlib.sha256(canonical.encode()).hexdigest()[:10]
 
 
 def register_experiment(exp_id: str, config: dict[str, Any]) -> dict[str, Any]:

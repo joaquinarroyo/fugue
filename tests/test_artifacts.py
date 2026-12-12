@@ -185,4 +185,35 @@ def test_append_upgrades_an_older_header_instead_of_misaligning(
     # The pre-existing row keeps its values and gains blanks, not shifted ones.
     assert rows[0]["gpu_name"] == "x"
     assert rows[0]["final_val_acc"] == ""
-    assert path.with_suffix(".csv.pre-schema-upgrade.bak").exists()
+    assert len(list(runs_tmp.glob("*.bak"))) == 1
+    assert not list(runs_tmp.glob("*.partial"))
+
+
+def test_a_new_column_reaches_a_file_with_an_unknown_one(runs_tmp: Path) -> None:
+    """A column of a plugin that is not loaded made the file look foreign, and
+    every column added since was dropped from the rows appended to it."""
+    path = runs_tmp / "master_individual.csv"
+    old = [c for c in INDIVIDUAL_COLUMNS if c != "final_val_acc"]
+    with path.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=[*old, "plugin_col"])
+        writer.writeheader()
+        writer.writerow(dict.fromkeys(old, "x") | {"plugin_col": "kept"})
+
+    ArtifactManager.append_individual(
+        _individual_result("new") | {"final_val_acc": 0.9}, "g", "seq", 0
+    )
+
+    with path.open() as f:
+        rows = list(csv.DictReader(f))
+    assert [r["plugin_col"] for r in rows] == ["kept", ""]
+    assert [r["final_val_acc"] for r in rows] == ["", "0.9"]
+
+
+def test_a_file_with_every_column_is_appended_to_as_it_is(runs_tmp: Path) -> None:
+    path = runs_tmp / "master_individual.csv"
+    header = ["plugin_col", *INDIVIDUAL_COLUMNS]
+    path.write_text(",".join(header) + "\n")
+    ArtifactManager.append_individual(_individual_result(), "g", "seq", 0)
+    with path.open() as f:
+        assert csv.DictReader(f).fieldnames == header
+    assert not list(runs_tmp.glob("*.bak"))

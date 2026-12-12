@@ -34,6 +34,10 @@ from fugue.helpers.compiling import COMPILE_MODES, DEFAULT_COMPILE_MODE
 from fugue.helpers.safety import DEFAULT_SAFETY, safety_fraction
 from fugue.helpers.tasks import task_slugs
 
+#: Also what resume takes a row without the columns to have run with.
+DEFAULT_SEED = 42
+DEFAULT_SPLIT_SEED = 0
+
 
 def _positive_int(raw: str) -> int:
     """A count that has to be at least one — 0 and -1 are silent disasters."""
@@ -141,7 +145,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Experiment id recorded for the ad-hoc run (default: adhoc)",
     )
     p.add_argument(
-        "--seed", type=int, default=42, help="Random seed for reproducibility"
+        "--seed",
+        type=int,
+        default=DEFAULT_SEED,
+        help="Random seed for reproducibility",
     )
     p.add_argument("--gpu", type=int, default=0, help="GPU ID to use (default: 0)")
     p.add_argument(
@@ -155,7 +162,12 @@ def build_parser() -> argparse.ArgumentParser:
             "the results"
         ),
     )
-    p.add_argument("--split-seed", type=int, default=0, help="Seed for data splitting")
+    p.add_argument(
+        "--split-seed",
+        type=int,
+        default=DEFAULT_SPLIT_SEED,
+        help="Seed for data splitting",
+    )
     # Manual layout. Without a RAM/VRAM profile the estimator has nothing to
     # divide by and runs everything at once; these two are how you walk the
     # group size down until it fits, instead of profiling first.

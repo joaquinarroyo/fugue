@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import csv
+import os
 import shutil
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -81,6 +83,12 @@ _SHARED_GROUP_COLUMNS = [
     # What the run asked for (resume compares it); the individual rows say
     # what each job ran, which differs only where the unified model stacks.
     "drop_last",
+    # What else tells two runs of one cell apart, for resume: the base seed
+    # (each job adds its index to it), the split's, and a hash of the
+    # experiment's definition (see helpers.experiments.config_id).
+    "seed",
+    "split_seed",
+    "config_id",
     "mode",
     "size",
     "K",
@@ -170,17 +178,16 @@ def _sync_header(path: Path, columns: list[str]) -> list[str]:
     columns, silently, with no error anywhere.  A campaign's results would be
     corrupted by the mere act of adding a metric.
 
-    Four cases:
+    Three cases:
 
     - No file yet: the caller writes the current schema.
-    - Header already matches (any order): reuse the file's own order.
-    - Header carries a column that was since renamed: back the file up and
-      rewrite it under the new name, carrying every value across.
-    - Header is an older subset: back the file up, rewrite it with the new
-      columns (blank for the rows that predate them), then append normally.
+    - Header has every current column (any order): reuse the file's own order.
+    - Header lacks one, or carries one that was since renamed: back the file
+      up and rewrite it with the current columns, blank for the rows that
+      predate them, then append normally.
 
-    A header carrying columns this code does not know about is left alone and
-    appended to as-is, so an externally extended CSV is never truncated.
+    Columns this code does not know about (a plugin's that is not loaded now)
+    are kept, after the known ones, so an extended CSV is never truncated.
     """
     if not path.exists():
         return list(columns)
@@ -192,31 +199,35 @@ def _sync_header(path: Path, columns: list[str]) -> list[str]:
         return list(columns)
 
     renamed = {old: new for old, new in _RENAMED_COLUMNS.items() if old in existing}
-    if not renamed:
-        if set(existing) == set(columns):
-            return existing
-        if not set(existing).issubset(columns):
-            # Unknown columns present — respect the file, drop what does not fit.
-            return existing
+    if not renamed and set(columns) <= set(existing):
+        return existing
 
-    backup = path.with_suffix(path.suffix + ".pre-schema-upgrade.bak")
+    target = list(columns)
+    target += [c for c in (renamed.get(c, c) for c in existing) if c not in target]
+    # Dated, so a second upgrade does not overwrite the first one's backup.
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    backup = path.with_suffix(f"{path.suffix}.pre-schema-upgrade-{stamp}.bak")
     shutil.copy2(path, backup)
     with path.open("r", newline="") as fh:
         rows = list(csv.DictReader(fh))
-    with path.open("w", newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=columns)
+    # Written aside and renamed over the original, which is atomic: a run killed
+    # half way leaves the old file whole instead of a truncated one.
+    partial = path.with_suffix(path.suffix + ".partial")
+    with partial.open("w", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=target)
         writer.writeheader()
         for row in rows:
             carried = {renamed.get(k, k): v for k, v in row.items()}
-            writer.writerow({col: carried.get(col, "") for col in columns})
+            writer.writerow({col: carried.get(col, "") for col in target})
+    os.replace(partial, path)
     note = (
         f" ({', '.join(f'{o} -> {n}' for o, n in renamed.items())})" if renamed else ""
     )
     print(
         f"[artifacts] {path.name}: schema upgraded "
-        f"({len(existing)} -> {len(columns)} columns){note}. Backup: {backup.name}"
+        f"({len(existing)} -> {len(target)} columns){note}. Backup: {backup.name}"
     )
-    return list(columns)
+    return target
 
 
 def _append_row(path: Path, columns: list[str], row: dict[str, Any]) -> None:
@@ -365,6 +376,9 @@ class ArtifactManager:
             "compile": group_metrics.get("compile", False),
             "compile_mode": group_metrics.get("compile_mode", ""),
             "drop_last": group_metrics.get("drop_last", ""),
+            "seed": group_metrics.get("seed"),
+            "split_seed": group_metrics.get("split_seed"),
+            "config_id": group_metrics.get("config_id"),
             "mode": group_metrics.get("mode"),
             "size": group_metrics.get("size"),
             "K": group_metrics.get("K"),
