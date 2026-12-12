@@ -476,11 +476,13 @@ class RayExecutor(ExecutionStrategy):
 # ── Ray actor ─────────────────────────────────────────────────────────────────
 
 
-def _worker_process_setup() -> None:
+def _worker_process_setup(gpu_index: int) -> None:
     """What a Ray worker needs to train like an MPS process does.
 
     * Determinism: the driver's choice reaches workers only through the
       environment (see ``Utils.apply_inherited_determinism``).
+    * The card: a worker resolves its own profiles, and device 0 is not
+      necessarily the one this run is on.
     * Intra-op threads: Ray pins ``OMP_NUM_THREADS`` from the actor's
       ``num_cpus`` (0.5 -> 1 thread). An MPS process, a fresh interpreter, gets
       torch's default instead -- which the launching process recorded in
@@ -490,6 +492,7 @@ def _worker_process_setup() -> None:
     the caching allocator keeps and so the VRAM peak recorded.
     """
     Utils.apply_inherited_determinism()
+    Registries.use_gpu(gpu_index)
     threads = os.environ.get("FUGUE_INTRAOP_THREADS")
     if threads:
         torch.set_num_threads(int(threads))
@@ -512,7 +515,7 @@ class TrainActor:
         k_jobs: int = 1,
     ) -> None:
         # ── Process setup (once) ──────────────────────────────────────
-        _worker_process_setup()
+        _worker_process_setup(gpu_index)
         self.device, self.device_type = Utils.get_device(gpu_index)
         # Benchmark mode unless this run asked for determinism, which
         # Utils.set_seed has already recorded in cudnn.deterministic:
@@ -685,7 +688,7 @@ class HpoTrainable:
         job, seed, gpu_index = TrainingManager.ray_dict_to_job(config["job_dict"])
         num_workers: int = config["num_workers"]
 
-        _worker_process_setup()
+        _worker_process_setup(gpu_index)
         Utils.set_seed(seed)
         device, device_type = Utils.get_device(gpu_index)
         if device.type == "cuda":
@@ -735,11 +738,11 @@ class HpoTrainable:
         # to the end and evaluate once.
         if not config.get("evaluate_each_epoch", True):
             for epoch in range(job.epochs):
-                t0 = time.time()
+                t0 = TrainingManager.clock(device)
                 TrainingManager._run_one_epoch(
                     model, train_loader, opt, scaler, crit, device, device_type, job
                 )
-                elapsed += time.time() - t0
+                elapsed += TrainingManager.clock(device) - t0
                 print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
                 if epoch == 0:
                     TrainingManager.mark_warmup_done(device)
@@ -778,11 +781,11 @@ class HpoTrainable:
         # scheduler's evaluation passes stay out of it as they do elsewhere.
         steady: float | None = None
         for epoch in range(job.epochs):
-            t0 = time.time()
+            t0 = TrainingManager.clock(device)
             TrainingManager._run_one_epoch(
                 model, train_loader, opt, scaler, crit, device, device_type, job
             )
-            elapsed += time.time() - t0
+            elapsed += TrainingManager.clock(device) - t0
             print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
             if epoch > 0:
                 now = TrainingManager.steady_vram_mb(device)

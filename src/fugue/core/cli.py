@@ -277,6 +277,8 @@ class ExperimentRunner:
         """
         from fugue.core.executors import build_executor
 
+        Registries.use_gpu(gpu_index)
+
         # Configure experiment
         self.configure_experiment(exp_id)
 
@@ -437,16 +439,16 @@ class ExperimentRunner:
         print(f"\nValidating {total} experiments ...")
         print(f"  models registered   : {len(models)}")
         print(f"  datasets registered : {len(datasets)}")
-        # On a host with no CUDA the GPU key is a fallback to the first bucket,
-        # so profile warnings below say more about this machine than about the
-        # registry. Make that explicit.
+        # On a host with no CUDA there is no card, so every pair reads as
+        # unprofiled: the warnings below say more about this machine than about
+        # the registry. Make that explicit.
         from fugue.helpers.hardware import HardwareInfo
 
         try:
             HardwareInfo.get_gpu_key()
             origin = ""
         except Exception:
-            origin = " (no CUDA here — fallback bucket; check on the GPU host)"
+            origin = " (no CUDA here — check on the GPU host)"
         print(f"  profiles for {Registries.GPU_KEY}: {len(profiles)}{origin}")
 
         for w in warnings_:
