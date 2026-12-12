@@ -51,6 +51,21 @@ def scratch_dir() -> Path:
     return Path(os.environ[SCRATCH_ENV])
 
 
+#: Longest directory Ray can be given. A unix socket's path holds 103 bytes on
+#: macOS (107 on Linux), and Ray appends up to 64 to the directory:
+#: ``/session_<date>_<time>_<pid>/sockets/plasma_store``.
+_RAY_DIR_MAX = 103 - 64
+
+
+def ray_session_dir() -> Path:
+    """Where Ray keeps its session: the scratch directory, or a short path
+    under /tmp where that one is too long for its sockets (macOS's $TMPDIR)."""
+    path = scratch_dir() / "ray"
+    if len(os.fsencode(path)) <= _RAY_DIR_MAX:
+        return path
+    return Path("/tmp") / f"fugue_ray_{os.getpid()}"
+
+
 def inductor_cache_dir() -> Path:
     return scratch_dir() / "inductor"
 

@@ -21,7 +21,7 @@ from fugue.helpers.hardware import (
     gpu_compute_mode,
 )
 from fugue.helpers.registries import Registries
-from fugue.helpers.runtime_env import scratch_dir
+from fugue.helpers.runtime_env import ray_session_dir, scratch_dir
 from fugue.helpers.safety import DEFAULT_SAFETY
 from fugue.helpers.splitting import Splitter
 from fugue.helpers.training import JobSpec, TrainingManager
@@ -416,9 +416,8 @@ class RayExecutor(ExecutionStrategy):
 
         _obj_store_mb = 78  # Ray minimum; job dicts are ~1KB each
         # Its own session directory, so removing it below cannot take another
-        # Ray session's. Kept short: Ray puts unix sockets in it, and their
-        # paths are limited to 107 characters.
-        ray_tmp = scratch_dir() / "ray"
+        # Ray session's.
+        ray_tmp = ray_session_dir()
         group_mon = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)
         ray.init(
             _temp_dir=str(ray_tmp),
