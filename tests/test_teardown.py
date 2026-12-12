@@ -73,7 +73,8 @@ def test_sigterm_runs_the_teardown(monkeypatch: pytest.MonkeyPatch) -> None:
         "    print('cleaned', flush=True)\n"
     )
     assert proc.stdout is not None
-    assert proc.stdout.readline().strip() == "ready"
+    # Importing the CLI may warn first, e.g. that nothing is profiled yet.
+    assert any(line.strip() == "ready" for line in proc.stdout)
     code = campaign._terminate(proc, 1, None, grace=30)
     assert code == 128 + signal.SIGTERM
     assert proc.stdout.read().strip() == "cleaned"
