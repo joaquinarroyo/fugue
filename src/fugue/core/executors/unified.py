@@ -22,10 +22,11 @@ from __future__ import annotations
 
 import dataclasses
 import gc
+import math
 import os
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import torch
@@ -43,6 +44,7 @@ from fugue.core.executors.unified_features import UnifiedModelFeatures
 from fugue.helpers.hardware import (
     HardwareBudget,
     HardwareInfo,
+    get_free_vram_mb,
     workers_for_concurrency,
 )
 from fugue.helpers.optimizers import build_optimizer, get_optimizer
@@ -1036,6 +1038,38 @@ def _tensor_vram(jobs: list[JobSpec]) -> float:
         assert profile is not None  # only called on a complete profile
         total += float(profile["vram_mb"])
     return total
+
+
+def split_to_fit(
+    buckets: Sequence[Sequence[float]],
+    *,
+    process_vram_mb: float,
+    free_vram_mb: float | None,
+    safety: float = DEFAULT_SAFETY,
+) -> list[int] | None:
+    """How many sub-models of each bucket one process holds, or None for all.
+
+    ``buckets`` has each sub-model's tensor VRAM, bucket by bucket. None means
+    every bucket trains together in one process: it fits, or the free VRAM is
+    unknown and there is nothing to divide by. Otherwise the buckets train one
+    after another, each in groups of the size given here -- at least one
+    sub-model, even where not even one fits.
+
+    The one place this is decided: ``execute`` runs it and ``plan_layout``,
+    which is what ``fugue simulate`` reports, predicts with it. Only VRAM
+    counts: the host RAM is one process's however many sub-models it holds.
+    """
+    if free_vram_mb is None:
+        return None
+    room = free_vram_mb * safety - process_vram_mb
+    if sum(map(sum, buckets)) <= room:
+        return None
+    # Charged at its heaviest sub-model; within a bucket they are all the
+    # same model and dataset.
+    return [
+        min(len(b), max(1, math.floor(room / max(b)))) if max(b) > 0 else len(b)
+        for b in buckets
+    ]
 
 
 def _loaders_in(jobs: list[JobSpec]) -> int:
@@ -2524,13 +2558,17 @@ class UnifiedModelExecutor(ExecutionStrategy):
         hardware: HardwareBudget | None = None,
         verbose: bool = True,
         loaders: int = 1,
+        buckets: Sequence[int] | None = None,
         ram_safety: float = DEFAULT_SAFETY,
         vram_safety: float = DEFAULT_SAFETY,
     ) -> dict:
-        """One process holding K sub-models, which is what this executor runs.
+        """One process holding the K sub-models, or as many as fit.
 
-        ``loaders`` is how many DataLoaders that process feeds
+        ``loaders`` is how many DataLoaders the K of them need
         (:func:`loader_count`); ``"workers"`` comes back per loader.
+        ``buckets`` is how many fall into each bucket, all in one by default.
+        When they do not fit together, the answer is the largest group
+        :func:`split_to_fit` leaves, which is what ``execute`` records.
 
         The inherited default charges each unit a full subprocess: it asks how
         many *processes* fit, and answers with a concurrency below K. That is
@@ -2544,6 +2582,18 @@ class UnifiedModelExecutor(ExecutionStrategy):
         ``num_workers`` is applied by the caller over the answer, as in
         ``execute``: the unit count is fixed at one process either way.
         """
+        hardware = hardware or HardwareBudget.measured(gpu_index)
+        sizes = split_to_fit(
+            [[budget.vram_mb] * size for size in buckets or [K]],
+            process_vram_mb=budget.process_vram_mb,
+            free_vram_mb=hardware.vram_mb,
+            safety=vram_safety,
+        )
+        together = K
+        if sizes is not None:
+            together = max(sizes)
+            # A loader per sub-model (CV folds) or one shared by the bucket.
+            loaders = together if loaders >= K else 1
         layout = _plan_units(
             budget,
             gpu_index=gpu_index,
@@ -2551,15 +2601,14 @@ class UnifiedModelExecutor(ExecutionStrategy):
             num_workers=None,
             hardware=hardware,
             verbose=verbose,
-            vram_mb=budget.vram_mb * K,
+            vram_mb=budget.vram_mb * together,
             loaders=loaders,
             ram_safety=ram_safety,
             vram_safety=vram_safety,
         )
-        # "jobs" is the concurrency the caller reads. One process, but it holds
-        # the whole bucket: the unit this executor is measured in is the
-        # sub-model, and all K of them are co-resident.
-        return {"jobs": K if layout["jobs"] else 0, "workers": layout["workers"]}
+        # "jobs" is the concurrency the caller reads. One process, but the unit
+        # this executor is measured in is the sub-model it holds.
+        return {"jobs": together, "workers": layout["workers"]}
 
     @classmethod
     def unprofiled_plan(cls, K: int, loaders: int = 1, cpus: int | None = None) -> dict:
@@ -2667,33 +2716,39 @@ class UnifiedModelExecutor(ExecutionStrategy):
                 plan.append((sub, workers, UnifiedTrainer.run))
             return self._execute_subgrouped(jobs, gpu_index, seed, plan)
 
-        # One process for every bucket: the tensors of all K sub-models, plus
-        # that process's own VRAM once.
+        # One process for every bucket if they fit, the tensors of all K
+        # sub-models plus that process's own VRAM once; in parts if not.
         whole = self.profile_budget(jobs)
         assert whole is not None  # complete: checked above
         total_vram = _tensor_vram(jobs) + whole.process_vram_mb
-
-        fits_all = ExecutionStrategy._vram_fits(
-            total_vram, gpu_index, safety=self._vram_safety
+        free_vram = get_free_vram_mb(gpu_index)
+        group_sizes = split_to_fit(
+            [[_tensor_vram([j]) for j in b] for b in buckets],
+            process_vram_mb=whole.process_vram_mb,
+            free_vram_mb=free_vram,
+            safety=self._vram_safety,
         )
-        if fits_all is None:
+        if free_vram is None:
             # Together, as any group whose memory nobody can check.
             print(
                 f"  [WARN] free VRAM on GPU {gpu_index} cannot be read: training "
                 f"all {K_total} sub-models at once without checking that the "
                 f"{total_vram:.0f} MB they need fit."
             )
-        if fits_all is not False:
+        if group_sizes is None:
             workers = self._process_workers(jobs, gpu_index, _loaders_in(jobs))
             plan.append((jobs, workers, UnifiedTrainer.run))
         else:
             print(
                 f"  [unified_model] all buckets need {total_vram:.0f} MB "
-                f"— falling back to sequential buckets"
+                f"and {free_vram:.0f} MB are free — training the buckets one "
+                f"after another, in groups of at most {group_sizes}"
             )
-            for b in buckets:
-                workers = self._process_workers(b, gpu_index, loader_count(b))
-                plan.append((b, workers, UnifiedTrainer.run))
+            for b, size in zip(buckets, group_sizes, strict=True):
+                for i in range(0, len(b), size):
+                    part = b[i : i + size]
+                    workers = self._process_workers(part, gpu_index, loader_count(part))
+                    plan.append((part, workers, UnifiedTrainer.run))
 
         return self._execute_subgrouped(jobs, gpu_index, seed, plan)
 

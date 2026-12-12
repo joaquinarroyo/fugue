@@ -9,12 +9,14 @@ they need no GPU.
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 from fugue.core.executors.base import ProfileBudget
 from fugue.core.executors.mps import MPSExecutor
 from fugue.core.executors.ray import RayExecutor
-from fugue.core.executors.unified import UnifiedModelExecutor
+from fugue.core.executors.unified import UnifiedModelExecutor, split_to_fit
 from fugue.helpers.hardware import HardwareBudget
 from fugue.helpers.registries import Registries
 from fugue.helpers.splitting import SplitSpec
@@ -316,3 +318,63 @@ def test_the_unified_model_falls_back_to_one_process_with_k_sub_models() -> None
     # The CPU term is for one unit, not six.
     assert plan["workers"] == 8
     assert MPSExecutor.unprofiled_plan(6, cpus=8)["workers"] < plan["workers"]
+
+
+# ── The unified model in parts ───────────────────────────────────────────────
+
+
+def test_buckets_that_do_not_fit_are_split() -> None:
+    """A bucket too big for the card used to go back to the same plan, and OOM."""
+    room = {"process_vram_mb": 500.0, "safety": 1.0}
+    five = [[1000.0] * 5]
+    assert split_to_fit(five, free_vram_mb=5500, **room) is None
+    assert split_to_fit(five, free_vram_mb=3600, **room) == [3]
+    # Two buckets that fit one at a time are not cut further.
+    two = [[1000.0] * 3, [2000.0] * 2]
+    assert split_to_fit(two, free_vram_mb=4500, **room) == [3, 2]
+    # Not even one fits: it is launched anyway, one by one.
+    assert split_to_fit(five, free_vram_mb=600, **room) == [1]
+    assert split_to_fit(five, free_vram_mb=None, **room) is None
+
+
+@pytest.mark.parametrize("free", [20_000.0, 3600.0, 1200.0])
+@pytest.mark.parametrize("kind", ["fixed", "kfold"])
+def test_the_prediction_is_the_layout_that_runs(
+    registry, monkeypatch: pytest.MonkeyPatch, free: float, kind: str
+) -> None:
+    """``fugue simulate`` asks plan_layout; ``execute`` builds its own plan."""
+    from fugue.core.executors import unified
+    from fugue.helpers import hardware
+
+    registry(NEW, HOST)
+    box = HardwareBudget(cpus=8, ram_mb=64_000, vram_mb=free)
+    monkeypatch.setattr(unified, "get_free_vram_mb", lambda gpu_index=0: free)
+    monkeypatch.setattr(hardware, "get_free_vram_mb", lambda gpu_index=0: free)
+    monkeypatch.setattr(hardware, "get_available_ram_mb", lambda: box.ram_mb)
+    monkeypatch.setattr(hardware.os, "cpu_count", lambda: box.cpus)
+    plans: list = []
+
+    def capture(self, jobs, gpu_index, seed, plan):
+        plans.extend(plan)
+        return [], {}
+
+    monkeypatch.setattr(UnifiedModelExecutor, "_execute_subgrouped", capture)
+    jobs = [
+        dataclasses.replace(j, split=SplitSpec(kind=kind, split_id=i, k=5))
+        for i, j in enumerate(_jobs(5))
+    ]
+    UnifiedModelExecutor().execute(jobs, 0, 0)
+    assert [j for part, _, _ in plans for j in part] == jobs
+
+    budget = UnifiedModelExecutor.profile_budget(jobs)
+    assert budget is not None
+    predicted = UnifiedModelExecutor.plan_layout(
+        budget,
+        K=5,
+        gpu_index=0,
+        hardware=box,
+        verbose=False,
+        loaders=unified._loaders_in(jobs),
+    )
+    biggest = max(plans, key=lambda p: len(p[0]))
+    assert predicted == {"jobs": len(biggest[0]), "workers": biggest[1]}
