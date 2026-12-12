@@ -74,14 +74,14 @@ Ray actors are pre-warmed **all at once** by Tune. When `compile=True`, all N ac
 
 ### How the estimator uses these fields (`src/fugue/core/executors/base.py`)
 
-`ExecutionStrategy.resolve_layout()` turns a complete profile into `(concurrent_units, num_workers)`; `missing_profile_fields()` is the completeness check, and the per-executor RAM field choice below is made by the small `_*_ram_*` static helpers in the same module (e.g. `_ray_ram_marginal`).
+`ExecutionStrategy.resolve_layout()` turns a complete profile into `(concurrent_units, num_workers)`; `missing_profile_fields()` is the completeness check, and the per-executor RAM field choice below is made by each executor's `ram_first()` and `ram_marginal()` (Ray overrides both).
 
 | Case | Field used | Model |
 |------|-----------|-------|
 | MPS base | `ram_mb` + `ram_mb_marginal` | Two-value if `marginal < first`, else uniform |
 | MPS compiled | `ram_mb_compiled` + `ram_mb_marginal_compiled` | Two-value if `marginal < first`, else uniform |
 | Ray base | `ram_mb_ray` + `ram_mb_ray_marginal` | Two-value if `marginal < first`, else uniform |
-| Ray compiled | `ram_mb_ray_compiled` | **Always uniform** — `_ray_ram_marginal` returns `None` for compiled |
+| Ray compiled | `ram_mb_ray_compiled` | **Always uniform** — `RayExecutor.ram_marginal` returns `None` for compiled |
 
 ### ModelSpec (`src/fugue/helpers/registries.py`)
 
@@ -138,7 +138,7 @@ ram_mb_ray_compiled = max(concurrent_per_actor, ram_mb_compiled)
 ram_mb_ray_marginal_compiled = None  # always
 ```
 
-The last one is what the profiler writes today (`src/fugue/profiling/profile_resources.py`), but it is not what the whole committed file looks like: entries measured before that invariant landed still hold a number — every `nvidia-t4` pair, plus `lenet__mnist` under `nvidia-l4`. They are inert. `_ray_ram_marginal()` returns `None` whenever `compile_mode` is set, so the estimator never reads the field for compiled Ray no matter what the JSON says. Re-profiling a pair replaces the stale number with `null`; don't treat a leftover value as a measurement.
+The last one is what the profiler writes today (`src/fugue/profiling/profile_resources.py`), but it is not what the whole committed file looks like: entries measured before that invariant landed still hold a number — every `nvidia-t4` pair, plus `lenet__mnist` under `nvidia-l4`. They are inert. `RayExecutor.ram_marginal()` returns `None` for a compiled run, so the estimator never reads the field for compiled Ray no matter what the JSON says. Re-profiling a pair replaces the stale number with `null`; don't treat a leftover value as a measurement.
 
 ---
 

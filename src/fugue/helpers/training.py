@@ -5,8 +5,8 @@ from __future__ import annotations
 import contextlib
 import os
 import time
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import asdict, dataclass, fields
 from typing import Any, cast
 
 import torch
@@ -229,6 +229,52 @@ class TrainingManager:
                 opt.step()
 
     @staticmethod
+    def train_epochs(
+        job: JobSpec,
+        model: nn.Module,
+        train_loader: DataLoader,
+        device: torch.device,
+        device_type: str,
+        after_epoch: Callable[[int, float, float | None], None] | None = None,
+    ) -> tuple[float, float | None]:
+        """Train every epoch: ``(total_time_s, steady_vram_mb)``.
+
+        The one loop of the executors that train a job at a time.
+
+        ``after_epoch(epoch, total_time_s, steady_vram_mb)`` runs after each
+        epoch with the figures so far, outside both measurements: a pruning
+        scheduler's validation is its input, not the workload. The clock stops
+        before it and restarts after it, and so does the memory window (see
+        :meth:`mark_warmup_done`), which is therefore read once per epoch.
+        """
+        opt, scaler, crit = TrainingManager._make_optimizer_scaler_crit(
+            job, model, device
+        )
+        elapsed = 0.0
+        steady: float | None = None
+        t0 = TrainingManager.clock(device)
+        for epoch in range(job.epochs):
+            TrainingManager._run_one_epoch(
+                model, train_loader, opt, scaler, crit, device, device_type, job
+            )
+            last = epoch == job.epochs - 1
+            if after_epoch is not None or last:
+                elapsed += TrainingManager.clock(device) - t0
+                # One epoch has no steady state to measure: blank, as for
+                # every executor.
+                now = TrainingManager.steady_vram_mb(device) if epoch > 0 else None
+                if now is not None:
+                    steady = now if steady is None else max(steady, now)
+            print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
+            if after_epoch is not None:
+                after_epoch(epoch, elapsed, steady)
+                TrainingManager.mark_warmup_done(device)
+                t0 = TrainingManager.clock(device)
+            elif epoch == 0:
+                TrainingManager.mark_warmup_done(device)
+        return elapsed, steady
+
+    @staticmethod
     def _run_training_loop(
         job: JobSpec,
         model: nn.Module,
@@ -239,9 +285,9 @@ class TrainingManager:
         on_training_end: Callable[[], None] | None = None,
         train_eval_loader: DataLoader | None = None,
     ) -> tuple[float, dict, dict, float | None]:
-        """Run the full epoch loop: (total_time_s, train_metrics, val_metrics,
-        steady_vram_mb), the last measured after the first epoch and before
-        evaluating (see :meth:`mark_warmup_done`).
+        """Train and then evaluate once: (total_time_s, train_metrics,
+        val_metrics, steady_vram_mb), the last measured after the first epoch
+        and before evaluating (see :meth:`mark_warmup_done`).
 
         ``on_training_end`` fires the instant the clock stops and before the two
         evaluation passes, so a caller sampling the device can close the same
@@ -252,21 +298,8 @@ class TrainingManager:
         job recorded 65.2 s and 4514.7 J, i.e. 69.2 W, against 63.4 W for the
         same group measured over its own wall clock.
         """
-        opt, scaler, crit = TrainingManager._make_optimizer_scaler_crit(
-            job, model, device
-        )
-        t0 = TrainingManager.clock(device)
-        for epoch in range(job.epochs):
-            TrainingManager._run_one_epoch(
-                model, train_loader, opt, scaler, crit, device, device_type, job
-            )
-            print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
-            if epoch == 0:
-                TrainingManager.mark_warmup_done(device)
-        total_time_s = TrainingManager.clock(device) - t0
-        # One epoch has no steady state to measure: blank, as for every executor.
-        steady_vram_mb = (
-            TrainingManager.steady_vram_mb(device) if job.epochs > 1 else None
+        total_time_s, steady_vram_mb = TrainingManager.train_epochs(
+            job, model, train_loader, device, device_type
         )
         if on_training_end is not None:
             on_training_end()
@@ -285,10 +318,8 @@ class TrainingManager:
     def job_record_fields(job: JobSpec) -> dict[str, Any]:
         """The per-job result fields that come from the job, not from training.
 
-        Every executor that builds its own result dict needs them — the unified
-        model and both of Ray's paths do, since neither goes through
-        :meth:`train_one` — and the copy that forgets one writes a blank column
-        with no error anywhere. So there is one copy, and the others spread it.
+        Which slice of the data it trained on, how it was compiled, and what
+        the workload attached to it. Part of :meth:`job_result`.
         """
         return {
             "split_id": job.split.split_id,
@@ -299,79 +330,87 @@ class TrainingManager:
         }
 
     @staticmethod
-    def serialized_job_record_fields(job_dict: dict[str, Any]) -> dict[str, Any]:
-        """:meth:`job_record_fields` for a job that crossed a process boundary.
+    def job_result(
+        job: JobSpec,
+        *,
+        seed: int,
+        pid: int | None,
+        total_time_s: float,
+        total_samples: int,
+        train_metrics: Mapping[str, float | None],
+        val_metrics: Mapping[str, float | None],
+        vram_steady_mb: float | None,
+        env: dict[str, Any],
+        epochs_run: int | None = None,
+        gpu: Mapping[str, Any] | None = None,
+        gpu_samples: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """One job's result, the dict ``ArtifactManager`` writes as its row.
 
-        Ray Tune hands back the serialized dict rather than the JobSpec, and it
-        may be partial when a trial died early, so every field has a default.
+        Built here for every executor: four copies of it existed, and the one
+        that forgot a field wrote a blank column with no error anywhere.
+
+        Args:
+            pid: the process that trained the job.
+            epochs_run: epochs trained, when a scheduler may have stopped it.
+            gpu: this job's own GPU metrics. Left out by an executor that
+                samples the device for the whole group, where they are None
+                rather than a plausible-looking zero.
         """
-        split = job_dict.get("split", {})
+        gpu = gpu or {}
+        epochs_run = job.epochs if epochs_run is None else epochs_run
         return {
-            "split_id": split.get("split_id", 0),
-            "train_frac": split.get("train_frac", 1.0),
-            "compile_mode": recorded_compile_mode(
-                job_dict.get("compile", False),
-                job_dict.get("compile_mode", DEFAULT_COMPILE_MODE),
-            ),
-            "drop_last": job_dict.get("drop_last", True),
-            "extra": dict(tuple(pair) for pair in job_dict.get("extra", [])),  # type: ignore[misc]
+            "job_id": job.job_id,
+            "exp_id": job.exp_id,
+            "pid": pid,
+            "config": {
+                "dataset": job.dataset,
+                "model": job.model,
+                "batch_size": job.batch_size,
+                "epochs": job.epochs,
+                "lr": job.lr,
+                "amp": job.amp,
+            },
+            "total_time_s": total_time_s,
+            "total_samples": total_samples,
+            "throughput_sps": total_samples / total_time_s if total_time_s > 0 else 0.0,
+            "gpu_util_mean": gpu.get("gpu_util_mean"),
+            "gpu_util_max": gpu.get("gpu_util_max"),
+            "vram_peak_mb": gpu.get("vram_peak_mb"),
+            "vram_steady_mb": vram_steady_mb,
+            "energy_j": gpu.get("energy_j"),
+            "compile": job.compile,
+            "early_stopped": epochs_run < job.epochs,
+            "epochs_run": epochs_run,
+            "final_train_loss": train_metrics.get("loss"),
+            "final_train_acc": train_metrics.get("acc"),
+            "final_val_loss": val_metrics.get("loss"),
+            "final_val_acc": val_metrics.get("acc"),
+            "gpu_samples": gpu_samples or [],
+            "env": env,
+            "seed": seed,
+            **TrainingManager.job_record_fields(job),
         }
 
     @staticmethod
     def job_to_ray_dict(job: JobSpec, seed: int, gpu_index: int) -> dict:
         """Serialize a JobSpec to a picklable dict for Ray tasks or Tune."""
-        return {
-            "job_id": job.job_id,
-            "exp_id": job.exp_id,
-            "dataset": job.dataset,
-            "model": job.model,
-            "batch_size": job.batch_size,
-            "epochs": job.epochs,
-            "lr": job.lr,
-            "split": {
-                "kind": job.split.kind,
-                "split_id": job.split.split_id,
-                "seed": job.split.seed,
-                "k": job.split.k,
-                "holdout": job.split.holdout,
-                "train_frac": job.split.train_frac,
-            },
-            "amp": job.amp,
-            "optimizer": job.optimizer,
-            "optimizer_kwargs": list(job.optimizer_kwargs),
-            "task": job.task,
-            "compile": job.compile,
-            "compile_mode": job.compile_mode,
-            "drop_last": job.drop_last,
-            "grad_clip": job.grad_clip,
-            "extra": [list(pair) for pair in job.extra],
-            "seed": seed,
-            "gpu_index": gpu_index,
-        }
+        return {**asdict(job), "seed": seed, "gpu_index": gpu_index}
 
     @staticmethod
     def ray_dict_to_job(d: dict) -> tuple[JobSpec, int, int]:
         """Deserialize a dict back to a (JobSpec, seed, gpu_index) tuple."""
-        job = JobSpec(
-            job_id=d["job_id"],
-            exp_id=d["exp_id"],
-            dataset=d["dataset"],
-            model=d["model"],
-            batch_size=d["batch_size"],
-            epochs=d["epochs"],
-            lr=d["lr"],
-            split=SplitSpec(**d["split"]),
-            amp=d["amp"],
-            optimizer=d.get("optimizer", "adamw"),
-            optimizer_kwargs=tuple(tuple(p) for p in d.get("optimizer_kwargs", [])),
-            task=d.get("task", "classification"),
-            compile=d.get("compile", False),
-            compile_mode=d.get("compile_mode", DEFAULT_COMPILE_MODE),
-            drop_last=d.get("drop_last", True),
-            grad_clip=d.get("grad_clip"),
-            extra=tuple(tuple(pair) for pair in d.get("extra", [])),  # type: ignore[misc]
-        )
-        return job, d["seed"], d["gpu_index"]
+
+        def pairs(value: Iterable) -> tuple:
+            # Tuples again if a trip through JSON made them lists: the job
+            # has to stay hashable.
+            return tuple(tuple(pair) for pair in value)
+
+        known = {f.name: d[f.name] for f in fields(JobSpec) if f.name in d}
+        known["split"] = SplitSpec(**d["split"])
+        known["optimizer_kwargs"] = pairs(d.get("optimizer_kwargs", ()))
+        known["extra"] = pairs(d.get("extra", ()))
+        return JobSpec(**known), d["seed"], d["gpu_index"]
 
     @staticmethod
     def make_dataloaders(
@@ -573,49 +612,19 @@ class TrainingManager:
             ),
         )
 
-        # Compute benchmark metrics
-        total_samples = train_size * job.epochs
-        throughput_sps = total_samples / total_time_s if total_time_s > 0 else 0.0
-
-        gpu_summary = gpu_mon.summary() if gpu_mon is not None else {}
-        env_info = HardwareInfo.get_env_info(gpu_index=gpu_index)
-
-        result = {
-            "job_id": job.job_id,
-            "exp_id": job.exp_id,
-            "pid": os.getpid(),
-            "config": {
-                "dataset": job.dataset,
-                "model": job.model,
-                "batch_size": job.batch_size,
-                "epochs": job.epochs,
-                "lr": job.lr,
-                "amp": job.amp,
-            },
-            "total_time_s": total_time_s,
-            "total_samples": total_samples,
-            "throughput_sps": throughput_sps,
-            "gpu_util_mean": gpu_summary.get("gpu_util_mean"),
-            "gpu_util_max": gpu_summary.get("gpu_util_max"),
-            "vram_peak_mb": gpu_summary.get("vram_peak_mb"),
-            "vram_steady_mb": steady_vram_mb,
-            "energy_j": gpu_summary.get("energy_j"),
-            "compile": job.compile,
-            "early_stopped": False,
-            "epochs_run": job.epochs,
-            # Validation metrics (for realistic CV/HPO scenarios)
-            "final_train_loss": train_metrics["loss"],
-            "final_train_acc": train_metrics["acc"],
-            "final_val_loss": val_metrics["loss"],
-            "final_val_acc": val_metrics["acc"],
-            "gpu_samples": gpu_mon.samples if gpu_mon is not None else [],
-            "env": env_info,
-            "seed": seed,
-            # Which slice of the data this job trained on, and what the
-            # workload attached to it. Shared with the executors that build
-            # this dict themselves, so the columns are the same either way.
-            **TrainingManager.job_record_fields(job),
-        }
+        result = TrainingManager.job_result(
+            job,
+            seed=seed,
+            pid=os.getpid(),
+            total_time_s=total_time_s,
+            total_samples=train_size * job.epochs,
+            train_metrics=train_metrics,
+            val_metrics=val_metrics,
+            vram_steady_mb=steady_vram_mb,
+            env=HardwareInfo.get_env_info(gpu_index=gpu_index),
+            gpu=gpu_mon.summary() if gpu_mon is not None else None,
+            gpu_samples=gpu_mon.samples if gpu_mon is not None else None,
+        )
 
         # Free GPU memory (helps sequential mode between jobs;
         # in multiprocess mode the process exits immediately after)
