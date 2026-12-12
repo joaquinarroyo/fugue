@@ -412,16 +412,24 @@ def _terminate(
     code never gets to run the handler, so SIGKILL follows and the cleanup is
     done from here.
     """
+    print(
+        f"  waiting up to {grace:.0f} s for the cell to clean up (Ctrl-C kills it now)",
+        file=sys.stderr,
+        flush=True,
+    )
     with contextlib.suppress(OSError):
         os.killpg(proc.pid, signal.SIGTERM)
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        proc.wait(timeout=grace)
-    # Also after a clean exit: it ends whatever the cell spawned and left. The
-    # cell leads its own session, so its pid names the group even once it is gone.
-    with contextlib.suppress(OSError):
-        os.killpg(proc.pid, signal.SIGKILL)
-    code = proc.wait()
-    _release_gpu(gpu_index, mode_before)
+    try:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=grace)
+    finally:
+        # Also after a clean exit: it ends whatever the cell spawned and left.
+        # The cell leads its own session, so its pid names the group even once
+        # it is gone. And also when a second Ctrl-C cuts the wait short.
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        code = proc.wait()
+        _release_gpu(gpu_index, mode_before)
     return code
 
 
