@@ -161,7 +161,12 @@ def test_the_estimate_scales_with_the_fraction() -> None:
 def test_the_fit_check_reads_the_fraction(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(base, "get_free_vram_mb", lambda gpu_index=0: 1000.0)
     assert ExecutionStrategy._vram_fits(900, 0)  # 900 <= 950
-    assert not ExecutionStrategy._vram_fits(900, 0, safety=0.8)  # 900 > 800
+    assert ExecutionStrategy._vram_fits(900, 0, safety=0.8) is False  # 900 > 800
+
+
+def test_an_unread_device_is_not_a_fit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(base, "get_free_vram_mb", lambda gpu_index=0: None)
+    assert ExecutionStrategy._vram_fits(900, 0) is None
 
 
 def test_the_unified_model_fit_check_uses_its_own_fraction() -> None:
