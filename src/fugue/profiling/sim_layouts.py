@@ -50,6 +50,7 @@ from fugue.helpers.safety import DEFAULT_SAFETY
 # and asking the driver about the card anyway.
 if TYPE_CHECKING:
     from fugue.helpers.hardware import HardwareBudget
+    from fugue.helpers.training import JobSpec
 
 #: Same value as ``helpers.registries.HOST_KEY``, which imports torch.
 HOST_KEY = "_host"
@@ -86,6 +87,26 @@ def experiment_plan(
     return plan
 
 
+def _experiment_jobs(exp_id: str) -> list[JobSpec]:
+    """The experiment's own jobs, or none where they cannot be built."""
+    from fugue.core.workloads import build_workload
+    from fugue.helpers.registries import Registries
+
+    try:
+        cfg = Registries.RUNS[exp_id]
+        return build_workload(cfg.get("type")).generate_jobs(exp_id)
+    except Exception:
+        return []
+
+
+def experiment_buckets(exp_id: str) -> list[int] | None:
+    """How many of ``exp_id``'s jobs fall into each of the unified model's
+    buckets, which train apart when they do not fit together."""
+    from fugue.core.executors.unified import group_by_homogeneity
+
+    return [len(b) for b in group_by_homogeneity(_experiment_jobs(exp_id))] or None
+
+
 def experiment_loaders(exp_id: str) -> int:
     """How many DataLoaders the unified model would feed for ``exp_id``.
 
@@ -95,13 +116,9 @@ def experiment_loaders(exp_id: str) -> int:
     the jobs cannot be built (an ad-hoc pair, an unknown workload).
     """
     from fugue.core.executors.unified import _loaders_in
-    from fugue.core.workloads import build_workload
-    from fugue.helpers.registries import Registries
 
-    try:
-        cfg = Registries.RUNS[exp_id]
-        jobs = build_workload(cfg.get("type")).generate_jobs(exp_id)
-    except Exception:
+    jobs = _experiment_jobs(exp_id)
+    if not jobs:
         return 1
     # Summed over the buckets the jobs fall into, exactly as the executor
     # plans it: HPO trials share a partition but split into one bucket per
@@ -119,6 +136,7 @@ def layout_for(
     host: Mapping[str, Any],
     gpu_index: int = 0,
     loaders: int = 1,
+    buckets: Sequence[int] | None = None,
     ram_safety: float = DEFAULT_SAFETY,
     vram_safety: float = DEFAULT_SAFETY,
 ) -> dict[str, Any]:
@@ -140,6 +158,8 @@ def layout_for(
     # Only an executor that feeds several loaders from one unit takes it.
     if "loaders" in inspect.signature(cls.plan_layout).parameters:
         kwargs["loaders"] = loaders
+    if "buckets" in inspect.signature(cls.plan_layout).parameters:
+        kwargs["buckets"] = buckets
     budget = cls.budget_from_profiles([profile], host, compiled)
     layout = cls.plan_layout(
         budget,
@@ -186,6 +206,7 @@ def compare(
         if now is None:
             continue
         loaders = experiment_loaders(exp_id) if plan is None else 1
+        buckets = experiment_buckets(exp_id) if plan is None else None
         later = (candidate or {}).get(key)
         for executor in executors:
             for compiled in (False, True):
@@ -198,6 +219,7 @@ def compare(
                     host=now_host,
                     gpu_index=gpu_index,
                     loaders=loaders,
+                    buckets=buckets,
                     ram_safety=ram_safety,
                     vram_safety=vram_safety,
                 )
@@ -211,6 +233,7 @@ def compare(
                         host=later_host,
                         gpu_index=gpu_index,
                         loaders=loaders,
+                        buckets=buckets,
                         ram_safety=ram_safety,
                         vram_safety=vram_safety,
                     )
