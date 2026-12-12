@@ -6,7 +6,7 @@ import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from fugue.helpers.compiling import recorded_compile_mode
 from fugue.helpers.hardware import (
@@ -19,6 +19,9 @@ from fugue.helpers.hardware import (
 from fugue.helpers.registries import HOST_KEY, Registries
 from fugue.helpers.safety import DEFAULT_SAFETY
 from fugue.helpers.training import JobSpec
+
+if TYPE_CHECKING:
+    from fugue.core.executors.registry import ExecutorSpec
 
 
 @dataclass(frozen=True)
@@ -120,24 +123,18 @@ def _plan_units(
     )
 
 
-def _recorded_for(slug: str) -> tuple[str, ...]:
-    """What the executor registered under this slug declares it records."""
-    from fugue.core.executors.registry import get_executor
+def _spec_of(slug: str) -> ExecutorSpec:
+    """What the executor under this slug declares about itself.
+
+    An executor nobody registered is described by the declaration's own
+    defaults, so every question about it gets the same answer everywhere.
+    """
+    from fugue.core.executors.registry import ExecutorSpec, get_executor
 
     try:
-        return get_executor(slug).records
+        return get_executor(slug)
     except ValueError:
-        return ()
-
-
-def _process_per_job(slug: str) -> bool:
-    """Whether each of this executor's jobs trains in a concurrent process."""
-    from fugue.core.executors.registry import get_executor
-
-    try:
-        return get_executor(slug).process_per_job
-    except ValueError:
-        return False
+        return ExecutorSpec(slug=slug, label=slug)
 
 
 def _group_steady_vram(
@@ -180,21 +177,11 @@ def _group_steady_vram(
         mb for pid, mb in (device_processes or {}).items() if pid not in job_pids
     )
     vals = sorted((float(v) for v in raw if v is not None), reverse=True)
-    if _process_per_job(slug):
+    if _spec_of(slug).process_per_job:
         own = sum(vals[: parallel or len(vals)])
     else:
         own = vals[0]
     return own + shared
-
-
-def _samples_per_group(slug: str) -> bool:
-    """Whether this executor's GPU metrics come from a group-level monitor."""
-    from fugue.core.executors.registry import get_executor
-
-    try:
-        return get_executor(slug).group_gpu_metrics
-    except ValueError:
-        return True
 
 
 def _group_energy(
@@ -212,7 +199,7 @@ def _group_energy(
     measured = gpu_group.get("energy_j")
     if measured is not None:
         return float(measured)
-    if _samples_per_group(executor):
+    if _spec_of(executor).group_gpu_metrics:
         # Its metrics come from a monitor that reported none: not measured.
         return None
     per_job = [r.get("energy_j") for r in results]
@@ -263,17 +250,21 @@ class ExecutionStrategy(ABC):
            units and either fits or OOMs, which is the signal to lower
            ``--max-parallel`` (or profile the pair).
         """
+        return self.layout_for(jobs, gpu_index, self.profile_budget(jobs))
+
+    def layout_for(
+        self, jobs: list[JobSpec], gpu_index: int, budget: ProfileBudget | None
+    ) -> tuple[int, int]:
+        """:meth:`resolve_layout` for an executor that already has the group's
+        :meth:`profile_budget` in hand."""
         K = len(jobs)
-        compiled = bool(jobs and jobs[0].compile)
-        profiles = self.group_profiles(jobs)
-        missing = self.missing_profile_fields(profiles, Registries.HOST, compiled)
-        if missing:
+        if budget is None:
+            missing = self.missing_profile_fields(
+                self.group_profiles(jobs),
+                Registries.HOST,
+                bool(jobs and jobs[0].compile),
+            )
             return self.unprofiled_layout(K, missing)
-        budget = self.budget_from_profiles(
-            [p for p in profiles.values() if p is not None],
-            Registries.HOST,
-            compiled=compiled,
-        )
         layout = self.plan_layout(
             budget,
             K=K,
@@ -438,7 +429,7 @@ class ExecutionStrategy(ABC):
         concept only one executor has, and a second executor with a column of
         its own had to assign it onto the returned dict afterwards.
         """
-        declared = set(_recorded_for(executor))
+        declared = set(_spec_of(executor).records)
         unknown = set(recorded) - declared
         if unknown:
             # A named parameter caught this before: `schedular="asha"` now
@@ -496,6 +487,10 @@ class ExecutionStrategy(ABC):
     # itself, so the layout simulator can ask any of them — it used to branch on
     # the slug and reach into these as private statics, which meant a plugin
     # executor could not be simulated at all.
+
+    #: The workload type the jobs come from, stamped by the runner. None for an
+    #: executor driven without one.
+    workload: str | None = None
 
     #: The slug this instance was built for, stamped by ``build_executor``.
     #: Two specs may share one class, so the class alone cannot answer.
@@ -657,7 +652,7 @@ class ExecutionStrategy(ABC):
     def group_profiles(jobs: list[JobSpec]) -> dict[str, dict[str, Any] | None]:
         """``model__dataset`` → profile (or None) for each distinct pair in ``jobs``."""
         return {
-            f"{j.model.lower()}__{j.dataset.lower()}": Registries.profile_for(
+            Registries.pair_key(j.model, j.dataset): Registries.profile_for(
                 j.model, j.dataset
             )
             for j in jobs
@@ -710,48 +705,6 @@ class ExecutionStrategy(ABC):
         )
 
     @staticmethod
-    def _mps_ram(profile: dict, compile_mode: bool) -> float:
-        """Return first-process RAM for MPS executor (cold page-cache cost)."""
-        if compile_mode and "ram_mb_compiled" in profile:
-            return profile["ram_mb_compiled"]
-        return profile["ram_mb"]
-
-    @staticmethod
-    def _mps_ram_marginal(profile: dict, compile_mode: bool) -> float | None:
-        """Return marginal RAM for MPS executor (warm page-cache cost). None if not profiled."""
-        if compile_mode:
-            return profile.get(
-                "ram_mb_marginal_compiled", profile.get("ram_mb_marginal")
-            )
-        return profile.get("ram_mb_marginal")
-
-    @staticmethod
-    def _ray_ram(profile: dict, compile_mode: bool) -> float:
-        """Return first-actor RAM for Ray executor (cold cost). Falls back to subprocess profile."""
-        if compile_mode:
-            return profile.get(
-                "ram_mb_ray_compiled", profile.get("ram_mb_compiled", profile["ram_mb"])
-            )
-        return profile.get("ram_mb_ray", profile["ram_mb"])
-
-    @staticmethod
     def _is_heterogeneous(jobs: list[JobSpec]) -> bool:
         """True when jobs span more than one (model, dataset) — i.e. multi_model."""
-        if not jobs:
-            return False
-        head = (jobs[0].model.lower(), jobs[0].dataset)
-        return any((j.model.lower(), j.dataset) != head for j in jobs)
-
-    @staticmethod
-    def _ray_ram_marginal(profile: dict, compile_mode: bool) -> float | None:
-        """Return marginal RAM per additional Ray actor (warm cost). None if not profiled.
-
-        For compiled jobs, always returns None so the estimator uses the uniform
-        model with ram_first as the per-actor cost.  Rationale: torch.compile
-        spawns triton daemon subprocesses per actor; when N actors compile
-        simultaneously each pays the full compilation spike independently — there
-        is no page-cache sharing benefit for the compilation overhead.
-        """
-        if compile_mode:
-            return None
-        return profile.get("ram_mb_ray_marginal")
+        return len({Registries.pair_key(j.model, j.dataset) for j in jobs}) > 1

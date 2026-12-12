@@ -23,14 +23,13 @@ from fugue.core.executors.unified import (
     Float32BatchNorm2d,
     Float32LayerNorm,
     UnifiedModelFeatures,
-    _build_job_result,
     _homogeneity_key,
     _make_vmap_safe_norms,
     _multi_loss,
     group_by_homogeneity,
 )
 from fugue.helpers.splitting import SplitSpec
-from fugue.helpers.training import JobSpec
+from fugue.helpers.training import JobSpec, TrainingManager
 
 
 def _job(**over) -> JobSpec:
@@ -252,14 +251,16 @@ def test_running_stats_move_in_train_mode() -> None:
 
 def test_job_result_matches_the_schema_the_csv_expects() -> None:
     """ArtifactManager writes the same columns whatever the executor, so this
-    dict has to line up with what TrainingManager.train_one returns."""
-    result = _build_job_result(
+    dict is built in one place for all of them."""
+    result = TrainingManager.job_result(
         _job(),
+        pid=1,
+        vram_steady_mb=None,
         train_metrics={"loss": 0.5, "acc": 0.9},
         val_metrics={"loss": 0.6, "acc": 0.8},
         total_time_s=12.0,
         total_samples=1000,
-        env_info={"gpu_name": "NVIDIA L4"},
+        env={"gpu_name": "NVIDIA L4"},
         seed=42,
     )
     assert result["job_id"] == "j"
@@ -272,13 +273,15 @@ def test_job_result_matches_the_schema_the_csv_expects() -> None:
 def test_job_result_reports_no_per_job_gpu_stats() -> None:
     """The unified executor monitors the device at group level, so per-job GPU
     figures are None rather than a plausible-looking zero."""
-    result = _build_job_result(
+    result = TrainingManager.job_result(
         _job(),
+        pid=1,
+        vram_steady_mb=None,
         train_metrics={"loss": 0.1, "acc": 1.0},
         val_metrics={"loss": 0.1, "acc": 1.0},
         total_time_s=1.0,
         total_samples=1,
-        env_info={},
+        env={},
         seed=0,
     )
     assert result["gpu_util_mean"] is None
