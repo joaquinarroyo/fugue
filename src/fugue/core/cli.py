@@ -7,6 +7,7 @@ import dataclasses
 import logging
 import os
 import shutil
+import signal
 import warnings
 from datetime import datetime
 from pathlib import Path
@@ -16,8 +17,7 @@ from typing import TYPE_CHECKING, Any
 # pulls in torch, and inductor resolves/memoizes its cache dir at import time).
 # ExperimentRunner.run wipes this dir before each compiled run so torch.compile
 # warmup is measured cold and repeated runs stay comparable.
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", "/tmp/fugue_inductor")
-from fugue.helpers.runtime_env import setup_process_env  # noqa: E402
+from fugue.helpers.runtime_env import inductor_cache_dir, setup_process_env
 
 setup_process_env()
 
@@ -300,16 +300,12 @@ class ExperimentRunner:
         # Cold TorchInductor cache per invocation. Each benchmark run measures
         # torch.compile warmup from scratch, so repeated runs are comparable and
         # no experiment reuses another's compiled kernels (a warm cross-run cache
-        # silently understated compile times, especially for short runs). Pin the
-        # cache dir explicitly — executors os.environ.setdefault to it and Ray
-        # actors inherit it — then wipe it before any compilation. The cache
-        # still warms WITHIN a run (shared across the group's jobs / actors);
-        # only cross-invocation reuse is eliminated.
-        cache_dir = os.environ.setdefault(
-            "TORCHINDUCTOR_CACHE_DIR", "/tmp/fugue_inductor"
-        )
+        # silently understated compile times, especially for short runs). It is
+        # fugue's own directory (see runtime_env), never one the user exported.
+        # The cache still warms WITHIN a run (shared across the group's jobs /
+        # actors); only cross-invocation reuse is eliminated.
         if compile:
-            shutil.rmtree(cache_dir, ignore_errors=True)
+            shutil.rmtree(inductor_cache_dir(), ignore_errors=True)
 
         # Generate jobs
         jobs = self.generate_jobs(split_seed=split_seed, compile=compile)
@@ -544,6 +540,28 @@ def _feature_argv(args) -> list[str]:
     return argv
 
 
+def _exit_on_sigterm() -> None:
+    """Turn SIGTERM into SystemExit, so a stopped run still cleans up.
+
+    Python's default ends the process without running a single ``finally``: the
+    MPS daemon stayed up and the GPU in EXCLUSIVE_PROCESS, and the next Ray run
+    refused to start. Only in this process: a forked child that inherits the
+    handler dies the default way.
+    """
+    owner = os.getpid()
+
+    def _handler(signum: int, frame: Any) -> None:
+        if os.getpid() != owner:
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+            return
+        # Once: the teardown it triggers must not be interrupted by a second.
+        signal.signal(signum, signal.SIG_IGN)
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, _handler)
+
+
 def execute(args: argparse.Namespace) -> int:
     """Run one experiment, or a whole matrix of them — ``fugue run``.
 
@@ -629,6 +647,7 @@ def execute(args: argparse.Namespace) -> int:
             )
         )
 
+    _exit_on_sigterm()
     cell = cells[0]
     # Once, here, before anything builds a model: the backend mode is a
     # property of the process, and `Utils.set_seed` runs per job inside the
