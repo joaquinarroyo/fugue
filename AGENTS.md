@@ -67,6 +67,7 @@ fugue list                       # experiments
 fugue validate                   # check every experiment resolves, before burning GPU
 fugue profile --filter <m>__<d>  # measure a (model, dataset) RAM/VRAM profile
 fugue simulate --against new.json  # what those profiles would do to the layout
+fugue simulate --card nvidia-t4  # another card's profiles; needed where there is no GPU
 fugue prefetch                   # download datasets before measuring
 
 # Run a single experiment (example: E01 with MPS, optional torch.compile)

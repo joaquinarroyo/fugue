@@ -188,18 +188,28 @@ def test_the_mode_survives_the_trip_through_ray() -> None:
     )
 
 
-def test_a_compile_failure_returns_the_eager_model(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A campaign must not die because Inductor choked on one architecture."""
+def test_a_compile_failure_is_raised(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Training eagerly would record an eager run under ``compile=True``. The
+    campaign survives it: ``run_matrix`` notes the cell as failed and goes on."""
 
     def boom(*a: Any, **k: Any) -> nn.Module:
         raise RuntimeError("inductor exploded")
 
     monkeypatch.setattr(torch, "compile", boom)
-    model = nn.Linear(2, 2)
-    out = TrainingManager.maybe_compile(model, _job(compile=True), torch.device("cuda"))
-    assert out is model
+    with pytest.raises(RuntimeError, match="inductor exploded"):
+        TrainingManager.maybe_compile(
+            nn.Linear(2, 2), _job(compile=True), torch.device("cuda")
+        )
+
+
+def test_the_clock_waits_for_the_device(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Kernels still queued when training ends are training time too."""
+    waited: list[torch.device] = []
+    monkeypatch.setattr(torch.cuda, "synchronize", waited.append)
+    TrainingManager.clock(CPU)
+    assert waited == []
+    TrainingManager.clock(torch.device("cuda"))
+    assert waited == [torch.device("cuda")]
 
 
 # ── DataLoaders ──────────────────────────────────────────────────────────────

@@ -282,7 +282,7 @@ class ExecutionStrategy(ABC):
             ram_safety=self._ram_safety,
             vram_safety=self._vram_safety,
         )
-        return self._apply_overrides(layout["jobs"], layout["workers"])
+        return self._apply_overrides(layout["jobs"], layout["workers"], K)
 
     def unprofiled_layout(
         self, K: int, missing: Sequence[str], loaders: int = 1
@@ -293,13 +293,13 @@ class ExecutionStrategy(ABC):
         differently from an absent one and says what to re-measure.
         """
         plan = self.unprofiled_plan(K, loaders=loaders)
-        units = plan["jobs"] if self._max_parallel is None else self._max_parallel
+        units = self._capped(K) or plan["jobs"]
         workers = (
             self._num_workers if self._num_workers is not None else plan["workers"]
         )
         print(
             f"  [WARN] No complete profile for this workload under {self.slug} "
-            f"(missing: {', '.join(missing)}): running {min(units, K)}/{K} "
+            f"(missing: {', '.join(missing)}): running {units}/{K} "
             f"units at once with {workers} workers, without a memory check."
         )
         return units, workers
@@ -317,11 +317,21 @@ class ExecutionStrategy(ABC):
         """``--num-workers`` if the user set it, the estimate otherwise."""
         return self._num_workers if self._num_workers is not None else estimated
 
-    def _apply_overrides(self, units: int, workers: int) -> tuple[int, int]:
+    def _capped(self, K: int) -> int | None:
+        """``--max-parallel`` for a group of K units, or None when not passed.
+
+        Never above K: the figure is what gets launched and recorded, and what
+        Ray and MPS divide the card by. Eight slots for four jobs started four
+        idle actors and gave each MPS client an eighth of the GPU.
+        """
+        return None if self._max_parallel is None else min(self._max_parallel, K)
+
+    def _apply_overrides(self, units: int, workers: int, K: int) -> tuple[int, int]:
         """Let explicit CLI numbers win over an estimate, saying so when they do."""
-        if self._max_parallel is not None and self._max_parallel != units:
+        cap = self._capped(K)
+        if cap is not None and cap != units:
             print(f"  [INFO] --max-parallel={self._max_parallel} overrides {units}")
-            units = self._max_parallel
+            units = cap
         if self._num_workers is not None and self._num_workers != workers:
             print(f"  [INFO] --num-workers={self._num_workers} overrides {workers}")
             workers = self._num_workers
