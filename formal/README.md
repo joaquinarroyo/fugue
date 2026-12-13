@@ -35,9 +35,9 @@ hyperparameter is zero, and the first step of SGD with momentum.
 - **Rounding.** The proofs are over the real numbers.
 - **That the forward and the backward keep members apart.** Here it is a
   hypothesis: each loss takes its own member's parameters.
-  `tests/test_multimodel_vmap.py` checks it against isolated training.
+  `tests/test_unified_training.py` checks it against isolated training.
 - **That the flattening in the code is the one in `Batches.lean`.**
-  `tests/test_unified_kernels.py` checks it.
+  `tests/test_unified_training.py` checks it.
 - **The table in `record_steps.py`**, which gives each PyTorch operation its
   formula. It is checked against one recorded step per case, not proved.
 - **Other configurations.** More than two members, Nesterov, dampening and AMSGrad

@@ -7,15 +7,14 @@ update as with the gate open, up to the order of float operations.
 
 from __future__ import annotations
 
-import copy
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-import torch
 import torch.nn as nn
 
 from fugue.core.executors.unified import MultiModel, _check_gating
+from tests.unified_run import assert_trained_alone, job, train_unified
 
 
 def _mlp_bn() -> nn.Module:
@@ -24,24 +23,16 @@ def _mlp_bn() -> nn.Module:
     )
 
 
-def test_gate_off_updates_statistics_as_an_open_gate() -> None:
-    torch.manual_seed(0)
-    nets = [_mlp_bn(), _mlp_bn()]
-    on = MultiModel([copy.deepcopy(n) for n in nets], task="classification")
-    off = MultiModel([copy.deepcopy(n) for n in nets], task="classification")
-    assert on._use_vmap and off._use_vmap
-    off.set_stat_gating(False)
-    on.train()
-    off.train()
-    for _ in range(4):
-        batch = torch.randn(16, 8)
-        assert torch.allclose(on(batch), off(batch))
-    for i in range(2):
-        a, b = on.get_sub_model_state(i), off.get_sub_model_state(i)
-        # Same update, written in fewer ops with the gate off: equal up to
-        # the order of the float operations.
-        assert torch.allclose(a["1.running_mean"], b["1.running_mean"], atol=1e-7)
-        assert torch.allclose(a["1.running_var"], b["1.running_var"], atol=1e-6)
+@pytest.mark.parametrize("epochs, gated", [((2, 2), False), ((1, 2), True)])
+def test_the_gate_is_on_only_where_a_member_can_stop_early(
+    epochs: tuple[int, int], gated: bool
+) -> None:
+    """And either way the statistics are the ones of a member trained alone."""
+    seen: list[bool] = []
+    jobs = [job(i, epochs=e) for i, e in enumerate(epochs)]
+    run = train_unified(jobs, on_bucket=lambda b: seen.append(b.multi._stat_gating))
+    assert seen == [gated]
+    assert_trained_alone(run, jobs)
 
 
 def test_gate_off_drops_the_gate_buffers_from_vmap() -> None:

@@ -12,7 +12,7 @@ public import Mathlib.Tactic
 Lemma `lem:apx:sep`, Corollary `cor:apx:onebackward` and Lemma `lem:apx:pointwise` of the
 thesis. The hypothesis that each loss depends on its own block only is in the *type* of
 `L`: `L i` takes the parameters of member `i` and nothing else. That the implementation
-has that shape is not proved here; `tests/test_multimodel_vmap.py` checks it.
+has that shape is not proved here; `tests/test_unified_training.py` checks it.
 -/
 
 @[expose] public section
