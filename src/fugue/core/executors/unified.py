@@ -27,7 +27,7 @@ import os
 import subprocess
 import time
 from collections.abc import Callable, Sequence
-from typing import Any, cast
+from typing import Any
 
 import torch
 import torch.nn as nn
@@ -133,9 +133,11 @@ def _native_bn(
     sub-model.
     """
     if running_mean is None or running_var is None:
+        # Without statistics it normalises with the batch, evaluating too. The
+        # kernel asked for eval without them reads a null pointer.
         with torch.amp.autocast("cuda", enabled=False):
             out, _, _ = torch.native_batch_norm(
-                x, weight, bias, None, None, training, momentum, eps
+                x, weight, bias, None, None, True, momentum, eps
             )
         return out
 
@@ -1385,11 +1387,13 @@ class _BucketState:
         self.sizes = sizes
         self.opt_fused = opt_fused
         self.scaler = scaler
-        # Steps taken under AMP, and the sub-models whose gradients stopped
-        # being finite for good with the weights they are held at: see
-        # _amp_step.
+        # See _amp_step. Steps taken under AMP; the sub-models taken out of it,
+        # each parameter with the value it is held at; and, while the scale is
+        # lost, the steps left to look and each sub-model's overflows so far.
         self.amp_steps = 0
-        self.diverged: dict[int, list[torch.Tensor]] = {}
+        self.diverged: dict[int, list[tuple[torch.Tensor, torch.Tensor]]] = {}
+        self.watch_left = 0
+        self.overflows = [0] * len(jobs)
         self.device_type = device_type
         clips = {j.grad_clip for j in jobs}
         if len(clips) > 1:
@@ -1412,6 +1416,16 @@ class _BucketState:
         # left out. Steps, not epochs: K folds with equal epochs but loaders of
         # different lengths still finish apart.
         steps = {e * len(tl) for e, tl in zip(self.max_epochs, self.loaders)}
+        if (
+            len(steps) > 1
+            and multi._use_vmap
+            and not isinstance(self.opt_fused, _SlicedStacked)
+        ):
+            raise ValueError(
+                "these jobs finish at different steps, so each has to be frozen on "
+                f"its own, and {type(self.opt_fused).__name__} cannot: build_stacked "
+                "has to return a _SlicedStacked optimizer"
+            )
         multi.set_stat_gating(len(steps) > 1)
         if self.precompile_spec is not None:
             # The gates are inputs of the traced graph only when on.
@@ -2228,21 +2242,31 @@ def _check_gating(s: _BucketState) -> None:
 
 
 #: Steps between two looks at the loss scale. Reading it waits for the GPU, so
-#: not on every step; and the scale halves on each overflow, so it cannot reach
-#: zero from one look to the next, which would make every gradient NaN and hide
-#: whose they are.
+#: not on every step.
 _SCALE_CHECK_EVERY = 50
+#: A scale nobody needs: fp16 gradients that only fit under it are above 6e7.
+#: Reaching it takes 26 overflows more than good runs, so somebody overflows
+#: whatever the scale, in its own forward.
+_SCALE_LOST = 2.0**-10
+#: Overflows under a lost scale, within ``_SCALE_CHECK_EVERY`` steps, that take
+#: a sub-model out. Not one: a single bad batch can happen to a healthy model.
+_OVERFLOWS_OUT = 3
 
 
-def _member_params(s: _BucketState, i: int) -> list[tuple[torch.Tensor, Any]]:
-    """Sub-model ``i``'s ``(tensor, gradient)`` pairs, as views it can be
-    written through: slices of the stacked tensors under vmap, its own
-    parameters otherwise. Those without a gradient are left out."""
+def _member_params(s: _BucketState, i: int) -> list[torch.Tensor]:
+    """Sub-model ``i``'s parameters, as views they can be written through."""
     if s.multi._use_vmap:
-        stacked = [p for p in s.multi._vparams.values() if p.grad is not None]
-        return [(p[i], cast(torch.Tensor, p.grad)[i]) for p in stacked]
-    own = s.multi.models[i].parameters()
-    return [(p, p.grad) for p in own if p.grad is not None]
+        return [p[i] for p in s.multi._vparams.values()]
+    return list(s.multi.models[i].parameters())
+
+
+def _member_grads(s: _BucketState, i: int) -> list[torch.Tensor]:
+    """Sub-model ``i``'s gradients, likewise. Those it has on this step."""
+    if s.multi._use_vmap:
+        stacked = [p.grad for p in s.multi._vparams.values()]
+        return [g[i] for g in stacked if g is not None]
+    own = [p.grad for p in s.multi.models[i].parameters()]
+    return [g for g in own if g is not None]
 
 
 def _amp_step(s: _BucketState, total: torch.Tensor) -> None:
@@ -2250,66 +2274,78 @@ def _amp_step(s: _BucketState, total: torch.Tensor) -> None:
 
     The bucket has one loss scale and one ``found_inf``, so an overflow in one
     sub-model skips the step for all. That is what a calibrating scale costs
-    now and then, but a sub-model that has diverged overflows on every step,
-    and the rest of its bucket would never train again. Alone, as in the other
-    executors, it only stops itself.
+    now and then, but a sub-model that has diverged overflows at every scale,
+    and the rest would never train again. Alone, as in the
+    other executors, it only stops itself.
 
     So such a sub-model is taken out: its gradient is zeroed before the scaler
     looks for overflows, and its weights are put back after the step, which is
-    where skipping every step would have left them. Until that happens the only
-    cost is reading the scale every ``_SCALE_CHECK_EVERY`` steps.
+    where skipping every step would have left them. Until the scale is lost the
+    only cost is reading it every ``_SCALE_CHECK_EVERY`` steps.
     """
     assert s.scaler is not None
     s.scaler.scale(total).backward()
     if s.diverged:
         with torch.no_grad():
             for i in s.diverged:
-                for _, grad in _member_params(s, i):
+                for grad in _member_grads(s, i):
                     grad.zero_()
+    overflowed = _overflowed(s) if s.watch_left else []
     _clip_grads(s, s.scaler)
     s.scaler.step(s.opt_fused)
     if s.diverged:
         with torch.no_grad():
-            for i, held in s.diverged.items():
-                for (param, _), value in zip(_member_params(s, i), held):
+            for held in s.diverged.values():
+                for param, value in held:
                     param.copy_(value)
     s.scaler.update()
     s.amp_steps += 1
-    if len(s.jobs) > 1 and s.amp_steps % _SCALE_CHECK_EVERY == 0:
-        _take_out_diverged(s)
+    if s.watch_left:
+        _watch(s, overflowed)
+    elif (
+        len(s.jobs) > 1
+        and s.amp_steps % _SCALE_CHECK_EVERY == 0
+        and s.scaler.get_scale() < _SCALE_LOST
+    ):
+        s.watch_left = _SCALE_CHECK_EVERY
+        s.overflows = [0] * len(s.jobs)
 
 
 @torch.no_grad()
-def _take_out_diverged(s: _BucketState) -> None:
-    """Find who keeps the bucket from stepping, if anybody does.
+def _overflowed(s: _BucketState) -> list[int]:
+    """The sub-models whose gradients are not finite on this step."""
+    return [
+        i
+        for i in range(len(s.jobs))
+        if i not in s.diverged
+        and not all(bool(torch.isfinite(g).all()) for g in _member_grads(s, i))
+    ]
 
-    A scale under 1 has been halved more than 16 times over without a run of
-    good steps in between. The smaller it gets the less a backward can
-    overflow, so a gradient that is still not finite comes from the sub-model's
-    own forward, and no scale will fix it.
+
+@torch.no_grad()
+def _watch(s: _BucketState, overflowed: list[int]) -> None:
+    """Count who overflows under a lost scale, and take out who keeps at it.
+
+    The scale is held meanwhile: falling on, it would reach zero and make every
+    gradient NaN, the healthy ones included. Once somebody is taken out, or the
+    window ends with nobody to blame, it goes back to its initial value: left
+    low, gradients would underflow to zero for the thousands of steps it takes
+    to grow.
     """
     assert s.scaler is not None
-    if s.scaler.get_scale() >= 1.0:
-        return
-    found = False
-    for i, job in enumerate(s.jobs):
-        if i in s.diverged:
-            continue
-        pairs = _member_params(s, i)
-        if all(bool(torch.isfinite(grad).all()) for _, grad in pairs):
-            continue
-        s.diverged[i] = [param.detach().clone() for param, _ in pairs]
-        found = True
+    for i in overflowed:
+        s.overflows[i] += 1
+    out = [i for i in overflowed if s.overflows[i] >= _OVERFLOWS_OUT]
+    for i in out:
+        s.diverged[i] = [(p, p.detach().clone()) for p in _member_params(s, i)]
         print(
-            f"  [WARN] [{job.job_id}/unified_model] diverged: its gradients are "
-            "not finite at any loss scale. Its weights stay as they are and the "
+            f"  [WARN] [{s.jobs[i].job_id}/unified_model] diverged: its gradients "
+            "overflow at any loss scale. Its weights stay as they are and the "
             "rest of the bucket goes on without it.",
             flush=True,
         )
-    if found:
-        # The scale fell because of them; left there, the others' gradients
-        # would underflow to zero for the thousands of steps it takes to grow.
-        s.scaler.update(s.scaler._init_scale)
+    s.watch_left = 0 if out else s.watch_left - 1
+    s.scaler.update(_SCALE_LOST if s.watch_left else s.scaler._init_scale)
 
 
 def _clip_grads(s: _BucketState, scaler: torch.amp.GradScaler | None) -> None:
