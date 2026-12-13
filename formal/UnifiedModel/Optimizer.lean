@@ -123,8 +123,8 @@ theorem adamwScaled_eq (t : ℕ)
 /-! ## A member that finished
 
 Once member 0 has used up its epochs the recorded step is the one of a bucket where it has
-a zero learning rate, and its parameter stays where it was, whatever its gradient and
-buffers. -/
+a zero learning rate. `Freezing.lean` proves that such a step leaves its parameter where it
+was. -/
 
 theorem sgdFrozen_eq (lr₀ mu₀ wd₀ lr₁ mu₁ wd₁ p₀ g₀ b₀ p₁ g₁ b₁ : ℝ) :
     sgdFrozen lr₀ mu₀ wd₀ lr₁ mu₁ wd₁ p₀ g₀ b₀ p₁ g₁ b₁ =
@@ -146,13 +146,5 @@ theorem adamwFrozen_eq (t : ℕ)
         adamw t lr₁ a₁ c₁ e₁ wd₁ g₁ (p₁, m₁, v₁)) := by
   simp only [adamwFrozen, adamw, adamStep, Prod.mk.injEq]
   refine ⟨⟨?_, ?_, ?_⟩, ?_, ?_, ?_⟩ <;> ring_nf
-
-theorem sgd_lr_zero (mu wd g : ℝ) (s : ℝ × ℝ) : (sgd 0 mu wd g s).1 = s.1 := by simp [sgd]
-
-theorem adam_lr_zero (t : ℕ) (a c e wd g : ℝ) (s : ℝ × ℝ × ℝ) :
-    (adam t 0 a c e wd g s).1 = s.1 := by simp [adam, adamStep]
-
-theorem adamw_lr_zero (t : ℕ) (a c e wd g : ℝ) (s : ℝ × ℝ × ℝ) :
-    (adamw t 0 a c e wd g s).1 = s.1 := by simp [adamw, adamStep]
 
 end UnifiedModel

@@ -31,6 +31,9 @@ It records the two ways a bucket is optimized (one param_group per member, and o
 the whole stack), a member that finished, mixed precision, and the terms the kernels skip
 when a hyperparameter is zero.
 
+Only `Optimizer.lean` depends on what was recorded. The other files are about the rules in
+`Rules.lean`, so another project can import them without fugue's `Generated.lean`.
+
 ## What is not proved
 
 - **Rounding.** The proofs are over the real numbers.

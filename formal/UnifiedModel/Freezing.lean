@@ -1,7 +1,8 @@
 module
 
 public import Mathlib.Analysis.SpecificLimits.Basic
-public import UnifiedModel.Optimizer
+public import Mathlib.Tactic
+public import UnifiedModel.Rules
 public import UnifiedModel.Separability
 
 /-!
@@ -138,6 +139,14 @@ theorem adamw_decay_coast (t : ℕ) (lr a b e wd p : ℝ) (G : ℕ → (Unit →
 /-! ## A zero learning rate freezes
 
 Any number of steps, any gradients, any buffers and any of the other hyperparameters. -/
+
+theorem sgd_lr_zero (mu wd g : ℝ) (s : ℝ × ℝ) : (sgd 0 mu wd g s).1 = s.1 := by simp [sgd]
+
+theorem adam_lr_zero (t : ℕ) (a c e wd g : ℝ) (s : ℝ × ℝ × ℝ) :
+    (adam t 0 a c e wd g s).1 = s.1 := by simp [adam, adamStep]
+
+theorem adamw_lr_zero (t : ℕ) (a c e wd g : ℝ) (s : ℝ × ℝ × ℝ) :
+    (adamw t 0 a c e wd g s).1 = s.1 := by simp [adamw, adamStep]
 
 variable {κ : Type*}
 
