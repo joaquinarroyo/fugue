@@ -170,7 +170,7 @@ profiling/sim_layouts.py       # `fugue simulate`: runs the real estimator over 
 
 `formal/` proves in Lean the exact statements of the thesis' appendix, partly over
 definitions recorded from the stacked optimizer. A change to
-`helpers/stacked_optim.py`, to `_build_bucket_optimizer` or to the torch pin can
+`src/fugue/helpers/stacked_optim.py`, to `_build_bucket_optimizer` or to the torch pin can
 alter what is recorded: run `python formal/record_steps.py` and commit the result.
 See [`formal/README.md`](formal/README.md).
 
