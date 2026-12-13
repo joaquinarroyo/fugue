@@ -195,7 +195,7 @@ class RayExecutor(ExecutionStrategy):
         """
         from ray.tune import schedulers
 
-        judged = {"metric": "val_loss", "mode": "min"}
+        judged: dict[str, Any] = {"metric": "val_loss", "mode": "min"}
         makers: dict[str, Callable[[], Any]] = {
             "fifo": lambda: schedulers.FIFOScheduler(),
             "asha": lambda: schedulers.ASHAScheduler(
