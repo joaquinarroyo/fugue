@@ -883,6 +883,7 @@ def _build_bucket_optimizer(
     device: torch.device,
     *,
     collapse: bool = True,
+    steps: list[int] | None = None,
 ) -> torch.optim.Optimizer:
     """Build a bucket-wide optimizer through the shared builder (fused on CUDA).
 
@@ -894,7 +895,11 @@ def _build_bucket_optimizer(
     stacked parameters live directly on ``multi`` (via ``_vparams``), so
     they are accessed through ``multi.parameters()``.  A single param_group
     is used when every job in the bucket shares its hyperparameters *and* its
-    epoch budget: nothing then needs a per-sub-model knob.
+    number of steps: nothing then needs a per-sub-model knob.
+
+    ``steps`` is each job's epochs times its loader's batches. Folds with equal
+    epochs and loaders of different lengths finish apart, which the epochs
+    alone do not show; left out, every loader is taken to be equally long.
 
     When the budgets differ, the vectorised optimizer is used instead, even
     if the hyperparameters match.  A member that runs out of epochs early is
@@ -927,10 +932,10 @@ def _build_bucket_optimizer(
         uniform_hparams = all(
             j.lr == first_lr and dict(j.optimizer_kwargs) == first_kwargs for j in jobs
         )
-        # Differing epoch budgets mean the epoch mask can fire, which needs a
+        # Differing budgets mean the epoch mask can fire, which needs a
         # per-sub-model lr to freeze the finished member — see the docstring.
-        uniform_epochs = len({j.epochs for j in jobs}) == 1
-        if not uniform_hparams or not uniform_epochs:
+        uniform_steps = len(set(steps or [j.epochs for j in jobs])) == 1
+        if not uniform_hparams or not uniform_steps:
             return _build_stacked_optimizer(jobs, multi, name)
 
         # ``_vparams``, not ``multi.parameters()``: the latter also yields the
@@ -1231,6 +1236,7 @@ class _BucketState:
             multi,
             device,
             collapse=lockstep_capable,
+            steps=[j.epochs * len(tl) for j, tl in zip(jobs, loaders)],
         )
 
         # Compile AFTER optimizer is wired: parameters stay valid because
@@ -1494,7 +1500,7 @@ class UnifiedTrainer:
         single_bucket = len(buckets) == 1
         lockstep_path = (
             single_bucket
-            and all(j.split == buckets[0][0].split for j in buckets[0])
+            and loader_count(buckets[0]) == 1
             and len({j.epochs for j in buckets[0]}) == 1
         )
 
@@ -2342,11 +2348,18 @@ def _step_bucket(
     def _finish_sub(i: int) -> None:
         s.finish_times[i] = TrainingManager.clock(device) - t0
         s.epoch_mask[i] = 0.0
+        s.active_count -= 1
+        if not s.multi._stat_gating:
+            # Every member finishes on this same fetch (_check_gating raises
+            # otherwise) and no step follows, so there is nothing to freeze.
+            # The optimizer may hold a single param_group for all K here, with
+            # no lr of sub-model i to zero: a bucket that could run lockstep
+            # but shares the dispatcher with another one.
+            return
         # Normalisation statistics are the case neither the mask nor the lr
         # covers: BatchNorm writes its buffers from the forward, and the
         # forward is exactly what has to keep running.
-        if s.multi._stat_gating:
-            s.multi.close_stat_gates(i)
+        s.multi.close_stat_gates(i)
         # The mask stops sub-model i contributing to the loss, so its gradient
         # becomes zero. That alone does not hold its weights still: momentum
         # keeps applying a velocity that decays only as momentum**n, Adam keeps
@@ -2355,21 +2368,13 @@ def _step_bucket(
         # of those is scaled by lr, so zeroing it is what actually freezes the
         # member — the mask keeps the dispatched shape constant, the lr keeps
         # the weights still.
-        #
-        # Statistics: closed only where the bucket said a member can stop
-        # early. Where it said none can, everyone finishes on this same step
-        # and no forward follows, so there is nothing to close.
         if isinstance(s.opt_fused, _SlicedStacked):
             # Vectorised path: one param_group per sub-model inside the
             # stacked optimizer.
             s.opt_fused.freeze_sub(i)
-        elif not s.multi._use_vmap:
+        else:
             # Eager path with collapse=False: one param_group per sub-model.
             s.opt_fused.param_groups[i]["lr"] = 0.0
-        # The remaining case — vmap over a single param_group — cannot reach
-        # here: _build_bucket_optimizer only collapses to one group when every
-        # member shares an epoch budget, and then no member finishes early.
-        s.active_count -= 1
 
     if s.shared_loader:
         # One DataLoader: same batch fed to all sub-models via forward(x).
