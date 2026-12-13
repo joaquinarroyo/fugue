@@ -43,12 +43,16 @@ hyperparameter is zero, and the first step of SGD with momentum.
 - **Other configurations.** More than two members, Nesterov, dampening and AMSGrad
   were not recorded.
 
-## Running it
+## Checking it
+
+By hand: CI does not run any of this, to save its minutes. Do it after touching the
+optimizer or the torch pin.
 
 ```bash
-python formal/record_steps.py    # after touching the optimizer; needs fugue installed
+python formal/record_steps.py --check   # is Generated.lean what the optimizer runs?
+python formal/record_steps.py           # if not, write it again
 cd formal
-lake exe cache get UnifiedModel.lean    # Mathlib, compiled: only what is imported
+lake exe cache get UnifiedModel/*.lean  # the first time: Mathlib, already compiled
 lake build
 ```
 
