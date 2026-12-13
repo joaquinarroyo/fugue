@@ -168,6 +168,12 @@ profiling/profile_resources.py # Empirical VRAM/RAM profiler — writes ram_prof
 profiling/sim_layouts.py       # `fugue simulate`: runs the real estimator over two profile sets and diffs the layouts
 ```
 
+`formal/` proves in Lean the exact statements of the thesis' appendix, partly over
+definitions recorded from the stacked optimizer. A change to
+`helpers/stacked_optim.py`, to `_build_bucket_optimizer` or to the torch pin can
+alter what is recorded: run `python formal/record_steps.py` and commit the result.
+See [`formal/README.md`](formal/README.md).
+
 ## Configuration (environment)
 
 Nothing below is required; each has a working default. They exist so a clone
@@ -234,10 +240,12 @@ from the ranges in `[project].dependencies`.
 
 ## CI
 
-`.github/workflows/ci.yml` runs four parallel jobs on push to `main` and on every PR:
+`.github/workflows/ci.yml` runs five parallel jobs on push to `main` and on every PR:
 - **ruff** — `ruff check` + `ruff format --check`
 - **typecheck** — `mypy` against CPU torch and the installed package (cached)
-- **tests** — `pytest tests/` (CPU torch wheels, the full dependency set)
+- **tests** — `pytest tests/` (CPU torch wheels, the full dependency set), and
+  that `formal/UnifiedModel/Generated.lean` is what the optimizer runs today
+- **lean** — `lake build` in `formal/`: the proofs behind the thesis' appendix
 - **package** — build the wheel, `twine check`, install it clean, run `fugue --help`
 
 One deliberate asymmetry between jobs, and one property that used to be one:

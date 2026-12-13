@@ -187,6 +187,9 @@ jobs:
       - run: >
           pytest tests/ --cov --cov-report=term-missing:skip-covered
           -n auto --durations=25
+      # The Lean proofs are about this file. Here and not in the `lean` job
+      # because recording a step takes torch, which is already installed.
+      - run: python formal/record_steps.py --check
       - name: Coverage summary
         if: always()
         run: |
@@ -197,8 +200,36 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  lean:
+    # The proofs of the thesis' appendix, in formal/. This job says they follow
+    # from formal/UnifiedModel/Generated.lean; the step at the end of `tests`
+    # says that file is still what the optimizer runs. Neither means much alone.
+    name: lean
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Only to install elan, which reads formal/lean-toolchain. Its own cache
+      # step fetches all of Mathlib; the one below fetches what is imported.
+      - uses: leanprover/lean-action@v1
+        with:
+          auto-config: "false"
+          build: "false"
+          use-mathlib-cache: "false"
+          use-github-cache: "false"
+          lake-package-directory: formal
+      - run: lake exe cache get UnifiedModel.lean
+        working-directory: formal
+      # UnifiedModel/Audit.lean fails this on a `sorry` or an extra axiom.
+      - run: lake build
+        working-directory: formal
+
   package:
-    # What the other three cannot see: they all run against the source tree,
+    # What the other jobs cannot see: they all run against the source tree,
     # and a wheel can be broken in ways the source tree is not.
     name: package
     runs-on: ubuntu-latest

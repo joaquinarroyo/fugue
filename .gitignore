@@ -236,3 +236,6 @@ runs/*.bak
 # in the thesis repository now; old local renders stay out of the index.
 figs/20*/
 figs/tables/
+
+# Lean: Mathlib and the build products of formal/
+formal/.lake/
