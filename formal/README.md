@@ -16,32 +16,33 @@ copied by hand.
 
 ## How the optimizer gets into Lean
 
-1. `record_steps.py` builds the optimizer through the executor's own
-   `_build_bucket_optimizer`, for two members, and runs a real `step()` while
-   recording every operation PyTorch dispatches.
-2. It writes them as definitions in `UnifiedModel/Generated.lean`, after checking
+1. `record_steps.py` trains two members through `UnifiedTrainer.run`, with the harness
+   the tests use (`tests/unified_run.py`), and records one `step()` of that run. On a GPU
+   a step is one call per param_group to a fused kernel; PyTorch has the same calls on the
+   CPU, so no GPU is needed. Each call's tensors and scalars are matched to a member.
+2. `cuda_kernel.py` reads what the kernel does to each coordinate from the source of the
+   CUDA kernel, in the PyTorch release fugue pins.
+3. The result is written as definitions in `UnifiedModel/Generated.lean`, after checking
    that each formula gives the numbers the step left in memory.
-3. `Optimizer.lean` proves that each definition is the documented rule applied to
-   each member on its own.
+4. `Optimizer.lean` proves that each definition is the documented rule applied to each
+   member on its own.
 
-It records the two ways a bucket is optimized (one param_group per member, and one
-over the whole stack), a frozen member, the branches PyTorch takes when a
-hyperparameter is zero, and the first step of SGD with momentum.
+It records the two ways a bucket is optimized (one param_group per member, and one over
+the whole stack), a member that finished, mixed precision, and the terms the kernels skip
+when a hyperparameter is zero.
 
 ## What is not proved
 
-- **The CUDA kernels.** On a GPU the optimizer is `fused`: the step is a single
-  operation with nothing to record inside. The recording is of the CPU path.
 - **Rounding.** The proofs are over the real numbers.
-- **That the forward and the backward keep members apart.** Here it is a
-  hypothesis: each loss takes its own member's parameters.
-  `tests/test_unified_training.py` checks it against isolated training.
-- **That the flattening in the code is the one in `Batches.lean`.**
-  `tests/test_unified_training.py` checks it.
-- **The table in `record_steps.py`**, which gives each PyTorch operation its
-  formula. It is checked against one recorded step per case, not proved.
-- **Other configurations.** More than two members, Nesterov, dampening and AMSGrad
-  were not recorded.
+- **That the forward and the backward keep members apart**, and that the code pairs
+  predictions and labels as `Batches.lean` says. In Lean the first is a hypothesis: each
+  loss takes its own member's parameters. `tests/test_unified_training.py` checks both by
+  training together and alone.
+- **What only exists on a GPU**: autocast, `torch.compile`, CUDA streams and the run of the
+  kernels themselves, whose formulas come from their source. `GradScaler`'s factor is
+  applied by the recorder.
+- **Other configurations.** More than two members, Nesterov, dampening and AMSGrad were
+  not recorded.
 
 ## Checking it
 
@@ -50,6 +51,7 @@ optimizer or the torch pin.
 
 ```bash
 python formal/record_steps.py --check   # is Generated.lean what the optimizer runs?
+                                        # (downloads the kernels' source)
 python formal/record_steps.py           # if not, write it again
 cd formal
 lake exe cache get UnifiedModel/*.lean  # the first time: Mathlib, already compiled

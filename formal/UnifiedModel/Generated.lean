@@ -18,226 +18,283 @@ open Real (sqrt)
 def sgdMembers (lr_0 mu_0 wd_0 lr_1 mu_1 wd_1 : ℝ) (p_0 g_0 buf_0 p_1 g_1 buf_1 : ℝ) :
     (ℝ × ℝ) × (ℝ × ℝ) :=
   let x1 := g_0 + wd_0 * p_0
-  let x2 := buf_0 * mu_0
-  let x3 := x2 + 1 * x1
-  let x4 := p_0 + -lr_0 * x3
-  let x5 := g_1 + wd_1 * p_1
-  let x6 := buf_1 * mu_1
-  let x7 := x6 + 1 * x5
-  let x8 := p_1 + -lr_1 * x7
+  let x2 := mu_0 * buf_0 + (1 - 0) * x1
+  let x3 := p_0 - lr_0 * x2
+  let x4 := g_1 + wd_1 * p_1
+  let x5 := mu_1 * buf_1 + (1 - 0) * x4
+  let x6 := p_1 - lr_1 * x5
+  ((x3, x2), (x6, x5))
+
+/-- SGD under mixed precision: the gradients arrive multiplied by `scale`. -/
+def sgdScaled (lr_0 mu_0 wd_0 lr_1 mu_1 wd_1 scale : ℝ) (p_0 g_0 buf_0 p_1 g_1 buf_1 : ℝ) :
+    (ℝ × ℝ) × (ℝ × ℝ) :=
+  let x1 := g_0 / scale
+  let x2 := x1 + wd_0 * p_0
+  let x3 := mu_0 * buf_0 + (1 - 0) * x2
+  let x4 := p_0 - lr_0 * x3
+  let x5 := g_1 / scale
+  let x6 := x5 + wd_1 * p_1
+  let x7 := mu_1 * buf_1 + (1 - 0) * x6
+  let x8 := p_1 - lr_1 * x7
   ((x4, x3), (x8, x7))
 
-/-- SGD after `freeze_sub(0)`. -/
+/-- SGD once member 0 has used up its epochs. -/
 def sgdFrozen (lr_0 mu_0 wd_0 lr_1 mu_1 wd_1 : ℝ) (p_0 g_0 buf_0 p_1 g_1 buf_1 : ℝ) :
     (ℝ × ℝ) × (ℝ × ℝ) :=
   let x1 := g_0 + wd_0 * p_0
-  let x2 := buf_0 * mu_0
-  let x3 := x2 + 1 * x1
-  let x4 := p_0 + 0 * x3
-  let x5 := g_1 + wd_1 * p_1
-  let x6 := buf_1 * mu_1
-  let x7 := x6 + 1 * x5
-  let x8 := p_1 + -lr_1 * x7
-  ((x4, x3), (x8, x7))
+  let x2 := mu_0 * buf_0 + (1 - 0) * x1
+  let x3 := p_0 - 0 * x2
+  let x4 := g_1 + wd_1 * p_1
+  let x5 := mu_1 * buf_1 + (1 - 0) * x4
+  let x6 := p_1 - lr_1 * x5
+  ((x3, x2), (x6, x5))
 
-/-- SGD, one param_group over the stacked tensor: the members agree on every
+/-- SGD, one param_group over the stacked tensors: the members agree on every
 hyperparameter. One coordinate of the stack, whichever member it belongs to. -/
 def sgdShared (lr mu wd : ℝ) (p g buf : ℝ) :
     ℝ × ℝ :=
   let x1 := g + wd * p
-  let x2 := buf * mu
-  let x3 := x2 + 1 * x1
-  let x4 := p + -lr * x3
-  (x4, x3)
+  let x2 := mu * buf + (1 - 0) * x1
+  let x3 := p - lr * x2
+  (x3, x2)
 
-/-- SGD with zero weight decay, for which PyTorch may skip operations. -/
+/-- SGD with zero weight decay, for which the kernel skips a term. -/
 def sgdNoDecay (lr_0 mu_0 lr_1 mu_1 : ℝ) (p_0 g_0 buf_0 p_1 g_1 buf_1 : ℝ) :
     (ℝ × ℝ) × (ℝ × ℝ) :=
-  let x1 := buf_0 * mu_0
-  let x2 := x1 + 1 * g_0
-  let x3 := p_0 + -lr_0 * x2
-  let x4 := buf_1 * mu_1
-  let x5 := x4 + 1 * g_1
-  let x6 := p_1 + -lr_1 * x5
-  ((x3, x2), (x6, x5))
+  let x1 := mu_0 * buf_0 + (1 - 0) * g_0
+  let x2 := p_0 - lr_0 * x1
+  let x3 := mu_1 * buf_1 + (1 - 0) * g_1
+  let x4 := p_1 - lr_1 * x3
+  ((x2, x1), (x4, x3))
 
 /-- Adam, one param_group per member: their hyperparameters differ. -/
 def adamMembers (t : ℕ) (lr_0 beta1_0 beta2_0 eps_0 wd_0 lr_1 beta1_1 beta2_1 eps_1 wd_1 : ℝ) (p_0 g_0 m_0 v_0 p_1 g_1 m_1 v_1 : ℝ) :
     (ℝ × ℝ × ℝ) × (ℝ × ℝ × ℝ) :=
-  let x1 := g_0 + wd_0 * p_0
-  let x2 := m_0 + (1 - beta1_0) * (x1 - m_0)
-  let x3 := v_0 * beta2_0
-  let x4 := x3 + (1 - beta2_0) * x1 * x1
-  let x5 := sqrt (x4)
-  let x6 := x5 / (sqrt (1 - beta2_0 ^ t))
-  let x7 := x6 + eps_0
-  let x8 := p_0 + -(lr_0 / (1 - beta1_0 ^ t)) * x2 / x7
-  let x9 := g_1 + wd_1 * p_1
-  let x10 := m_1 + (1 - beta1_1) * (x9 - m_1)
-  let x11 := v_1 * beta2_1
-  let x12 := x11 + (1 - beta2_1) * x9 * x9
-  let x13 := sqrt (x12)
-  let x14 := x13 / (sqrt (1 - beta2_1 ^ t))
-  let x15 := x14 + eps_1
-  let x16 := p_1 + -(lr_1 / (1 - beta1_1 ^ t)) * x10 / x15
-  ((x8, x2, x4), (x16, x10, x12))
+  let x1 := 1 - beta1_0 ^ t
+  let x2 := 1 - beta2_0 ^ t
+  let x3 := sqrt (x2)
+  let x4 := g_0 + p_0 * wd_0
+  let x5 := beta1_0 * m_0 + (-beta1_0 * x4 + x4)
+  let x6 := beta2_0 * v_0 + (-beta2_0 * (x4 * x4) + x4 * x4)
+  let x7 := lr_0 / x1
+  let x8 := sqrt (x6) / x3 + eps_0
+  let x9 := p_0 - x7 * x5 / x8
+  let x10 := 1 - beta1_1 ^ t
+  let x11 := 1 - beta2_1 ^ t
+  let x12 := sqrt (x11)
+  let x13 := g_1 + p_1 * wd_1
+  let x14 := beta1_1 * m_1 + (-beta1_1 * x13 + x13)
+  let x15 := beta2_1 * v_1 + (-beta2_1 * (x13 * x13) + x13 * x13)
+  let x16 := lr_1 / x10
+  let x17 := sqrt (x15) / x12 + eps_1
+  let x18 := p_1 - x16 * x14 / x17
+  ((x9, x5, x6), (x18, x14, x15))
 
-/-- Adam after `freeze_sub(0)`. -/
+/-- Adam under mixed precision: the gradients arrive multiplied by `scale`. -/
+def adamScaled (t : ℕ) (lr_0 beta1_0 beta2_0 eps_0 wd_0 lr_1 beta1_1 beta2_1 eps_1 wd_1 scale : ℝ) (p_0 g_0 m_0 v_0 p_1 g_1 m_1 v_1 : ℝ) :
+    (ℝ × ℝ × ℝ) × (ℝ × ℝ × ℝ) :=
+  let x1 := 1 - beta1_0 ^ t
+  let x2 := 1 - beta2_0 ^ t
+  let x3 := sqrt (x2)
+  let x4 := g_0 / scale
+  let x5 := x4 + p_0 * wd_0
+  let x6 := beta1_0 * m_0 + (-beta1_0 * x5 + x5)
+  let x7 := beta2_0 * v_0 + (-beta2_0 * (x5 * x5) + x5 * x5)
+  let x8 := lr_0 / x1
+  let x9 := sqrt (x7) / x3 + eps_0
+  let x10 := p_0 - x8 * x6 / x9
+  let x11 := 1 - beta1_1 ^ t
+  let x12 := 1 - beta2_1 ^ t
+  let x13 := sqrt (x12)
+  let x14 := g_1 / scale
+  let x15 := x14 + p_1 * wd_1
+  let x16 := beta1_1 * m_1 + (-beta1_1 * x15 + x15)
+  let x17 := beta2_1 * v_1 + (-beta2_1 * (x15 * x15) + x15 * x15)
+  let x18 := lr_1 / x11
+  let x19 := sqrt (x17) / x13 + eps_1
+  let x20 := p_1 - x18 * x16 / x19
+  ((x10, x6, x7), (x20, x16, x17))
+
+/-- Adam once member 0 has used up its epochs. -/
 def adamFrozen (t : ℕ) (lr_0 beta1_0 beta2_0 eps_0 wd_0 lr_1 beta1_1 beta2_1 eps_1 wd_1 : ℝ) (p_0 g_0 m_0 v_0 p_1 g_1 m_1 v_1 : ℝ) :
     (ℝ × ℝ × ℝ) × (ℝ × ℝ × ℝ) :=
-  let x1 := g_0 + wd_0 * p_0
-  let x2 := m_0 + (1 - beta1_0) * (x1 - m_0)
-  let x3 := v_0 * beta2_0
-  let x4 := x3 + (1 - beta2_0) * x1 * x1
-  let x5 := sqrt (x4)
-  let x6 := x5 / (sqrt (1 - beta2_0 ^ t))
-  let x7 := x6 + eps_0
-  let x8 := p_0 + 0 * x2 / x7
-  let x9 := g_1 + wd_1 * p_1
-  let x10 := m_1 + (1 - beta1_1) * (x9 - m_1)
-  let x11 := v_1 * beta2_1
-  let x12 := x11 + (1 - beta2_1) * x9 * x9
-  let x13 := sqrt (x12)
-  let x14 := x13 / (sqrt (1 - beta2_1 ^ t))
-  let x15 := x14 + eps_1
-  let x16 := p_1 + -(lr_1 / (1 - beta1_1 ^ t)) * x10 / x15
-  ((x8, x2, x4), (x16, x10, x12))
+  let x1 := 1 - beta1_0 ^ t
+  let x2 := 1 - beta2_0 ^ t
+  let x3 := sqrt (x2)
+  let x4 := g_0 + p_0 * wd_0
+  let x5 := beta1_0 * m_0 + (-beta1_0 * x4 + x4)
+  let x6 := beta2_0 * v_0 + (-beta2_0 * (x4 * x4) + x4 * x4)
+  let x7 := 0 / x1
+  let x8 := sqrt (x6) / x3 + eps_0
+  let x9 := p_0 - x7 * x5 / x8
+  let x10 := 1 - beta1_1 ^ t
+  let x11 := 1 - beta2_1 ^ t
+  let x12 := sqrt (x11)
+  let x13 := g_1 + p_1 * wd_1
+  let x14 := beta1_1 * m_1 + (-beta1_1 * x13 + x13)
+  let x15 := beta2_1 * v_1 + (-beta2_1 * (x13 * x13) + x13 * x13)
+  let x16 := lr_1 / x10
+  let x17 := sqrt (x15) / x12 + eps_1
+  let x18 := p_1 - x16 * x14 / x17
+  ((x9, x5, x6), (x18, x14, x15))
 
-/-- Adam, one param_group over the stacked tensor: the members agree on every
+/-- Adam, one param_group over the stacked tensors: the members agree on every
 hyperparameter. One coordinate of the stack, whichever member it belongs to. -/
 def adamShared (t : ℕ) (lr beta1 beta2 eps wd : ℝ) (p g m v : ℝ) :
     ℝ × ℝ × ℝ :=
-  let x1 := g + wd * p
-  let x2 := m + (1 - beta1) * (x1 - m)
-  let x3 := v * beta2
-  let x4 := x3 + (1 - beta2) * x1 * x1
-  let x5 := sqrt (x4)
-  let x6 := x5 / (sqrt (1 - beta2 ^ t))
-  let x7 := x6 + eps
-  let x8 := p + -(lr / (1 - beta1 ^ t)) * x2 / x7
-  (x8, x2, x4)
+  let x1 := 1 - beta1 ^ t
+  let x2 := 1 - beta2 ^ t
+  let x3 := sqrt (x2)
+  let x4 := g + p * wd
+  let x5 := beta1 * m + (-beta1 * x4 + x4)
+  let x6 := beta2 * v + (-beta2 * (x4 * x4) + x4 * x4)
+  let x7 := lr / x1
+  let x8 := sqrt (x6) / x3 + eps
+  let x9 := p - x7 * x5 / x8
+  (x9, x5, x6)
 
-/-- Adam with zero weight decay, for which PyTorch may skip operations. -/
+/-- Adam with zero weight decay, for which the kernel skips a term. -/
 def adamNoDecay (t : ℕ) (lr_0 beta1_0 beta2_0 eps_0 lr_1 beta1_1 beta2_1 eps_1 : ℝ) (p_0 g_0 m_0 v_0 p_1 g_1 m_1 v_1 : ℝ) :
     (ℝ × ℝ × ℝ) × (ℝ × ℝ × ℝ) :=
-  let x1 := m_0 + (1 - beta1_0) * (g_0 - m_0)
-  let x2 := v_0 * beta2_0
-  let x3 := x2 + (1 - beta2_0) * g_0 * g_0
-  let x4 := sqrt (x3)
-  let x5 := x4 / (sqrt (1 - beta2_0 ^ t))
-  let x6 := x5 + eps_0
-  let x7 := p_0 + -(lr_0 / (1 - beta1_0 ^ t)) * x1 / x6
-  let x8 := m_1 + (1 - beta1_1) * (g_1 - m_1)
-  let x9 := v_1 * beta2_1
-  let x10 := x9 + (1 - beta2_1) * g_1 * g_1
+  let x1 := 1 - beta1_0 ^ t
+  let x2 := 1 - beta2_0 ^ t
+  let x3 := sqrt (x2)
+  let x4 := beta1_0 * m_0 + (-beta1_0 * g_0 + g_0)
+  let x5 := beta2_0 * v_0 + (-beta2_0 * (g_0 * g_0) + g_0 * g_0)
+  let x6 := lr_0 / x1
+  let x7 := sqrt (x5) / x3 + eps_0
+  let x8 := p_0 - x6 * x4 / x7
+  let x9 := 1 - beta1_1 ^ t
+  let x10 := 1 - beta2_1 ^ t
   let x11 := sqrt (x10)
-  let x12 := x11 / (sqrt (1 - beta2_1 ^ t))
-  let x13 := x12 + eps_1
-  let x14 := p_1 + -(lr_1 / (1 - beta1_1 ^ t)) * x8 / x13
-  ((x7, x1, x3), (x14, x8, x10))
+  let x12 := beta1_1 * m_1 + (-beta1_1 * g_1 + g_1)
+  let x13 := beta2_1 * v_1 + (-beta2_1 * (g_1 * g_1) + g_1 * g_1)
+  let x14 := lr_1 / x9
+  let x15 := sqrt (x13) / x11 + eps_1
+  let x16 := p_1 - x14 * x12 / x15
+  ((x8, x4, x5), (x16, x12, x13))
 
 /-- AdamW, one param_group per member: their hyperparameters differ. -/
 def adamwMembers (t : ℕ) (lr_0 beta1_0 beta2_0 eps_0 wd_0 lr_1 beta1_1 beta2_1 eps_1 wd_1 : ℝ) (p_0 g_0 m_0 v_0 p_1 g_1 m_1 v_1 : ℝ) :
     (ℝ × ℝ × ℝ) × (ℝ × ℝ × ℝ) :=
-  let x1 := p_0 * (1 - lr_0 * wd_0)
-  let x2 := m_0 + (1 - beta1_0) * (g_0 - m_0)
-  let x3 := v_0 * beta2_0
-  let x4 := x3 + (1 - beta2_0) * g_0 * g_0
-  let x5 := sqrt (x4)
-  let x6 := x5 / (sqrt (1 - beta2_0 ^ t))
-  let x7 := x6 + eps_0
-  let x8 := x1 + -(lr_0 / (1 - beta1_0 ^ t)) * x2 / x7
-  let x9 := p_1 * (1 - lr_1 * wd_1)
-  let x10 := m_1 + (1 - beta1_1) * (g_1 - m_1)
-  let x11 := v_1 * beta2_1
-  let x12 := x11 + (1 - beta2_1) * g_1 * g_1
-  let x13 := sqrt (x12)
-  let x14 := x13 / (sqrt (1 - beta2_1 ^ t))
-  let x15 := x14 + eps_1
-  let x16 := x9 + -(lr_1 / (1 - beta1_1 ^ t)) * x10 / x15
-  ((x8, x2, x4), (x16, x10, x12))
+  let x1 := 1 - beta1_0 ^ t
+  let x2 := 1 - beta2_0 ^ t
+  let x3 := sqrt (x2)
+  let x4 := p_0 - lr_0 * wd_0 * p_0
+  let x5 := beta1_0 * m_0 + (-beta1_0 * g_0 + g_0)
+  let x6 := beta2_0 * v_0 + (-beta2_0 * (g_0 * g_0) + g_0 * g_0)
+  let x7 := lr_0 / x1
+  let x8 := sqrt (x6) / x3 + eps_0
+  let x9 := x4 - x7 * x5 / x8
+  let x10 := 1 - beta1_1 ^ t
+  let x11 := 1 - beta2_1 ^ t
+  let x12 := sqrt (x11)
+  let x13 := p_1 - lr_1 * wd_1 * p_1
+  let x14 := beta1_1 * m_1 + (-beta1_1 * g_1 + g_1)
+  let x15 := beta2_1 * v_1 + (-beta2_1 * (g_1 * g_1) + g_1 * g_1)
+  let x16 := lr_1 / x10
+  let x17 := sqrt (x15) / x12 + eps_1
+  let x18 := x13 - x16 * x14 / x17
+  ((x9, x5, x6), (x18, x14, x15))
 
-/-- AdamW after `freeze_sub(0)`. -/
+/-- AdamW under mixed precision: the gradients arrive multiplied by `scale`. -/
+def adamwScaled (t : ℕ) (lr_0 beta1_0 beta2_0 eps_0 wd_0 lr_1 beta1_1 beta2_1 eps_1 wd_1 scale : ℝ) (p_0 g_0 m_0 v_0 p_1 g_1 m_1 v_1 : ℝ) :
+    (ℝ × ℝ × ℝ) × (ℝ × ℝ × ℝ) :=
+  let x1 := 1 - beta1_0 ^ t
+  let x2 := 1 - beta2_0 ^ t
+  let x3 := sqrt (x2)
+  let x4 := g_0 / scale
+  let x5 := p_0 - lr_0 * wd_0 * p_0
+  let x6 := beta1_0 * m_0 + (-beta1_0 * x4 + x4)
+  let x7 := beta2_0 * v_0 + (-beta2_0 * (x4 * x4) + x4 * x4)
+  let x8 := lr_0 / x1
+  let x9 := sqrt (x7) / x3 + eps_0
+  let x10 := x5 - x8 * x6 / x9
+  let x11 := 1 - beta1_1 ^ t
+  let x12 := 1 - beta2_1 ^ t
+  let x13 := sqrt (x12)
+  let x14 := g_1 / scale
+  let x15 := p_1 - lr_1 * wd_1 * p_1
+  let x16 := beta1_1 * m_1 + (-beta1_1 * x14 + x14)
+  let x17 := beta2_1 * v_1 + (-beta2_1 * (x14 * x14) + x14 * x14)
+  let x18 := lr_1 / x11
+  let x19 := sqrt (x17) / x13 + eps_1
+  let x20 := x15 - x18 * x16 / x19
+  ((x10, x6, x7), (x20, x16, x17))
+
+/-- AdamW once member 0 has used up its epochs. -/
 def adamwFrozen (t : ℕ) (lr_0 beta1_0 beta2_0 eps_0 wd_0 lr_1 beta1_1 beta2_1 eps_1 wd_1 : ℝ) (p_0 g_0 m_0 v_0 p_1 g_1 m_1 v_1 : ℝ) :
     (ℝ × ℝ × ℝ) × (ℝ × ℝ × ℝ) :=
-  let x1 := p_0 * 1
-  let x2 := m_0 + (1 - beta1_0) * (g_0 - m_0)
-  let x3 := v_0 * beta2_0
-  let x4 := x3 + (1 - beta2_0) * g_0 * g_0
-  let x5 := sqrt (x4)
-  let x6 := x5 / (sqrt (1 - beta2_0 ^ t))
-  let x7 := x6 + eps_0
-  let x8 := x1 + 0 * x2 / x7
-  let x9 := p_1 * (1 - lr_1 * wd_1)
-  let x10 := m_1 + (1 - beta1_1) * (g_1 - m_1)
-  let x11 := v_1 * beta2_1
-  let x12 := x11 + (1 - beta2_1) * g_1 * g_1
-  let x13 := sqrt (x12)
-  let x14 := x13 / (sqrt (1 - beta2_1 ^ t))
-  let x15 := x14 + eps_1
-  let x16 := x9 + -(lr_1 / (1 - beta1_1 ^ t)) * x10 / x15
-  ((x8, x2, x4), (x16, x10, x12))
+  let x1 := 1 - beta1_0 ^ t
+  let x2 := 1 - beta2_0 ^ t
+  let x3 := sqrt (x2)
+  let x4 := p_0 - 0 * wd_0 * p_0
+  let x5 := beta1_0 * m_0 + (-beta1_0 * g_0 + g_0)
+  let x6 := beta2_0 * v_0 + (-beta2_0 * (g_0 * g_0) + g_0 * g_0)
+  let x7 := 0 / x1
+  let x8 := sqrt (x6) / x3 + eps_0
+  let x9 := x4 - x7 * x5 / x8
+  let x10 := 1 - beta1_1 ^ t
+  let x11 := 1 - beta2_1 ^ t
+  let x12 := sqrt (x11)
+  let x13 := p_1 - lr_1 * wd_1 * p_1
+  let x14 := beta1_1 * m_1 + (-beta1_1 * g_1 + g_1)
+  let x15 := beta2_1 * v_1 + (-beta2_1 * (g_1 * g_1) + g_1 * g_1)
+  let x16 := lr_1 / x10
+  let x17 := sqrt (x15) / x12 + eps_1
+  let x18 := x13 - x16 * x14 / x17
+  ((x9, x5, x6), (x18, x14, x15))
 
-/-- AdamW, one param_group over the stacked tensor: the members agree on every
+/-- AdamW, one param_group over the stacked tensors: the members agree on every
 hyperparameter. One coordinate of the stack, whichever member it belongs to. -/
 def adamwShared (t : ℕ) (lr beta1 beta2 eps wd : ℝ) (p g m v : ℝ) :
     ℝ × ℝ × ℝ :=
-  let x1 := p * (1 - lr * wd)
-  let x2 := m + (1 - beta1) * (g - m)
-  let x3 := v * beta2
-  let x4 := x3 + (1 - beta2) * g * g
-  let x5 := sqrt (x4)
-  let x6 := x5 / (sqrt (1 - beta2 ^ t))
-  let x7 := x6 + eps
-  let x8 := x1 + -(lr / (1 - beta1 ^ t)) * x2 / x7
-  (x8, x2, x4)
+  let x1 := 1 - beta1 ^ t
+  let x2 := 1 - beta2 ^ t
+  let x3 := sqrt (x2)
+  let x4 := p - lr * wd * p
+  let x5 := beta1 * m + (-beta1 * g + g)
+  let x6 := beta2 * v + (-beta2 * (g * g) + g * g)
+  let x7 := lr / x1
+  let x8 := sqrt (x6) / x3 + eps
+  let x9 := x4 - x7 * x5 / x8
+  (x9, x5, x6)
 
-/-- AdamW with zero weight decay, for which PyTorch may skip operations. -/
+/-- AdamW with zero weight decay, for which the kernel skips a term. -/
 def adamwNoDecay (t : ℕ) (lr_0 beta1_0 beta2_0 eps_0 lr_1 beta1_1 beta2_1 eps_1 : ℝ) (p_0 g_0 m_0 v_0 p_1 g_1 m_1 v_1 : ℝ) :
     (ℝ × ℝ × ℝ) × (ℝ × ℝ × ℝ) :=
-  let x1 := m_0 + (1 - beta1_0) * (g_0 - m_0)
-  let x2 := v_0 * beta2_0
-  let x3 := x2 + (1 - beta2_0) * g_0 * g_0
-  let x4 := sqrt (x3)
-  let x5 := x4 / (sqrt (1 - beta2_0 ^ t))
-  let x6 := x5 + eps_0
-  let x7 := p_0 + -(lr_0 / (1 - beta1_0 ^ t)) * x1 / x6
-  let x8 := m_1 + (1 - beta1_1) * (g_1 - m_1)
-  let x9 := v_1 * beta2_1
-  let x10 := x9 + (1 - beta2_1) * g_1 * g_1
+  let x1 := 1 - beta1_0 ^ t
+  let x2 := 1 - beta2_0 ^ t
+  let x3 := sqrt (x2)
+  let x4 := beta1_0 * m_0 + (-beta1_0 * g_0 + g_0)
+  let x5 := beta2_0 * v_0 + (-beta2_0 * (g_0 * g_0) + g_0 * g_0)
+  let x6 := lr_0 / x1
+  let x7 := sqrt (x5) / x3 + eps_0
+  let x8 := p_0 - x6 * x4 / x7
+  let x9 := 1 - beta1_1 ^ t
+  let x10 := 1 - beta2_1 ^ t
   let x11 := sqrt (x10)
-  let x12 := x11 / (sqrt (1 - beta2_1 ^ t))
-  let x13 := x12 + eps_1
-  let x14 := p_1 + -(lr_1 / (1 - beta1_1 ^ t)) * x8 / x13
-  ((x7, x1, x3), (x14, x8, x10))
+  let x12 := beta1_1 * m_1 + (-beta1_1 * g_1 + g_1)
+  let x13 := beta2_1 * v_1 + (-beta2_1 * (g_1 * g_1) + g_1 * g_1)
+  let x14 := lr_1 / x9
+  let x15 := sqrt (x13) / x11 + eps_1
+  let x16 := p_1 - x14 * x12 / x15
+  ((x8, x4, x5), (x16, x12, x13))
 
 /-- SGD with zero momentum: there is no velocity buffer. -/
 def sgdNoMomentum (lr_0 wd_0 lr_1 wd_1 : ℝ) (p_0 g_0 p_1 g_1 : ℝ) :
     (ℝ) × (ℝ) :=
   let x1 := g_0 + wd_0 * p_0
-  let x2 := p_0 + -lr_0 * x1
+  let x2 := p_0 - lr_0 * x1
   let x3 := g_1 + wd_1 * p_1
-  let x4 := p_1 + -lr_1 * x3
+  let x4 := p_1 - lr_1 * x3
   ((x2), (x4))
 
 /-- SGD with neither momentum nor weight decay. -/
 def sgdPlain (lr_0 lr_1 : ℝ) (p_0 g_0 p_1 g_1 : ℝ) :
     (ℝ) × (ℝ) :=
-  let x1 := p_0 + -lr_0 * g_0
-  let x2 := p_1 + -lr_1 * g_1
+  let x1 := p_0 - lr_0 * g_0
+  let x2 := p_1 - lr_1 * g_1
   ((x1), (x2))
-
-/-- The first step of SGD with momentum, which creates the buffer. -/
-def sgdFirst (lr_0 mu_0 wd_0 lr_1 mu_1 wd_1 : ℝ) (p_0 g_0 p_1 g_1 : ℝ) :
-    (ℝ × ℝ) × (ℝ × ℝ) :=
-  let x1 := g_0 + wd_0 * p_0
-  let x2 := x1
-  let x3 := x2
-  let x4 := p_0 + -lr_0 * x3
-  let x5 := g_1 + wd_1 * p_1
-  let x6 := x5
-  let x7 := x6
-  let x8 := p_1 + -lr_1 * x7
-  ((x4, x3), (x8, x7))
 
 end UnifiedModel.Generated

@@ -6,7 +6,7 @@ public import Mathlib.Analysis.Real.Sqrt
 # The optimizer rules, as the PyTorch documentation states them
 
 One coordinate of one model. A state is the parameter followed by the optimizer's
-buffers; `g` is the gradient of that coordinate and `t` the step, counted from 1.
+buffers, which start at zero; `g` is the gradient of that coordinate and `t` the step, counted from 1.
 These are the rules an isolated model follows; `Optimizer.lean` proves that the
 recorded steps of the unified model are the same ones.
 -/

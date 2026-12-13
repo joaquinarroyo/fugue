@@ -1,110 +1,84 @@
-"""Record what one step of the unified model's optimizer runs, and write it as Lean.
+"""Record the optimizer step of a real training run, and write it as Lean.
 
 The proofs in ``UnifiedModel/Optimizer.lean`` are about the definitions in
-``UnifiedModel/Generated.lean``, and those are not written by hand: this script
-builds the optimizer through the executor's own ``_build_bucket_optimizer``,
-runs a real ``step()``, and records every ATen operation PyTorch dispatches.
+``UnifiedModel/Generated.lean``, and those are not written by hand.
 
     python formal/record_steps.py            # write Generated.lean
     python formal/record_steps.py --check    # fail if it is out of date
 
-How an operation becomes a formula:
+Two members are trained through ``UnifiedTrainer.run``, by the same harness the tests
+use (``tests/unified_run.py``), and one ``step()`` of that run is recorded:
 
-* ``FORMULAS`` gives each one its documented meaning. Every operation in it is
-  elementwise, so one coordinate stands for all of them. Anything that is not in
-  the table stops the script.
-* An in-place operation gives its tensor a new name, so nothing is overwritten.
-* A constant becomes the hyperparameter expression with that value. The values
-  below are chosen so that no two expressions coincide; a constant that matches
-  none, or more than one, stops the script.
+* **What fugue asks for.** On a GPU the step is one call per param_group to a fused
+  kernel: ``_fused_sgd_``, ``_fused_adam_`` or ``_fused_adamw_``. PyTorch has the same
+  calls on the CPU, so the run makes them without a GPU. Each call's tensors are
+  matched to a member by address and its scalars to a hyperparameter by value; one
+  that matches none, or more than one, stops the script. So does any other operation.
+* **What the kernel does.** ``cuda_kernel.py`` reads it from the source of the CUDA
+  kernel. It is elementwise, so one coordinate stands for all of them.
 
-Before anything is written, the text of every formula is evaluated with the
-recorded numbers and compared against what the step left in memory, so a wrong
-entry in the table does not survive.
+Before anything is written, the text of every formula is evaluated with the recorded
+numbers and compared against what the step left in memory.
 
-What this does not see: the CUDA ``fused`` kernels, which do the whole step in a
-single operation, and rounding, because the proofs are about real numbers.
+What this does not see is rounding, because the proofs are about real numbers, and the
+execution on a GPU: the formulas are read from the kernel's source, not from its run.
 """
 
 from __future__ import annotations
 
 import argparse
-import itertools
 import math
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from fugue.core.executors.unified import MultiModel, _build_bucket_optimizer
-from fugue.helpers.splitting import SplitSpec
-from fugue.helpers.training import JobSpec
+ROOT = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(ROOT), str(Path(__file__).resolve().parent)]
+
+from cuda_kernel import KERNELS, formulas  # noqa: E402
+
+from fugue.helpers.stacked_optim import _SlicedStacked  # noqa: E402
+from tests.unified_run import job, train_unified  # noqa: E402
 
 OUT = Path(__file__).parent / "UnifiedModel" / "Generated.lean"
 K = 2
-STEP = 4  # the step that is recorded; `t` in the formulas
+#: The step that is recorded, ``t`` in the formulas. An epoch of the harness has six,
+#: so by the eighth a member with a budget of one epoch has been frozen.
+STEP = 8
+SCALE = 65536.0  # GradScaler's initial factor
 
-# {0}, {1}, {2} are the operands, {a} the scalar argument.
-FORMULAS = {
-    "aten.add.Tensor": "{0} + {a} * {1}",
-    "aten.add_.Tensor": "{0} + {a} * {1}",
-    "aten.add_.Scalar": "{0} + {a}",
-    "aten.mul_.Tensor": "{0} * {a}",
-    "aten.div.Tensor": "{0} / {a}",
-    "aten.sqrt.default": "sqrt ({0})",
-    "aten.lerp_.Scalar": "{0} + {a} * ({1} - {0})",
-    "aten.addcmul_.default": "{0} + {a} * {1} * {2}",
-    "aten.addcdiv_.default": "{0} + {a} * {1} / {2}",
-    "aten.clone.default": "{0}",
-    "aten.detach.default": "{0}",
-}
-# Bookkeeping: slicing the stacked gradient into rows, the profiler's marks, and
-# reading the step counter.
-IGNORED = ("profiler.", "aten.unbind.int", "aten._local_scalar_dense")
+# Slicing the stacked gradient into rows and the profiler's marks.
+IGNORED = ("profiler.", "aten.unbind.int")
 
-HYPERPARAMETERS = {
-    "sgd": ("lr", "mu", "wd"),
-    "adam": ("lr", "beta1", "beta2", "eps", "wd"),
-    "adamw": ("lr", "beta1", "beta2", "eps", "wd"),
-}
+# Chosen so that no two coincide.
 VALUES = {
-    "lr": (0.1, 0.23),
+    "lr": (0.011, 0.023),
     "mu": (0.91, 0.87),
     "wd": (0.013, 0.017),
     "beta1": (0.9, 0.82),
     "beta2": (0.999, 0.97),
     "eps": (1e-8, 1e-6),
 }
-STATE = {
-    "sgd": (("momentum_buffer", "buf"),),
-    "adam": (("exp_avg", "m"), ("exp_avg_sq", "v")),
-    "adamw": (("exp_avg", "m"), ("exp_avg_sq", "v")),
+HYPERPARAMETERS = {
+    "sgd": ("lr", "mu", "wd"),
+    "adam": ("lr", "beta1", "beta2", "eps", "wd"),
+    "adamw": ("lr", "beta1", "beta2", "eps", "wd"),
 }
+#: The state a step keeps per coordinate: PyTorch's key, the short name, the kernel's.
+STATE = {
+    "sgd": (("momentum_buffer", "buf", "kMomentumBufferIdx"),),
+    "adam": (("exp_avg", "m", "kExpAvgIdx"), ("exp_avg_sq", "v", "kExpAvgSqIdx")),
+}
+STATE["adamw"] = STATE["adam"]
 
 
-def expressions(kind: str, lr: str, i: str) -> list[str]:
-    """The scalars a step of ``kind`` may use, for the member with suffix ``i``."""
-    if kind == "sgd":
-        return [f"-{lr}", f"mu{i}", f"wd{i}"]
-    bias1, bias2 = f"(1 - beta1{i} ^ t)", f"(1 - beta2{i} ^ t)"
-    shared = [
-        f"(1 - beta1{i})",
-        f"beta2{i}",
-        f"(1 - beta2{i})",
-        f"eps{i}",
-        f"(sqrt {bias2})",
-        f"-({lr} / {bias1})",
-    ]
-    decay = f"(1 - {lr} * wd{i})" if kind == "adamw" else f"wd{i}"
-    return [*shared, decay]
-
-
-def evaluate(text: str, env: dict[str, Any]) -> Any:
+def evaluate(text: str, numbers: dict[str, Any]) -> Any:
     """Read a formula the way Lean does: only the power sign differs in Python."""
-    return eval(text.replace("^", "**"), {"__builtins__": {}}, env)
+    return eval(text.replace("^", "**"), {"__builtins__": {}}, numbers)
 
 
 def root(x: Any) -> Any:
@@ -112,82 +86,86 @@ def root(x: Any) -> Any:
 
 
 class Recorder(TorchDispatchMode):
-    """Writes down every operation as ``name := formula`` while it runs."""
+    """Writes down every kernel call of a step as ``name := formula`` lines."""
 
     def __init__(
-        self, names: dict[int, str], constants: dict[str, float], shape: torch.Size
+        self,
+        names: dict[int, tuple[str, tuple[int, int]]],
+        hyperparameters: dict[str, float],
     ) -> None:
         super().__init__()
         self.names = dict(names)
-        self.constants = constants
-        self.shape = shape
+        self.hyperparameters = hyperparameters
         self.lines: list[tuple[str, str]] = []
-        self._alive: list[torch.Tensor] = []  # a freed address could be reused
 
-    def constant(self, value: float) -> str:
-        found = [
-            text
-            for text, known in self.constants.items()
-            if math.isclose(value, known, rel_tol=1e-14, abs_tol=0.0)
-        ]
+    def symbol(self, value: float) -> str:
+        if value in (0.0, 1.0):
+            return str(int(value))
+        found = [h for h, known in self.hyperparameters.items() if known == value]
         if len(found) != 1:
             raise SystemExit(f"constant {value!r} matches {found or 'nothing'}")
         return found[0]
 
-    def operand(self, x: torch.Tensor) -> str:
-        if x.shape != self.shape:
-            raise SystemExit(f"operand of shape {tuple(x.shape)}, not {self.shape}")
-        return self.names[x.data_ptr()]
-
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):  # type: ignore[no-untyped-def]
         kwargs = kwargs or {}
-        op = str(func)
-        counter = isinstance(args[0], torch.Tensor) and args[0].ndim == 0
-        if op.startswith(IGNORED) or counter:
+        operation = str(func)
+        counters = isinstance(args[0], (list, tuple)) and all(
+            isinstance(x, torch.Tensor) and x.ndim == 0 for x in args[0]
+        )
+        if operation.startswith(IGNORED) or counters:
             return func(*args, **kwargs)
-        if op not in FORMULAS:
-            raise SystemExit(f"no formula for {op}")
+        if operation not in KERNELS:
+            raise SystemExit(f"the step runs {operation}, which is not a fused kernel")
+        self._kernel(operation, [list(a) for a in args], dict(kwargs))
+        return func(*args, **kwargs)
 
-        tensors = [self.operand(a) for a in args if isinstance(a, torch.Tensor)]
-        scalars = [a for a in args if not isinstance(a, torch.Tensor)]
-        scalars += [kwargs[k] for k in ("alpha", "value") if k in kwargs]
-        formula = FORMULAS[op]
-        if op.startswith("aten.add") and len(tensors) == 1:
-            formula = FORMULAS["aten.add_.Scalar"]
-        elif op.startswith("aten.add.") or op == "aten.add_.Tensor":
-            scalars = scalars or [1.0]
-        if len(scalars) != ("{a}" in formula):
-            raise SystemExit(f"{op} called with scalars {scalars}")
-        a = self.constant(float(scalars[0])) if scalars else ""
+    def _kernel(
+        self, operation: str, lists: list[list[torch.Tensor]], kwargs: dict[str, Any]
+    ) -> None:
+        params, grads, *state = lists
+        symbols: dict[str, str] = {}
+        if operation != "aten._fused_sgd_.default":
+            *state, largest, steps = state
+            if largest or any(s.item() != STEP for s in steps):
+                raise SystemExit("AMSGrad, or a step count that is not the step")
+            symbols["step_count"] = "t"
+        held = [params, grads, *(s for s in state if s)]
+        kept = STATE["sgd" if operation == "aten._fused_sgd_.default" else "adam"]
+        names = ["kParamIdx", "kGradIdx", *(slot for _, _, slot in kept)][: len(held)]
 
-        result = func(*args, **kwargs)
-        name = f"x{len(self.lines) + 1}"
-        self.lines.append((name, formula.format(*tensors, a=a)))
-        self.names[result.data_ptr()] = name
-        self._alive.append(result)
-        return result
+        facts: dict[str, Any] = {
+            "grad_scale_ptr": False,
+            "amsgrad": False,
+            "nesterov": False,
+        }
+        for key, value in kwargs.items():
+            if isinstance(value, bool):
+                facts[key] = value
+            elif key == "grad_scale":
+                if value is not None:
+                    facts["grad_scale_ptr"] = True
+                    symbols["grad_scale_ptr"] = "scale"
+            elif key != "found_inf":  # nothing overflowed: the kernel goes on
+                facts[key] = value
+                symbols[key] = self.symbol(value)
 
-
-def job(kind: str, i: int, values: Mapping[str, tuple[float, ...]]) -> JobSpec:
-    v = {name: pair[i] for name, pair in values.items()}
-    kwargs: dict[str, Any] = {"weight_decay": v["wd"]}
-    if kind == "sgd":
-        kwargs["momentum"] = v["mu"]
-    else:
-        kwargs |= {"betas": (v["beta1"], v["beta2"]), "eps": v["eps"]}
-    return JobSpec(
-        job_id=f"j{i}",
-        exp_id="E01",
-        dataset="cifar10",
-        model="mlp",
-        batch_size=8,
-        epochs=5,
-        lr=v["lr"],
-        amp=False,
-        optimizer=kind,
-        optimizer_kwargs=tuple(kwargs.items()),
-        split=SplitSpec(kind="fixed"),
-    )
+        # Position j of every list has to be the same tensor of the same member.
+        # The first one is written down; the kernel does the same to the others.
+        for j in range(len(params)):
+            if len({self.names[x[j].data_ptr()][1] for x in held}) != 1:
+                raise SystemExit("the lists of a call do not line up")
+        if self.names[params[0].data_ptr()][1][1] != 0:
+            raise SystemExit("the first tensor is not the first parameter")
+        coordinate = {
+            slot: self.names[x[0].data_ptr()][0] for slot, x in zip(names, held)
+        }
+        lines, after = formulas(
+            operation, facts, symbols, coordinate, len(self.lines) + 1
+        )
+        self.lines += [(name, text.replace("**", "^")) for name, text in lines]
+        for slot, x in zip(names, held):
+            address = x[0].data_ptr()
+            self.names[address] = (after[slot], self.names[address][1])
 
 
 def record(
@@ -197,93 +175,135 @@ def record(
     *,
     shared: bool = False,
     frozen: bool = False,
-    first: bool = False,
+    scaled: bool = False,
     zero: tuple[str, ...] = (),
 ) -> str:
     """One recorded step as a Lean definition.
 
     ``shared``: the members agree on every hyperparameter, so the bucket gets one
-    plain optimizer over the stacked tensor. Otherwise each member is a
-    param_group of its own. ``frozen``: member 0 has been through ``freeze_sub``.
-    ``zero``: hyperparameters set to zero, for which PyTorch skips operations.
+    param_group over the stacked tensors. Otherwise each member has its own.
+    ``frozen``: member 0's budget ended an epoch before. ``scaled``: the gradients
+    arrive multiplied by AMP's loss scale. ``zero``: hyperparameters set to zero, for
+    which the kernel skips operations.
     """
     values = {
         h: (0.0, 0.0) if h in zero else (VALUES[h][0],) * 2 if shared else VALUES[h]
         for h in HYPERPARAMETERS[kind]
     }
-    nets: list[torch.nn.Module] = [
-        torch.nn.Linear(3, 2, bias=False).double() for _ in range(K)
-    ]
-    multi = MultiModel(nets, task="regression")
-    optimizer = _build_bucket_optimizer(
-        [job(kind, i, values) for i in range(K)], multi, torch.device("cpu")
-    )
-    (stacked,) = multi._vparams.values()
-    inner = optimizer if shared else optimizer._inner  # type: ignore[attr-defined]
-    for _ in range(0 if first else STEP - 1):
-        stacked.grad = torch.randn_like(stacked)
-        optimizer.step()
-    if frozen:
-        optimizer.freeze_sub(0)  # type: ignore[attr-defined]
-    stacked.grad = torch.randn_like(stacked)
+    jobs = []
+    for i in range(K):
+        v = {h: pair[i] for h, pair in values.items()}
+        extra: dict[str, Any] = {"weight_decay": v["wd"]}
+        if kind == "sgd":
+            extra["momentum"] = v["mu"]
+        else:
+            extra |= {"betas": (v["beta1"], v["beta2"]), "eps": v["eps"]}
+        epochs = 1 if frozen and i == 0 else 2
+        jobs.append(job(i, kind, lr=v["lr"], epochs=epochs, **extra))
 
-    # The tensors a step may read: the whole stack, or one row per member.
-    suffixes = [""] if shared else [f"_{i}" for i in range(K)]
-    params = [stacked] if shared else [views[0] for views in optimizer._views]  # type: ignore[attr-defined]
-    grads = [stacked.grad] if shared else list(stacked.grad.unbind(0))
-    names: dict[int, str] = {}
-    numbers: dict[str, Any] = {"sqrt": root, "t": 1 if first else STEP}
-    constants = {"0": 0.0, "1": 1.0}
-    tensors_in: list[str] = []
-    for i, (s, param, grad) in enumerate(zip(suffixes, params, grads)):
-        held = {f"p{s}": param, f"g{s}": grad}
-        for key, short in STATE[kind]:
-            tensor = inner.state[param].get(key)
-            if tensor is not None:
-                held[f"{short}{s}"] = tensor
-        for text, tensor in held.items():
-            names[tensor.data_ptr()] = text
-            numbers[text] = tensor.detach().clone()
-            tensors_in.append(text)
-        numbers |= {f"{h}{s}": values[h][i] for h in values}
-        lr = "0" if frozen and i == 0 else f"lr{s}"
-        for text in expressions(kind, lr, s):
-            value = float(evaluate(text, numbers))
-            if value not in (0.0, 1.0):
-                constants[text] = value
+    recorded: list[str] = []
 
-    with Recorder(names, constants, params[0].shape) as recorder:
-        optimizer.step()
+    def watch(bucket: Any) -> None:
+        optimizer = bucket.opt_fused
+        if isinstance(optimizer, _SlicedStacked) == shared:
+            raise SystemExit("the bucket did not take the expected optimizer path")
+        step = optimizer.step
+        calls = 0
 
-    outputs = []
-    for param in params:
-        after = [param, *(inner.state[param].get(key) for key, _ in STATE[kind])]
-        held_after = [x for x in after if x is not None]
-        outputs.append([(recorder.names[x.data_ptr()], x) for x in held_after])
+        def observed(*args: Any, **kwargs: Any) -> Any:
+            nonlocal calls
+            calls += 1
+            if calls != STEP:
+                return step(*args, **kwargs)
+            recorded.append(one_step(bucket, lambda: step(*args, **kwargs)))
+            return None
 
-    # The check on the table: the same text, with the recorded numbers.
-    for line, formula in recorder.lines:
-        numbers[line] = evaluate(formula, numbers)
-    for text, actual in itertools.chain.from_iterable(outputs):
-        torch.testing.assert_close(numbers[text], actual.detach(), rtol=1e-12, atol=0)
+        optimizer.step = observed
 
-    scalars = " ".join(f"{h}{s}" for s in suffixes for h in values if h not in zero)
-    rows = [", ".join(text for text, _ in row) for row in outputs]
-    kinds = [" × ".join(["ℝ"] * len(row)) for row in outputs]
-    wrap = len(rows) > 1
-    result = ", ".join(f"({r})" if wrap else r for r in rows)
-    returns = " × ".join(f"({k})" if wrap else k for k in kinds)
-    time = "(t : ℕ) " if kind != "sgd" else ""
-    body = "\n".join(f"  let {line} := {formula}" for line, formula in recorder.lines)
-    return (
-        f"/-- {doc} -/\n"
-        f"def {name} {time}({scalars} : ℝ) ({' '.join(tensors_in)} : ℝ) :\n"
-        f"    {returns} :=\n{body}\n  ({result})\n"
-    )
+    def one_step(bucket: Any, step: Callable[[], Any]) -> str:
+        optimizer = bucket.opt_fused
+        stacked = list(bucket.multi._vparams.values())
+        if scaled:
+            # What GradScaler does, which only exists for a GPU.
+            for p in stacked:
+                p.grad.mul_(SCALE)
+            optimizer.grad_scale = torch.tensor(SCALE, dtype=torch.float32)
+            optimizer.found_inf = torch.tensor(0.0, dtype=torch.float32)
+
+        # The tensors a step may touch: the whole stacks, or one row per member.
+        suffixes = [""] if shared else [f"_{i}" for i in range(K)]
+        names: dict[int, tuple[str, tuple[int, int]]] = {}
+        numbers: dict[str, Any] = {"sqrt": root, "t": STEP, "scale": SCALE}
+        inputs: list[str] = []
+        kept: list[list[torch.Tensor]] = []
+        for i, s in enumerate(suffixes):
+            rows = stacked if shared else optimizer._views[i]
+            holder = optimizer if shared else optimizer._inner
+            for j, (whole, row) in enumerate(zip(stacked, rows)):
+                held = {"p": row, "g": whole.grad if shared else whole.grad[i]}
+                for key, short, _ in STATE[kind]:
+                    if holder.state[row].get(key) is not None:
+                        held[short] = holder.state[row][key]
+                for short, tensor in held.items():
+                    names[tensor.data_ptr()] = (short + s, (i, j))
+                    if j == 0:
+                        numbers[short + s] = tensor.detach().clone()
+                        inputs.append(short + s)
+                if j == 0:
+                    kept.append([x for short, x in held.items() if short != "g"])
+            numbers |= {f"{h}{s}": values[h][i] for h in values}
+
+        known = {
+            f"{h}{s}": values[h][i] for i, s in enumerate(suffixes) for h in values
+        }
+        with Recorder(names, {h: v for h, v in known.items() if v}) as recorder:
+            step()
+        if scaled:
+            del optimizer.grad_scale, optimizer.found_inf
+
+        for line, formula in recorder.lines:
+            numbers[line] = evaluate(formula, numbers)
+        rows_out = [[recorder.names[x.data_ptr()][0] for x in row] for row in kept]
+        for row, tensors in zip(rows_out, kept):
+            for text, actual in zip(row, tensors):
+                torch.testing.assert_close(
+                    numbers[text], actual.detach(), rtol=1e-11, atol=1e-15
+                )
+        return lean(name, doc, kind, recorder.lines, suffixes, inputs, rows_out)
+
+    def lean(
+        name: str,
+        doc: str,
+        kind: str,
+        lines: list[tuple[str, str]],
+        suffixes: list[str],
+        inputs: list[str],
+        rows: list[list[str]],
+    ) -> str:
+        scalars = [f"{h}{s}" for s in suffixes for h in values if h not in zero]
+        scalars += ["scale"] if scaled else []
+        wrap = len(rows) > 1
+        outputs = [", ".join(row) for row in rows]
+        kinds = [" × ".join(["ℝ"] * len(row)) for row in rows]
+        result = ", ".join(f"({r})" if wrap else r for r in outputs)
+        returns = " × ".join(f"({k})" if wrap else k for k in kinds)
+        time = "(t : ℕ) " if kind != "sgd" else ""
+        body = "\n".join(
+            f"  let {line} := {text.replace('sqrt(', 'sqrt (')}" for line, text in lines
+        )
+        return (
+            f"/-- {doc} -/\n"
+            f"def {name} {time}({' '.join(scalars)} : ℝ) ({' '.join(inputs)} : ℝ) :\n"
+            f"    {returns} :=\n{body}\n  ({result})\n"
+        )
+
+    train_unified(jobs, on_bucket=watch)
+    if len(recorded) != 1:
+        raise SystemExit(f"{name}: step {STEP} was recorded {len(recorded)} times")
+    return recorded[0]
 
 
 def generate() -> str:
-    torch.manual_seed(0)
     blocks = []
     for kind, title in (("sgd", "SGD"), ("adam", "Adam"), ("adamw", "AdamW")):
         blocks += [
@@ -293,22 +313,29 @@ def generate() -> str:
                 kind,
             ),
             record(
+                f"{kind}Scaled",
+                f"{title} under mixed precision: the gradients arrive multiplied by "
+                "`scale`.",
+                kind,
+                scaled=True,
+            ),
+            record(
                 f"{kind}Frozen",
-                f"{title} after `freeze_sub(0)`.",
+                f"{title} once member 0 has used up its epochs.",
                 kind,
                 frozen=True,
             ),
             record(
                 f"{kind}Shared",
-                f"{title}, one param_group over the stacked tensor: the members agree on "
-                "every\nhyperparameter. One coordinate of the stack, whichever member it "
-                "belongs to.",
+                f"{title}, one param_group over the stacked tensors: the members agree "
+                "on every\nhyperparameter. One coordinate of the stack, whichever "
+                "member it belongs to.",
                 kind,
                 shared=True,
             ),
             record(
                 f"{kind}NoDecay",
-                f"{title} with zero weight decay, for which PyTorch may skip operations.",
+                f"{title} with zero weight decay, for which the kernel skips a term.",
                 kind,
                 zero=("wd",),
             ),
@@ -325,12 +352,6 @@ def generate() -> str:
             "SGD with neither momentum nor weight decay.",
             "sgd",
             zero=("mu", "wd"),
-        ),
-        record(
-            "sgdFirst",
-            "The first step of SGD with momentum, which creates the buffer.",
-            "sgd",
-            first=True,
         ),
     ]
     header = (
@@ -349,10 +370,11 @@ def generate() -> str:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--check", action="store_true", help="compare, do not write")
+    check = parser.parse_args().check
     text = generate()
-    if not parser.parse_args().check:
+    if not check:
         OUT.write_text(text, encoding="utf-8")
     elif OUT.read_text(encoding="utf-8") != text:
         sys.exit(f"{OUT} is out of date: run python formal/record_steps.py")
