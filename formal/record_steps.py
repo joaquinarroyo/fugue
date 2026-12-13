@@ -49,7 +49,6 @@ K = 2
 #: The step that is recorded, ``t`` in the formulas. An epoch of the harness has six,
 #: so by the eighth a member with a budget of one epoch has been frozen.
 STEP = 8
-SCALE = 65536.0  # GradScaler's initial factor
 
 # Slicing the stacked gradient into rows and the profiler's marks.
 IGNORED = ("profiler.", "aten.unbind.int")
@@ -101,7 +100,12 @@ class Recorder(TorchDispatchMode):
     def symbol(self, value: float) -> str:
         if value in (0.0, 1.0):
             return str(int(value))
-        found = [h for h, known in self.hyperparameters.items() if known == value]
+        # Not ==: the stacked optimizer keeps them in the default dtype, float32 under AMP.
+        found = [
+            h
+            for h, known in self.hyperparameters.items()
+            if math.isclose(known, value, rel_tol=1e-6)
+        ]
         if len(found) != 1:
             raise SystemExit(f"constant {value!r} matches {found or 'nothing'}")
         return found[0]
@@ -199,7 +203,7 @@ def record(
         else:
             extra |= {"betas": (v["beta1"], v["beta2"]), "eps": v["eps"]}
         epochs = 1 if frozen and i == 0 else 2
-        jobs.append(job(i, kind, lr=v["lr"], epochs=epochs, **extra))
+        jobs.append(job(i, kind, lr=v["lr"], epochs=epochs, amp=scaled, **extra))
 
     recorded: list[str] = []
 
@@ -223,17 +227,12 @@ def record(
     def one_step(bucket: Any, step: Callable[[], Any]) -> str:
         optimizer = bucket.opt_fused
         stacked = list(bucket.multi._vparams.values())
-        if scaled:
-            # What GradScaler does, which only exists for a GPU.
-            for p in stacked:
-                p.grad.mul_(SCALE)
-            optimizer.grad_scale = torch.tensor(SCALE, dtype=torch.float32)
-            optimizer.found_inf = torch.tensor(0.0, dtype=torch.float32)
+        scale = float(optimizer.grad_scale) if scaled else 1.0  # GradScaler sets it
 
         # The tensors a step may touch: the whole stacks, or one row per member.
         suffixes = [""] if shared else [f"_{i}" for i in range(K)]
         names: dict[int, tuple[str, tuple[int, int]]] = {}
-        numbers: dict[str, Any] = {"sqrt": root, "t": STEP, "scale": SCALE}
+        numbers: dict[str, Any] = {"sqrt": root, "t": STEP, "scale": scale}
         inputs: list[str] = []
         kept: list[list[torch.Tensor]] = []
         for i, s in enumerate(suffixes):
@@ -258,16 +257,16 @@ def record(
         }
         with Recorder(names, {h: v for h, v in known.items() if v}) as recorder:
             step()
-        if scaled:
-            del optimizer.grad_scale, optimizer.found_inf
 
+        # Under AMP the parameters are float32, as they are on a GPU.
+        rtol, atol = (1e-4, 1e-7) if scaled else (1e-11, 1e-15)
         for line, formula in recorder.lines:
             numbers[line] = evaluate(formula, numbers)
         rows_out = [[recorder.names[x.data_ptr()][0] for x in row] for row in kept]
         for row, tensors in zip(rows_out, kept):
             for text, actual in zip(row, tensors):
                 torch.testing.assert_close(
-                    numbers[text], actual.detach(), rtol=1e-11, atol=1e-15
+                    numbers[text], actual.detach(), rtol=rtol, atol=atol
                 )
         return lean(name, doc, kind, recorder.lines, suffixes, inputs, rows_out)
 

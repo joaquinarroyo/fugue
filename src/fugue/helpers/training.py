@@ -170,9 +170,14 @@ class TrainingManager:
                 deterministic=cudnn.deterministic,
                 allow_tf32=cudnn.allow_tf32,
             ),
-            torch.amp.autocast(device.type, enabled=amp and device.type == "cuda"),
+            torch.amp.autocast(device.type, enabled=amp),
         ):
             yield
+
+    @staticmethod
+    def make_scaler(job: JobSpec, device: torch.device) -> torch.amp.GradScaler | None:
+        """The loss scaler of a job trained under AMP, on whichever device it runs."""
+        return torch.amp.GradScaler(device.type) if job.amp else None
 
     @staticmethod
     def _make_optimizer_scaler_crit(
@@ -184,11 +189,7 @@ class TrainingManager:
         opt = build_optimizer(
             job.optimizer, model.parameters(), lr=job.lr, **dict(job.optimizer_kwargs)
         )
-        scaler = (
-            torch.amp.GradScaler("cuda")
-            if (job.amp and device.type == "cuda")
-            else None
-        )
+        scaler = TrainingManager.make_scaler(job, device)
         crit: nn.Module = get_task(job.task).criterion()
         return opt, scaler, crit
 
@@ -503,7 +504,7 @@ class TrainingManager:
         job: JobSpec,
         device: torch.device,
     ) -> nn.Module:
-        """Apply torch.compile in ``job.compile_mode`` if requested and the device is CUDA.
+        """Apply torch.compile in ``job.compile_mode`` if requested.
 
         The mode comes from the job, not from the caller: every executor
         compiles the same way, so a comparison between them is a comparison
@@ -513,7 +514,7 @@ class TrainingManager:
         it eagerly would record a measurement of something else. A campaign
         survives it, since ``campaign.run_matrix`` moves on to the next cell.
         """
-        if not (job.compile and device.type == "cuda"):
+        if not job.compile:
             return model
         mode = job.compile_mode
         print(

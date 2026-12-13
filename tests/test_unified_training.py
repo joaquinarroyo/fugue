@@ -17,6 +17,7 @@ from fugue.helpers.splitting import SplitSpec
 from fugue.helpers.stacked_optim import _SlicedStacked
 from fugue.helpers.training import JobSpec
 from tests.unified_run import (
+    LOSS_SCALE,
     assert_trained_alone,
     distance,
     job,
@@ -128,6 +129,60 @@ def test_it_holds_without_vmap(workload: str) -> None:
     """The paper's baseline: one forward and one loss per member."""
     jobs = _jobs("sgd", workload)
     run = train_unified(jobs, features=UnifiedModelFeatures.baseline())
+    assert_trained_alone(run, jobs)
+
+
+@pytest.mark.parametrize("workload", PATHS)
+@pytest.mark.parametrize("kind", OPTIMIZERS)
+def test_it_holds_under_mixed_precision(kind: str, workload: str) -> None:
+    """The bucket casts its stacked parameters and inputs itself, and scales one loss
+    for all: none of that exists when a member trains alone."""
+    jobs = [replace(j, amp=True) for j in _jobs(kind, workload)]
+    run = train_unified(jobs)
+    assert run.scales == [LOSS_SCALE]  # it scaled, and nothing overflowed
+    assert_trained_alone(run, jobs)
+
+
+@pytest.mark.parametrize("split", ["shared", "folds"])
+@pytest.mark.parametrize("task", ["regression", "language_modeling"])
+def test_every_task_holds_under_mixed_precision(task: str, split: str) -> None:
+    jobs = [
+        job(i, "sgd", task=task, amp=True, split=FOLDS[i] if split == "folds" else None)
+        for i in range(K)
+    ]
+    run = train_unified(jobs)
+    assert run.scales == [LOSS_SCALE]
+    assert_trained_alone(run, jobs)
+
+
+def test_a_finished_member_stays_out_of_the_shared_loss_scale() -> None:
+    """What the epoch mask is for. The zero lr already keeps the weights still, but a
+    gradient that overflowed would skip the step of those still training."""
+    jobs = [replace(j, amp=True) for j in _jobs("sgd", "uneven_epochs")]
+    largest: list[float] = []
+
+    def watch(bucket: Any) -> None:
+        step = bucket.opt_fused.step
+
+        def observed(*args: Any, **kwargs: Any) -> Any:
+            grads = [p.grad[0] for p in bucket.multi._vparams.values()]
+            largest.append(max(g.abs().max().item() for g in grads))
+            return step(*args, **kwargs)
+
+        bucket.opt_fused.step = observed
+
+    train_unified(jobs, on_bucket=watch)
+    steps = len(largest) // 3  # budgets of one, two and three epochs
+    assert min(largest[:steps]) > 0
+    assert largest[steps:] == [0.0] * (2 * steps)
+
+
+@pytest.mark.parametrize("amp", [False, True])
+@pytest.mark.parametrize("workload", ["hpo", "uneven_epochs", "uneven_epochs_cv"])
+def test_it_holds_compiled(workload: str, amp: bool) -> None:
+    jobs = [replace(j, compile=True, amp=amp) for j in _jobs("sgd", workload)]
+    run = train_unified(jobs)
+    assert run.compiled == [True]
     assert_trained_alone(run, jobs)
 
 

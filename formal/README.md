@@ -38,9 +38,10 @@ when a hyperparameter is zero.
   predictions and labels as `Batches.lean` says. In Lean the first is a hypothesis: each
   loss takes its own member's parameters. `tests/test_unified_training.py` checks both by
   training together and alone.
-- **What only exists on a GPU**: autocast, `torch.compile`, CUDA streams and the run of the
-  kernels themselves, whose formulas come from their source. `GradScaler`'s factor is
-  applied by the recorder.
+- **CUDA streams and the run of the kernels themselves**, which only exist on a GPU. A
+  stream changes when an operation runs, not which one; the kernels' formulas come from
+  their source. Mixed precision and `torch.compile` are not in Lean either, but
+  `tests/test_unified_training.py` trains with both.
 - **Other configurations.** More than two members, Nesterov, dampening and AMSGrad were
   not recorded.
 

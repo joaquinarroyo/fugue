@@ -7,7 +7,8 @@ budgets and the final evaluation. ``train_alone`` calls
 time. Neither writes a training step of its own, so a test built on them cannot agree
 with a step that nobody runs.
 
-Everything is float64, which keeps rounding far below any tolerance a test needs.
+Everything is float64, which keeps rounding far below any tolerance a test needs,
+except under mixed precision, which has to run in float16 to be what it is.
 """
 
 from __future__ import annotations
@@ -37,6 +38,9 @@ from fugue.helpers.utils import Utils
 State = dict[str, torch.Tensor]
 
 TRAIN, TEST, BATCH = 50, 10, 8
+#: Under AMP. An overflow skips the step of the whole bucket, which is the one known
+#: way for members to differ from training alone; from here these models reach none.
+LOSS_SCALE = 1024.0
 VOCAB, TOKENS = 7, 5
 
 
@@ -57,7 +61,9 @@ def _convnet(n_classes: int) -> nn.Module:
     """What the bucket rewrites before training is all here: BatchNorm, in-place
     activations and 1x1 convolutions."""
     return nn.Sequential(
-        nn.Conv2d(3, 6, 3, padding=1),
+        # No bias: BatchNorm cancels it, and Adam would turn the rounding left in
+        # its gradient into full steps.
+        nn.Conv2d(3, 6, 3, padding=1, bias=False),
         nn.BatchNorm2d(6),
         nn.ReLU(inplace=True),
         nn.Conv2d(6, 4, 1),
@@ -115,6 +121,8 @@ def job(
     epochs: int = 2,
     task: str = "classification",
     split: SplitSpec | None = None,
+    amp: bool = False,
+    compile: bool = False,
     **optimizer_kwargs: Any,
 ) -> JobSpec:
     name, _ = WORKLOADS[task]
@@ -126,7 +134,8 @@ def job(
         batch_size=BATCH,
         epochs=epochs,
         lr=lr,
-        amp=False,
+        amp=amp,
+        compile=compile,
         optimizer=optimizer,
         optimizer_kwargs=tuple(optimizer_kwargs.items()),
         split=split or SplitSpec(kind="fixed"),
@@ -149,9 +158,16 @@ class Run:
     kernels: Counter[str] = field(default_factory=Counter)
     optimizers: list[torch.optim.Optimizer] = field(default_factory=list)
     buckets: int = 0
+    #: Each bucket's loss scale at the end, under AMP.
+    scales: list[float] = field(default_factory=list)
+    compiled: list[bool] = field(default_factory=list)
 
 
-def _environment(stack: ExitStack, *, fused: bool) -> None:
+def _dtype(spec: JobSpec) -> torch.dtype:
+    return torch.float32 if spec.amp else torch.float64
+
+
+def _environment(stack: ExitStack, *, fused: bool, dtype: torch.dtype) -> None:
     for name, build in WORKLOADS.values():
         register_model(name)(build)
         stack.callback(extensions._MODELS.pop, name, None)
@@ -160,7 +176,15 @@ def _environment(stack: ExitStack, *, fused: bool) -> None:
         stack.callback(extensions._DATASETS.pop, name, None)
     default = torch.get_default_dtype()
     stack.callback(torch.set_default_dtype, default)
-    torch.set_default_dtype(torch.float64)
+    torch.set_default_dtype(dtype)
+    # Autocast leaves float64 alone, and its default on a CPU is bfloat16: under AMP
+    # the run uses the types it has on a GPU.
+    stack.callback(torch.set_autocast_dtype, "cpu", torch.get_autocast_dtype("cpu"))
+    torch.set_autocast_dtype("cpu", torch.float16)
+    scaler = torch.amp.GradScaler
+    stack.enter_context(
+        patch.object(torch.amp, "GradScaler", lambda device: scaler(device, LOSS_SCALE))
+    )
     # These are CPU tests wherever they run: the tolerances are for one device.
     cpu = (torch.device("cpu"), "cpu")
     stack.enter_context(patch.object(Utils, "get_device", lambda *a, **k: cpu))
@@ -219,6 +243,9 @@ def train_unified(
 
     def observed_finalize(states: Any, *args: Any, **kwargs: Any) -> Any:
         for bucket in states:
+            run.compiled.append(bucket.multi._compiled)
+            if bucket.scaler is not None:
+                run.scales.append(bucket.scaler.get_scale())
             for i, (member, state) in enumerate(zip(bucket.jobs, _states(bucket))):
                 slots[order[member.job_id]] = (
                     initial[member.job_id],
@@ -238,7 +265,7 @@ def train_unified(
         return patch.object(owner, name, call)
 
     with ExitStack() as stack:
-        _environment(stack, fused=fused)
+        _environment(stack, fused=fused, dtype=_dtype(jobs[0]))
         stack.enter_context(patch.object(unified, "_BucketState", Observed))
         stack.enter_context(patch.object(unified, "_finalize", observed_finalize))
         for loop in ("_run_lockstep", "_step_bucket"):
@@ -259,9 +286,10 @@ def train_unified(
 
 
 def train_alone(spec: JobSpec, run: Run, i: int, *, fused: bool = True) -> State:
-    """Train member ``i`` of ``run`` by itself: same start, same batches."""
+    """Train member ``i`` of ``run`` by itself: same start, same batches. Never
+    compiled, so a compiled run is compared with what the model says."""
     with ExitStack() as stack:
-        _environment(stack, fused=fused)
+        _environment(stack, fused=fused, dtype=_dtype(spec))
         data = _data(spec.task)
         net = WORKLOADS[spec.task][1](data.n_classes, data.in_shape)
         net.load_state_dict(run.initial[i])
@@ -297,10 +325,28 @@ def distance(a: State, b: State, *, statistics: bool = False) -> float:
     )
 
 
+def relative_distance(a: State, b: State, start: State) -> float:
+    """How far ``a`` ended from ``b``, over how far ``b`` went from ``start``."""
+
+    def norm(x: State, y: State) -> float:
+        names = [n for n in y if y[n].is_floating_point() and not is_statistic(n)]
+        return sum((x[n] - y[n]).pow(2).sum().item() for n in names) ** 0.5
+
+    return norm(a, b) / norm(b, start)
+
+
 def assert_trained_alone(run: Run, jobs: list[JobSpec], *, fused: bool = True) -> None:
     """Every member ended where it would have by itself, and did move."""
     for i, spec in enumerate(jobs):
         alone = train_alone(spec, run, i, fused=fused)
+        if spec.amp:
+            # float16 alone moves one of these models up to 7 % away from its own
+            # float32 run, and the bucket rounds in another order. Two different
+            # members end 96 % apart or more.
+            off = relative_distance(run.final[i], alone, run.initial[i])
+            assert off < 0.25, spec.job_id
+            assert distance(run.final[i], alone, statistics=True) < 0.05, spec.job_id
+            continue
         assert distance(run.final[i], alone) < 1e-8, spec.job_id
         assert distance(run.final[i], alone, statistics=True) < 1e-6, spec.job_id
         assert distance(run.final[i], run.initial[i]) > 1e-3, spec.job_id
