@@ -41,10 +41,11 @@ Only `Optimizer.lean` depends on what was recorded. The other files are about th
   predictions and labels as `Batches.lean` says. In Lean the first is a hypothesis: each
   loss takes its own member's parameters. `tests/test_unified_training.py` checks both by
   training together and alone.
-- **CUDA streams and the run of the kernels themselves**, which only exist on a GPU. A
-  stream changes when an operation runs, not which one; the kernels' formulas come from
-  their source. Mixed precision and `torch.compile` are not in Lean either, but
-  `tests/test_unified_training.py` trains with both.
+- **CUDA streams, the capture of CUDA Graphs and the run of the kernels themselves**,
+  which only exist on a GPU. A stream changes when an operation runs, not which one; the
+  kernels' formulas come from their source. Mixed precision and `torch.compile` are not in
+  Lean either, but `tests/test_unified_training.py` trains with both; on the CPU,
+  compiling captures no CUDA Graph.
 - **Other configurations.** More than two members, Nesterov, dampening and AMSGrad were
   not recorded.
 
