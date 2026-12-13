@@ -1392,6 +1392,7 @@ class _BucketState:
         # lost, the steps left to look and each sub-model's overflows so far.
         self.amp_steps = 0
         self.diverged: dict[int, list[tuple[torch.Tensor, torch.Tensor]]] = {}
+        self.out_at: dict[int, int] = {}  # the step it was taken out on
         self.watch_left = 0
         self.overflows = [0] * len(jobs)
         self.device_type = device_type
@@ -1680,7 +1681,8 @@ def _finalize(
                         train_metrics=train_metrics_list[i],
                         val_metrics=val_metrics_list[i],
                         total_time_s=t_done,
-                        total_samples=s.sizes[i] * job.epochs,
+                        total_samples=_trained(s, i)[0],
+                        epochs_run=_trained(s, i)[1],
                         env=env_info,
                         seed=s.seeds[i],
                         vram_steady_mb=steady_vram_mb,
@@ -1698,7 +1700,8 @@ def _finalize(
                         train_metrics=train_metrics_list[i],
                         val_metrics=val_metrics_list[i],
                         total_time_s=t_done,
-                        total_samples=s.sizes[i] * job.epochs,
+                        total_samples=_trained(s, i)[0],
+                        epochs_run=_trained(s, i)[1],
                         env=env_info,
                         seed=s.seeds[i],
                         vram_steady_mb=steady_vram_mb,
@@ -1741,7 +1744,8 @@ def _finalize(
                         train_metrics=train_m,
                         val_metrics=val_m,
                         total_time_s=t_done,
-                        total_samples=s.sizes[i] * job.epochs,
+                        total_samples=_trained(s, i)[0],
+                        epochs_run=_trained(s, i)[1],
                         env=env_info,
                         seed=s.seeds[i],
                         vram_steady_mb=steady_vram_mb,
@@ -1752,6 +1756,18 @@ def _finalize(
     if device.type == "cuda":
         torch.cuda.empty_cache()
     return results, T_group
+
+
+def _trained(s: _BucketState, i: int) -> tuple[int, int]:
+    """The samples and epochs job ``i``'s row says it trained: its whole budget, or up to where it
+    was taken out for diverging (see _amp_step), which the row then records as
+    stopped early. One that had already finished its own budget did not stop."""
+    epochs, steps = s.jobs[i].epochs, len(s.loaders[i])
+    out_at = s.out_at.get(i, epochs * steps)
+    if out_at >= epochs * steps:
+        return s.sizes[i] * epochs, epochs
+    whole, rest = divmod(out_at, steps)
+    return s.sizes[i] * whole + s.jobs[i].batch_size * rest, whole
 
 
 def _same_view(a: Any, b: Any) -> bool:
@@ -2338,6 +2354,7 @@ def _watch(s: _BucketState, overflowed: list[int]) -> None:
     out = [i for i in overflowed if s.overflows[i] >= _OVERFLOWS_OUT]
     for i in out:
         s.diverged[i] = [(p, p.detach().clone()) for p in _member_params(s, i)]
+        s.out_at[i] = s.amp_steps
         print(
             f"  [WARN] [{s.jobs[i].job_id}/unified_model] diverged: its gradients "
             "overflow at any loss scale. Its weights stay as they are and the "

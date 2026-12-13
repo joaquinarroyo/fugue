@@ -196,6 +196,22 @@ def test_a_member_that_overflows_now_and_then_is_the_only_one_taken_out(
     assert list(s.diverged) == [1]
     assert s.scaler is not None and s.scaler.get_scale() >= 1.0
 
+    s_out = s.out_at[1]
+    # And its row says so: its own loss is finite on most batches.
+    rows, _ = unified._finalize([s], 0, 1.0, CPU, None)
+    assert [row["early_stopped"] for row in rows] == [False, True, False]
+    assert rows[0]["total_samples"] == 200 * N
+    assert rows[1]["total_samples"] == s_out * 8
+    assert rows[1]["epochs_run"] == s_out // 10
+
+
+def test_diverging_after_its_own_budget_is_not_stopping_early(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = _bucket(monkeypatch, vectorized=True)
+    s.out_at[1] = EPOCHS * 10 + 3  # done by then, only kept for the shape
+    assert unified._trained(s, 1) == (EPOCHS * N, EPOCHS)
+
 
 def test_one_bad_batch_under_a_lost_scale_takes_nobody_out(
     monkeypatch: pytest.MonkeyPatch,
