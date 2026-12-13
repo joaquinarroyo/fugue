@@ -27,7 +27,7 @@ import os
 import subprocess
 import time
 from collections.abc import Callable, Sequence
-from typing import Any
+from typing import Any, cast
 
 import torch
 import torch.nn as nn
@@ -1385,6 +1385,11 @@ class _BucketState:
         self.sizes = sizes
         self.opt_fused = opt_fused
         self.scaler = scaler
+        # Steps taken under AMP, and the sub-models whose gradients stopped
+        # being finite for good with the weights they are held at: see
+        # _amp_step.
+        self.amp_steps = 0
+        self.diverged: dict[int, list[torch.Tensor]] = {}
         self.device_type = device_type
         clips = {j.grad_clip for j in jobs}
         if len(clips) > 1:
@@ -2222,6 +2227,91 @@ def _check_gating(s: _BucketState) -> None:
         )
 
 
+#: Steps between two looks at the loss scale. Reading it waits for the GPU, so
+#: not on every step; and the scale halves on each overflow, so it cannot reach
+#: zero from one look to the next, which would make every gradient NaN and hide
+#: whose they are.
+_SCALE_CHECK_EVERY = 50
+
+
+def _member_params(s: _BucketState, i: int) -> list[tuple[torch.Tensor, Any]]:
+    """Sub-model ``i``'s ``(tensor, gradient)`` pairs, as views it can be
+    written through: slices of the stacked tensors under vmap, its own
+    parameters otherwise. Those without a gradient are left out."""
+    if s.multi._use_vmap:
+        stacked = [p for p in s.multi._vparams.values() if p.grad is not None]
+        return [(p[i], cast(torch.Tensor, p.grad)[i]) for p in stacked]
+    own = s.multi.models[i].parameters()
+    return [(p, p.grad) for p in own if p.grad is not None]
+
+
+def _amp_step(s: _BucketState, total: torch.Tensor) -> None:
+    """Backward and optimizer step under AMP, for all K sub-models.
+
+    The bucket has one loss scale and one ``found_inf``, so an overflow in one
+    sub-model skips the step for all. That is what a calibrating scale costs
+    now and then, but a sub-model that has diverged overflows on every step,
+    and the rest of its bucket would never train again. Alone, as in the other
+    executors, it only stops itself.
+
+    So such a sub-model is taken out: its gradient is zeroed before the scaler
+    looks for overflows, and its weights are put back after the step, which is
+    where skipping every step would have left them. Until that happens the only
+    cost is reading the scale every ``_SCALE_CHECK_EVERY`` steps.
+    """
+    assert s.scaler is not None
+    s.scaler.scale(total).backward()
+    if s.diverged:
+        with torch.no_grad():
+            for i in s.diverged:
+                for _, grad in _member_params(s, i):
+                    grad.zero_()
+    _clip_grads(s, s.scaler)
+    s.scaler.step(s.opt_fused)
+    if s.diverged:
+        with torch.no_grad():
+            for i, held in s.diverged.items():
+                for (param, _), value in zip(_member_params(s, i), held):
+                    param.copy_(value)
+    s.scaler.update()
+    s.amp_steps += 1
+    if len(s.jobs) > 1 and s.amp_steps % _SCALE_CHECK_EVERY == 0:
+        _take_out_diverged(s)
+
+
+@torch.no_grad()
+def _take_out_diverged(s: _BucketState) -> None:
+    """Find who keeps the bucket from stepping, if anybody does.
+
+    A scale under 1 has been halved more than 16 times over without a run of
+    good steps in between. The smaller it gets the less a backward can
+    overflow, so a gradient that is still not finite comes from the sub-model's
+    own forward, and no scale will fix it.
+    """
+    assert s.scaler is not None
+    if s.scaler.get_scale() >= 1.0:
+        return
+    found = False
+    for i, job in enumerate(s.jobs):
+        if i in s.diverged:
+            continue
+        pairs = _member_params(s, i)
+        if all(bool(torch.isfinite(grad).all()) for _, grad in pairs):
+            continue
+        s.diverged[i] = [param.detach().clone() for param, _ in pairs]
+        found = True
+        print(
+            f"  [WARN] [{job.job_id}/unified_model] diverged: its gradients are "
+            "not finite at any loss scale. Its weights stay as they are and the "
+            "rest of the bucket goes on without it.",
+            flush=True,
+        )
+    if found:
+        # The scale fell because of them; left there, the others' gradients
+        # would underflow to zero for the thousands of steps it takes to grow.
+        s.scaler.update(s.scaler._init_scale)
+
+
 def _clip_grads(s: _BucketState, scaler: torch.amp.GradScaler | None) -> None:
     """Clip each sub-model's gradient norm, between backward and step.
 
@@ -2267,10 +2357,7 @@ def _run_lockstep(s: _BucketState, device: torch.device) -> None:
             if scaler is not None:
                 with torch.amp.autocast(device_type):
                     total = lockstep_loss(multi(x), y)
-                scaler.scale(total).backward()
-                _clip_grads(s, scaler)
-                scaler.step(opt)
-                scaler.update()
+                _amp_step(s, total)
             else:
                 total = lockstep_loss(multi(x), y)
                 total.backward()
@@ -2418,10 +2505,7 @@ def _step_bucket(
                 with torch.amp.autocast(s.device_type):
                     yp = s.multi.forward(x)
                     total = _loss_fn(yp)
-                s.scaler.scale(total).backward()
-                _clip_grads(s, s.scaler)
-                s.scaler.step(s.opt_fused)
-                s.scaler.update()
+                _amp_step(s, total)
             else:
                 yp = s.multi.forward(x)
                 total = _loss_fn(yp)
@@ -2474,10 +2558,7 @@ def _step_bucket(
                 with torch.amp.autocast(s.device_type):
                     yp = s.multi.forward_per_sub(X)
                     total = _loss_fn(yp)
-                s.scaler.scale(total).backward()
-                _clip_grads(s, s.scaler)
-                s.scaler.step(s.opt_fused)
-                s.scaler.update()
+                _amp_step(s, total)
             else:
                 yp = s.multi.forward_per_sub(X)
                 total = _loss_fn(yp)
