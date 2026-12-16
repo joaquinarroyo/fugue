@@ -228,3 +228,27 @@ def test_a_csv_with_the_old_features_column_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="unn_features"):
         artifacts._sync_header(path, ["group_id", "features"])
     assert path.read_text() == "group_id,unn_features\ng1,vf:1\n"
+
+
+def test_the_old_features_column_is_refused_before_training(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Found when the group row was written, it cost the trained cell; the
+    runner, the campaign and `fugue validate` all check it first now."""
+    from fugue.core import campaign
+    from fugue.core.campaign import Matrix
+    from fugue.core.options import RunOptions
+    from fugue.helpers import paths
+
+    monkeypatch.setenv(paths.RUNS_DIR_ENV, str(tmp_path))
+    artifacts.refuse_old_results()  # nothing there yet: nothing to refuse
+    (tmp_path / "master_groups.csv").write_text("group_id,unn_features\n")
+    with pytest.raises(ValueError, match="unn_features"):
+        artifacts.refuse_old_results()
+
+    def no_cell(*a: object, **k: object) -> None:
+        raise AssertionError("a cell ran")
+
+    monkeypatch.setattr(campaign.subprocess, "Popen", no_cell)
+    cells = [RunOptions(exp="demo-ensemble", executor="seq")]
+    assert campaign.run_matrix(Matrix(cells=cells)) == 2

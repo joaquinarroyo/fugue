@@ -173,6 +173,34 @@ def _group_columns(experiment: tuple[str, ...] = ()) -> list[str]:
 GROUP_COLUMNS = _group_columns()
 
 
+def _refuse_old_header(path: Path, existing: list[str]) -> None:
+    """Raise if ``existing`` is a header this tool will not append to.
+
+    ``unn_features`` was renamed to ``features`` before the redesign, and the
+    migration that copied it over is gone: appending would rewrite the file
+    with ``features`` blank.
+    """
+    if "unn_features" in existing and "features" not in existing:
+        raise ValueError(
+            f"{path} has the old 'unn_features' column: rename it to "
+            "'features' in the header before appending to it"
+        )
+
+
+def refuse_old_results(runs: Path | None = None) -> None:
+    """Raise if the group CSV under ``runs`` cannot be appended to.
+
+    Checked before training, by the runner and by ``fugue validate``: found
+    when the row is written, it cost the whole cell — trained, its per-job
+    rows already appended, and no group row.
+    """
+    path = (runs or paths.runs_dir()) / "master_groups.csv"
+    if not path.exists():
+        return
+    with path.open("r", newline="") as fh:
+        _refuse_old_header(path, next(csv.reader(fh), []))
+
+
 def _sync_header(path: Path, columns: list[str]) -> list[str]:
     """Return the field order to append with, upgrading the file if needed.
 
@@ -202,13 +230,7 @@ def _sync_header(path: Path, columns: list[str]) -> list[str]:
     if not existing:
         return list(columns)
 
-    if "unn_features" in existing and "features" not in existing:
-        # Renamed before the redesign; the migration that copied it over is
-        # gone. Refuse rather than rewrite the file with `features` blank.
-        raise ValueError(
-            f"{path} has the old 'unn_features' column: rename it to "
-            "'features' in the header before appending to it"
-        )
+    _refuse_old_header(path, existing)
 
     if set(columns) <= set(existing):
         return existing

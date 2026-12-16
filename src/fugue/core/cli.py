@@ -22,7 +22,7 @@ setup_process_env()
 
 from fugue.core.workloads import build_workload, workload_class
 from fugue.helpers import paths
-from fugue.helpers.artifacts import RunRecord
+from fugue.helpers.artifacts import RunRecord, refuse_old_results
 from fugue.helpers.experiments import config_id, recorded_fields
 from fugue.helpers.registries import Registries
 from fugue.strategies import get_strategy
@@ -239,8 +239,11 @@ class ExperimentRunner:
             f"\n[Benchmark] Running {exp_id} ({self._mode}) with {len(jobs)} jobs using '{executor_name}' executor\n"
         )
 
-        # Read before training: a malformed `record` must not cost the run.
+        # Read before training: a malformed `record`, or a results file this
+        # run could not append to, must not cost the run.
         fields = recorded_fields(self._exp_config)
+        if not opts.no_save_results:
+            refuse_old_results()
 
         # Execute jobs
         results, group_metrics = self.execute_jobs(
@@ -328,6 +331,11 @@ class ExperimentRunner:
 
         errors: list[str] = []
         warnings_: list[str] = []
+
+        try:
+            refuse_old_results()
+        except ValueError as exc:
+            errors.append(str(exc))
 
         for exp_id, cfg in Registries.RUNS.items():
             try:

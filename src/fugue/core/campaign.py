@@ -381,6 +381,16 @@ def run_matrix(matrix: Matrix) -> int:
         )
         return 2
 
+    if any(not cell.no_save_results for cell in matrix.cells):
+        from fugue.helpers.artifacts import refuse_old_results
+
+        try:
+            refuse_old_results()
+        except ValueError as exc:
+            # Every cell would train and then lose its group row.
+            print(f"[ERROR] {exc}", file=sys.stderr)
+            return 2
+
     total = len(matrix.cells) * matrix.passes
     print(
         f"\n{'=' * 70}\n"
