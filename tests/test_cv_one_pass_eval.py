@@ -8,10 +8,10 @@ import pytest
 import torch
 from torch.utils.data import DataLoader, Dataset, TensorDataset
 
-from fugue.core.executors.unified import MultiModel, _evaluate_partitions
 from fugue.helpers.registries import Registries
 from fugue.helpers.splitting import SplitSpec, Splitter
 from fugue.helpers.training import TrainingManager
+from fugue.strategies.unified_model import MultiModel, _evaluate_partitions
 
 CPU = torch.device("cpu")
 

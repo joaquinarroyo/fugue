@@ -17,14 +17,14 @@ import pytest
 import torch
 from torch.utils.data import DataLoader, TensorDataset
 
-from fugue.core.executors import unified
-from fugue.core.executors.unified import (
+from fugue.helpers.registries import Registries
+from fugue.helpers.training import TrainingManager
+from fugue.strategies import unified_model as unified
+from fugue.strategies.unified_model import (
     MultiModel,
     _evaluate_per_model,
     _member_wants_channels_last,
 )
-from fugue.helpers.registries import Registries
-from fugue.helpers.training import TrainingManager
 
 
 def _member(name: str, classes: int) -> torch.nn.Module:

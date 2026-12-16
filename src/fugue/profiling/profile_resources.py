@@ -48,12 +48,12 @@ from torch.utils.data import DataLoader
 
 logging.getLogger("torch._inductor").setLevel(logging.ERROR)
 
-from fugue.core.executors import MPSExecutor, RayExecutor
 from fugue.core.workloads import workload_class
 from fugue.helpers import paths
 from fugue.helpers.compiling import COMPILE_MODES, DEFAULT_COMPILE_MODE
 from fugue.helpers.hardware import HardwareInfo, process_vram_mb
 from fugue.helpers.registries import HOST_KEY, Registries
+from fugue.strategies import MPSExecutor, RayExecutor
 
 # ============================================================
 # Config extraction

@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import pytest
 
-from fugue.core.executors.unified import loader_count
 from fugue.helpers.hardware import (
     HardwareBudget,
     estimate_max_parallel,
@@ -20,6 +19,7 @@ from fugue.helpers.hardware import (
 )
 from fugue.helpers.splitting import SplitSpec
 from fugue.helpers.training import JobSpec
+from fugue.strategies.unified_model import loader_count
 
 BOX = HardwareBudget(cpus=8, ram_mb=28000, vram_mb=15000)
 

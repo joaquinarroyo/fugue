@@ -122,7 +122,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # comparisons — and a parser built before they load offers none of
     # them: `--exec mine` was rejected as an invalid choice while the
     # module that registers it sat unimported.
-    from fugue.helpers.extensions import load_plugins
+    from fugue.helpers.registry import load_plugins
 
     load_plugins()
 

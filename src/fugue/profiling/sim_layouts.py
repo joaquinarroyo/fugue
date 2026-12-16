@@ -39,10 +39,10 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from fugue.core.executors import baseline_slug, get_executor, parallel_slugs
 from fugue.core.parser import add_safety_arguments
 from fugue.core.workloads import workload_class
 from fugue.helpers.safety import DEFAULT_SAFETY
+from fugue.strategies import baseline_slug, get_strategy, parallel_slugs
 
 # `HardwareBudget` and `Registries` are imported where they are used, not here:
 # both pull torch, and `fugue simulate --help` is a page of flags. The
@@ -102,7 +102,7 @@ def _experiment_jobs(exp_id: str) -> list[JobSpec]:
 def experiment_buckets(exp_id: str) -> list[int] | None:
     """How many of ``exp_id``'s jobs fall into each of the unified model's
     buckets, which train apart when they do not fit together."""
-    from fugue.core.executors.unified import group_by_homogeneity
+    from fugue.strategies.unified_model import group_by_homogeneity
 
     return [len(b) for b in group_by_homogeneity(_experiment_jobs(exp_id))] or None
 
@@ -115,7 +115,7 @@ def experiment_loaders(exp_id: str) -> int:
     one per fold is the mistake this exists to avoid repeating here. One when
     the jobs cannot be built (an ad-hoc pair, an unknown workload).
     """
-    from fugue.core.executors.unified import _loaders_in
+    from fugue.strategies.unified_model import _loaders_in
 
     jobs = _experiment_jobs(exp_id)
     if not jobs:
@@ -150,7 +150,7 @@ def layout_for(
     if executor == baseline_slug():
         # One job at a time: there is no layout to estimate.
         return {"jobs": 1, "workers": 0, "estimated": True}
-    cls = get_executor(executor).load()
+    cls = get_strategy(executor).load()
     if cls.missing_profile_fields({"pair": profile}, host, compiled):
         fallback = cls.unprofiled_plan(K, loaders=loaders, cpus=hardware.cpus)
         return {**fallback, "estimated": False}

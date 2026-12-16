@@ -12,7 +12,6 @@ from typing import Any
 
 import torch
 
-from fugue.core.executors.base import ExecutionStrategy
 from fugue.helpers.hardware import (
     GPUMonitor,
     HardwareInfo,
@@ -24,6 +23,8 @@ from fugue.helpers.safety import DEFAULT_SAFETY
 from fugue.helpers.splitting import Splitter
 from fugue.helpers.training import JobSpec, TrainingManager
 from fugue.helpers.utils import Utils
+from fugue.strategies.base import ExecutionStrategy
+from fugue.training.worker import bootstrap
 
 
 def _uses_trial_scheduler(workload: str | None) -> bool:
@@ -437,28 +438,6 @@ class RayExecutor(ExecutionStrategy):
 # ── Ray actor ─────────────────────────────────────────────────────────────────
 
 
-def _worker_process_setup(gpu_index: int) -> None:
-    """What a Ray worker needs to train like an MPS process does.
-
-    * Determinism: the driver's choice reaches workers only through the
-      environment (see ``Utils.apply_inherited_determinism``).
-    * The card: a worker resolves its own profiles, and device 0 is not
-      necessarily the one this run is on.
-    * Intra-op threads: Ray pins ``OMP_NUM_THREADS`` from the actor's
-      ``num_cpus`` (0.5 -> 1 thread). An MPS process, a fresh interpreter, gets
-      torch's default instead -- which the launching process recorded in
-      ``FUGUE_INTRAOP_THREADS`` before anything changed it.
-
-    No per-process memory cap: no other executor has one, and it changed what
-    the caching allocator keeps and so the VRAM peak recorded.
-    """
-    Utils.apply_inherited_determinism()
-    Registries.use_gpu(gpu_index)
-    threads = os.environ.get("FUGUE_INTRAOP_THREADS")
-    if threads:
-        torch.set_num_threads(int(threads))
-
-
 class TrainActor:
     """Pre-warmed Ray actor for ensemble/CV jobs.
 
@@ -475,12 +454,7 @@ class TrainActor:
         eff_parallel: int,
     ) -> None:
         # ── Process setup (once) ──────────────────────────────────────
-        _worker_process_setup(gpu_index)
-        self.device, self.device_type = Utils.get_device(gpu_index)
-        # Benchmark mode unless this run asked for determinism, which
-        # Utils.set_seed has already recorded in cudnn.deterministic:
-        # assigning True unconditionally made the request a no-op.
-        torch.backends.cudnn.benchmark = not torch.backends.cudnn.deterministic
+        self.device, self.device_type = bootstrap(gpu_index)
 
         # ── Datasets (lazy, keyed by name) ────────────────────────────
         # Homogeneous workloads pre-load the only dataset they will see;
@@ -590,15 +564,8 @@ class HpoTrainable:
         job, seed, gpu_index = TrainingManager.ray_dict_to_job(config["job_dict"])
         num_workers: int = config["num_workers"]
 
-        _worker_process_setup(gpu_index)
+        device, device_type = bootstrap(gpu_index)
         Utils.set_seed(seed)
-        device, device_type = Utils.get_device(gpu_index)
-        if device.type == "cuda":
-            torch.cuda.empty_cache()
-        # Benchmark mode unless this run asked for determinism, which
-        # Utils.set_seed has already recorded in cudnn.deterministic:
-        # assigning True unconditionally made the request a no-op.
-        torch.backends.cudnn.benchmark = not torch.backends.cudnn.deterministic
 
         train_ds, test_ds, n_classes, in_shape = Registries.get_dataset(job.dataset)
         train_subset, val_subset, train_eval = Splitter.resolve(

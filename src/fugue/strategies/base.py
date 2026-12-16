@@ -20,7 +20,7 @@ from fugue.helpers.safety import DEFAULT_SAFETY
 from fugue.helpers.training import JobSpec
 
 if TYPE_CHECKING:
-    from fugue.core.executors.registry import ExecutorSpec
+    from fugue.strategies.catalog import Strategy
 
 
 @dataclass(frozen=True)
@@ -122,18 +122,18 @@ def _plan_units(
     )
 
 
-def _spec_of(slug: str) -> ExecutorSpec:
-    """What the executor under this slug declares about itself.
+def _spec_of(slug: str) -> type[Strategy]:
+    """What the strategy under this slug declares about itself.
 
-    An executor nobody registered is described by the declaration's own
+    A strategy nobody registered is described by the declaration's own
     defaults, so every question about it gets the same answer everywhere.
     """
-    from fugue.core.executors.registry import ExecutorSpec, get_executor
+    from fugue.strategies.catalog import Strategy, get_strategy
 
     try:
-        return get_executor(slug)
+        return get_strategy(slug)
     except ValueError:
-        return ExecutorSpec(slug=slug, label=slug)
+        return Strategy
 
 
 def _group_steady_vram(
@@ -493,7 +493,7 @@ class ExecutionStrategy(ABC):
         """
         if self._slug:
             return self._slug
-        from fugue.core.executors.registry import slug_for
+        from fugue.strategies.catalog import slug_for
 
         return slug_for(type(self))
 

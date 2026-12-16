@@ -72,7 +72,7 @@ Ray actors are pre-warmed **all at once** by Tune. When `compile=True`, all N ac
 - Sequential: proc1 compiles → daemons terminate → proc2 compiles → ... → underestimates peak
 - **Concurrent**: all N compile at the same time → `ram_per_actor = total_drop / N` → correct peak
 
-### How the estimator uses these fields (`src/fugue/core/executors/base.py`)
+### How the estimator uses these fields (`src/fugue/strategies/base.py`)
 
 `ExecutionStrategy.resolve_layout()` turns a complete profile into `(concurrent_units, num_workers)`; `missing_profile_fields()` is the completeness check, and the per-executor RAM field choice below is made by each executor's `ram_first()` and `ram_marginal()` (Ray overrides both).
 
@@ -83,9 +83,7 @@ Ray actors are pre-warmed **all at once** by Tune. When `compile=True`, all N ac
 | Ray base | `ram_mb_ray` + `ram_mb_ray_marginal` | Two-value if `marginal < first`, else uniform |
 | Ray compiled | `ram_mb_ray_compiled` | **Always uniform** — `RayExecutor.ram_marginal` returns `None` for compiled |
 
-### ModelSpec (`src/fugue/helpers/registries.py`)
-
-All fields are loaded via `ModelSpec._KNOWN_FIELDS` filter. Executors read directly from `Registries.PROFILES` dict (not `ModelSpec`) for marginal fields.
+Executors read every field directly from the `Registries.PROFILES` dict (`src/fugue/helpers/registries.py`).
 
 ---
 

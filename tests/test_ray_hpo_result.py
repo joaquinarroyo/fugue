@@ -12,10 +12,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from fugue.core.executors.ray import RayExecutor
 from fugue.helpers.hardware import HardwareInfo
 from fugue.helpers.splitting import SplitSpec
 from fugue.helpers.training import JobSpec, TrainingManager
+from fugue.strategies.ray import RayExecutor
 
 
 def _result(metrics: dict) -> SimpleNamespace:

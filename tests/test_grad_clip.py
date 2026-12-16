@@ -13,10 +13,10 @@ from typing import Any, cast
 import torch
 import torch.nn as nn
 
-from fugue.core.executors.unified import _clip_grads
 from fugue.helpers.experiments import BUILTIN
 from fugue.helpers.splitting import SplitSpec
 from fugue.helpers.training import JobSpec, TrainingManager
+from fugue.strategies.unified_model import _clip_grads
 
 
 def _with_grads(scale: float) -> nn.Module:

@@ -392,7 +392,7 @@ FUGUE_PLUGINS=examples/plugin.py FUGUE_EXPERIMENTS_DIR=examples \
 
 ```python
 # my_lab/extras.py
-from helpers.extensions import DatasetBundle, register_model, register_dataset
+from fugue.helpers.registries import DatasetBundle, register_model, register_dataset
 
 @register_model("my_net")
 def build(n_classes, in_shape):
@@ -417,9 +417,8 @@ An executor is declared once, with its slug, and everything else asks: the slug
 is what `--exec` accepts and what is stored in the CSV's `executor` column.
 
 ```python
-from core.executors import ExecutionStrategy, register_executor
+from fugue.strategies import ExecutionStrategy, Strategy, register_strategy
 
-@register_executor("mine", label="Mine", records=("my_column",))
 class MyExecutor(ExecutionStrategy):
     def execute(self, jobs, gpu_index, seed):
         units, workers = self.resolve_layout(jobs, gpu_index)
@@ -428,6 +427,13 @@ class MyExecutor(ExecutionStrategy):
             jobs, results, T_group=t, units=units, workers=workers,
             my_column="whatever this executor alone measured",
         )
+
+@register_strategy
+class Mine(Strategy):
+    slug = "mine"
+    label = "Mine"
+    dispatcher = MyExecutor
+    records = ("my_column",)
 ```
 
 `finish()` builds the group row. Pass what only this executor knows — the group's

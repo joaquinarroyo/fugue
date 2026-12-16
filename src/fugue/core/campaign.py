@@ -27,11 +27,11 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from fugue.core.executors import default_scheduler, get_executor
 from fugue.core.parser import DEFAULT_SEED, DEFAULT_SPLIT_SEED
 from fugue.helpers import paths
 from fugue.helpers.compiling import DEFAULT_COMPILE_MODE, recorded_compile_mode
 from fugue.helpers.experiments import config_id
+from fugue.strategies import default_scheduler, get_strategy
 
 _EXP_ID = re.compile(r"^E?(\d+)$")
 
@@ -126,7 +126,7 @@ class Cell:
         """
         if self.features is None:
             return self.signature
-        fs = get_executor(self.executor).features()
+        fs = get_strategy(self.executor).features()
         if fs is None:
             return ""
         return fs.signature(fs.values_for(self.features), compiled=self.compile)
@@ -135,7 +135,7 @@ class Cell:
         bits = [self.exp, self.executor]
         if self.compile:
             bits.append(f"compile:{self.compile_mode}")
-        if self.scheduler and get_executor(self.executor).supports_scheduler:
+        if self.scheduler and get_strategy(self.executor).supports_scheduler:
             bits.append(self.scheduler)
         if self.label:
             bits.append(self.label)
@@ -146,9 +146,9 @@ class Cell:
         argv = ["--exp", self.exp, "--exec", self.executor, *shared]
         if self.compile:
             argv.append("--compile")
-        if self.scheduler and get_executor(self.executor).supports_scheduler:
+        if self.scheduler and get_strategy(self.executor).supports_scheduler:
             argv += ["--scheduler", self.scheduler]
-        fs = get_executor(self.executor).features()
+        fs = get_strategy(self.executor).features()
         if self.features is not None and fs is not None:
             argv += fs.argv(fs.values_for(self.features))
         return argv
@@ -214,7 +214,7 @@ def expand(args) -> list[Cell]:
             # Schedulers only mean something for an executor that schedules,
             # and a sweep only for the executor that declares it: expanding
             # either elsewhere produces duplicate runs of one configuration.
-            spec = get_executor(executor)
+            spec = get_strategy(executor)
             schedulers = (
                 args.scheduler or [default_scheduler(executor)]
                 if spec.supports_scheduler and _schedules_trials(exp)
@@ -316,7 +316,7 @@ def done_count(
     # Both are the same for every row, and the signature is not free: it
     # resolves the executor's declaration and rebuilds the string.
     expected = cell.features_csv
-    scheduled = get_executor(cell.executor).supports_scheduler
+    scheduled = get_strategy(cell.executor).supports_scheduler
     n = 0
     try:
         with open(path, newline="") as fh:
@@ -454,8 +454,8 @@ def _terminate(
 
 def _release_gpu(gpu_index: int, mode_before: str | None) -> None:
     """Undo what a killed MPS cell could not: its daemon and the compute mode."""
-    from fugue.core.executors.mps import MPSManager
     from fugue.helpers.hardware import gpu_compute_mode
+    from fugue.strategies.mps import MPSManager
 
     if MPSManager.is_running() and MPSManager.orphaned():
         MPSManager.stop()

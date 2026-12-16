@@ -1,108 +1,117 @@
 """Experiment registry: configurations, resource profiles, model/dataset access.
 
 Contains:
-- ModelSpec: pairs an ``nn.Module`` with the measured resource profile the
-  concurrency estimator needs
-- Registries: experiment definitions (``experiments.json``), RAM/VRAM profiles
+- MODELS / DATASETS: the model and dataset registries (:class:`~helpers.
+  registry.Registry`), with ``register_model`` / ``register_dataset`` for
+  plugins. The built-ins are listed by import path, so reading which exist
+  imports no torch.
+- Registries: experiment definitions, RAM/VRAM profiles
   (``ram_profiles.json``), and the lookup entry points for models and datasets
 
 Architectures live in :mod:`helpers.models`, dataset loaders in
-:mod:`helpers.datasets`.  Both register themselves through
-:mod:`helpers.extensions`, which is also how code outside this repository adds
-its own without editing anything here.
+:mod:`helpers.datasets`. Code outside this repository adds its own with the
+decorators below, without editing anything here.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
-import torch.nn as nn
-
-# Importing ``datasets`` and ``models`` is what registers every built-in.  Kept
-# as explicit imports (rather than a plugin scan) so the built-ins are always
-# present even when $FUGUE_PLUGINS is unset.
-from fugue.helpers import datasets as _builtin_datasets  # noqa: F401
-from fugue.helpers import models as _builtin_models  # noqa: F401
 from fugue.helpers import paths
-from fugue.helpers.extensions import (
-    DatasetBundle,
-    available_datasets,
-    available_models,
-    get_dataset_loader,
-    get_model_builder,
+from fugue.helpers.registry import PLUGINS_ENV, Registry
+
+if TYPE_CHECKING:
+    import torch.nn as nn
+
+
+class DatasetBundle(NamedTuple):
+    """What a dataset loader returns.
+
+    A ``NamedTuple`` so the ``train, test, n_classes, in_shape =
+    get_dataset(...)`` unpacking at every call site keeps working, while new
+    code can use the field names.
+
+    Fields:
+        train: Training split (a ``torch.utils.data.Dataset``)
+        test: Evaluation split
+        n_classes: Number of classes — repurposed as vocabulary size for
+            language-modeling datasets
+        in_shape: Per-sample input shape, without the batch dimension
+    """
+
+    train: Any
+    test: Any
+    n_classes: int
+    in_shape: tuple[int, ...]
+
+
+#: A model factory takes the dataset-derived shape info and returns a bare
+#: module. Quoted so importing this module costs no torch.
+type ModelBuilder = Callable[[int, tuple[int, ...]], nn.Module]
+#: A dataset factory takes a storage root and whether it may hit the network.
+type DatasetLoader = Callable[[Path, bool], DatasetBundle]
+
+MODELS: Registry[ModelBuilder] = Registry(
+    "model",
+    hint=f"Register your own with @register_model and point ${PLUGINS_ENV} "
+    f"at the module that defines it",
+)
+DATASETS: Registry[DatasetLoader] = Registry(
+    "dataset",
+    hint=f"Register your own with @register_dataset and point ${PLUGINS_ENV} "
+    f"at the module that defines it",
 )
 
 
-class ModelSpec(nn.Module):
+def register_model(name: str) -> Callable[[ModelBuilder], ModelBuilder]:
+    """Register a model factory under ``name`` (case-insensitive).
+
+    The factory receives ``(n_classes, in_shape)`` and returns an
+    ``nn.Module``. A name already taken, built-in included, raises.
     """
-    Wrapper that pairs an nn.Module with the resource profile (VRAM / RAM estimates) needed by the concurrency estimator.
+    return MODELS.decorator(name)
 
-    Fields:
-        module: The neural network module to wrap
-        vram_mb: Estimated VRAM consumption in megabytes
-        ram_mb: First-process RAM for MPS/subprocess (cold page-cache cost)
-        ram_mb_marginal: Warm marginal RAM per additional MPS process (None = use ram_mb)
-        ram_mb_compiled: First-process RAM for compiled MPS (None = use ram_mb)
-        ram_mb_marginal_compiled: Warm marginal RAM per additional compiled MPS process (None = use ram_mb_compiled)
-        ram_mb_ray: First-actor RAM for Ray base (None = use ram_mb)
-        ram_mb_ray_marginal: Warm marginal RAM per additional Ray actor (None = use ram_mb_ray)
-        ram_mb_ray_compiled: Per-actor RAM for compiled Ray — measured concurrently (None = use ram_mb_compiled)
-        ram_mb_ray_marginal_compiled: Not used (compiled Ray forces uniform model); always None
+
+def register_dataset(name: str) -> Callable[[DatasetLoader], DatasetLoader]:
+    """Register a dataset factory under ``name`` (case-insensitive).
+
+    The factory receives ``(root, download)`` and returns a
+    :class:`DatasetBundle`. When ``download`` is False the loader must not hit
+    the network, and must raise naming the path it expected to find.
     """
+    return DATASETS.decorator(name)
 
-    _KNOWN_FIELDS = {
-        "vram_mb",
-        "ram_mb",
-        "ram_mb_marginal",
-        "ram_mb_compiled",
-        "ram_mb_marginal_compiled",
-        "ram_mb_ray",
-        "ram_mb_ray_marginal",
-        "ram_mb_ray_compiled",
-        "ram_mb_ray_marginal_compiled",
-    }
 
-    def __init__(
-        self,
-        module: nn.Module,
-        *,
-        vram_mb: float | None = None,
-        ram_mb: float | None = None,
-        ram_mb_marginal: float | None = None,
-        ram_mb_compiled: float | None = None,
-        ram_mb_marginal_compiled: float | None = None,
-        ram_mb_ray: float | None = None,
-        ram_mb_ray_marginal: float | None = None,
-        ram_mb_ray_compiled: float | None = None,
-        ram_mb_ray_marginal_compiled: float | None = None,
-    ):
-        super().__init__()
-        self.module = module
-        self.vram_mb = vram_mb
-        self.ram_mb = ram_mb
-        self.ram_mb_marginal = ram_mb_marginal
-        self.ram_mb_compiled = ram_mb_compiled
-        self.ram_mb_marginal_compiled = ram_mb_marginal_compiled
-        self.ram_mb_ray = ram_mb_ray
-        self.ram_mb_ray_marginal = ram_mb_ray_marginal
-        self.ram_mb_ray_compiled = ram_mb_ray_compiled
-        self.ram_mb_ray_marginal_compiled = ram_mb_ray_marginal_compiled
+# ── Built-ins ────────────────────────────────────────────────────────────────
+# By import path: listing them must not import torch or torchvision.
 
-    # ---- nn.Module delegation ---- #
-    def forward(self, *args, **kwargs):
-        """
-        Forward pass delegation to wrapped module.
+for _name in (
+    "mlp",
+    "simplecnn",
+    "lenet",
+    "resnet18",
+    "resnet50",
+    "mobilenet_v3_small",
+    "transformer",
+    "xlm_roberta",
+    "vgg16_cbam",
+):
+    MODELS.register(_name, f"fugue.helpers.models:build_{_name}")
 
-        Args:
-            *args: Positional arguments passed to the wrapped module
-            **kwargs: Keyword arguments passed to the wrapped module
-
-        Returns:
-            Output from the wrapped module's forward pass
-        """
-        return self.module(*args, **kwargs)
+for _name in (
+    "mnist",
+    "cifar10",
+    "cifar100",
+    "flowers102",
+    "cal_housing",
+    "wikitext",
+    "sst2",
+    "imagenette",
+):
+    DATASETS.register(_name, f"fugue.helpers.datasets:load_{_name}")
 
 
 #: Reserved key inside a GPU bucket of ``ram_profiles.json`` for what is
@@ -131,6 +140,22 @@ class _RegistriesMeta(type):
     _profiles: dict[str, dict[str, float]] | None = None
     _host_profile: dict[str, float] | None = None
     _runs: dict[str, dict[str, Any]] | None = None
+    _all_profiles: dict[str, dict[str, dict[str, float]]] | None = None
+
+    @property
+    def ALL_PROFILES(cls) -> dict[str, dict[str, dict[str, float]]]:
+        """Every measured profile, by GPU slug then ``model__dataset``.
+
+        Read on first access rather than at import, so importing this module
+        touches no file.
+        """
+        if cls._all_profiles is None:
+            cls._all_profiles = cls._load_json("ram_profiles.json")  # type: ignore[attr-defined]
+        return cls._all_profiles
+
+    @ALL_PROFILES.setter
+    def ALL_PROFILES(cls, value: dict[str, dict[str, dict[str, float]]]) -> None:
+        cls._all_profiles = value
 
     @property
     def RUNS(cls) -> dict[str, dict[str, Any]]:
@@ -161,7 +186,7 @@ class _RegistriesMeta(type):
         """Slug of the active GPU, e.g. ``nvidia-t4``. Resolved once."""
         if cls._gpu_key is None:
             cls._gpu_key = cls._resolve_active_gpu_key(  # type: ignore[attr-defined]
-                cls.ALL_PROFILES,  # type: ignore[attr-defined]
+                cls.ALL_PROFILES,
                 cls._gpu_index,
             )
         return cls._gpu_key
@@ -174,7 +199,7 @@ class _RegistriesMeta(type):
         accuracy in the concurrency estimate, not the ability to run.
         """
         if cls._profiles is None:
-            bucket = cls.ALL_PROFILES.get(cls.GPU_KEY, {})  # type: ignore[attr-defined]
+            bucket = cls.ALL_PROFILES.get(cls.GPU_KEY, {})
             cls._profiles = {k: v for k, v in bucket.items() if k != HOST_KEY}
         return cls._profiles
 
@@ -188,7 +213,7 @@ class _RegistriesMeta(type):
         without an estimate (see ``ExecutionStrategy.missing_profile_fields``).
         """
         if cls._host_profile is None:
-            bucket = cls.ALL_PROFILES.get(cls.GPU_KEY, {})  # type: ignore[attr-defined]
+            bucket = cls.ALL_PROFILES.get(cls.GPU_KEY, {})
             cls._host_profile = dict(bucket.get(HOST_KEY, {}))
         return cls._host_profile
 
@@ -235,7 +260,7 @@ class Registries(metaclass=_RegistriesMeta):
 
     Methods:
         - build_module(): Instantiate a bare nn.Module by name (no profile needed)
-        - get_model(): ModelSpec = nn.Module + resource profile
+        - get_model(): build_module() for a run, warning when unprofiled
         - get_dataset(): Load a dataset by name
     """
 
@@ -302,10 +327,6 @@ class Registries(metaclass=_RegistriesMeta):
             )
         return gpu_key
 
-    ALL_PROFILES: dict[str, dict[str, dict[str, float]]] = _load_json(
-        "ram_profiles.json"
-    )
-
     @staticmethod
     def define_experiment(exp_id: str, config: dict[str, Any]) -> dict[str, Any]:
         """Add an experiment definition for this process only.
@@ -327,12 +348,12 @@ class Registries(metaclass=_RegistriesMeta):
     @staticmethod
     def available_models() -> list[str]:
         """Names accepted by :meth:`build_module`, plugins included."""
-        return available_models()
+        return sorted(MODELS.names())
 
     @staticmethod
     def available_datasets() -> list[str]:
         """Names accepted by :meth:`get_dataset`, plugins included."""
-        return available_datasets()
+        return sorted(DATASETS.names())
 
     @staticmethod
     def build_module(name: str, n_classes: int, in_shape: tuple[int, ...]) -> nn.Module:
@@ -340,30 +361,22 @@ class Registries(metaclass=_RegistriesMeta):
 
         Used by the profiler to instantiate models before profiles exist.
         """
-        return get_model_builder(name)(n_classes, in_shape)
+        return MODELS.get(name)(n_classes, in_shape)
 
     @staticmethod
     def get_model(
         name: str, n_classes: int, in_shape: tuple[int, ...], dataset: str
-    ) -> ModelSpec:
-        """Create a ModelSpec (model + resource profile) by name.
+    ) -> nn.Module:
+        """Build a model by name for a run on ``dataset``.
 
-        An unprofiled (model, dataset) still returns a ModelSpec, with every
-        resource field left as ``None``. The concurrency estimator reads those
-        fields; with none to read it stops estimating and the executors run
+        An unprofiled (model, dataset) still builds: it warns once that the
+        concurrency estimator has nothing to read, and the executors then run
         every job at once. Profiling is what makes the layout safe, not what
         makes the tool work.
         """
-        key = name.lower()
-        profile_key = f"{key}__{dataset.lower()}"
-        profile = Registries.profile_for(name, dataset)
-        if profile is None:
-            Registries._warn_unprofiled(profile_key)
-        module = Registries.build_module(name, n_classes, in_shape)
-        spec_fields = {
-            k: v for k, v in (profile or {}).items() if k in ModelSpec._KNOWN_FIELDS
-        }
-        return ModelSpec(module, **spec_fields)
+        if Registries.profile_for(name, dataset) is None:
+            Registries._warn_unprofiled(Registries.pair_key(name, dataset))
+        return Registries.build_module(name, n_classes, in_shape)
 
     _unprofiled_warned: set[str] = set()
 
@@ -414,7 +427,7 @@ class Registries(metaclass=_RegistriesMeta):
             DatasetBundle — a NamedTuple that still unpacks as
             ``(train, test, n_classes, input_shape)``.
         """
-        loader = get_dataset_loader(name)
+        loader = DATASETS.get(name)
         root_path = Path(root).expanduser().resolve() if root else paths.data_dir()
         if download is None:
             download = paths.downloads_enabled()

@@ -16,10 +16,10 @@ import csv
 
 import pytest
 
-from fugue.core.executors import get_executor, recorded_columns
-from fugue.core.executors.base import ExecutionStrategy
 from fugue.helpers import paths
 from fugue.helpers.artifacts import GROUP_COLUMNS, ArtifactManager
+from fugue.strategies import get_strategy, recorded_columns
+from fugue.strategies.base import ExecutionStrategy
 
 
 def test_the_schema_is_the_union_of_what_the_executors_declare() -> None:
@@ -28,10 +28,10 @@ def test_the_schema_is_the_union_of_what_the_executors_declare() -> None:
 
 
 def test_each_column_is_declared_by_the_executor_that_writes_it() -> None:
-    assert get_executor("ray").records == ("scheduler", "head_overhead_mb")
-    assert get_executor("unified_model").records == ("features",)
-    assert get_executor("seq").records == ()
-    assert get_executor("mp").records == ()
+    assert get_strategy("ray").records == ("scheduler", "head_overhead_mb")
+    assert get_strategy("unified_model").records == ("features",)
+    assert get_strategy("seq").records == ()
+    assert get_strategy("mp").records == ()
 
 
 def test_the_shared_builder_no_longer_names_anyone_s_column() -> None:
@@ -93,12 +93,15 @@ def test_a_recorded_value_lands_in_its_column(tmp_path, monkeypatch) -> None:
 
 
 def test_a_plugin_executor_gets_its_own_column(monkeypatch) -> None:
-    from fugue.core.executors import registry as reg
+    from fugue.strategies import catalog as reg
 
-    spec = reg.ExecutorSpec(
-        slug="probe_records", label="Probe", target="x:Y", records=("probe_col",)
-    )
-    monkeypatch.setitem(reg._REGISTRY, "probe_records", spec)
+    class Probe(reg.Strategy):
+        slug = "probe_records"
+        label = "Probe"
+        dispatcher = "x:Y"
+        records = ("probe_col",)
+
+    monkeypatch.setitem(reg.STRATEGIES._entries, "probe_records", Probe)
     assert "probe_col" in reg.recorded_columns()
 
 

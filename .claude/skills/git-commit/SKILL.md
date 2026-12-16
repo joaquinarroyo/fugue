@@ -55,7 +55,7 @@ chore: Add Black; centralize logging; replace prints; unify HPO
 1. **See what changed**: `git status` and `git diff --stat`
 2. **Stage selectively** if changes span multiple concerns:
    ```bash
-   git add core/executors/ray.py helpers/hardware.py
+   git add strategies/ray.py helpers/hardware.py
    git commit -m "feat(ray): ..."
 
    git add runs/

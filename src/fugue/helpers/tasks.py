@@ -22,7 +22,7 @@ The three built-ins live in ``helpers/task_kernels.py`` and are named here by
 import path, resolved when somebody asks for one. Reading this table must not
 cost a torch import: ``fugue run --help`` builds its ``--task`` choices out of
 it, and it used to pay 1.5 s and 400 MB to print a list of three strings. Same
-rule, and the same mechanism, as ``core/executors/registry.py``.
+rule, and the same mechanism, as ``strategies/catalog.py``.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from fugue.helpers.targets import resolve
+from fugue.helpers.registry import Registry
 
 if TYPE_CHECKING:
     import torch
@@ -84,41 +84,25 @@ class TaskSpec:
         return self.stacked
 
 
-_TASKS: dict[str, TaskSpec] = {}
-
-#: The built-ins, by import path. Resolved on first use, so listing the tasks
-#: costs nothing and asking for one costs what it costs. A plugin registering
-#: its own goes through :func:`register_task` and lands in ``_TASKS``; these
-#: three are the only entries anybody has to be able to name without paying
-#: for. See ``helpers/task_kernels.py``.
-_BUILTINS: dict[str, str] = {
-    "classification": "fugue.helpers.task_kernels:CLASSIFICATION",
-    "regression": "fugue.helpers.task_kernels:REGRESSION",
-    "language_modeling": "fugue.helpers.task_kernels:LANGUAGE_MODELING",
-}
+#: Every task, by slug. The built-ins are named by import path and resolved
+#: on first use, so listing the tasks costs nothing and asking for one costs
+#: what it costs (see ``helpers/task_kernels.py``).
+TASKS: Registry[TaskSpec] = Registry("task")
+TASKS.register("classification", "fugue.helpers.task_kernels:CLASSIFICATION")
+TASKS.register("regression", "fugue.helpers.task_kernels:REGRESSION")
+TASKS.register("language_modeling", "fugue.helpers.task_kernels:LANGUAGE_MODELING")
 
 
 def register_task(spec: TaskSpec) -> TaskSpec:
-    if spec.slug in _TASKS or spec.slug in _BUILTINS:
-        raise ValueError(f"task {spec.slug!r} is already registered")
-    _TASKS[spec.slug] = spec
+    TASKS.register(spec.slug, spec)
     return spec
 
 
 def get_task(slug: str) -> TaskSpec:
     """The task registered under *slug*, importing it if it is a built-in."""
-    if slug in _TASKS:
-        return _TASKS[slug]
-    if slug in _BUILTINS:
-        spec = resolve(_BUILTINS[slug])
-        assert isinstance(spec, TaskSpec)
-        # Memoised, so the second job of a run does not re-resolve the path.
-        _TASKS[slug] = spec
-        return spec
-    known = ", ".join(task_slugs())
-    raise ValueError(f"unknown task {slug!r}. Registered: {known}")
+    return TASKS.get(slug)
 
 
 def task_slugs() -> list[str]:
     """Every task that can be asked for, built-in or registered by a plugin."""
-    return list(dict.fromkeys([*_BUILTINS, *_TASKS]))
+    return TASKS.names()

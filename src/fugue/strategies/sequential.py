@@ -5,9 +5,9 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from fugue.core.executors.base import ExecutionStrategy
 from fugue.helpers.hardware import GPUMonitor, workers_for_concurrency
 from fugue.helpers.training import JobSpec, TrainingManager
+from fugue.strategies.base import ExecutionStrategy
 
 
 class SequentialExecutor(ExecutionStrategy):

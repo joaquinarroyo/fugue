@@ -133,7 +133,7 @@ def test_a_task_without_a_vectorised_kernel_is_flagged() -> None:
     branchy kernels used to fall through to the classification formula."""
     import fugue.helpers.tasks as tasks
 
-    saved = dict(tasks._TASKS)
+    saved = dict(tasks.TASKS._entries)
     try:
         register_task(
             TaskSpec(
@@ -146,8 +146,7 @@ def test_a_task_without_a_vectorised_kernel_is_flagged() -> None:
         assert "toy" in task_slugs()
         assert get_task("toy").vectorised is False
     finally:
-        tasks._TASKS.clear()
-        tasks._TASKS.update(saved)
+        tasks.TASKS._entries = saved
 
 
 def test_an_optimizer_is_reachable_under_the_case_it_registered_with() -> None:
@@ -155,7 +154,7 @@ def test_an_optimizer_is_reachable_under_the_case_it_registered_with() -> None:
     made a capitalised name unreachable under every spelling, its own
     included — while the error still listed it as registered."""
     from fugue.helpers.optimizers import (
-        _OPTIMIZERS,
+        OPTIMIZERS,
         OptimizerSpec,
         get_optimizer,
         register_optimizer,
@@ -170,4 +169,4 @@ def test_an_optimizer_is_reachable_under_the_case_it_registered_with() -> None:
         assert get_optimizer("TestCasedOpt") is spec
         assert get_optimizer("testcasedopt") is spec
     finally:
-        _OPTIMIZERS.pop("testcasedopt", None)
+        OPTIMIZERS.unregister("testcasedopt")

@@ -27,7 +27,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from fugue.helpers.targets import resolve
+from fugue.helpers.registry import Registry
 
 if TYPE_CHECKING:
     import torch.optim as optim
@@ -55,52 +55,30 @@ class OptimizerSpec:
         return self.build_stacked
 
 
-_OPTIMIZERS: dict[str, OptimizerSpec] = {}
-
-#: The built-ins, by import path, resolved when one is asked for. Same reason
-#: as the task registry next door: reading which optimizers exist must not
-#: import torch, and ``optim.SGD`` is torch. They live in
-#: ``helpers/optimizer_builders.py``.
-_BUILTINS: dict[str, str] = {
-    "sgd": "fugue.helpers.optimizer_builders:SGD",
-    "adam": "fugue.helpers.optimizer_builders:ADAM",
-    "adamw": "fugue.helpers.optimizer_builders:ADAMW",
-}
+#: Every optimizer, keyed case-insensitively: a job config carrying "AdamW"
+#: reaches the same spec as "adamw". The built-ins are named by import path,
+#: for the same reason as the task registry: reading which optimizers exist
+#: must not import torch. They live in ``helpers/optimizer_builders.py``.
+OPTIMIZERS: Registry[OptimizerSpec] = Registry("optimizer")
+OPTIMIZERS.register("sgd", "fugue.helpers.optimizer_builders:SGD")
+OPTIMIZERS.register("adam", "fugue.helpers.optimizer_builders:ADAM")
+OPTIMIZERS.register("adamw", "fugue.helpers.optimizer_builders:ADAMW")
 
 
 def register_optimizer(spec: OptimizerSpec) -> OptimizerSpec:
-    """Add an optimizer to the registry, keyed case-insensitively.
-
-    ``get_optimizer`` lowercases what it is asked for — a job config carrying
-    "AdamW" has to reach the same spec as "adamw" — so registration normalises
-    too. Storing the slug verbatim made an optimizer registered under a
-    capitalised name unreachable under every spelling, including its own.
-    """
-    key = spec.slug.lower()
-    if key in _OPTIMIZERS or key in _BUILTINS:
-        raise ValueError(f"optimizer {spec.slug!r} is already registered")
-    _OPTIMIZERS[key] = spec
+    """Add an optimizer to the registry (case-insensitive slug)."""
+    OPTIMIZERS.register(spec.slug, spec)
     return spec
 
 
 def get_optimizer(slug: str) -> OptimizerSpec:
     """The optimizer registered under *slug*, importing it if it is a built-in."""
-    key = slug.lower()
-    if key in _OPTIMIZERS:
-        return _OPTIMIZERS[key]
-    if key in _BUILTINS:
-        spec = resolve(_BUILTINS[key])
-        assert isinstance(spec, OptimizerSpec)
-        # Memoised: a run asks for its optimizer once per job.
-        _OPTIMIZERS[key] = spec
-        return spec
-    known = ", ".join(optimizer_slugs())
-    raise ValueError(f"unknown optimizer {slug!r}. Registered: {known}")
+    return OPTIMIZERS.get(slug)
 
 
 def optimizer_slugs() -> list[str]:
     """Every optimizer that can be asked for, built-in or from a plugin."""
-    return list(dict.fromkeys([*_BUILTINS, *_OPTIMIZERS]))
+    return OPTIMIZERS.names()
 
 
 def build_optimizer(slug: str, params, lr: float, **kwargs) -> optim.Optimizer:

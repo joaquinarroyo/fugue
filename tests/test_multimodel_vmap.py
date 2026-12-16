@@ -12,8 +12,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from fugue.core.executors.unified import MultiModel, _vectorized_loss
 from fugue.helpers.stacked_optim import StackedAdam, StackedSGD, per_submodel_tensor
+from fugue.strategies.unified_model import MultiModel, _vectorized_loss
 
 # ---------------------------------------------------------------------------
 # Tiny MLP fixture
@@ -223,7 +223,7 @@ def _relu_net() -> nn.Module:
 
 def test_out_of_place_activations_give_the_same_gradients() -> None:
     """_drop_inplace changes how the backward is computed, not what it is."""
-    from fugue.core.executors.unified import _drop_inplace
+    from fugue.strategies.unified_model import _drop_inplace
 
     torch.manual_seed(0)
     nets = [_relu_net(), _relu_net()]
@@ -258,7 +258,7 @@ def _pointwise_net() -> nn.Module:
 @pytest.mark.parametrize("channels_last", [False, True])
 def test_pointwise_convs_as_matmul_compute_the_same(channels_last: bool) -> None:
     """_pointwise_convs_as_matmul changes the kernel, not the result."""
-    from fugue.core.executors.unified import (
+    from fugue.strategies.unified_model import (
         _pointwise_convs_as_matmul,
         _PointwiseConv2d,
     )

@@ -1,4 +1,4 @@
-"""Execution strategies: the registry, and the four built-in executors.
+"""Execution strategies: the catalog, and the four built-in strategies.
 
 Every name here is imported lazily. Reading the registry — which is what the
 CLI does to list ``--exec`` choices — must not drag in torch, and importing one
@@ -8,32 +8,31 @@ optional).
 
 from __future__ import annotations
 
-from fugue.core.executors.registry import (
-    ExecutorSpec,
+from fugue.strategies.catalog import (
+    STRATEGIES,
+    Strategy,
     baseline_slug,
     build_executor,
     declared_sweeps,
     default_scheduler,
-    executor_slugs,
-    executor_specs,
-    feature_specs,
-    get_executor,
+    feature_strategies,
+    get_strategy,
     parallel_slugs,
     recorded_columns,
     recorded_job_columns,
-    register_executor,
-    register_spec,
+    register_strategy,
     scheduler_choices,
     slug_for,
+    strategy_slugs,
     sweep_names,
 )
 
 _LAZY = {
-    "ExecutionStrategy": "fugue.core.executors.base:ExecutionStrategy",
-    "SequentialExecutor": "fugue.core.executors.seq:SequentialExecutor",
-    "MPSExecutor": "fugue.core.executors.mps:MPSExecutor",
-    "RayExecutor": "fugue.core.executors.ray:RayExecutor",
-    "UnifiedModelExecutor": "fugue.core.executors.unified:UnifiedModelExecutor",
+    "ExecutionStrategy": "fugue.strategies.base:ExecutionStrategy",
+    "SequentialExecutor": "fugue.strategies.sequential:SequentialExecutor",
+    "MPSExecutor": "fugue.strategies.mps:MPSExecutor",
+    "RayExecutor": "fugue.strategies.ray:RayExecutor",
+    "UnifiedModelExecutor": "fugue.strategies.unified_model:UnifiedModelExecutor",
 }
 
 
@@ -48,25 +47,24 @@ def __getattr__(name: str):
 
 __all__ = [
     "ExecutionStrategy",
-    "ExecutorSpec",
     "MPSExecutor",
     "RayExecutor",
+    "STRATEGIES",
     "SequentialExecutor",
+    "Strategy",
     "UnifiedModelExecutor",
     "baseline_slug",
     "build_executor",
     "declared_sweeps",
     "default_scheduler",
-    "executor_slugs",
-    "executor_specs",
-    "feature_specs",
-    "get_executor",
+    "feature_strategies",
+    "get_strategy",
     "parallel_slugs",
     "recorded_columns",
     "recorded_job_columns",
-    "register_executor",
-    "register_spec",
+    "register_strategy",
     "scheduler_choices",
     "slug_for",
+    "strategy_slugs",
     "sweep_names",
 ]

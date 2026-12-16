@@ -1,11 +1,11 @@
-"""Tests for core.executors helper functions (pure logic, no GPU)."""
+"""Tests for strategies helper functions (pure logic, no GPU)."""
 
 from __future__ import annotations
 
-from fugue.core.executors.base import ExecutionStrategy
-from fugue.core.executors.ray import RayExecutor
 from fugue.helpers.splitting import SplitSpec
 from fugue.helpers.training import JobSpec
+from fugue.strategies.base import ExecutionStrategy
+from fugue.strategies.ray import RayExecutor
 
 
 def _job(model: str = "resnet18", dataset: str = "cifar10") -> JobSpec:

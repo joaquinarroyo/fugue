@@ -1,12 +1,12 @@
 """What the unified-model executor lets you turn on.
 
-Kept apart from :mod:`core.executors.unified` on purpose: that module imports
+Kept apart from :mod:`strategies.unified_model` on purpose: that module imports
 torch, ``torch.func`` and every model builder, while this one is a handful of
 frozen dataclasses. The executor registry resolves an executor's declaration
 by import path — so ``fugue run`` can build its parser and the campaign can
 expand a sweep, both without paying for the executor itself.
 
-:mod:`core.executors.unified` imports these names, so the executor and its
+:mod:`strategies.unified_model` imports these names, so the executor and its
 declaration still read as one thing from the outside.
 """
 
@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from fugue.core.executors.features import Feature, FeatureSet, Rung, Sweep
+from fugue.strategies.features import Feature, FeatureSet, Rung, Sweep
 
 
 @dataclass(frozen=True)

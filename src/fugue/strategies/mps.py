@@ -14,9 +14,9 @@ from collections.abc import Iterator, Sequence
 from multiprocessing.process import BaseProcess
 from typing import Any
 
-from fugue.core.executors.base import ExecutionStrategy
 from fugue.helpers.hardware import GPUMonitor, gpu_compute_mode
 from fugue.helpers.training import JobSpec, TrainingManager
+from fugue.strategies.base import ExecutionStrategy
 
 # nvidia-cuda-mps-server may live in /usr/sbin which is not always in PATH
 _MPS_SBIN = "/usr/sbin"

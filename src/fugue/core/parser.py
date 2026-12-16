@@ -22,17 +22,17 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 
-from fugue.core.executors import (
-    baseline_slug,
-    executor_slugs,
-    feature_specs,
-    scheduler_choices,
-    sweep_names,
-)
 from fugue.core.workloads import workload_slugs
 from fugue.helpers.compiling import COMPILE_MODES, DEFAULT_COMPILE_MODE
 from fugue.helpers.safety import DEFAULT_SAFETY, safety_fraction
 from fugue.helpers.tasks import task_slugs
+from fugue.strategies import (
+    baseline_slug,
+    feature_strategies,
+    scheduler_choices,
+    strategy_slugs,
+    sweep_names,
+)
 
 #: Also what resume takes a row without the columns to have run with.
 DEFAULT_SEED = 42
@@ -95,7 +95,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="executor",
         nargs="+",
         default=[baseline_slug()],
-        choices=executor_slugs(),
+        choices=strategy_slugs(),
         help=f"Execution strategies to run (default: {baseline_slug()})",
     )
     # Describing a run instead of naming one. Everything downstream reads the
@@ -259,7 +259,7 @@ def build_parser() -> argparse.ArgumentParser:
     # An executor's own flags, declared by the executor. Anything about the
     # unified model's extensions used to be written out here, in a parser that
     # every executor shares.
-    for spec in feature_specs():
+    for spec in feature_strategies():
         fs = spec.features()
         if fs is None:
             continue

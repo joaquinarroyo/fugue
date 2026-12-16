@@ -1,4 +1,4 @@
-"""CPU-testable parts of core.executors.unified.
+"""CPU-testable parts of strategies.unified_model.
 
 The vmap kernels and CUDA graphs need a device, but the decisions around them
 do not: which jobs may share a fused forward, what the ablation flags encode,
@@ -18,7 +18,9 @@ import pytest
 import torch
 import torch.nn as nn
 
-from fugue.core.executors.unified import (
+from fugue.helpers.splitting import SplitSpec
+from fugue.helpers.training import JobSpec, TrainingManager
+from fugue.strategies.unified_model import (
     Float32BatchNorm1d,
     Float32BatchNorm2d,
     Float32LayerNorm,
@@ -28,8 +30,6 @@ from fugue.core.executors.unified import (
     _multi_loss,
     group_by_homogeneity,
 )
-from fugue.helpers.splitting import SplitSpec
-from fugue.helpers.training import JobSpec, TrainingManager
 
 
 def _job(**over) -> JobSpec:
@@ -69,7 +69,7 @@ def test_csv_string_is_the_key_the_ablation_matches_on() -> None:
 
 
 def test_csv_string_round_trips_through_the_ladder_definition() -> None:
-    from fugue.core.executors import get_executor
+    from fugue.strategies import get_strategy
 
     emitted = {
         UnifiedModelFeatures(vectorized_fwd=vf, streams=s, fused_loss=fl).to_csv_str()
@@ -77,7 +77,7 @@ def test_csv_string_round_trips_through_the_ladder_definition() -> None:
         for s in (False, True)
         for fl in (False, True)
     }
-    declared = get_executor("unified_model").features()
+    declared = get_strategy("unified_model").features()
     assert declared is not None
     ladder = declared.sweep("ablation")
     assert ladder is not None

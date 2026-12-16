@@ -36,7 +36,7 @@ class ExecutionStrategy(ABC):
 
 The CLI overrides (`max_parallel`, `num_workers`) are constructor arguments, not `execute()` parameters — the base class resolves them against the profile in `_resolve_layout()`.
 
-Concrete classes live one per file under `src/fugue/core/executors/`. Each must implement `execute()` and return `(results_list, group_metrics_dict)`.
+Concrete classes live one per file under `src/fugue/strategies/`. Each must implement `execute()` and return `(results_list, group_metrics_dict)`.
 
 Workloads (`src/fugue/core/workloads.py`) follow the same ABC pattern — a `generate_jobs(exp_id, **kwargs)` method produces a `list[JobSpec]`, reading the config itself from `Registries.RUNS[exp_id]`.
 
@@ -81,15 +81,15 @@ def estimate_max_parallel(
 | Module | Owns |
 |--------|------|
 | `src/fugue/core/cli.py` | CLI parsing, `ExperimentRunner` orchestration |
-| `src/fugue/core/executors/` | `SequentialExecutor`, `MPSExecutor` (+`MPSManager`), `RayExecutor`, `UnifiedModelExecutor` |
+| `src/fugue/strategies/` | `SequentialExecutor`, `MPSExecutor` (+`MPSManager`), `RayExecutor`, `UnifiedModelExecutor` |
 | `src/fugue/core/workloads.py` | `EnsembleWorkload`, `CVWorkload`, `HPOWorkload`, `MultiModelWorkload` |
-| `src/fugue/core/executors/unified.py` | `MultiModel` + the unified trainer |
+| `src/fugue/strategies/unified_model.py` | `MultiModel` + the unified trainer |
 | `src/fugue/helpers/stacked_optim.py` | Optimizers over stacked params, per-sub-model hyperparameters |
 | `src/fugue/helpers/training.py` | `JobSpec`, `train_one()` — the actual training loop |
 | `src/fugue/helpers/artifacts.py` | CSV persistence (`ArtifactManager`) |
 | `src/fugue/helpers/hardware.py` | `GPUMonitor`, `estimate_max_parallel()` |
-| `src/fugue/helpers/registries.py` | `ModelSpec` + `Registries` (experiments, profiles, lookups) |
-| `src/fugue/helpers/extensions.py` | `@register_model` / `@register_dataset`, external plugin loading |
+| `src/fugue/helpers/registry.py` | `Registry[T]`, external plugin loading |
+| `src/fugue/helpers/registries.py` | `MODELS` / `DATASETS`, `@register_model` / `@register_dataset`, `Registries` (experiments, profiles, lookups) |
 | `src/fugue/helpers/models.py` | Architectures and their registrations |
 | `src/fugue/helpers/datasets.py` | Dataset loaders and their registrations |
 | `src/fugue/helpers/paths.py` | data/runs/registry dirs, all env-overridable |
@@ -123,9 +123,9 @@ Keep side-effect-free utilities in `src/fugue/helpers/utils.py`. If a function t
 
 ### Adding a new Executor
 
-1. Subclass `ExecutionStrategy` in a new module under `src/fugue/core/executors/` (one file per executor)
+1. Subclass `ExecutionStrategy` in a new module under `src/fugue/strategies/` (one file per executor)
 2. Implement `execute()` with the standard signature
-3. Declare it in the executor registry with `@register_executor("slug", label=...)` from `src/fugue/core/executors/registry.py` — slug, label and capabilities. That one declaration feeds the `--exec` choices and the runner; there is no second place to edit and no choices list to extend. The slug is also the value written to the `executor` column of the master CSVs, so renaming one orphans every run already recorded under the old name.
+3. Declare it in the executor registry with a `Strategy` subclass under `@register_strategy` in `src/fugue/strategies/catalog.py` — slug, label and capabilities. That one declaration feeds the `--exec` choices and the runner; there is no second place to edit and no choices list to extend. The slug is also the value written to the `executor` column of the master CSVs, so renaming one orphans every run already recorded under the old name.
 
 ### Adding a new Workload
 

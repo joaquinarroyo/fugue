@@ -34,7 +34,7 @@ HEAVY = ("ray", "sklearn", "transformers", "datasets")
 #: line — neither of which trains anything.
 CHEAP_PATHS = {
     "the executor table": (
-        "from fugue.core.executors import executor_specs\nexecutor_specs()"
+        "from fugue.strategies import STRATEGIES\nSTRATEGIES.values()"
     ),
     "the workload table": (
         "from fugue.core.workloads import workload_slugs\nworkload_slugs()"

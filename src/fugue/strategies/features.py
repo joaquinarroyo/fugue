@@ -14,7 +14,7 @@ over them. Generic code walks the declaration without knowing what a
 "vectorized forward" is.
 
 The declaration lives next to the executor it belongs to (see
-``core.executors.unified``) and is loaded only when ``fugue run`` builds its
+``strategies.unified_model``) and is loaded only when ``fugue run`` builds its
 parser, so reading the executor table — labels, colours, slugs, which every
 figure and ``fugue list`` do — still costs no import of the executor itself.
 """
@@ -26,7 +26,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from fugue.helpers.targets import resolve
+from fugue.helpers.registry import resolve
 
 
 @dataclass(frozen=True)
@@ -36,7 +36,7 @@ class Feature:
     #: Constructor keyword, e.g. ``vectorized_fwd``.
     name: str
     #: How it is spelled on the command line, e.g. ``--enable-vectorized-fwd``.
-    #: Unique across executors; ``register_spec`` rejects a collision.
+    #: Unique across strategies.
     flag: str
     #: Its token in the recorded signature, e.g. ``vf`` in ``vf:1,s:1,fl:0``.
     #: A data key: it is what every run already recorded is keyed under, and

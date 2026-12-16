@@ -21,21 +21,21 @@ from fugue.helpers.runtime_env import inductor_cache_dir, setup_process_env
 
 setup_process_env()
 
-from fugue.core.executors import (
-    default_scheduler,
-    feature_specs,
-    get_executor,
-)
 from fugue.core.workloads import build_workload, workload_class
 from fugue.helpers import paths
 from fugue.helpers.compiling import DEFAULT_COMPILE_MODE
 from fugue.helpers.experiments import config_id
 from fugue.helpers.registries import Registries
 from fugue.helpers.safety import DEFAULT_SAFETY
+from fugue.strategies import (
+    default_scheduler,
+    feature_strategies,
+    get_strategy,
+)
 
 if TYPE_CHECKING:
-    from fugue.core.executors import ExecutionStrategy
     from fugue.core.workloads import WorkloadStrategy
+    from fugue.strategies import ExecutionStrategy
 
 # ── Suppress noisy warnings ──────────────────────────────────────────
 # NumPy 2.4: torchvision CIFAR pickle loader calls dtype(align=0) instead of align=False
@@ -272,7 +272,7 @@ class ExperimentRunner:
         Returns:
             Tuple of (results list, group_metrics dict)
         """
-        from fugue.core.executors import build_executor
+        from fugue.strategies import build_executor
 
         Registries.use_gpu(gpu_index)
 
@@ -527,14 +527,14 @@ def _features_for(executor: str, args):
     to, and how a baseline switch overrides them. This function only knows
     that some executors have such a thing.
     """
-    fs = get_executor(executor).features()
+    fs = get_strategy(executor).features()
     return fs.build(fs.values(args)) if fs is not None else None
 
 
 def _feature_argv(args) -> list[str]:
     """Executor feature flags as typed, so a child cell runs what was asked."""
     argv: list[str] = []
-    for spec in feature_specs():
+    for spec in feature_strategies():
         fs = spec.features()
         if fs is not None:
             argv += fs.argv_as_passed(args)
@@ -666,7 +666,7 @@ def execute(args: argparse.Namespace) -> int:
     if features is not None:
         # The signature comes from the declaration, not from the built object:
         # an executor declaring features does not owe the format a method.
-        declared = get_executor(cell.executor).features()
+        declared = get_strategy(cell.executor).features()
         assert declared is not None
         print(f"  [{cell.executor}/features] {declared.csv_str(features)}")
 

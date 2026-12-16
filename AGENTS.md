@@ -104,7 +104,7 @@ ExperimentRunner (cli.py)
 ```
 
 Both strategies come from a registry keyed by slug, not from a `match` in the
-runner: `@register_executor("mine", label=…)` and `@register_workload("type")`
+runner: a `Strategy` declaration under `@register_strategy` and `@register_workload("type")`
 are all a plugin needs, and `--exec` / experiment `type` values are read back
 out of those registries. An executor's slug is also its value in the `executor`
 column of the results, so renaming one orphans the runs recorded under it.
@@ -137,8 +137,8 @@ core/commands.py             # `fugue` dispatcher: the sub-command table, the on
 core/parser.py               # `fugue run`'s command line, and its entry point. Torch-free: `--help` costs nothing
 core/cli.py                  # ExperimentRunner + what `fugue run` does once the argv is accepted
 core/campaign.py             # Matrix behind a multi-cell `fugue run`: expand, resume, retries, watchdog
-core/executors/registry.py   # Executor specs by slug: class, label, colour, capabilities
-core/executors/              # One file per executor: seq.py, mps.py (+MPSManager), ray.py (+TrainActor, HpoTrainable), unified.py (MultiModel + UnifiedTrainer)
+strategies/catalog.py   # Executor specs by slug: class, label, colour, capabilities
+strategies/              # One file per executor: seq.py, mps.py (+MPSManager), ray.py (+TrainActor, HpoTrainable), unified.py (MultiModel + UnifiedTrainer)
 core/workloads.py            # Workload registry + EnsembleWorkload, CVWorkload, HPOWorkload, MultiModelWorkload
 
 helpers/training.py          # JobSpec (frozen dataclass) + TrainingManager.train_one()
@@ -150,13 +150,14 @@ helpers/stacked_optim.py     # StackedSGD/StackedAdam: optimizers over stacked p
 helpers/hardware.py          # GPUMonitor, estimate_max_parallel(), optimize_cluster_layout(), gpu_compute_mode()
 helpers/prefetch.py          # Downloads the datasets ahead of a run, so a campaign does not stall on the network
 
-core/executors/base.py       # ExecutionStrategy ABC. resolve_layout(): profile -> layout. finish(): what an executor returns, given only what it alone knows
+strategies/catalog.py    # Strategy declarations + STRATEGIES, torch-free
+strategies/base.py       # ExecutionStrategy ABC. resolve_layout(): profile -> layout. finish(): what an executor returns, given only what it alone knows
 examples/plugin.py           # A whole plugin — model, dataset, workload, executor — registered from outside. tests/test_example_plugin.py runs it on CPU
-core/executors/features.py   # FeatureSet: how an executor publishes its own CLI flags and ablation ladder
-core/executors/unified_features.py # The unified model's three extensions and the six ablation rungs
+strategies/features.py   # FeatureSet: how an executor publishes its own CLI flags and ablation ladder
+strategies/unified_features.py # The unified model's three extensions and the six ablation rungs
 helpers/artifacts.py         # ArtifactManager: CSV/JSON persistence (+ CSV schema migration)
-helpers/registries.py        # ModelSpec + Registries (experiments, profiles, lookups)
-helpers/extensions.py        # @register_model / @register_dataset + external plugin loading
+helpers/registry.py          # Registry[T]: the generic name → object table, plus external plugin loading
+helpers/registries.py        # MODELS / DATASETS + Registries (experiments, profiles, lookups); torch-free
 helpers/models.py            # Architectures + their registrations
 helpers/datasets.py          # Dataset loaders + their registrations (offline-aware)
 helpers/paths.py             # data/runs dirs + offline flag, all env-overridable
@@ -185,13 +186,14 @@ runs somewhere other than the original GCP VM without editing code.
 
 ## Extending: models and datasets
 
-Both are name → factory tables (`src/fugue/helpers/extensions.py`). Built-ins register
-themselves in `src/fugue/helpers/models.py` and `src/fugue/helpers/datasets.py`; external code uses
-the same decorators and never imports the core.
+Both are name → factory tables (`MODELS` / `DATASETS` in `src/fugue/helpers/registries.py`,
+built on `Registry[T]`). Built-ins live in `src/fugue/helpers/models.py` and
+`src/fugue/helpers/datasets.py` and are named by import path; external code uses the decorators
+and never imports the core. A name already registered, built-in included, raises.
 
 ```python
 # my_lab/extras.py
-from helpers.extensions import DatasetBundle, register_model, register_dataset
+from fugue.helpers.registries import DatasetBundle, register_model, register_dataset
 
 @register_model("my_net")
 def build(n_classes, in_shape): ...          # -> nn.Module
@@ -217,8 +219,8 @@ checks every experiment's model, dataset and profile without touching the GPU.
 - **Formatter / linter**: `ruff` (lint + format, replaces black + isort). Config in `pyproject.toml`.
 - **Type checker**: `mypy` over `src/fugue/helpers/`, `src/fugue/core/`, `src/fugue/profiling/`, `tests/`. Heavy ML deps ignored via overrides.
 - **Type hints**: required on all new functions; use `from __future__ import annotations`
-- **Dataclasses**: `@dataclass(frozen=True)` for value objects (`JobSpec`, `SplitSpec`, `ModelSpec`)
-- **New executors/workloads**: implement the ABC and register it with `@register_executor("slug", …)` / `@register_workload("slug")`. The runner reads them back out of the registry; nothing is edited in `cli.py`.
+- **Dataclasses**: `@dataclass(frozen=True)` for value objects (`JobSpec`, `SplitSpec`)
+- **New executors/workloads**: implement the ABC and declare it with a `Strategy` subclass under `@register_strategy` / `@register_workload("slug")`. The runner reads them back out of the registry; nothing is edited in `cli.py`.
 - **No over-engineering**: avoid helpers or abstractions used in only one place
 
 ## Dependencies
@@ -347,7 +349,7 @@ and selects the config that maximises parallel jobs, then DataLoader workers. Ea
 costs its tensors (`vram_mb`) plus its process's VRAM outside the allocator, both from
 the profile; DataLoader workers cost `_host.ram_worker_mb` each.
 
-What applies is the executor's to declare (`src/fugue/core/executors/base.py`):
+What applies is the executor's to declare (`src/fugue/strategies/base.py`):
 `process_vram_field` / `process_vram_field_compiled`, `required_pair_fields()`,
 `required_host_fields()`, `group_ram_mb()` / `group_vram_mb()` (what the group pays
 once), and `missing_profile_fields()`, the single completeness check. The hooks are

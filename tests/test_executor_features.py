@@ -20,9 +20,9 @@ from dataclasses import dataclass
 import pytest
 
 from fugue.core import campaign
-from fugue.core.executors import feature_specs, get_executor, sweep_names
-from fugue.core.executors.features import Feature, FeatureSet, Rung, Sweep
 from fugue.core.parser import build_parser
+from fugue.strategies import feature_strategies, get_strategy, sweep_names
+from fugue.strategies.features import Feature, FeatureSet, Rung, Sweep
 
 # The ladder as it ran before this refactor, transcribed from the campaign
 # module it used to live in.
@@ -91,13 +91,13 @@ def test_a_sweep_only_expands_for_the_executor_that_declares_it(monkeypatch) -> 
 
 
 def test_only_the_unified_model_declares_features() -> None:
-    assert [spec.slug for spec in feature_specs()] == ["unified_model"]
-    assert get_executor("seq").features() is None
+    assert [spec.slug for spec in feature_strategies()] == ["unified_model"]
+    assert get_strategy("seq").features() is None
 
 
 def test_the_ablation_sweep_is_declared_by_that_executor() -> None:
     assert sweep_names() == ["ablation"]
-    fs = get_executor("unified_model").features()
+    fs = get_strategy("unified_model").features()
     assert fs is not None
     assert fs.sweep("ablation") is not None
     assert fs.sweep("nonexistent") is None
@@ -107,9 +107,9 @@ def test_reading_the_table_costs_no_executor_import() -> None:
     """Figures and ``fugue list`` read labels and colours out of the registry;
     that must not drag in torch, which is why the declaration is loaded by
     path rather than imported at registration."""
-    spec = get_executor("unified_model")
+    spec = get_strategy("unified_model")
     assert spec.has_features  # answered without importing anything
-    assert spec.features_target == "fugue.core.executors.unified_features:FEATURES"
+    assert spec.features_target == "fugue.strategies.unified_features:FEATURES"
 
 
 # ── The parser ───────────────────────────────────────────────────────────────
@@ -137,7 +137,7 @@ def test_a_flag_nobody_declared_is_rejected() -> None:
 
 
 def _resolved(*argv: str) -> str:
-    fs = get_executor("unified_model").features()
+    fs = get_strategy("unified_model").features()
     assert fs is not None
     args = build_parser().parse_args(["--exp", "E01", *argv])
     return fs.signature(fs.values(args))
@@ -184,7 +184,7 @@ def test_the_signature_is_what_the_executor_will_record() -> None:
     """The campaign compares this string against the CSV to decide what
     ``--resume`` still owes, so a second copy of the tokens is a copy that can
     quietly disagree with the run."""
-    from fugue.core.executors.unified_features import FEATURES, UnifiedModelFeatures
+    from fugue.strategies.unified_features import FEATURES, UnifiedModelFeatures
 
     assert FEATURES.signature(
         {"vectorized_fwd": True, "streams": False, "fused_loss": True}

@@ -1,6 +1,6 @@
 """Can a plugin reach the registries the tool advertises?
 
-``core/executors/registry.py`` promises that "plugins loaded through
+``strategies/catalog.py`` promises that "plugins loaded through
 ``$FUGUE_PLUGINS`` can register their own the same way". It was not true:
 ``load_plugins()`` fired only when somebody looked up a model or a dataset, and
 every parser is built before that happens — so ``--exec mine`` came back as an
@@ -20,12 +20,20 @@ REPO = Path(__file__).resolve().parent.parent
 
 PLUGIN_SOURCE = "\n".join(
     [
-        "from fugue.core.executors.registry import ExecutorSpec, register_spec",
+        "from fugue.strategies.catalog import Strategy, register_strategy",
         "from fugue.core.workloads import WorkloadStrategy, register_workload",
         "from fugue.helpers.optimizers import OptimizerSpec, register_optimizer",
         "from fugue.helpers.experiments import register_experiment",
         "",
-        'register_spec(ExecutorSpec(slug="probe_exec", label="Probe", target="x:Y"))',
+        "",
+        "",
+        "@register_strategy",
+        "class Probe(Strategy):",
+        '    slug = "probe_exec"',
+        '    label = "Probe"',
+        '    dispatcher = "x:Y"',
+        "",
+        "",
         'register_optimizer(OptimizerSpec(slug="probe_optim",',
         "                                 build=lambda p, lr, **k: None))",
         'register_experiment("Z99", {"type": "ensemble", "model": "mlp",',

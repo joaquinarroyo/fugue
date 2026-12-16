@@ -1,10 +1,11 @@
 """Model architectures and their registrations.
 
 Every architecture the benchmark can train lives here, together with the
-``@register_model`` factory that builds it from ``(n_classes, in_shape)``.
+``build_<name>`` factory that builds it from ``(n_classes, in_shape)``, which
+:data:`helpers.registries.MODELS` names by import path.
 Adding a model to *this* repository means appending a class and a factory;
 adding one from outside means writing the same factory in your own module and
-pointing ``$FUGUE_PLUGINS`` at it — see :mod:`helpers.extensions`.
+pointing ``$FUGUE_PLUGINS`` at it — see :mod:`helpers.registry`.
 
 A newly registered model still needs a RAM/VRAM profile before the concurrency
 estimator will schedule it: ``fugue profile --filter
@@ -22,7 +23,6 @@ import torch.nn.functional as F
 import torchvision
 
 from fugue.helpers import paths
-from fugue.helpers.extensions import register_model
 
 
 class MLP(nn.Module):
@@ -351,47 +351,40 @@ class VGG16CBAM(nn.Module):
 # factory means a wrong dataset/model pairing still fails with the same message.
 
 
-@register_model("mlp")
-def _build_mlp(n_classes: int, in_shape: tuple[int, ...]) -> nn.Module:
+def build_mlp(n_classes: int, in_shape: tuple[int, ...]) -> nn.Module:
     (in_features,) = in_shape
     return MLP(in_features, n_classes)
 
 
-@register_model("simplecnn")
-def _build_simplecnn(n_classes: int, in_shape: tuple[int, ...]) -> nn.Module:
+def build_simplecnn(n_classes: int, in_shape: tuple[int, ...]) -> nn.Module:
     assert len(in_shape) == 3, f"SimpleCNN requires 3D input shape, got {in_shape}"
     return SimpleCNN(in_shape, n_classes)  # type: ignore[arg-type]
 
 
-@register_model("lenet")
-def _build_lenet(n_classes: int, in_shape: tuple[int, ...]) -> nn.Module:
+def build_lenet(n_classes: int, in_shape: tuple[int, ...]) -> nn.Module:
     assert len(in_shape) == 3, f"LeNet requires 3D input shape, got {in_shape}"
     return LeNet(in_shape, n_classes)  # type: ignore[arg-type]
 
 
-@register_model("resnet18")
-def _build_resnet18(n_classes: int, in_shape: tuple[int, ...]) -> nn.Module:
+def build_resnet18(n_classes: int, in_shape: tuple[int, ...]) -> nn.Module:
     model = torchvision.models.resnet18(weights=None)
     model.fc = nn.Linear(model.fc.in_features, n_classes)
     return model
 
 
-@register_model("resnet50")
-def _build_resnet50(n_classes: int, in_shape: tuple[int, ...]) -> nn.Module:
+def build_resnet50(n_classes: int, in_shape: tuple[int, ...]) -> nn.Module:
     model = torchvision.models.resnet50(weights=None)
     model.fc = nn.Linear(model.fc.in_features, n_classes)
     return model
 
 
-@register_model("mobilenet_v3_small")
-def _build_mobilenet_v3_small(n_classes: int, in_shape: tuple[int, ...]) -> nn.Module:
+def build_mobilenet_v3_small(n_classes: int, in_shape: tuple[int, ...]) -> nn.Module:
     model = torchvision.models.mobilenet_v3_small(weights=None)
     model.classifier[-1] = nn.Linear(model.classifier[-1].in_features, n_classes)
     return model
 
 
-@register_model("transformer")
-def _build_transformer(n_classes: int, in_shape: tuple[int, ...]) -> nn.Module:
+def build_transformer(n_classes: int, in_shape: tuple[int, ...]) -> nn.Module:
     assert len(in_shape) == 1, (
         f"transformer requires 1D input shape (seq_len,), got {in_shape}"
     )
@@ -399,12 +392,10 @@ def _build_transformer(n_classes: int, in_shape: tuple[int, ...]) -> nn.Module:
     return TransformerLM(vocab_size=n_classes, seq_len=in_shape[0])
 
 
-@register_model("xlm_roberta")
-def _build_xlm_roberta(n_classes: int, in_shape: tuple[int, ...]) -> nn.Module:
+def build_xlm_roberta(n_classes: int, in_shape: tuple[int, ...]) -> nn.Module:
     return XLMRobertaWrapper(num_labels=n_classes)
 
 
-@register_model("vgg16_cbam")
-def _build_vgg16_cbam(n_classes: int, in_shape: tuple[int, ...]) -> nn.Module:
+def build_vgg16_cbam(n_classes: int, in_shape: tuple[int, ...]) -> nn.Module:
     assert len(in_shape) == 3, f"vgg16_cbam requires 3D input shape, got {in_shape}"
     return VGG16CBAM(n_classes)

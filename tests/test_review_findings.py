@@ -15,10 +15,10 @@ from pathlib import Path
 
 import pytest
 
-from fugue.core.executors import registry as reg
-from fugue.core.executors.base import ExecutionStrategy
 from fugue.helpers import artifacts, paths
 from fugue.helpers.artifacts import ArtifactManager
+from fugue.strategies import catalog as reg
+from fugue.strategies.base import ExecutionStrategy
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -69,12 +69,12 @@ def test_a_csv_with_the_old_column_name_is_upgraded_not_ignored(
 
 
 def _load(monkeypatch, *paths_: Path) -> None:
-    from fugue.helpers import extensions
+    from fugue.helpers import registry
 
-    monkeypatch.setenv(extensions.PLUGINS_ENV, ",".join(str(p) for p in paths_))
-    monkeypatch.setattr(extensions, "_plugins_loaded", False)
-    monkeypatch.setattr(extensions, "_loaded_files", set())
-    extensions.load_plugins(force=True)
+    monkeypatch.setenv(registry.PLUGINS_ENV, ",".join(str(p) for p in paths_))
+    monkeypatch.setattr(registry, "_plugins_loaded", False)
+    monkeypatch.setattr(registry, "_loaded_files", set())
+    registry.load_plugins(force=True)
 
 
 def test_two_plugins_with_the_same_basename_both_load(tmp_path, monkeypatch) -> None:
@@ -117,10 +117,10 @@ def test_the_same_file_is_not_executed_twice(tmp_path, monkeypatch) -> None:
     plugin = tmp_path / "counted.py"
     plugin.write_text(f"open({str(marks)!r}, 'a').write('x')")
 
-    from fugue.helpers import extensions
+    from fugue.helpers import registry
 
     _load(monkeypatch, plugin)
-    extensions.load_plugins(force=True)
+    registry.load_plugins(force=True)
     assert marks.read_text() == "x"
 
 
@@ -131,26 +131,26 @@ def test_two_specs_sharing_a_class_keep_their_own_slugs(monkeypatch) -> None:
     """Registering a preconfigured variant beside the executor it wraps is the
     natural way to do it. Deriving the slug from the class alone gave both the
     same name, so the variant's runs were recorded as the other's."""
-    from fugue.core.executors.ray import RayExecutor
+    from fugue.strategies.ray import RayExecutor
 
-    variant = reg.ExecutorSpec(
-        slug="ray_asha",
-        label="Ray (ASHA)",
-        target="fugue.core.executors.ray:RayExecutor",
-        supports_scheduler=True,
-        options={"scheduler": {"asha": "ASHA"}},
-        records=("scheduler",),
-    )
-    monkeypatch.setitem(reg._REGISTRY, "ray_asha", variant)
+    class RayAsha(reg.Strategy):
+        slug = "ray_asha"
+        label = "Ray (ASHA)"
+        dispatcher = "fugue.strategies.ray:RayExecutor"
+        supports_scheduler = True
+        options = {"scheduler": {"asha": "ASHA"}}
+        records = ("scheduler",)
+
+    monkeypatch.setitem(reg.STRATEGIES._entries, "ray_asha", RayAsha)
 
     built = reg.build_executor("ray_asha")
+    assert isinstance(built, RayExecutor)
     assert built.slug == "ray_asha"
     assert built.new_group_id().startswith("ray_asha_")
-    assert set(reg.slugs_for(RayExecutor)) >= {"ray", "ray_asha"}
 
 
 def test_an_executor_built_directly_still_knows_its_slug() -> None:
-    from fugue.core.executors.seq import SequentialExecutor
+    from fugue.strategies.sequential import SequentialExecutor
 
     assert SequentialExecutor().slug == "seq"
 
@@ -178,10 +178,14 @@ def test_a_column_the_executor_does_not_declare_is_refused() -> None:
 def test_a_recorded_zero_is_written_not_blanked(tmp_path, monkeypatch) -> None:
     """``or ""`` turned a recorded 0 or False into an empty cell."""
     monkeypatch.setenv(paths.RUNS_DIR_ENV, str(tmp_path))
-    spec = reg.ExecutorSpec(
-        slug="counter", label="Counter", target="x:Y", records=("shards",)
-    )
-    monkeypatch.setitem(reg._REGISTRY, "counter", spec)
+
+    class Counter(reg.Strategy):
+        slug = "counter"
+        label = "Counter"
+        dispatcher = "x:Y"
+        records = ("shards",)
+
+    monkeypatch.setitem(reg.STRATEGIES._entries, "counter", Counter)
 
     ArtifactManager.append_group(
         {"group_id": "counter_1", "executor": "counter", "shards": 0}, []
@@ -193,10 +197,14 @@ def test_a_recorded_zero_is_written_not_blanked(tmp_path, monkeypatch) -> None:
 def test_the_schema_is_read_when_the_row_is_written(monkeypatch) -> None:
     """It was a snapshot taken at import, so a plugin that imports this module
     before registering its executor froze the schema without its column."""
-    spec = reg.ExecutorSpec(
-        slug="late", label="Late", target="x:Y", records=("late_col",)
-    )
-    monkeypatch.setitem(reg._REGISTRY, "late", spec)
+
+    class Late(reg.Strategy):
+        slug = "late"
+        label = "Late"
+        dispatcher = "x:Y"
+        records = ("late_col",)
+
+    monkeypatch.setitem(reg.STRATEGIES._entries, "late", Late)
     assert "late_col" in artifacts._group_columns()
 
 

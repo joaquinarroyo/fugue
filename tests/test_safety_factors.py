@@ -14,15 +14,15 @@ from typing import Any
 
 import pytest
 
-from fugue.core.executors import base
-from fugue.core.executors.base import ExecutionStrategy
-from fugue.core.executors.unified import split_to_fit
 from fugue.core.parser import build_parser
 from fugue.helpers import hardware
 from fugue.helpers.registries import Registries
 from fugue.helpers.safety import DEFAULT_SAFETY, safety_fraction
 from fugue.helpers.splitting import SplitSpec
 from fugue.helpers.training import JobSpec
+from fugue.strategies import base
+from fugue.strategies.base import ExecutionStrategy
+from fugue.strategies.unified_model import split_to_fit
 
 
 class _Strategy(ExecutionStrategy):
@@ -100,9 +100,9 @@ def test_simulate_validates_the_same_flags() -> None:
 
 
 def test_every_executor_is_built_with_them() -> None:
-    from fugue.core.executors import build_executor, executor_slugs
+    from fugue.strategies import build_executor, strategy_slugs
 
-    for slug in executor_slugs():
+    for slug in strategy_slugs():
         executor = build_executor(slug, vram_safety=0.7, ram_safety=0.6)
         assert (executor._vram_safety, executor._ram_safety) == (0.7, 0.6), slug
 
@@ -165,7 +165,7 @@ def test_the_fit_check_reads_the_fraction() -> None:
 
 
 def test_the_unified_model_fit_check_uses_its_own_fraction() -> None:
-    from fugue.core.executors.unified import UnifiedModelExecutor
+    from fugue.strategies.unified_model import UnifiedModelExecutor
 
     src = inspect.getsource(UnifiedModelExecutor.execute)
     assert "safety=self._vram_safety" in src

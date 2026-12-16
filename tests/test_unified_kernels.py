@@ -21,7 +21,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
-from fugue.core.executors.unified import (
+from fugue.strategies.unified_model import (
     MultiModel,
     _evaluate_per_model,
     _multi_loss,

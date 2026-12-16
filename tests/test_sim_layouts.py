@@ -129,7 +129,7 @@ def test_comparing_against_nothing_reports_only_today() -> None:
     assert rows and all(row["later"] is None for row in rows)
     # Every parallel executor the registry knows, not a pair named here: the
     # unified model was missing from its own simulator.
-    from fugue.core.executors import parallel_slugs
+    from fugue.strategies import parallel_slugs
 
     assert {row["executor"] for row in rows} == set(parallel_slugs())
     assert "unified_model" in {row["executor"] for row in rows}
@@ -235,7 +235,7 @@ def test_a_workload_that_cannot_count_its_jobs_drops_out() -> None:
     """``job_count`` raises NotImplementedError by default, so a plugin
     workload that never overrode it ended the simulation instead of sitting
     it out."""
-    from fugue.core.workloads import _WORKLOADS, WorkloadStrategy, register_workload
+    from fugue.core.workloads import WORKLOADS, WorkloadStrategy, register_workload
 
     @register_workload("uncountable_for_test")
     class _Uncountable(WorkloadStrategy):
@@ -254,4 +254,4 @@ def test_a_workload_that_cannot_count_its_jobs_drops_out() -> None:
         }
         assert [exp for exp, _, _ in sim.experiment_plan(reg)] == expected
     finally:
-        _WORKLOADS.pop("uncountable_for_test", None)
+        WORKLOADS.unregister("uncountable_for_test")

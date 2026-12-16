@@ -23,6 +23,8 @@ from typing import Any, NamedTuple
 import numpy as np
 from torch.utils.data import Subset
 
+from fugue.helpers.registry import Registry
+
 
 @dataclass(frozen=True)
 class SplitSpec:
@@ -96,7 +98,8 @@ class Split(NamedTuple):
 type SplitFn = Callable[[Any, SplitSpec], tuple]
 
 #: Registered ways of partitioning a dataset, by the ``kind`` that names them.
-_SPLITS: dict[str, SplitFn] = {}
+#: Every way of partitioning a dataset, by ``kind``.
+SPLITS: Registry[SplitFn] = Registry("split kind")
 
 
 #: Kinds whose partition does not depend on ``split_id``. Registered here
@@ -129,14 +132,10 @@ def register_split(
     it and cannot forget to.
     """
 
-    kind = kind.lower()
-
     def wrap(fn: SplitFn) -> SplitFn:
-        if kind in _SPLITS:
-            raise ValueError(f"split kind {kind!r} is already registered")
-        _SPLITS[kind] = fn
+        SPLITS.register(kind, fn)
         if ignores_split_id:
-            _ID_BLIND.add(kind)
+            _ID_BLIND.add(SPLITS.key(kind))
         return fn
 
     return wrap
@@ -144,7 +143,7 @@ def register_split(
 
 def split_kinds() -> list[str]:
     """Every registered ``kind``, in registration order."""
-    return list(_SPLITS)
+    return SPLITS.names()
 
 
 def _shuffled_indices(n: int, seed: int) -> np.ndarray:
@@ -297,13 +296,7 @@ class Splitter:
             None, and a train side subsampled by ``train_frac`` still leaves
             the validation side as the dataset's own.
         """
-        kind = spec.kind
-        if kind not in _SPLITS:
-            known = ", ".join(split_kinds())
-            raise ValueError(
-                f"Split kind not supported: {spec.kind}. Registered: {known}"
-            )
-        train, val = _SPLITS[kind](dataset, spec)
+        train, val = SPLITS.get(spec.kind)(dataset, spec)
         # Applied here and not in the kinds: how much of the training side gets
         # used is a second axis over any of them.
         return Split(Splitter._subsample(dataset, train, spec), val)

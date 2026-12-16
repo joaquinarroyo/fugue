@@ -1,6 +1,6 @@
 """The paths that must not import torch, checked by actually importing them.
 
-Two modules document this invariant — ``core/executors/__init__.py`` and
+Two modules document this invariant — ``strategies/__init__.py`` and
 ``core/commands.py`` — and nothing enforced it. Breaking it is quiet: the code
 still works, it just costs a second and a few hundred MB of resident memory per
 invocation, on the paths that list what is available.
@@ -30,9 +30,31 @@ def _torch_free(snippet: str) -> tuple[bool, str]:
     return proc.stdout.strip() == "True", proc.stderr
 
 
-def test_reading_the_executor_table_costs_no_torch() -> None:
+def test_reading_the_strategy_catalog_costs_no_torch() -> None:
     loaded, _ = _torch_free(
-        "from fugue.core.executors import executor_specs\nexecutor_specs()"
+        "from fugue.strategies import STRATEGIES\n"
+        "STRATEGIES.values(); STRATEGIES.where(parallel=True)"
+    )
+    assert not loaded
+
+
+def test_listing_models_and_datasets_costs_no_torch() -> None:
+    """Built-in models and datasets are named by import path: what exists is
+    readable without building any of them."""
+    loaded, _ = _torch_free(
+        "from fugue.helpers.registries import Registries\n"
+        "Registries.available_models(); Registries.available_datasets()"
+    )
+    assert not loaded
+
+
+def test_fugue_list_costs_no_torch() -> None:
+    """``fugue list`` prints the experiments: names and numbers, no training."""
+    loaded, _ = _torch_free(
+        "import contextlib\n"
+        "from fugue.core.commands import main\n"
+        "with contextlib.redirect_stdout(None), contextlib.suppress(SystemExit):\n"
+        "    main(['list'])"
     )
     assert not loaded
 
@@ -42,8 +64,8 @@ def test_resolving_an_executors_features_costs_no_torch() -> None:
     sweeps with them — neither of which should pay for the executor's
     implementation."""
     loaded, _ = _torch_free(
-        "from fugue.core.executors import get_executor, sweep_names\n"
-        "sweep_names(); get_executor('unified_model').features()"
+        "from fugue.strategies import get_strategy, sweep_names\n"
+        "sweep_names(); get_strategy('unified_model').features()"
     )
     assert not loaded
 

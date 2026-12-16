@@ -11,12 +11,12 @@ import os
 
 import pytest
 
-from fugue.core.executors.base import ExecutionStrategy
 from fugue.helpers.hardware import workers_for_concurrency
 from fugue.helpers.models import MLP
-from fugue.helpers.registries import ModelSpec, Registries
+from fugue.helpers.registries import Registries
 from fugue.helpers.splitting import SplitSpec
 from fugue.helpers.training import JobSpec
+from fugue.strategies.base import ExecutionStrategy
 
 
 class _Strategy(ExecutionStrategy):
@@ -102,18 +102,16 @@ def test_workers_shrink_as_concurrency_grows() -> None:
         assert units * (0.5 + 0.5 * w) <= 2 * cpus + 1e-9
 
 
-def test_get_model_without_a_profile_returns_unknown_resources(monkeypatch) -> None:
+def test_get_model_without_a_profile_still_builds_the_model(monkeypatch) -> None:
     monkeypatch.setattr(Registries, "_profiles", {}, raising=False)
     Registries._unprofiled_warned.clear()
 
-    spec = Registries.get_model(
+    model = Registries.get_model(
         "mlp", n_classes=1, in_shape=(8,), dataset="cal_housing"
     )
 
-    assert isinstance(spec, ModelSpec)
-    assert spec.vram_mb is None
-    assert spec.ram_mb is None
-    assert isinstance(spec.module, MLP)
+    # The bare module: no wrapper, so parameter names carry no prefix.
+    assert isinstance(model, MLP)
 
 
 def test_unprofiled_warning_is_printed_once(
@@ -133,7 +131,7 @@ def test_pinned_workers_re_estimate_the_unit_count(monkeypatch) -> None:
     unit count computed for a different W and swapping the workers in is how a
     capped run OOMs anyway."""
     import fugue.helpers.hardware as hw
-    from fugue.core.executors import base
+    from fugue.strategies import base
 
     seen: dict[str, int] = {}
 

@@ -109,7 +109,7 @@ nvidia-smi dmon -s u
 
 ## CUDA MPS (for `mp` executor)
 
-The `mp` executor automatically manages the MPS daemon via `src/fugue/core/executors/mps.py`. If a run fails mid-way, the daemon may still be running:
+The `mp` executor automatically manages the MPS daemon via `src/fugue/strategies/mps.py`. If a run fails mid-way, the daemon may still be running:
 
 ```bash
 # Check

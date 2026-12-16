@@ -15,7 +15,7 @@ import pytest
 import torch
 import torch.nn as nn
 
-from fugue.core.executors.unified import MultiModel, _check_gating
+from fugue.strategies.unified_model import MultiModel, _check_gating
 
 
 def _mlp_bn() -> nn.Module:

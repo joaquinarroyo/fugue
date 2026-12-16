@@ -38,15 +38,15 @@ import torch
 import torch.nn as nn
 from torch.utils.data import TensorDataset
 
-from fugue.core.executors.base import ExecutionStrategy
-from fugue.core.executors.features import Feature, FeatureSet, Rung, Sweep
-from fugue.core.executors.registry import register_executor
 from fugue.core.workloads import WorkloadStrategy, register_workload
-from fugue.helpers.extensions import DatasetBundle, register_dataset, register_model
 from fugue.helpers.hardware import GPUMonitor
+from fugue.helpers.registries import DatasetBundle, register_dataset, register_model
 from fugue.helpers.safety import DEFAULT_SAFETY
 from fugue.helpers.splitting import SplitSpec
 from fugue.helpers.training import JobSpec, TrainingManager
+from fugue.strategies.base import ExecutionStrategy
+from fugue.strategies.catalog import Strategy, register_strategy
+from fugue.strategies.features import Feature, FeatureSet, Rung, Sweep
 
 # ── A model and a dataset ────────────────────────────────────────────────────
 # Both are name -> factory. The model gets the shape of the data and returns a
@@ -167,16 +167,6 @@ FEATURES = FeatureSet(
 # ── The executor ─────────────────────────────────────────────────────────────
 
 
-@register_executor(
-    "threads",
-    label="Threads",
-    # Columns this executor adds to the two CSVs: the feature signature for the
-    # group, and which slot ran each job. Declaring them is what makes them
-    # appear in the header; nothing in fugue is edited for it.
-    records=("features",),
-    records_job=("thread_slot",),
-    features_target=FEATURES,
-)
 class ThreadedExecutor(ExecutionStrategy):
     """Run a group's jobs in N threads of a single process."""
 
@@ -258,3 +248,17 @@ class ThreadedExecutor(ExecutionStrategy):
             gpu_group=monitor.summary(),
             features=FEATURES.csv_str(self.features),
         )
+
+
+# The declaration: what everything else reads about the strategy. Its columns
+# — the feature signature for the group, which slot ran each job — appear in
+# the two CSV headers because they are declared here; nothing in fugue is
+# edited for it.
+@register_strategy
+class Threads(Strategy):
+    slug = "threads"
+    label = "Threads"
+    dispatcher = ThreadedExecutor
+    records = ("features",)
+    records_job = ("thread_slot",)
+    features_target = FEATURES

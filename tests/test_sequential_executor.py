@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import pytest
 
-from fugue.core.executors import SequentialExecutor
-from fugue.core.executors import seq as seq_mod
 from fugue.helpers.splitting import SplitSpec
 from fugue.helpers.training import JobSpec, TrainingManager
+from fugue.strategies import SequentialExecutor
+from fugue.strategies import sequential as seq_mod
 
 
 def _make_jobs(n: int = 3, compile: bool = False) -> list[JobSpec]:

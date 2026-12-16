@@ -1,4 +1,5 @@
-"""Tests for helpers.extensions — the model/dataset registry and plugin loading."""
+"""Tests for helpers.registry — the generic Registry, the model and dataset
+registries built on it, and plugin loading."""
 
 from __future__ import annotations
 
@@ -11,35 +12,79 @@ import pytest
 import torch
 import torch.nn as nn
 
-# Importing helpers.registries is what registers the built-ins. At module level,
-# not inside one test: several tests below assert the built-ins are present, and
-# they would fail when run in isolation, reordered, or split across xdist workers.
-import fugue.helpers.registries  # noqa: F401
-from fugue.helpers import extensions
-from fugue.helpers.extensions import (
+from fugue.helpers import registry
+from fugue.helpers.registries import (
+    DATASETS,
+    MODELS,
     DatasetBundle,
-    available_datasets,
-    available_models,
-    get_dataset_loader,
-    get_model_builder,
+    Registries,
     register_dataset,
     register_model,
 )
+from fugue.helpers.registry import Registry
+
+available_models = Registries.available_models
+available_datasets = Registries.available_datasets
+get_model_builder = MODELS.get
+get_dataset_loader = DATASETS.get
 
 
 @pytest.fixture
-def isolated_registry() -> Iterator[None]:
+def isolated_registry(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Snapshot and restore the global tables so tests cannot leak into each other."""
-    models = dict(extensions._MODELS)
-    datasets = dict(extensions._DATASETS)
-    loaded = extensions._plugins_loaded
+    monkeypatch.setattr(MODELS, "_entries", dict(MODELS._entries))
+    monkeypatch.setattr(DATASETS, "_entries", dict(DATASETS._entries))
+    loaded = registry._plugins_loaded
     yield
-    extensions._MODELS.clear()
-    extensions._MODELS.update(models)
-    extensions._DATASETS.clear()
-    extensions._DATASETS.update(datasets)
-    extensions._plugins_loaded = loaded
-    extensions._plugins_loading = False
+    registry._plugins_loaded = loaded
+    registry._plugins_loading = False
+
+
+# ── Registry[T] ──────────────────────────────────────────────────────────────
+
+
+def test_a_registry_resolves_import_paths_on_first_use() -> None:
+    reg: Registry[object] = Registry("thing")
+    reg.register("Path", "pathlib:Path")
+    assert reg.names() == ["path"]
+    assert reg.get("PATH") is Path
+    assert reg._entries["path"] is Path  # memoised
+
+
+def test_a_registry_refuses_a_name_twice() -> None:
+    reg: Registry[int] = Registry("thing")
+    reg.register("a", 1)
+    with pytest.raises(ValueError, match="thing 'A' is already registered"):
+        reg.register("A", 2)
+
+
+def test_a_registry_filters_on_declared_attributes() -> None:
+    class Flag:
+        def __init__(self, on: bool) -> None:
+            self.on = on
+
+    reg: Registry[Flag] = Registry("flag")
+    on, off = Flag(True), Flag(False)
+    reg.register("on", on)
+    reg.register("off", off)
+    assert reg.where(on=True) == [on]
+    assert "ON" in reg and "nope" not in reg
+
+
+def test_an_unknown_name_lists_what_exists_and_how_to_add_one() -> None:
+    reg: Registry[int] = Registry("thing", hint="Register one with @thing")
+    reg.register("a", 1)
+    with pytest.raises(ValueError, match=r"unknown thing 'b'. Registered: a. Reg"):
+        reg.get("b")
+
+
+def test_case_sensitive_names_can_opt_out_of_lower_casing() -> None:
+    reg: Registry[int] = Registry("id", normalize=str)
+    reg.register("E01", 1)
+    assert "E01" in reg and "e01" not in reg
+
+
+# ── Models and datasets ──────────────────────────────────────────────────────
 
 
 def test_builtin_models_and_datasets_are_registered() -> None:
@@ -66,22 +111,18 @@ def test_model_lookup_is_case_insensitive(isolated_registry: None) -> None:
     assert get_model_builder("mixedcase") is get_model_builder("MIXEDCASE")
 
 
-def test_registering_twice_overrides(isolated_registry: None) -> None:
-    """Later registration wins — that is what lets a plugin shadow a built-in."""
+def test_a_built_in_model_cannot_be_shadowed(isolated_registry: None) -> None:
+    """The name is a data key in the results: a plugin that replaced
+    ``resnet18`` would leave two models recorded under one name."""
+    with pytest.raises(ValueError, match="already registered"):
 
-    @register_model("dup")
-    def _first(n_classes: int, in_shape: tuple[int, ...]) -> nn.Module:
-        return nn.Linear(1, 1)
-
-    @register_model("dup")
-    def _second(n_classes: int, in_shape: tuple[int, ...]) -> nn.Module:
-        return nn.Identity()
-
-    assert isinstance(get_model_builder("dup")(1, (1,)), nn.Identity)
+        @register_model("resnet18")
+        def _other(n_classes: int, in_shape: tuple[int, ...]) -> nn.Module:
+            return nn.Identity()
 
 
 def test_unknown_model_error_lists_alternatives() -> None:
-    with pytest.raises(ValueError, match="not supported") as exc:
+    with pytest.raises(ValueError, match="unknown model") as exc:
         get_model_builder("no_such_model")
     assert "FUGUE_PLUGINS" in str(exc.value)
 
@@ -115,14 +156,14 @@ def test_plugin_module_is_loaded_from_a_file_path(
     plugin = tmp_path / "outside_plugin.py"
     plugin.write_text(
         "import torch.nn as nn\n"
-        "from fugue.helpers.extensions import register_model\n"
+        "from fugue.helpers.registries import register_model\n"
         "\n"
         "@register_model('from_outside')\n"
         "def _build(n_classes, in_shape):\n"
         "    return nn.Linear(in_shape[0], n_classes)\n"
     )
-    monkeypatch.setenv(extensions.PLUGINS_ENV, str(plugin))
-    extensions._plugins_loaded = False
+    monkeypatch.setenv(registry.PLUGINS_ENV, str(plugin))
+    registry._plugins_loaded = False
 
     assert "from_outside" in available_models()
     assert get_model_builder("from_outside")(2, (3,)).out_features == 2
@@ -131,8 +172,8 @@ def test_plugin_module_is_loaded_from_a_file_path(
 def test_missing_plugin_file_raises(
     monkeypatch: pytest.MonkeyPatch, isolated_registry: None
 ) -> None:
-    monkeypatch.setenv(extensions.PLUGINS_ENV, "/definitely/not/here.py")
-    extensions._plugins_loaded = False
+    monkeypatch.setenv(registry.PLUGINS_ENV, "/definitely/not/here.py")
+    registry._plugins_loaded = False
     with pytest.raises(FileNotFoundError):
         available_models()
 
@@ -144,25 +185,25 @@ def test_a_failed_plugin_load_is_not_memoised_as_success(
 
     Marking the load complete before running it turned the second call into a
     clean return with the plugin's models silently absent — surfacing much
-    later as an unrelated-looking "Model not supported".
+    later as an unrelated-looking "unknown model".
     """
-    monkeypatch.setenv(extensions.PLUGINS_ENV, "/definitely/not/here.py")
-    extensions._plugins_loaded = False
+    monkeypatch.setenv(registry.PLUGINS_ENV, "/definitely/not/here.py")
+    registry._plugins_loaded = False
 
     with pytest.raises(FileNotFoundError):
         available_models()
     with pytest.raises(FileNotFoundError):
         available_models()  # still raises; the failure was not cached
 
-    assert extensions._plugins_loaded is False
-    assert extensions._plugins_loading is False  # guard released
+    assert registry._plugins_loaded is False
+    assert registry._plugins_loading is False  # guard released
 
 
 def test_empty_plugins_env_is_ignored(
     monkeypatch: pytest.MonkeyPatch, isolated_registry: None
 ) -> None:
-    monkeypatch.setenv(extensions.PLUGINS_ENV, "")
-    extensions._plugins_loaded = False
+    monkeypatch.setenv(registry.PLUGINS_ENV, "")
+    registry._plugins_loaded = False
     assert available_models()  # built-ins still there, no exception
 
 
@@ -177,8 +218,6 @@ def test_a_plugin_file_is_imported_once_even_if_something_imports_it_by_name(
     """
     import sys
 
-    from fugue.helpers import extensions
-
     plugin = tmp_path / "counted_plugin.py"
     plugin.write_text(
         "\n".join(
@@ -191,18 +230,18 @@ def test_a_plugin_file_is_imported_once_even_if_something_imports_it_by_name(
     )
     monkeypatch.setenv("FUGUE_PLUGIN_LOADS", "0")
     monkeypatch.syspath_prepend(str(tmp_path))
-    monkeypatch.setenv(extensions.PLUGINS_ENV, str(plugin))
-    monkeypatch.setattr(extensions, "_plugins_loaded", False)
+    monkeypatch.setenv(registry.PLUGINS_ENV, str(plugin))
+    monkeypatch.setattr(registry, "_plugins_loaded", False)
     sys.modules.pop("counted_plugin", None)
 
     try:
-        extensions.load_plugins(force=True)
+        registry.load_plugins(force=True)
         # What resolving an import target does, and what used to load the
         # file a second time.
         importlib.import_module("counted_plugin")
 
-        extensions.load_plugins(force=True)
+        registry.load_plugins(force=True)
         assert os.environ["FUGUE_PLUGIN_LOADS"] == "1"
     finally:
         sys.modules.pop("counted_plugin", None)
-        extensions._plugins_loaded = False
+        registry._plugins_loaded = False

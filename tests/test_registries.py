@@ -1,4 +1,4 @@
-"""Tests for helpers.registries — JSON loading + ModelSpec construction.
+"""Tests for helpers.registries — JSON loading + model construction.
 
 Only models that don't trigger network downloads (mlp, simplecnn, lenet) are
 exercised; the rest require torchvision pretrained weights or HuggingFace.
@@ -10,7 +10,7 @@ import pytest
 import torch
 
 from fugue.helpers.models import MLP, SimpleCNN
-from fugue.helpers.registries import HOST_KEY, ModelSpec, Registries
+from fugue.helpers.registries import HOST_KEY, Registries
 
 
 def test_runs_dict_contains_known_experiments() -> None:
@@ -111,15 +111,11 @@ def test_resolve_active_gpu_key_keeps_an_unprofiled_gpu(monkeypatch, capsys) -> 
     assert "nvidia-h100" in capsys.readouterr().out
 
 
-def test_modelspec_wraps_module_and_carries_profile() -> None:
-    inner = MLP(in_features=8, out_features=4)
-    spec = ModelSpec(inner, vram_mb=100.0, ram_mb=200.0, ram_mb_marginal=150.0)
-    assert spec.vram_mb == 100.0
-    assert spec.ram_mb == 200.0
-    assert spec.ram_mb_marginal == 150.0
-    # Forward delegation
-    out = spec(torch.zeros(2, 8))
-    assert out.shape == (2, 4)
+def test_get_model_returns_the_bare_module() -> None:
+    model = Registries.get_model("mlp", n_classes=4, in_shape=(8,), dataset="x")
+    assert isinstance(model, MLP)
+    assert not any(name.startswith("module.") for name, _ in model.named_parameters())
+    assert model(torch.zeros(2, 8)).shape == (2, 4)
 
 
 def test_simplecnn_forward_shapes() -> None:

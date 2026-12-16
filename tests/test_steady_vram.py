@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import torch
 
-from fugue.core.executors.base import _group_steady_vram
 from fugue.helpers.training import TrainingManager
+from fugue.strategies.base import _group_steady_vram
 
 ROWS = [{"vram_steady_mb": v} for v in (300.0, 250.0, 280.0)]
 

@@ -151,7 +151,7 @@ def test_a_registered_split_is_dispatched_to_and_gets_train_frac_for_free() -> N
         assert len(train) == 25  # half of the 50 the split handed over
         assert len(val) == 50
     finally:
-        del splitting._SPLITS["test_temporal"]
+        splitting.SPLITS.unregister("test_temporal")
 
 
 # ── resolve: what a job trains and validates on ──────────────────────────────

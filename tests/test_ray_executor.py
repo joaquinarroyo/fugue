@@ -15,12 +15,12 @@ from typing import Any
 
 import pytest
 
-from fugue.core.executors import base as base_mod
-from fugue.core.executors.base import ProfileBudget
-from fugue.core.executors.ray import RayExecutor
 from fugue.helpers.registries import Registries
 from fugue.helpers.splitting import SplitSpec
 from fugue.helpers.training import JobSpec
+from fugue.strategies import base as base_mod
+from fugue.strategies.base import ProfileBudget
+from fugue.strategies.ray import RayExecutor
 
 
 def _job(model: str = "resnet18", dataset: str = "cifar10", compile_: bool = False):
@@ -297,7 +297,7 @@ def test_the_grace_period_never_outlasts_the_run() -> None:
     is what made it possible, and it died on a real GPU rather than here."""
     import inspect
 
-    from fugue.core.executors.ray import RayExecutor
+    from fugue.strategies.ray import RayExecutor
 
     src = inspect.getsource(RayExecutor._execute_hpo)
     assert "min(max_epochs, max(2, max_epochs // 2))" in src
@@ -309,7 +309,7 @@ def test_the_grace_period_never_outlasts_the_run() -> None:
 
 def test_asha_accepts_the_grace_period_for_a_one_epoch_sweep() -> None:
     pytest.importorskip("ray.tune")
-    from fugue.core.executors.ray import RayExecutor
+    from fugue.strategies.ray import RayExecutor
 
     # The call that raised: max_t=1 with the old grace period of 2.
     scheduler = RayExecutor._make_tune_scheduler("asha", 1, min(1, max(2, 0)))
@@ -318,9 +318,9 @@ def test_asha_accepts_the_grace_period_for_a_one_epoch_sweep() -> None:
 
 def test_every_declared_scheduler_can_be_built() -> None:
     pytest.importorskip("ray.tune")
-    from fugue.core.executors import get_executor
+    from fugue.strategies import get_strategy
 
-    for name in get_executor("ray").options["scheduler"]:
+    for name in get_strategy("ray").options["scheduler"]:
         assert RayExecutor._make_tune_scheduler(name, 4, 2) is not None
     with pytest.raises(ValueError, match="Unknown scheduler"):
         RayExecutor._make_tune_scheduler("greedy", 4, 2)

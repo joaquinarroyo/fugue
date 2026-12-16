@@ -96,7 +96,7 @@ what `MultiModelWorkload.validate()` checks.
 
 `Registries.PROFILES` resolves the active GPU's bucket first and only then the pair (`src/fugue/helpers/registries.py`), so an entry written at the top level never resolves. A card with no bucket of its own gets an empty one — it never borrows another card's numbers.
 
-To add a new profile, run `fugue profile` on that GPU (see the `profile-ram` skill). If no profile exists there is no fallback estimate: `ExecutionStrategy._resolve_layout` (`src/fugue/core/executors/base.py`) prints a warning and launches all K jobs at once, which either fits or OOMs — `--max-parallel N` is the manual cap.
+To add a new profile, run `fugue profile` on that GPU (see the `profile-ram` skill). If no profile exists there is no fallback estimate: `ExecutionStrategy._resolve_layout` (`src/fugue/strategies/base.py`) prints a warning and launches all K jobs at once, which either fits or OOMs — `--max-parallel N` is the manual cap.
 
 ## Adding a New Model
 
@@ -115,11 +115,11 @@ To add a new profile, run `fugue profile` on that GPU (see the `profile-ram` ski
 
 The framework uses the Strategy pattern. To add a new executor:
 
-1. Create a file in `src/fugue/core/executors/` — one per executor (see `src/fugue/core/executors/seq.py` as reference) — with a class subclassing `ExecutionStrategy` from `src/fugue/core/executors/base.py`:
+1. Create a file in `src/fugue/strategies/` — one per executor (see `src/fugue/strategies/sequential.py` as reference) — with a class subclassing `ExecutionStrategy` from `src/fugue/strategies/base.py`:
    - `execute(self, jobs: list[JobSpec], gpu_index: int, seed: int) -> tuple[list[dict[str, Any]], dict[str, Any]]`
    - `max_parallel` and `num_workers` are constructor arguments, not `execute()` parameters.
 
-2. Register it with the `@register_executor("slug", label=...)` decorator from `src/fugue/core/executors/registry.py`. That single declaration is what feeds the `--exec` choices and the runner — `src/fugue/core/cli.py` has no selection block to edit. (The four built-ins are registered by import path at the bottom of `registry.py` so that reading the table costs no torch import.)
+2. Register it with a `Strategy` subclass under `@register_strategy` in `src/fugue/strategies/catalog.py`. That single declaration is what feeds the `--exec` choices and the runner — `src/fugue/core/cli.py` has no selection block to edit. (The four built-ins are registered by import path at the bottom of `registry.py` so that reading the table costs no torch import.)
 
 3. The executor receives a list of `JobSpec` objects and is responsible for:
    - Deciding how many jobs to run in parallel (call `self._resolve_layout()`, which wraps `optimize_cluster_layout()` / `estimate_max_parallel()` from `src/fugue/helpers/hardware.py` and honours the CLI overrides)

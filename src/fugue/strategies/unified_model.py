@@ -39,8 +39,6 @@ from torch.func import (  # type: ignore[attr-defined]
 )
 from torch.utils.data import DataLoader
 
-from fugue.core.executors.base import ExecutionStrategy, ProfileBudget, _plan_units
-from fugue.core.executors.unified_features import UnifiedModelFeatures
 from fugue.helpers.hardware import (
     HardwareBudget,
     HardwareInfo,
@@ -59,6 +57,9 @@ from fugue.helpers.stacked_optim import (
 from fugue.helpers.tasks import get_task
 from fugue.helpers.training import JobSpec, TrainingManager
 from fugue.helpers.utils import Utils
+from fugue.strategies.base import ExecutionStrategy, ProfileBudget, _plan_units
+from fugue.strategies.unified_features import UnifiedModelFeatures
+from fugue.training.worker import bootstrap
 
 # ---------------------------------------------------------------------------
 # vmap-safe norm replacements
@@ -801,17 +802,6 @@ class MultiModel(nn.Module):
         return state
 
 
-def _setup_device(gpu_index: int) -> tuple[torch.device, str]:
-    device, device_type = Utils.get_device(gpu_index)
-    if device.type == "cuda":
-        torch.cuda.empty_cache()
-    # Benchmark mode unless this run asked for determinism, which
-    # Utils.set_seed has already recorded in cudnn.deterministic:
-    # assigning True unconditionally made the request a no-op.
-    torch.backends.cudnn.benchmark = not torch.backends.cudnn.deterministic
-    return device, device_type
-
-
 def _stacked_ops(task: str):
     """The K-sub-model kernels for ``task``, or a refusal naming it."""
     return get_task(task).stacked_ops()
@@ -1468,7 +1458,7 @@ class UnifiedTrainer:
             raise ValueError(f"seeds ({len(seeds)}) != jobs ({len(jobs)})")
 
         base_seed = seeds[0]
-        device, device_type = _setup_device(gpu_index)
+        device, device_type = bootstrap(gpu_index)
 
         # Re-bucket inside the trainer so the dispatcher can stay simple.
         buckets = group_by_homogeneity(jobs)
@@ -1953,11 +1943,8 @@ def _precompile_main() -> None:
     spec = json.loads(sys.argv[1])
     t0 = time.perf_counter()
     # The run's determinism mode is part of the cache key: inherit it, and
-    # the cuDNN benchmark setting that follows from it (see _setup_device).
-    Utils.apply_inherited_determinism()
-    torch.backends.cudnn.benchmark = not torch.backends.cudnn.deterministic
-    device = torch.device("cuda", spec["device_index"])
-    torch.cuda.set_device(device)
+    # the cuDNN benchmark setting that follows from it.
+    device, _ = bootstrap(spec["device_index"])
     # Capped, so that running out of memory hits the helper (which only costs
     # the speed-up) and not the main process training next to it.
     torch.cuda.set_per_process_memory_fraction(spec["memory_fraction"], device)
@@ -2093,7 +2080,7 @@ def _launch_precompiles(
             [
                 sys.executable,
                 "-c",
-                "from fugue.core.executors.unified import _precompile_main; "
+                "from fugue.strategies.unified_model import _precompile_main; "
                 "_precompile_main()",
                 json.dumps(spec),
             ],

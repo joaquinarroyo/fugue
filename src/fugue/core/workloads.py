@@ -15,6 +15,8 @@ import itertools
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any
 
+from fugue.helpers.registry import Registry
+
 if TYPE_CHECKING:
     from fugue.helpers.splitting import SplitSpec
     from fugue.helpers.training import JobSpec
@@ -26,44 +28,35 @@ if TYPE_CHECKING:
 # jobs, and reading a workload stays as cheap as reading its name.
 
 
-_WORKLOADS: dict[str, type[WorkloadStrategy]] = {}
+#: Every workload, by the experiment ``type`` it handles.
+WORKLOADS: Registry[type[WorkloadStrategy]] = Registry("workload type")
 
 
 def register_workload(slug: str):
     """Class decorator registering a workload under the ``type`` it handles."""
-
-    def wrap(cls: type[WorkloadStrategy]) -> type[WorkloadStrategy]:
-        if slug in _WORKLOADS:
-            raise ValueError(f"workload type {slug!r} is already registered")
-        _WORKLOADS[slug] = cls
-        return cls
-
-    return wrap
+    return WORKLOADS.decorator(slug)
 
 
 def workload_slugs() -> list[str]:
     """The ``type`` values experiments may declare, in registration order."""
-    return list(_WORKLOADS)
+    return WORKLOADS.names()
 
 
 def recorded_job_columns() -> list[str]:
     """Every per-job column the registered workloads declare, in order.
 
-    The individual half of what ``core.executors.registry.recorded_columns``
+    The individual half of what ``strategies.catalog.recorded_columns``
     does for groups: the schema is the union of what is registered, so a
     workload from a plugin gets its column without editing the writer.
     """
     columns: list[str] = []
-    for cls in _WORKLOADS.values():
+    for cls in WORKLOADS.values():
         columns += [c for c in cls.records if c not in columns]
     return columns
 
 
 def workload_class(slug: str | None) -> type[WorkloadStrategy]:
-    if slug not in _WORKLOADS:
-        known = ", ".join(workload_slugs())
-        raise ValueError(f"unknown workload type {slug!r}. Registered: {known}")
-    return _WORKLOADS[slug]
+    return WORKLOADS.get(slug)  # type: ignore[arg-type]
 
 
 def build_workload(slug: str | None) -> WorkloadStrategy:

@@ -5,7 +5,7 @@ must be readable without importing what implements it. Asking for the list of
 task slugs — which is all ``fugue run --help`` does, to print the choices of
 ``--task`` — used to import this file, and this file is torch. The registry
 names these three by import path and resolves one when somebody asks for it,
-the same way ``core/executors/registry.py`` has always named its executors.
+the same way ``strategies/catalog.py`` has always named its executors.
 
 Nothing here is imported by a path that only reads names. Everything here runs
 inside a training loop, where torch is already resident and paid for.

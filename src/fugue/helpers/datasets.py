@@ -1,7 +1,8 @@
 """Dataset loaders and their registrations.
 
 Every loader takes ``(root, download)`` and returns a
-:class:`~helpers.extensions.DatasetBundle`.
+:class:`~helpers.registries.DatasetBundle`, and is named by import path in
+:data:`helpers.registries.DATASETS`.
 
 WHY ``download`` IS A PARAMETER.  Loaders used to hardcode ``download=True``,
 so pointing the framework at a machine that already had the data still meant a
@@ -30,8 +31,8 @@ import torchvision
 import torchvision.transforms as T
 from torch.utils.data import Dataset
 
-from fugue.helpers.extensions import DatasetBundle, register_dataset
 from fugue.helpers.paths import DATA_DIR_ENV, OFFLINE_ENV
+from fugue.helpers.registries import DatasetBundle
 
 # Suppress NumPy 2.4 deprecation warning triggered by older torchvision CIFAR pickle loader.
 # The loader calls `dtype(align=0)` instead of `align=False`, raising a VisibleDeprecationWarning.
@@ -195,8 +196,7 @@ def _torchvision_split(factory: Any, name: str, root: Path, download: bool, **kw
 # ── Built-in dataset registrations ───────────────────────────────────────────
 
 
-@register_dataset("mnist")
-def _load_mnist(root: Path, download: bool) -> DatasetBundle:
+def load_mnist(root: Path, download: bool) -> DatasetBundle:
     tfm = T.Compose([T.ToTensor()])
     train = _torchvision_split(
         torchvision.datasets.MNIST, "mnist", root, download, train=True, transform=tfm
@@ -207,8 +207,7 @@ def _load_mnist(root: Path, download: bool) -> DatasetBundle:
     return DatasetBundle(train, test, 10, (1, 28, 28))
 
 
-@register_dataset("cifar10")
-def _load_cifar10(root: Path, download: bool) -> DatasetBundle:
+def load_cifar10(root: Path, download: bool) -> DatasetBundle:
     tfm_train = T.Compose(
         [
             T.RandomCrop(32, padding=4),
@@ -236,8 +235,7 @@ def _load_cifar10(root: Path, download: bool) -> DatasetBundle:
     return DatasetBundle(train, test, 10, (3, 32, 32))
 
 
-@register_dataset("cifar100")
-def _load_cifar100(root: Path, download: bool) -> DatasetBundle:
+def load_cifar100(root: Path, download: bool) -> DatasetBundle:
     tfm_train = T.Compose(
         [
             T.RandomCrop(32, padding=4),
@@ -265,8 +263,7 @@ def _load_cifar100(root: Path, download: bool) -> DatasetBundle:
     return DatasetBundle(train, test, 100, (3, 32, 32))
 
 
-@register_dataset("flowers102")
-def _load_flowers102(root: Path, download: bool) -> DatasetBundle:
+def load_flowers102(root: Path, download: bool) -> DatasetBundle:
     tfm_train = T.Compose(
         [
             T.Resize(256),
@@ -301,8 +298,7 @@ def _load_flowers102(root: Path, download: bool) -> DatasetBundle:
     return DatasetBundle(train, test, 102, (3, 224, 224))
 
 
-@register_dataset("cal_housing")
-def _load_cal_housing(root: Path, download: bool) -> DatasetBundle:
+def load_cal_housing(root: Path, download: bool) -> DatasetBundle:
     from sklearn.datasets import fetch_california_housing
 
     # Cache under the framework's data root rather than scikit-learn's global
@@ -324,8 +320,7 @@ def _load_cal_housing(root: Path, download: bool) -> DatasetBundle:
     return DatasetBundle(ds, None, 1, (8,))
 
 
-@register_dataset("wikitext")
-def _load_wikitext(root: Path, download: bool) -> DatasetBundle:
+def load_wikitext(root: Path, download: bool) -> DatasetBundle:
     # WikiText-2 raw via HF datasets, word-level tokenizer to keep
     # vocabulary small (~6.5k after capping by frequency) so the
     # 6-layer/512-dim Transformer lands near the 12M-param target.
@@ -372,8 +367,7 @@ def _load_wikitext(root: Path, download: bool) -> DatasetBundle:
     return DatasetBundle(train, test, vocab_size, (seq_len,))
 
 
-@register_dataset("sst2")
-def _load_sst2(root: Path, download: bool) -> DatasetBundle:
+def load_sst2(root: Path, download: bool) -> DatasetBundle:
     cache_root = os.path.join(root, "hf_cache")
     # Checked before importing ``datasets`` — see the note in the wikitext loader.
     if download:
@@ -393,8 +387,7 @@ def _load_sst2(root: Path, download: bool) -> DatasetBundle:
     return DatasetBundle(train, test, 2, (2, 128))
 
 
-@register_dataset("imagenette")
-def _load_imagenette(root: Path, download: bool) -> DatasetBundle:
+def load_imagenette(root: Path, download: bool) -> DatasetBundle:
     # Imagenette: 10-class subset of ImageNet from fastai.
     # HF Hub `frgfm/imagenette` dataset uses Python loading scripts
     # that recent versions of `datasets` rejected as deprecated;

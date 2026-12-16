@@ -137,8 +137,8 @@ def _individual_columns() -> list[str]:
     """The per-job schema: the shared columns, with whatever the registered
     workloads and executors declare about a single job spliced after its
     identity and before its measurements."""
-    from fugue.core.executors import recorded_job_columns as executor_job_columns
     from fugue.core.workloads import recorded_job_columns as workload_job_columns
+    from fugue.strategies import recorded_job_columns as executor_job_columns
 
     declared = workload_job_columns()
     declared += [c for c in executor_job_columns() if c not in declared]
@@ -149,7 +149,7 @@ def _individual_columns() -> list[str]:
 def _group_columns() -> list[str]:
     """The group schema: the shared columns, with each executor's own after
     the layout it chose and before the measurements it produced."""
-    from fugue.core.executors import recorded_columns
+    from fugue.strategies import recorded_columns
 
     cut = _SHARED_GROUP_COLUMNS.index("T_group")
     return (
@@ -405,7 +405,7 @@ class ArtifactManager:
         # readable in a spreadsheet. Naming those columns here meant the writer
         # knew which executor produces which — and a column somebody else's
         # executor records had nowhere to land.
-        from fugue.core.executors import recorded_columns
+        from fugue.strategies import recorded_columns
 
         for column in recorded_columns():
             value = group_metrics.get(column)

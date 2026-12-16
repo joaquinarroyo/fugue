@@ -547,17 +547,10 @@ class TrainingManager:
         """
         # An MPS child is a fresh interpreter: the mode the CLI chose reaches it
         # only through the environment. A no-op in the launching process.
-        Registries.use_gpu(gpu_index)
-        Utils.apply_inherited_determinism()
-        Utils.set_seed(seed)
-        device, device_type = Utils.get_device(gpu_index)
+        from fugue.training.worker import bootstrap
 
-        if device.type == "cuda":
-            torch.cuda.empty_cache()
-        # Benchmark mode unless this run asked for determinism, which
-        # Utils.set_seed has already recorded in cudnn.deterministic:
-        # assigning True unconditionally made the request a no-op.
-        torch.backends.cudnn.benchmark = not torch.backends.cudnn.deterministic
+        device, device_type = bootstrap(gpu_index)
+        Utils.set_seed(seed)
 
         # num_workers priority: direct param > auto-detect
         if num_workers is None:

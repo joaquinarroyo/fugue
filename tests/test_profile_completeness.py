@@ -13,14 +13,14 @@ import dataclasses
 
 import pytest
 
-from fugue.core.executors.base import ProfileBudget
-from fugue.core.executors.mps import MPSExecutor
-from fugue.core.executors.ray import RayExecutor
-from fugue.core.executors.unified import UnifiedModelExecutor, split_to_fit
 from fugue.helpers.hardware import HardwareBudget
 from fugue.helpers.registries import Registries
 from fugue.helpers.splitting import SplitSpec
 from fugue.helpers.training import JobSpec
+from fugue.strategies.base import ProfileBudget
+from fugue.strategies.mps import MPSExecutor
+from fugue.strategies.ray import RayExecutor
+from fugue.strategies.unified_model import UnifiedModelExecutor, split_to_fit
 
 #: A profile as measured before the process fields existed.
 OLD = {"vram_mb": 1000.0, "ram_mb": 1000.0, "ram_mb_marginal": 800.0}
@@ -210,7 +210,7 @@ def test_the_unified_model_pays_its_process_vram_once(
     )
     assert layout["jobs"] == 4
 
-    from fugue.core.executors import base
+    from fugue.strategies import base
 
     seen: list[dict] = []
 
@@ -282,7 +282,7 @@ def test_the_user_wins_over_the_fallback(registry) -> None:
 def test_the_user_wins_over_the_estimate(
     registry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from fugue.core.executors import base
+    from fugue.strategies import base
 
     registry(NEW, HOST)
     monkeypatch.setattr(
@@ -295,7 +295,7 @@ def test_the_user_wins_over_the_estimate(
 def test_a_complete_profile_is_estimated(
     registry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from fugue.core.executors import base
+    from fugue.strategies import base
 
     seen: list[dict] = []
 
@@ -343,8 +343,8 @@ def test_the_prediction_is_the_layout_that_runs(
     registry, monkeypatch: pytest.MonkeyPatch, free: float, kind: str
 ) -> None:
     """``fugue simulate`` asks plan_layout; ``execute`` builds its own plan."""
-    from fugue.core.executors import unified
     from fugue.helpers import hardware
+    from fugue.strategies import unified_model as unified
 
     registry(NEW, HOST)
     box = HardwareBudget(cpus=8, ram_mb=64_000, vram_mb=free)
