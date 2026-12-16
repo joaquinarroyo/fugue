@@ -72,3 +72,18 @@ def test_a_member_finishing_early_with_the_gate_off_is_refused() -> None:
 @pytest.mark.parametrize("gating, active", [(True, 2), (False, 3), (False, 0)])
 def test_the_check_lets_everything_else_through(gating: bool, active: int) -> None:
     _check_gating(_bucket(gating=gating, active=active))
+
+
+def test_a_batchnorm_without_statistics_evaluates_with_the_batch() -> None:
+    """As nn.BatchNorm does. Asked for eval without statistics, the kernel
+    crashes the process."""
+    torch.manual_seed(0)
+    nets: list[nn.Module] = [
+        nn.Sequential(nn.Linear(8, 4), nn.BatchNorm1d(4, track_running_stats=False))
+        for _ in range(2)
+    ]
+    alone = copy.deepcopy(nets[0]).eval()
+    multi = MultiModel(nets, task="classification").eval()
+    assert multi._use_vmap
+    x = torch.randn(16, 8)
+    assert torch.allclose(multi(x)[0], alone(x), atol=1e-5)

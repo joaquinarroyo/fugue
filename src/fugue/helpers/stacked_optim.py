@@ -353,6 +353,7 @@ def build_bucket_optimizer(
     multi: MultiModel,
     *,
     collapse: bool = True,
+    steps: Sequence[int] | None = None,
 ) -> Optimizer:
     """Build a bucket-wide optimizer through the shared builder (fused on CUDA).
 
@@ -364,7 +365,11 @@ def build_bucket_optimizer(
     stacked parameters live directly on ``multi`` (via ``_vparams``), so
     they are accessed through ``multi.parameters()``.  A single param_group
     is used when every job in the bucket shares its hyperparameters *and* its
-    epoch budget: nothing then needs a per-sub-model knob.
+    number of steps: nothing then needs a per-sub-model knob.
+
+    ``steps`` is each job's epochs times its loader's batches. Folds with equal
+    epochs and loaders of different lengths finish apart, which the epochs
+    alone do not show; left out, every loader is taken to be equally long.
 
     When the budgets differ, the vectorised optimizer is used instead, even
     if the hyperparameters match.  A member that runs out of epochs early is
@@ -397,10 +402,10 @@ def build_bucket_optimizer(
         uniform_hparams = all(
             j.lr == first_lr and dict(j.optimizer_kwargs) == first_kwargs for j in jobs
         )
-        # Differing epoch budgets mean the epoch mask can fire, which needs a
+        # Differing budgets mean the epoch mask can fire, which needs a
         # per-sub-model lr to freeze the finished member — see the docstring.
-        uniform_epochs = len({j.epochs for j in jobs}) == 1
-        if not uniform_hparams or not uniform_epochs:
+        uniform_steps = len(set(steps or [j.epochs for j in jobs])) == 1
+        if not uniform_hparams or not uniform_steps:
             return build_stacked_optimizer(jobs, multi, name)
 
         # ``_vparams``, not ``multi.parameters()``: the latter also yields the

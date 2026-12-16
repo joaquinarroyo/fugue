@@ -529,6 +529,11 @@ class _BucketState(UnitState):
     n_classes: int
     in_shape: tuple[int, ...]
     max_epochs: list[int]
+    amp_steps: int
+    diverged: dict[int, list[tuple[torch.Tensor, torch.Tensor]]]
+    out_at: dict[int, int]  # the step a diverged member was taken out on
+    watch_left: int
+    overflows: list[int]
 
     def fully_done(self) -> bool:
         return self.active_count == 0
@@ -627,7 +632,11 @@ class BucketBuilder:
 
     def optimizer(self) -> None:
         s = self.state
-        s.opt_fused, s.scaler, _ = self.trainer.build_optimizer(self.unit, s.multi)
+        s.opt_fused, s.scaler, _ = self.trainer.build_optimizer(
+            self.unit,
+            s.multi,
+            steps=[j.epochs * len(tl) for j, tl in zip(self.jobs, s.loaders)],
+        )
 
     def compile(self) -> None:
         # After the optimizer is wired: parameters stay valid because
@@ -717,6 +726,14 @@ class BucketBuilder:
         s.seeds = self.seeds
         s.unit = Unit(tuple(jobs), tuple(self.seeds))
         s.device_type = self.trainer.device_type
+        # See _amp_step. Steps taken under AMP; the sub-models taken out of it,
+        # each parameter with the value it is held at; and, while the scale is
+        # lost, the steps left to look and each sub-model's overflows so far.
+        s.amp_steps = 0
+        s.diverged = {}
+        s.out_at = {}
+        s.watch_left = 0
+        s.overflows = [0] * len(jobs)
         clips = {j.grad_clip for j in jobs}
         if len(clips) > 1:
             raise ValueError(
@@ -737,6 +754,16 @@ class BucketBuilder:
         # left out. Steps, not epochs: K folds with equal epochs but loaders of
         # different lengths still finish apart.
         steps = {e * len(tl) for e, tl in zip(s.max_epochs, s.loaders)}
+        if (
+            len(steps) > 1
+            and s.multi._use_vmap
+            and not isinstance(s.opt_fused, _SlicedStacked)
+        ):
+            raise ValueError(
+                "these jobs finish at different steps, so each has to be frozen on "
+                f"its own, and {type(s.opt_fused).__name__} cannot: build_stacked "
+                "has to return a _SlicedStacked optimizer"
+            )
         s.multi.set_stat_gating(len(steps) > 1)
         if s.precompile_spec is not None:
             # The gates are inputs of the traced graph only when on.
@@ -895,7 +922,7 @@ class UnifiedModelTrainer(CachingTrainer):
         )
 
     def build_optimizer(
-        self, unit: Unit, model: nn.Module
+        self, unit: Unit, model: nn.Module, *, steps: list[int] | None = None
     ) -> tuple[Any, torch.amp.GradScaler | None, nn.Module | None]:
         """The bucket's fused optimizer, its AMP scaler (or None), and no
         loss module: the task's batched kernels compute the loss.
@@ -915,7 +942,7 @@ class UnifiedModelTrainer(CachingTrainer):
         collapse = loader_count(jobs) == 1 and len({j.epochs for j in jobs}) == 1
         scaler = make_scaler(jobs[0], self.device)
         return (
-            build_bucket_optimizer(jobs, _multi(model), collapse=collapse),
+            build_bucket_optimizer(jobs, _multi(model), collapse=collapse, steps=steps),
             scaler,
             None,
         )
@@ -1030,7 +1057,7 @@ class UnifiedModelTrainer(CachingTrainer):
         jobs = unit.jobs
         lockstep_path = (
             alone
-            and all(j.split == jobs[0].split for j in jobs)
+            and loader_count(list(jobs)) == 1
             and len({j.epochs for j in jobs}) == 1
         )
         s = BucketBuilder(
@@ -1526,9 +1553,11 @@ def _native_bn(
     sub-model.
     """
     if running_mean is None or running_var is None:
+        # Without statistics it normalises with the batch, evaluating too. The
+        # kernel asked for eval without them reads a null pointer.
         with torch.amp.autocast("cuda", enabled=False):
             out, _, _ = torch.native_batch_norm(
-                x, weight, bias, None, None, training, momentum, eps
+                x, weight, bias, None, None, True, momentum, eps
             )
         return out
 
@@ -2368,6 +2397,114 @@ def _check_gating(s: _BucketState) -> None:
         )
 
 
+#: Steps between two looks at the loss scale. Reading it waits for the GPU, so
+#: not on every step.
+_SCALE_CHECK_EVERY = 50
+#: A scale nobody needs: fp16 gradients that only fit under it are above 6e7.
+#: Reaching it takes 26 overflows more than good runs, so somebody overflows
+#: whatever the scale, in its own forward.
+_SCALE_LOST = 2.0**-10
+#: Overflows under a lost scale, within ``_SCALE_CHECK_EVERY`` steps, that take
+#: a sub-model out. Not one: a single bad batch can happen to a healthy model.
+_OVERFLOWS_OUT = 3
+
+
+def _member_params(s: _BucketState, i: int) -> list[torch.Tensor]:
+    """Sub-model ``i``'s parameters, as views they can be written through."""
+    if s.multi._use_vmap:
+        return [p[i] for p in s.multi._vparams.values()]
+    return list(s.multi.models[i].parameters())
+
+
+def _member_grads(s: _BucketState, i: int) -> list[torch.Tensor]:
+    """Sub-model ``i``'s gradients, likewise. Those it has on this step."""
+    if s.multi._use_vmap:
+        stacked = [p.grad for p in s.multi._vparams.values()]
+        return [g[i] for g in stacked if g is not None]
+    own = [p.grad for p in s.multi.models[i].parameters()]
+    return [g for g in own if g is not None]
+
+
+def _amp_step(s: _BucketState, total: torch.Tensor) -> None:
+    """Backward and optimizer step under AMP, for all K sub-models.
+
+    The bucket has one loss scale and one ``found_inf``, so an overflow in one
+    sub-model skips the step for all. That is what a calibrating scale costs
+    now and then, but a sub-model that has diverged overflows at every scale,
+    and the rest would never train again. Alone, as in the other strategies,
+    it only stops itself.
+
+    So such a sub-model is taken out: its gradient is zeroed before the scaler
+    looks for overflows, and its weights are put back after the step, which is
+    where skipping every step would have left them. Until the scale is lost the
+    only cost is reading it every ``_SCALE_CHECK_EVERY`` steps.
+    """
+    assert s.scaler is not None
+    s.scaler.scale(total).backward()
+    if s.diverged:
+        with torch.no_grad():
+            for i in s.diverged:
+                for grad in _member_grads(s, i):
+                    grad.zero_()
+    overflowed = _overflowed(s) if s.watch_left else []
+    _clip_grads(s, s.scaler)
+    s.scaler.step(s.opt_fused)
+    if s.diverged:
+        with torch.no_grad():
+            for held in s.diverged.values():
+                for param, value in held:
+                    param.copy_(value)
+    s.scaler.update()
+    s.amp_steps += 1
+    if s.watch_left:
+        _watch(s, overflowed)
+    elif (
+        len(s.jobs) > 1
+        and s.amp_steps % _SCALE_CHECK_EVERY == 0
+        and s.scaler.get_scale() < _SCALE_LOST
+    ):
+        s.watch_left = _SCALE_CHECK_EVERY
+        s.overflows = [0] * len(s.jobs)
+
+
+@torch.no_grad()
+def _overflowed(s: _BucketState) -> list[int]:
+    """The sub-models whose gradients are not finite on this step."""
+    return [
+        i
+        for i in range(len(s.jobs))
+        if i not in s.diverged
+        and not all(bool(torch.isfinite(g).all()) for g in _member_grads(s, i))
+    ]
+
+
+@torch.no_grad()
+def _watch(s: _BucketState, overflowed: list[int]) -> None:
+    """Count who overflows under a lost scale, and take out who keeps at it.
+
+    The scale is held meanwhile: falling on, it would reach zero and make every
+    gradient NaN, the healthy ones included. Once somebody is taken out, or the
+    window ends with nobody to blame, it goes back to its initial value: left
+    low, gradients would underflow to zero for the thousands of steps it takes
+    to grow.
+    """
+    assert s.scaler is not None
+    for i in overflowed:
+        s.overflows[i] += 1
+    out = [i for i in overflowed if s.overflows[i] >= _OVERFLOWS_OUT]
+    for i in out:
+        s.diverged[i] = [(p, p.detach().clone()) for p in _member_params(s, i)]
+        s.out_at[i] = s.amp_steps
+        print(
+            f"  [WARN] [{s.jobs[i].job_id}/unified_model] diverged: its gradients "
+            "overflow at any loss scale. Its weights stay as they are and the "
+            "rest of the bucket goes on without it.",
+            flush=True,
+        )
+    s.watch_left = 0 if out else s.watch_left - 1
+    s.scaler.update(_SCALE_LOST if s.watch_left else s.scaler._init_scale)
+
+
 def _clip_grads(s: _BucketState, scaler: torch.amp.GradScaler | None) -> None:
     """Clip each sub-model's gradient norm, between backward and step.
 
@@ -2412,10 +2549,7 @@ def _lockstep_epoch(s: _BucketState, device: torch.device, epoch: int) -> None:
         if scaler is not None:
             with torch.amp.autocast(device_type):
                 total = lockstep_loss(multi(x), y)
-            scaler.scale(total).backward()
-            _clip_grads(s, scaler)
-            scaler.step(opt)
-            scaler.update()
+            _amp_step(s, total)
         else:
             total = lockstep_loss(multi(x), y)
             total.backward()
@@ -2484,11 +2618,18 @@ def _step_bucket(s: _BucketState, device: torch.device, single_bucket: bool) -> 
     def _finish_sub(i: int) -> None:
         s.finish_times[i] = s.clock.since_start()
         s.epoch_mask[i] = 0.0
+        s.active_count -= 1
+        if not s.multi._stat_gating:
+            # Every member finishes on this same fetch (_check_gating raises
+            # otherwise) and no step follows, so there is nothing to freeze.
+            # The optimizer may hold a single param_group for all K here, with
+            # no lr of sub-model i to zero: a bucket that could run lockstep
+            # but shares the dispatcher with another one.
+            return
         # Normalisation statistics are the case neither the mask nor the lr
         # covers: BatchNorm writes its buffers from the forward, and the
         # forward is exactly what has to keep running.
-        if s.multi._stat_gating:
-            s.multi.close_stat_gates(i)
+        s.multi.close_stat_gates(i)
         # The mask stops sub-model i contributing to the loss, so its gradient
         # becomes zero. That alone does not hold its weights still: momentum
         # keeps applying a velocity that decays only as momentum**n, Adam keeps
@@ -2497,21 +2638,13 @@ def _step_bucket(s: _BucketState, device: torch.device, single_bucket: bool) -> 
         # of those is scaled by lr, so zeroing it is what actually freezes the
         # member — the mask keeps the dispatched shape constant, the lr keeps
         # the weights still.
-        #
-        # Statistics: closed only where the bucket said a member can stop
-        # early. Where it said none can, everyone finishes on this same step
-        # and no forward follows, so there is nothing to close.
         if isinstance(s.opt_fused, _SlicedStacked):
             # Vectorised path: one param_group per sub-model inside the
             # stacked optimizer.
             s.opt_fused.freeze_sub(i)
-        elif not s.multi._use_vmap:
+        else:
             # Eager path with collapse=False: one param_group per sub-model.
             s.opt_fused.param_groups[i]["lr"] = 0.0
-        # The remaining case — vmap over a single param_group — cannot reach
-        # here: build_bucket_optimizer only collapses to one group when every
-        # member shares an epoch budget, and then no member finishes early.
-        s.active_count -= 1
 
     if s.shared_loader:
         # One DataLoader: same batch fed to all sub-models via forward(x).
@@ -2555,10 +2688,7 @@ def _step_bucket(s: _BucketState, device: torch.device, single_bucket: bool) -> 
                 with torch.amp.autocast(s.device_type):
                     yp = s.multi.forward(x)
                     total = _loss_fn(yp)
-                s.scaler.scale(total).backward()
-                _clip_grads(s, s.scaler)
-                s.scaler.step(s.opt_fused)
-                s.scaler.update()
+                _amp_step(s, total)
             else:
                 yp = s.multi.forward(x)
                 total = _loss_fn(yp)
@@ -2611,10 +2741,7 @@ def _step_bucket(s: _BucketState, device: torch.device, single_bucket: bool) -> 
                 with torch.amp.autocast(s.device_type):
                     yp = s.multi.forward_per_sub(X)
                     total = _loss_fn(yp)
-                s.scaler.scale(total).backward()
-                _clip_grads(s, s.scaler)
-                s.scaler.step(s.opt_fused)
-                s.scaler.update()
+                _amp_step(s, total)
             else:
                 yp = s.multi.forward_per_sub(X)
                 total = _loss_fn(yp)
@@ -2696,7 +2823,8 @@ def _finalize(
                     pid=os.getpid(),
                     train_metrics=train_metrics[i],
                     val_metrics=val_metrics[i],
-                    total_samples=s.sizes[i] * job.epochs,
+                    total_samples=_trained(s, i)[0],
+                    epochs_run=_trained(s, i)[1],
                     env=env_info,
                     seed=s.seeds[i],
                     measured=(
@@ -2707,6 +2835,19 @@ def _finalize(
                 )
             )
     return results
+
+
+def _trained(s: _BucketState, i: int) -> tuple[int, int]:
+    """The samples and epochs job ``i``'s row says it trained: its whole
+    budget, or up to where it was taken out for diverging (see _amp_step),
+    which the row then records as stopped early. One that had already
+    finished its own budget did not stop."""
+    epochs, steps = s.jobs[i].epochs, len(s.loaders[i])
+    out_at = s.out_at.get(i, epochs * steps)
+    if out_at >= epochs * steps:
+        return s.sizes[i] * epochs, epochs
+    whole, rest = divmod(out_at, steps)
+    return s.sizes[i] * whole + s.jobs[i].batch_size * rest, whole
 
 
 def _evaluate_one_by_one(
