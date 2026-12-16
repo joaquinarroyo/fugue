@@ -44,7 +44,13 @@ from torch.utils.data import DataLoader
 
 from fugue.core.options import Features, RunOptions
 from fugue.helpers.hardware import HardwareInfo
-from fugue.helpers.layout import Budget, Layout, plan_units, workers_for_concurrency
+from fugue.helpers.layout import (
+    Budget,
+    Layout,
+    LayoutPart,
+    plan_units,
+    workers_for_concurrency,
+)
 from fugue.helpers.registries import DatasetBundle, Registries
 from fugue.helpers.registry import Registry
 from fugue.helpers.safety import DEFAULT_SAFETY
@@ -52,7 +58,7 @@ from fugue.helpers.splitting import Splitter
 from fugue.helpers.stacked_optim import _SlicedStacked, build_bucket_optimizer
 from fugue.helpers.tasks import get_task
 from fugue.helpers.utils import Utils
-from fugue.strategies.base import Dispatcher, GroupClock
+from fugue.strategies.base import Dispatcher, RunContext
 from fugue.training.callbacks import ClockCallback
 from fugue.training.trainer import (
     CachingTrainer,
@@ -72,7 +78,6 @@ from fugue.training.trainer import (
 from fugue.training.worker import bootstrap
 
 if TYPE_CHECKING:
-    from fugue.core.workloads import WorkloadStrategy
     from fugue.helpers.tasks import StackedTaskOps
 
 
@@ -123,13 +128,14 @@ class UnifiedModelDispatcher(Dispatcher):
     def plan(
         self, jobs: list[JobSpec], budget: Budget, *, verbose: bool = True
     ) -> Layout:
-        """One process holding the K sub-models, or as many as fit.
+        """One process holding the K sub-models, or as many as fit: the parts
+        :meth:`execute` trains one after another, each with its workers.
 
         How many DataLoaders they need and how they fall into buckets is read
-        off ``jobs`` (:func:`_loaders_in`, :func:`group_by_homogeneity`), the
-        same as :meth:`dispatch` reads it; ``workers`` comes back per loader.
-        When the buckets do not fit together, ``units`` is the largest group
-        :func:`split_to_fit` leaves, which is what :meth:`dispatch` records.
+        off ``jobs`` (:func:`_loaders_in`, :func:`group_by_homogeneity`).
+        ``units`` and ``workers`` are the largest part's, which is what the
+        group records; ``parts`` is what runs, so ``fugue simulate`` predicts
+        the layout a live run trains and not a figure of its own.
 
         The inherited default charges each unit a full subprocess: it asks how
         many *processes* fit, and answers with a concurrency below K. That is
@@ -140,36 +146,88 @@ class UnifiedModelDispatcher(Dispatcher):
         host RAM.
         """
         K = len(jobs)
-        loaders = max(1, _loaders_in(jobs))
+        buckets = group_by_homogeneity(jobs)
+        if verbose:
+            sizes = [len(b) for b in buckets]
+            print(f"  [unified_model] {K} jobs → {len(buckets)} bucket(s) {sizes}")
+        parts: list[LayoutPart] = []
+
+        # Without a complete profile there is no VRAM total to compare against
+        # the card, so the fit check below cannot run. Train the lot in one go
+        # — or in chunks of --max-parallel, which is the knob for walking the
+        # chunk size down until it fits instead of measuring first.
         if missing := self.profile_gaps(jobs, budget):
-            return self.unprofiled_layout(
-                K, missing, loaders=loaders, cpus=budget.hardware.cpus, verbose=verbose
+            chunk = self._max_parallel or K
+            workers = self._workers(
+                self.unprofiled_plan(
+                    K, loaders=_loaders_in(jobs), cpus=budget.hardware.cpus
+                ).workers
             )
-        unit = self.unit_cost(jobs, budget)
-        sizes = split_to_fit(
-            [[unit.vram_mb] * len(b) for b in group_by_homogeneity(jobs)],
-            process_vram_mb=unit.process_vram_mb,
-            free_vram_mb=budget.hardware.vram_mb,
+            if verbose:
+                print(
+                    f"  [WARN] No complete profile for this workload under "
+                    f"{self.slug} (missing: {', '.join(missing)}): training "
+                    f"{min(chunk, K)}/{K} sub-models at once, "
+                    f"without a memory check."
+                )
+            for i in range(0, K, chunk):
+                parts.append(LayoutPart(tuple(jobs[i : i + chunk]), workers))
+            return _layout_of(parts, missing=tuple(missing))
+
+        if self._max_parallel is not None:
+            # Profiles exist, so each chunk still gets its worker count from the
+            # measured numbers; only how many sub-models share a process is
+            # overridden. Chunking by job index cuts across buckets, which is
+            # harmless: the trainer re-buckets whatever it is handed.
+            chunk = self._max_parallel
+            if verbose:
+                print(f"  [unified_model] --max-parallel={chunk}: chunking {K} jobs")
+            for i in range(0, K, chunk):
+                sub = jobs[i : i + chunk]
+                workers = self._process_workers(
+                    sub, budget, _loaders_in(sub), verbose=verbose
+                )
+                parts.append(LayoutPart(tuple(sub), workers))
+            return _layout_of(parts)
+
+        # One process for every bucket if they fit, the tensors of all K
+        # sub-models plus that process's own VRAM once; in parts if not.
+        whole = self.unit_cost(jobs, budget)  # complete: checked above
+        total_vram = _tensor_vram(jobs, budget) + whole.process_vram_mb
+        free_vram = budget.hardware.vram_mb
+        group_sizes = split_to_fit(
+            [[_tensor_vram([j], budget) for j in b] for b in buckets],
+            process_vram_mb=whole.process_vram_mb,
+            free_vram_mb=free_vram,
             safety=budget.hardware.vram_safety,
         )
-        together = K
-        if sizes is not None:
-            together = max(sizes)
-            # A loader per sub-model (CV folds) or one shared by the bucket.
-            loaders = together if loaders >= K else 1
-        layout = plan_units(
-            unit,
-            budget.hardware,
-            gpu_index=budget.gpu_index,
-            max_jobs=1,
-            num_workers=None,
-            verbose=verbose,
-            vram_mb=unit.vram_mb * together,
-            loaders=loaders,
-        )
-        # `units` is the concurrency the caller reads. One process, but the
-        # unit this strategy is measured in is the sub-model it holds.
-        return Layout(self._capped(K) or together, self._workers(layout.workers))
+        if free_vram is None and verbose:
+            # Together, as any group whose memory nobody can check.
+            print(
+                f"  [WARN] free VRAM on GPU {budget.gpu_index} cannot be read: "
+                f"training all {K} sub-models at once without checking that "
+                f"the {total_vram:.0f} MB they need fit."
+            )
+        if group_sizes is None:
+            workers = self._process_workers(
+                jobs, budget, _loaders_in(jobs), verbose=verbose
+            )
+            parts.append(LayoutPart(tuple(jobs), workers))
+        else:
+            if verbose:
+                print(
+                    f"  [unified_model] all buckets need {total_vram:.0f} MB "
+                    f"and {free_vram:.0f} MB are free — training the buckets one "
+                    f"after another, in groups of at most {group_sizes}"
+                )
+            for b, size in zip(buckets, group_sizes, strict=True):
+                for i in range(0, len(b), size):
+                    part = b[i : i + size]
+                    workers = self._process_workers(
+                        part, budget, loader_count(part), verbose=verbose
+                    )
+                    parts.append(LayoutPart(tuple(part), workers))
+        return _layout_of(parts)
 
     @classmethod
     def unprofiled_plan(
@@ -180,7 +238,14 @@ class UnifiedModelDispatcher(Dispatcher):
             K, workers_for_concurrency(1, loaders, cpus=cpus), estimated=False
         )
 
-    def _process_workers(self, sub: list[JobSpec], budget: Budget, loaders: int) -> int:
+    def _process_workers(
+        self,
+        sub: list[JobSpec],
+        budget: Budget,
+        loaders: int,
+        *,
+        verbose: bool = True,
+    ) -> int:
         """Workers per loader for one process training ``sub`` together.
 
         Its VRAM is the sum of the sub-models' tensors plus one process's own
@@ -193,40 +258,23 @@ class UnifiedModelDispatcher(Dispatcher):
             gpu_index=budget.gpu_index,
             max_jobs=1,
             num_workers=None,
-            verbose=True,
-            vram_mb=_tensor_vram(sub),
+            verbose=verbose,
+            vram_mb=_tensor_vram(sub, budget),
             loaders=loaders,
         )
         return self._workers(layout.workers)
 
-    def dispatch(
-        self,
-        jobs: list[JobSpec],
-        gpu_index: int,
-        seed: int,
-        *,
-        workload: WorkloadStrategy | None = None,
-    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        """
-        Execute jobs by dispatching to the ensemble or per-model path
-        depending on the workload type recorded in the registry.
+    def start(self, run: RunContext) -> None:
+        """Refuse a group the unified model cannot batch, before anything runs.
 
-        Args:
-            jobs: List of JobSpec instances to execute
-            gpu_index: CUDA device index to use
-            seed: Base random seed for reproducibility
-
-        Returns:
-            Tuple of (results list, group_metrics dict)
+        The batched kernels have a branch per task and, until this check
+        existed, a final ``else`` that treated anything unrecognised as
+        classification: a task nobody vectorised was not refused, it was
+        scored with argmax against a cross-entropy loss. Ask up front.
         """
-        if not jobs:
+        if not run.jobs:
             raise ValueError("No jobs to execute")
-
-        # The batched kernels below have a branch per task and, until this
-        # check existed, a final ``else`` that treated anything unrecognised as
-        # classification: a task nobody vectorised was not refused, it was
-        # scored with argmax against a cross-entropy loss. Ask up front.
-        for job in jobs:
+        for job in run.jobs:
             if not get_task(job.task).vectorised:
                 raise ValueError(
                     f"task {job.task!r} has no vectorised implementation, so the "
@@ -234,160 +282,56 @@ class UnifiedModelDispatcher(Dispatcher):
                     f"another executor."
                 )
 
-        K_total = len(jobs)
+    def execute(self, units: list[Unit], run: RunContext) -> list[dict[str, Any]]:
+        """Train the plan's parts one after another, each in this process.
 
-        # Build the execution plan: list of (sub_jobs, num_workers, trainer).
-        # _BucketState detects shared-split buckets (ensemble, same-split HPO)
-        # and uses a single DataLoader automatically.
-        plan: list[tuple[list[JobSpec], int, Any]] = []
-
-        buckets = group_by_homogeneity(jobs)
-        sizes = [len(b) for b in buckets]
-        print(f"  [unified_model] {K_total} jobs → {len(buckets)} bucket(s) {sizes}")
-
-        # Without a complete profile there is no VRAM total to compare against
-        # the card, so the fit check below cannot run. Train the lot in one go
-        # — or in chunks of --max-parallel, which is the knob for walking the
-        # chunk size down until it fits instead of measuring first.
-        budget = self.budget(gpu_index)
-        if missing := self.profile_gaps(jobs, budget):
-            chunk = self._max_parallel or K_total
-            workers = self._workers(
-                self.unprofiled_plan(K_total, loaders=_loaders_in(jobs)).workers
-            )
-            print(
-                f"  [WARN] No complete profile for this workload under "
-                f"{self.slug} (missing: {', '.join(missing)}): training "
-                f"{min(chunk, K_total)}/{K_total} sub-models at once, "
-                f"without a memory check."
-            )
-            for i in range(0, K_total, chunk):
-                plan.append((jobs[i : i + chunk], workers, UnifiedModelTrainer))
-            return self._execute_subgrouped(jobs, gpu_index, seed, plan)
-
-        if self._max_parallel is not None:
-            # Profiles exist, so each chunk still gets its worker count from the
-            # measured numbers; only how many sub-models share a process is
-            # overridden. Chunking by job index cuts across buckets, which is
-            # harmless: the trainer re-buckets whatever it is handed.
-            chunk = self._max_parallel
-            print(f"  [unified_model] --max-parallel={chunk}: chunking {K_total} jobs")
-            for i in range(0, K_total, chunk):
-                sub = jobs[i : i + chunk]
-                workers = self._process_workers(sub, budget, _loaders_in(sub))
-                plan.append((sub, workers, UnifiedModelTrainer))
-            return self._execute_subgrouped(jobs, gpu_index, seed, plan)
-
-        # One process for every bucket if they fit, the tensors of all K
-        # sub-models plus that process's own VRAM once; in parts if not.
-        whole = self.unit_cost(jobs, budget)  # complete: checked above
-        total_vram = _tensor_vram(jobs) + whole.process_vram_mb
-        free_vram = budget.hardware.vram_mb
-        group_sizes = split_to_fit(
-            [[_tensor_vram([j]) for j in b] for b in buckets],
-            process_vram_mb=whole.process_vram_mb,
-            free_vram_mb=free_vram,
-            safety=budget.hardware.vram_safety,
-        )
-        if free_vram is None:
-            # Together, as any group whose memory nobody can check.
-            print(
-                f"  [WARN] free VRAM on GPU {gpu_index} cannot be read: training "
-                f"all {K_total} sub-models at once without checking that the "
-                f"{total_vram:.0f} MB they need fit."
-            )
-        if group_sizes is None:
-            workers = self._process_workers(jobs, budget, _loaders_in(jobs))
-            plan.append((jobs, workers, UnifiedModelTrainer))
-        else:
-            print(
-                f"  [unified_model] all buckets need {total_vram:.0f} MB "
-                f"and {free_vram:.0f} MB are free — training the buckets one "
-                f"after another, in groups of at most {group_sizes}"
-            )
-            for b, size in zip(buckets, group_sizes, strict=True):
-                for i in range(0, len(b), size):
-                    part = b[i : i + size]
-                    workers = self._process_workers(part, budget, loader_count(part))
-                    plan.append((part, workers, UnifiedModelTrainer))
-
-        return self._execute_subgrouped(jobs, gpu_index, seed, plan)
-
-    def _execute_subgrouped(
-        self,
-        all_jobs: list[JobSpec],
-        gpu_index: int,
-        seed: int,
-        plan: list[tuple[list[JobSpec], int, Any]],
-    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        """Run each (bucket, num_workers, trainer class) tuple in ``plan``
-        sequentially and aggregate group metrics.
-
-        Each tuple represents one structurally-coherent group of sub-models.
-        Buckets share the single GPUMonitor and the single CUDA context — only
-        the model/loader/optimizer state is reset between buckets.
+        Each part trains its buckets together (:func:`train_together`); parts
+        share the group's clock, its device monitor and the CUDA context, and
+        only the model, loader and optimizer state is reset between them.
+        ``units`` are the group's jobs one by one, each with its seed: a job
+        keeps the seed it has under every strategy wherever bucketing puts it.
         """
-        group_id = self.new_group_id()
-        K_total = len(all_jobs)
-
-        group = GroupClock(gpu_index)
-        group.start()
-
-        # Bucketing reorders jobs, so a sequential seed_offset would assign
-        # job j_2 a seed of seed+0 inside its bucket instead of seed+2 like
-        # mp/ray do. Map each job back to its original index for reproducible
-        # cross-executor comparisons.
-        original_idx = {id(j): i for i, j in enumerate(all_jobs)}
-
+        seed_of = {id(u.jobs[0]): u.seeds[0] for u in units}
         # Normalised once against --compile (the bucket cannot run streams
         # under CUDA Graph capture): the trainers run these and the column
         # records them, so what is recorded is what ran.
-        features = _as_run(self._features, bool(all_jobs[0].compile))
-
-        results: list[dict[str, Any]] = []
-        try:
-            for part, nw, trainer_cls in plan:
-                seed_of = {id(j): seed + original_idx[id(j)] for j in part}
-                # The part's units: one per bucket of homogeneous jobs.
-                units = [
-                    Unit(tuple(b), tuple(seed_of[id(j)] for j in b))
-                    for b in group_by_homogeneity(part)
-                ]
-                trainer = trainer_cls(
-                    UnitOptions(gpu_index=gpu_index, num_workers=nw),
-                    features=features,
-                )
-                results.extend(
-                    train_together(trainer, units, first_seed=seed_of[id(part[0])])
-                )
-                gc.collect()
-        finally:
-            T_group = group.stop()
-        gpu_group = group.summary()
-
-        # Group-level metrics report the largest bucket as max_parallel
-        # (peak co-resident sub-models) and the workers used for it.
-        biggest = max(plan, key=lambda p: len(p[0]))
-        K_eff = len(biggest[0])
-        num_workers = biggest[1]
-
-        return results, self.finish(
-            all_jobs,
-            results,
-            group_id=group_id,
-            T_group=T_group,
-            units=K_eff,
-            workers=num_workers,
-            gpu_group=gpu_group,
+        features = _as_run(self._features, bool(units[0].jobs[0].compile))
+        run.record(
             # Sub-models, not jobs: a bucket trains several at once.
-            K=K_total,
+            K=len(units),
             # Which extensions were on, so a later read can compare full
             # against baseline against one-feature runs without the flags that
-            # produced them. Declared in this executor's spec as ``records``;
-            # it used to be assigned onto the dict afterwards, which is a
-            # mechanism no other executor could reach.
+            # produced them. Declared in this strategy's spec as ``records``.
             features=features.csv(),
         )
+        results: list[dict[str, Any]] = []
+        for part in run.layout.parts:
+            # The part's units: one per bucket of homogeneous jobs.
+            buckets = [
+                Unit(tuple(b), tuple(seed_of[id(j)] for j in b))
+                for b in group_by_homogeneity(list(part.jobs))
+            ]
+            trainer = UnifiedModelTrainer(
+                run.unit_options(num_workers=part.workers), features=features
+            )
+            results.extend(
+                train_together(trainer, buckets, first_seed=seed_of[id(part.jobs[0])])
+            )
+            gc.collect()
+        return results
+
+
+def _layout_of(parts: list[LayoutPart], *, missing: tuple[str, ...] = ()) -> Layout:
+    """The layout of ``parts``: the largest part's figures, which the group
+    records as its concurrency (peak co-resident sub-models) and workers."""
+    biggest = max(parts, key=lambda p: len(p.jobs))
+    return Layout(
+        len(biggest.jobs),
+        biggest.workers,
+        estimated=not missing,
+        missing=missing,
+        parts=tuple(parts),
+    )
 
 
 def train_together(
@@ -1431,11 +1375,13 @@ def loader_count(jobs: list[JobSpec]) -> int:
     return 1 if all(j.split.same_partition_as(ref) for j in jobs) else len(jobs)
 
 
-def _tensor_vram(jobs: list[JobSpec]) -> float:
-    """Profiled tensor VRAM of ``jobs`` trained together: one ``vram_mb`` each."""
+def _tensor_vram(jobs: list[JobSpec], budget: Budget) -> float:
+    """Profiled tensor VRAM of ``jobs`` trained together: one ``vram_mb`` each,
+    from the profiles ``budget`` reads."""
+    profiles = budget.profiles_for(jobs)
     total = 0.0
     for j in jobs:
-        profile = Registries.profile_for(j.model, j.dataset)
+        profile = profiles[Registries.pair_key(j.model, j.dataset)]
         assert profile is not None  # only called on a complete profile
         total += float(profile["vram_mb"])
     return total

@@ -338,7 +338,12 @@ def test_buckets_that_do_not_fit_are_split() -> None:
 def test_the_prediction_is_the_layout_that_runs(
     registry, monkeypatch: pytest.MonkeyPatch, free: float, kind: str
 ) -> None:
-    """``fugue simulate`` asks ``plan``; ``dispatch`` builds its own plan."""
+    """``fugue simulate`` asks ``plan``; a live run trains the layout it plans.
+
+    The run used to re-plan inside ``dispatch`` on its own, so the prediction
+    and what ran could drift. Now both are ``plan()``: the run's layout, read
+    by ``execute``, has to be the one simulate prints.
+    """
     from fugue.helpers import hardware
     from fugue.helpers import layout as layout_module
 
@@ -347,20 +352,23 @@ def test_the_prediction_is_the_layout_that_runs(
     monkeypatch.setattr(hardware, "get_free_vram_mb", lambda gpu_index=0: free)
     monkeypatch.setattr(layout_module, "get_available_ram_mb", lambda: box.ram_mb)
     monkeypatch.setattr(layout_module.os, "cpu_count", lambda: box.cpus)
-    plans: list = []
+    ran: list[Layout] = []
 
-    def capture(self, jobs, gpu_index, seed, plan):
-        plans.extend(plan)
-        return [], {}
+    def capture(self, units, run):
+        ran.append(run.layout)
+        return []
 
-    monkeypatch.setattr(UnifiedModelDispatcher, "_execute_subgrouped", capture)
+    monkeypatch.setattr(UnifiedModelDispatcher, "execute", capture)
+    monkeypatch.setattr(UnifiedModelDispatcher, "finish", lambda self, *a, **k: {})
     jobs = [
         dataclasses.replace(j, split=SplitSpec(kind=kind, split_id=i, k=5))
         for i, j in enumerate(_jobs(5))
     ]
     UnifiedModelDispatcher().dispatch(jobs, 0, 0)
-    assert [j for part, _, _ in plans for j in part] == jobs
+    [live] = ran
+    assert [j for part in live.parts for j in part.jobs] == jobs
 
     predicted = UnifiedModelDispatcher().plan(jobs, Budget(box), verbose=False)
-    biggest = max(plans, key=lambda p: len(p[0]))
-    assert predicted == Layout(units=len(biggest[0]), workers=biggest[1])
+    assert predicted == live
+    biggest = max(live.parts, key=lambda p: len(p.jobs))
+    assert (predicted.units, predicted.workers) == (len(biggest.jobs), biggest.workers)

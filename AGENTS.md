@@ -91,8 +91,11 @@ model's loops fire the same hooks. A group runs through one fixed sequence,
 `run_group()` (`src/fugue/strategies/base.py`): `start()`, the plan (once,
 lazily, through `RunContext.plan()`), the group's `GroupClock`, `execute()`,
 `stop()` whatever happened, then `finish()`. A strategy written as `execute()`
-gets the clock, the plan and the group row from it; mp, ray and the unified
-model still override `dispatch()` whole until they are ported (#1). Every
+gets the clock, the plan and the group row from it; mp and ray still
+override `dispatch()` whole until they are ported (#1). A plan that cuts the
+group into stretches run one after another says so in `Layout.parts` (the
+unified model's buckets when they do not fit together), so `fugue simulate`
+reads the layout that runs. Every
 training process starts through `src/fugue/training/worker.py`: `bootstrap()`
 then `run_unit(slug, unit, opts)` — a child gets the slug, not the class.
 

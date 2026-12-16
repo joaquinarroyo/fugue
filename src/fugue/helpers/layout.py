@@ -140,18 +140,33 @@ class ProfileBudget:
 
 
 @dataclass(frozen=True)
+class LayoutPart:
+    """One stretch of a group a strategy trains on its own: ``jobs`` together,
+    with ``workers`` per loader. The parts of a group run one after another."""
+
+    jobs: tuple[JobSpec, ...]
+    workers: int
+
+
+@dataclass(frozen=True)
 class Layout:
     """What a strategy runs for a group: ``units`` at once, ``workers`` per loader.
 
     ``estimated`` is False when the profile was incomplete for the strategy
     and the layout is its fallback (every unit at once, unchecked);
     ``missing`` then names what the profile lacks, as ``key.field``.
+
+    ``parts`` is for a strategy that cuts the group into stretches trained one
+    after another (the unified model, when its buckets do not fit together);
+    empty otherwise. ``units`` and ``workers`` are then the largest part's,
+    which is what the group records.
     """
 
     units: int
     workers: int
     estimated: bool = True
     missing: tuple[str, ...] = ()
+    parts: tuple[LayoutPart, ...] = ()
 
 
 @dataclass(frozen=True)
