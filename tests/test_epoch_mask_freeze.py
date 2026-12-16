@@ -29,8 +29,13 @@ import pytest
 import torch
 
 from fugue.helpers.splitting import SplitSpec
-from fugue.helpers.stacked_optim import StackedAdam, StackedSGD, _SlicedStacked
-from fugue.strategies.unified_model import MultiModel, _build_bucket_optimizer
+from fugue.helpers.stacked_optim import (
+    StackedAdam,
+    StackedSGD,
+    _SlicedStacked,
+    build_bucket_optimizer,
+)
+from fugue.strategies.unified_model import MultiModel
 from fugue.training.trainer import JobSpec
 
 K = 3
@@ -65,7 +70,7 @@ def test_uniform_bucket_keeps_the_single_group_optimizer() -> None:
     """Nothing can finish early, so the fast path stays. This is the shape of
     every bucket in the published campaign."""
     jobs = [_job(epochs=5) for _ in range(K)]
-    opt = _build_bucket_optimizer(jobs, _multi(), CPU)
+    opt = build_bucket_optimizer(jobs, _multi())
     assert not isinstance(opt, _SlicedStacked)
     assert len(opt.param_groups) == 1
 
@@ -73,19 +78,19 @@ def test_uniform_bucket_keeps_the_single_group_optimizer() -> None:
 def test_differing_epochs_switch_to_the_per_member_optimizer() -> None:
     """The knob that freezes a finished member only exists on this path."""
     jobs = [_job(epochs=5), _job(epochs=5), _job(epochs=10)]
-    opt = _build_bucket_optimizer(jobs, _multi(), CPU)
+    opt = build_bucket_optimizer(jobs, _multi())
     assert isinstance(opt, _SlicedStacked)
 
 
 def test_differing_hyperparameters_still_switch() -> None:
     jobs = [_job(lr=0.1), _job(lr=0.2), _job(lr=0.3)]
-    assert isinstance(_build_bucket_optimizer(jobs, _multi(), CPU), _SlicedStacked)
+    assert isinstance(build_bucket_optimizer(jobs, _multi()), _SlicedStacked)
 
 
 @pytest.mark.parametrize("optimizer", ["sgd", "adam", "adamw"])
 def test_routing_holds_for_every_supported_optimizer(optimizer: str) -> None:
     jobs = [_job(epochs=5, optimizer=optimizer), _job(epochs=9, optimizer=optimizer)]
-    opt = _build_bucket_optimizer(jobs, _multi(k=2), CPU)
+    opt = build_bucket_optimizer(jobs, _multi(k=2))
     assert isinstance(opt, _SlicedStacked)
 
 
@@ -97,7 +102,7 @@ def test_the_vectorised_optimizer_takes_only_the_stacked_parameters() -> None:
     does not."""
     multi = _multi()
     jobs = [_job(epochs=5), _job(epochs=5), _job(epochs=10)]
-    opt = _build_bucket_optimizer(jobs, multi, CPU)
+    opt = build_bucket_optimizer(jobs, multi)
 
     stacked = {id(p) for p in multi._vparams.values()}
     taken = {id(p) for group in opt.param_groups for p in group["params"]}
@@ -111,7 +116,7 @@ def test_a_small_output_head_does_not_break_the_bucket() -> None:
     used to raise IndexError while building its optimizer."""
     multi = MultiModel([torch.nn.Linear(8, 1) for _ in range(4)], task="regression")
     jobs = [_job(epochs=e, task="regression") for e in (2, 4, 6, 8)]
-    opt = _build_bucket_optimizer(jobs, multi, CPU)
+    opt = build_bucket_optimizer(jobs, multi)
     assert isinstance(opt, _SlicedStacked)
     opt.freeze_sub(0)
 

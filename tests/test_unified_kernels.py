@@ -21,13 +21,17 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
+from fugue.helpers.tasks import get_task
 from fugue.strategies.unified_model import (
     MultiModel,
     _evaluate_per_model,
-    _multi_loss,
-    _unfused_loss,
-    _vectorized_loss,
 )
+
+
+def _ops(task: str):
+    """The task's K-sub-model kernels (what the unified model's steps call)."""
+    return get_task(task).stacked_ops()
+
 
 CPU = torch.device("cpu")
 K, B, C, S, V = 3, 4, 5, 6, 7
@@ -55,7 +59,7 @@ def _sum(terms: Iterable[torch.Tensor]) -> torch.Tensor:
 def test_unfused_classification_shared_target() -> None:
     yp, y = torch.randn(K, B, C), torch.randint(0, C, (B,))
     expected = _sum(F.cross_entropy(yp[i], y) for i in range(K))
-    assert _unfused_loss(yp, y, None, "classification").item() == pytest.approx(
+    assert _ops("classification").unfused_loss(yp, y, None).item() == pytest.approx(
         expected.item(), rel=1e-6
     )
 
@@ -64,7 +68,7 @@ def test_unfused_classification_per_sub_target_with_mask() -> None:
     yp, y = torch.randn(K, B, C), torch.randint(0, C, (K, B))
     mask = torch.tensor([1.0, 0.0, 1.0])
     expected = _sum(F.cross_entropy(yp[i], y[i]) * mask[i] for i in range(K))
-    assert _unfused_loss(yp, y, mask, "classification").item() == pytest.approx(
+    assert _ops("classification").unfused_loss(yp, y, mask).item() == pytest.approx(
         expected.item(), rel=1e-6
     )
 
@@ -72,13 +76,13 @@ def test_unfused_classification_per_sub_target_with_mask() -> None:
 def test_unfused_regression_shared_and_per_sub() -> None:
     yp, y = torch.randn(K, B), torch.randn(B)
     shared = _sum(F.mse_loss(yp[i], y) for i in range(K))
-    assert _unfused_loss(yp, y, None, "regression").item() == pytest.approx(
+    assert _ops("regression").unfused_loss(yp, y, None).item() == pytest.approx(
         shared.item(), rel=1e-6
     )
 
     y_per = torch.randn(K, B)
     per = _sum(F.mse_loss(yp[i], y_per[i]) for i in range(K))
-    assert _unfused_loss(yp, y_per, None, "regression").item() == pytest.approx(
+    assert _ops("regression").unfused_loss(yp, y_per, None).item() == pytest.approx(
         per.item(), rel=1e-6
     )
 
@@ -88,7 +92,7 @@ def test_unfused_language_modeling_flattens_tokens() -> None:
     expected = _sum(
         F.cross_entropy(yp[i].reshape(B * S, V), y.reshape(B * S)) for i in range(K)
     )
-    assert _unfused_loss(yp, y, None, "language_modeling").item() == pytest.approx(
+    assert _ops("language_modeling").unfused_loss(yp, y, None).item() == pytest.approx(
         expected.item(), rel=1e-6
     )
 
@@ -107,8 +111,8 @@ def test_fused_matches_unfused_for_every_task() -> None:
         ("language_modeling", torch.randn(K, B, S, V), torch.randint(0, V, (B, S))),
     ]
     for task, yp, y in cases:
-        fused = _vectorized_loss(yp, y, None, task)
-        unfused = _unfused_loss(yp, y, None, task)
+        fused = _ops(task).fused_loss(yp, y, None)
+        unfused = _ops(task).unfused_loss(yp, y, None)
         assert fused.item() == pytest.approx(unfused.item(), rel=1e-5), task
 
 
@@ -116,7 +120,7 @@ def test_fused_mask_zeroes_finished_sub_models() -> None:
     yp, y = torch.randn(K, B, C), torch.randint(0, C, (K, B))
     mask = torch.tensor([1.0, 0.0, 1.0])
     expected = _sum(F.cross_entropy(yp[i], y[i]) * mask[i] for i in range(K))
-    assert _vectorized_loss(yp, y, mask, "classification").item() == pytest.approx(
+    assert _ops("classification").fused_loss(yp, y, mask).item() == pytest.approx(
         expected.item(), rel=1e-5
     )
 
@@ -124,16 +128,16 @@ def test_fused_mask_zeroes_finished_sub_models() -> None:
 # ── Lockstep loss (shared target, ensemble fast path) ────────────────────────
 
 
-def test_multi_loss_matches_the_per_sub_model_mean() -> None:
+def test_lockstep_loss_matches_the_per_sub_model_mean() -> None:
     yp, y = torch.randn(K, B, C), torch.randint(0, C, (B,))
     expected = _sum(F.cross_entropy(yp[i], y) for i in range(K))
-    assert _multi_loss(yp, y, "classification").item() == pytest.approx(
+    assert _ops("classification").lockstep_loss(yp, y).item() == pytest.approx(
         expected.item(), rel=1e-5
     )
 
     ypr, yr = torch.randn(K, B), torch.randn(B)
     expected_r = _sum(((ypr[i] - yr) ** 2).mean() for i in range(K))
-    assert _multi_loss(ypr, yr, "regression").item() == pytest.approx(
+    assert _ops("regression").lockstep_loss(ypr, yr).item() == pytest.approx(
         expected_r.item(), rel=1e-5
     )
 

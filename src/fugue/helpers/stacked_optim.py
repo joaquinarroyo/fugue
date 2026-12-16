@@ -33,10 +33,17 @@ separate bucket, exactly like ``batch_size`` or the architecture.
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
 
 import torch
 from torch.optim import Optimizer
+
+from fugue.helpers.optimizers import build_optimizer, get_optimizer
+
+if TYPE_CHECKING:
+    from fugue.strategies.unified_model import MultiModel
+    from fugue.training.trainer import JobSpec
 
 # Flags that cannot be vectorised: they change the shape of the update.
 NON_VECTORISABLE_FLAGS = ("nesterov", "amsgrad")
@@ -272,3 +279,155 @@ class StackedAdam(_SlicedStacked):
         ]
         cls = torch.optim.AdamW if hp["decoupled"] else torch.optim.Adam
         return cls(groups, lr=float(hp["lr"][0]), fused=self._fused_ok())
+
+
+# ── A bucket's optimizer ────────────────────────────────────────────────────
+#
+# Which of the two forms a unified-model bucket gets, and over which tensors.
+# Duck-typed on the bucket's MultiModel (``_use_vmap``, ``_vparams``,
+# ``models``) so this module does not import the strategy that uses it.
+
+
+def build_stacked_optimizer(
+    jobs: Sequence[JobSpec],
+    multi: MultiModel,
+    name: str,
+) -> Optimizer:
+    """Optimizer over stacked params when the bucket's hyperparameters differ.
+
+    Only reached from the vmap path when the jobs do not agree on ``lr`` or
+    ``optimizer_kwargs`` -- in practice, HPO sweeping a numeric hyperparameter.
+    Each such value becomes a length-K vector broadcast over the stacking
+    dimension; see ``helpers.stacked_optim``.
+
+    Flags that change the update rule rather than scale it cannot be
+    vectorised, so a bucket whose jobs disagree on them is rejected outright
+    rather than silently resolved to the first job's value -- which is the bug
+    this whole path exists to fix.
+    """
+    # ``_vparams``, not ``multi.parameters()``: assigning the template module
+    # to ``multi._base`` registers it as a submodule, so its UNSTACKED
+    # parameters come along. Slicing those per sub-model is meaningless -- the
+    # optimizer would index the template's output dimension as if it were the
+    # stacking one -- and it raises IndexError outright whenever K exceeds that
+    # dimension, which is any small head (an MLP regressing to one output, a
+    # classifier over few classes) in a bucket of more than a couple of jobs.
+    params = list(multi._vparams.values())
+    device, dtype = params[0].device, params[0].dtype
+    kwargs_per_job = [dict(j.optimizer_kwargs) for j in jobs]
+
+    for flag in NON_VECTORISABLE_FLAGS:
+        values = {bool(kw.get(flag, False)) for kw in kwargs_per_job}
+        if len(values) > 1:
+            raise ValueError(
+                f"Jobs in one bucket disagree on {flag!r}, which changes the "
+                "update rule and cannot be vectorised. Split the bucket by "
+                f"{flag!r} (as is already done for batch_size and optimizer)."
+            )
+
+    def vec(key: str, default: float) -> torch.Tensor:
+        return per_submodel_tensor(
+            [float(kw.get(key, default)) for kw in kwargs_per_job], device, dtype
+        )
+
+    lr = per_submodel_tensor([float(j.lr) for j in jobs], device, dtype)
+
+    # Which optimizers have a stacked form is declared in the registry next to
+    # the per-job ones, so an optimizer cannot exist for seq/MPS/Ray and be
+    # missing here — that asymmetry is how the two halves of a comparison stop
+    # being the same experiment.
+    builder = get_optimizer(name).stacked_builder()
+    return builder(
+        name=name,
+        params=params,
+        lr=lr,
+        vec=vec,
+        kwargs_per_job=kwargs_per_job,
+        device=device,
+        dtype=dtype,
+    )
+
+
+def build_bucket_optimizer(
+    jobs: Sequence[JobSpec],
+    multi: MultiModel,
+    *,
+    collapse: bool = True,
+) -> Optimizer:
+    """Build a bucket-wide optimizer through the shared builder (fused on CUDA).
+
+    The param_group layout is the unified model's own business; the optimizer
+    implementation is not, and comes from ``build_optimizer`` like every other
+    executor's.
+
+    When ``multi._use_vmap`` is ``True`` (K > 1 homogeneous bucket), the
+    stacked parameters live directly on ``multi`` (via ``_vparams``), so
+    they are accessed through ``multi.parameters()``.  A single param_group
+    is used when every job in the bucket shares its hyperparameters *and* its
+    epoch budget: nothing then needs a per-sub-model knob.
+
+    When the budgets differ, the vectorised optimizer is used instead, even
+    if the hyperparameters match.  A member that runs out of epochs early is
+    masked out of the loss, which zeroes its gradient — but a zero gradient
+    does not stop an optimizer that carries state.  Momentum keeps applying a
+    decaying velocity, Adam keeps stepping from its moving averages, and
+    AdamW's decoupled weight decay does not involve the gradient at all.
+    Freezing such a member needs its own ``lr``, and a single param_group over
+    stacked tensors has no way to express one.
+
+    When ``multi._use_vmap`` is ``False`` (K == 1), the original per-sub-model
+    param_group layout is used:
+
+    * ``collapse=True`` — when all jobs share ``lr`` and ``optimizer_kwargs``,
+      all parameters merge into a single ``param_group``.
+    * ``collapse=False`` — one ``param_group`` per sub-model; used for CV/HPO
+      where per-sub-model ``lr=0`` freeze-on-finish is needed.
+    """
+    name = jobs[0].optimizer.lower()
+    first_lr = jobs[0].lr
+    first_kwargs = dict(jobs[0].optimizer_kwargs)
+
+    if multi._use_vmap:
+        # Stacked params leave no way to give each sub-model its own
+        # param_group: every tensor covers all K at once. As long as the jobs
+        # in the bucket share their hyperparameters -- ensemble and CV -- a
+        # single param_group with PyTorch's fused kernels is enough. When they
+        # differ -- HPO sweeping lr -- they must be vectorised, or the sweep
+        # silently collapses onto the first job's values.
+        uniform_hparams = all(
+            j.lr == first_lr and dict(j.optimizer_kwargs) == first_kwargs for j in jobs
+        )
+        # Differing epoch budgets mean the epoch mask can fire, which needs a
+        # per-sub-model lr to freeze the finished member — see the docstring.
+        uniform_epochs = len({j.epochs for j in jobs}) == 1
+        if not uniform_hparams or not uniform_epochs:
+            return build_stacked_optimizer(jobs, multi, name)
+
+        # ``_vparams``, not ``multi.parameters()``: the latter also yields the
+        # unstacked template's parameters (see build_stacked_optimizer), which
+        # never get a gradient -- and now that momentum buffers are created up
+        # front, they would have cost a whole model of zeros in VRAM.
+        vmap_params: list[dict[str, Any]] = [
+            {"params": list(multi._vparams.values()), "lr": first_lr, **first_kwargs}
+        ]
+        return build_optimizer(name, vmap_params, lr=first_lr)
+
+    models = list(multi.models)
+    all_same = all(
+        j.lr == first_lr and dict(j.optimizer_kwargs) == first_kwargs for j in jobs
+    )
+    if collapse and all_same:
+        all_params: list[torch.nn.Parameter] = []
+        for m in models:
+            all_params.extend(m.parameters())
+        param_groups: list[dict[str, Any]] = [
+            {"params": all_params, "lr": first_lr, **first_kwargs}
+        ]
+    else:
+        param_groups = [
+            {"params": list(m.parameters()), "lr": j.lr, **dict(j.optimizer_kwargs)}
+            for j, m in zip(jobs, models)
+        ]
+    # The same builder as every other executor: fused on CUDA, whatever path
+    # this bucket takes (dispatcher or lockstep).
+    return build_optimizer(name, param_groups, lr=first_lr)

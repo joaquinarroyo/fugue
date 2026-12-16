@@ -13,7 +13,14 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from fugue.helpers.stacked_optim import StackedAdam, StackedSGD, per_submodel_tensor
-from fugue.strategies.unified_model import MultiModel, _vectorized_loss
+from fugue.helpers.tasks import get_task
+from fugue.strategies.unified_model import MultiModel
+
+
+def _ops(task: str):
+    """The task's K-sub-model kernels (what the unified model's steps call)."""
+    return get_task(task).stacked_ops()
+
 
 # ---------------------------------------------------------------------------
 # Tiny MLP fixture
@@ -307,7 +314,7 @@ def _stacked_grads(
     multi = MultiModel([copy.deepcopy(n) for n in nets], task="classification")
     assert multi._use_vmap
     multi.train()
-    _vectorized_loss(multi.forward_per_sub(xs), ys, None, "classification").backward()
+    _ops("classification").fused_loss(multi.forward_per_sub(xs), ys, None).backward()
     grads = {}
     for name, param in multi._vparams.items():
         assert param.grad is not None, name
@@ -374,7 +381,7 @@ def test_fused_training_matches_isolated_training(kind: str, batchnorm: bool) ->
 
         fused_opt.zero_grad()
         out = multi.forward_per_sub(xs)
-        _vectorized_loss(out, ys, None, "classification").backward()
+        _ops("classification").fused_loss(out, ys, None).backward()
         for i, net in enumerate(alone):
             plain_opts[i].zero_grad()
             F.cross_entropy(net(xs[i]), ys[i]).backward()

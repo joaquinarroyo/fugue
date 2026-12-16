@@ -19,16 +19,21 @@ import torch
 import torch.nn as nn
 
 from fugue.helpers.splitting import SplitSpec
+from fugue.helpers.tasks import get_task
 from fugue.strategies.unified_model import (
     Float32BatchNorm1d,
     Float32BatchNorm2d,
     Float32LayerNorm,
     _homogeneity_key,
     _make_vmap_safe_norms,
-    _multi_loss,
     group_by_homogeneity,
 )
 from fugue.training.trainer import JobSpec, job_result
+
+
+def _ops(task: str):
+    """The task's K-sub-model kernels (what the unified model's steps call)."""
+    return get_task(task).stacked_ops()
 
 
 def _job(**over) -> JobSpec:
@@ -157,7 +162,7 @@ def test_classification_loss_sums_over_sub_models() -> None:
     expected = sum(
         nn.functional.cross_entropy(yp[i], y, reduction="mean") for i in range(K)
     )
-    assert _multi_loss(yp, y, "classification") == pytest.approx(
+    assert _ops("classification").lockstep_loss(yp, y) == pytest.approx(
         float(expected), rel=1e-5
     )
 
@@ -166,13 +171,13 @@ def test_regression_loss_sums_per_model_mse() -> None:
     yp = torch.tensor([[1.0, 2.0], [3.0, 4.0]])  # (K=2, B=2)
     y = torch.tensor([1.0, 1.0])
     # model 0: mean(0, 1) = 0.5 ; model 1: mean(4, 9) = 6.5
-    assert _multi_loss(yp, y, "regression") == pytest.approx(7.0)
+    assert _ops("regression").lockstep_loss(yp, y) == pytest.approx(7.0)
 
 
 def test_loss_is_a_scalar_that_can_be_backpropagated() -> None:
     yp = torch.randn(2, 3, 4, requires_grad=True)
     y = torch.randint(0, 4, (3,))
-    loss = _multi_loss(yp, y, "classification")
+    loss = _ops("classification").lockstep_loss(yp, y)
     assert loss.ndim == 0
     loss.backward()
     assert yp.grad is not None
