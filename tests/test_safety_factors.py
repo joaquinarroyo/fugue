@@ -173,7 +173,7 @@ def test_the_unified_model_fit_check_uses_its_own_fraction() -> None:
     dispatcher's own."""
     from fugue.strategies.unified_model import UnifiedModelDispatcher
 
-    src = inspect.getsource(UnifiedModelDispatcher.dispatch)
+    src = inspect.getsource(UnifiedModelDispatcher.plan)
     assert "safety=budget.hardware.vram_safety" in src
     budget = UnifiedModelDispatcher(vram_safety=0.7, ram_safety=0.6).budget(0)
     assert (budget.hardware.vram_safety, budget.hardware.ram_safety) == (0.7, 0.6)
