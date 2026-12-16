@@ -55,7 +55,7 @@ fugue run ─► core/parser.py   OPTIONS → argparse; validate_inputs() report
           ─► core/cli.py      ExperimentRunner: workload → jobs, strategy → Dispatcher
                  ├── WorkloadStrategy  ensemble | cv | hpo | multi_model   (core/workloads.py)
                  └── Strategy (strategies/catalog.py)
-                        ├── Dispatcher  parent process: plan() a Layout, dispatch(), aggregate()
+                        ├── Dispatcher  parent process: start(), plan() a Layout, execute(), stop()
                         └── Trainer     training process: the common steps, overridden per strategy
 ```
 
@@ -87,8 +87,12 @@ a step it does not override). seq and MPS override nothing, Ray only
 first epoch) and, when sampling, `GPUMonitorCallback`. Each puts its own
 columns in the row through `fields()`; the clock's hooks run inside every
 other callback's, so an observer's work stays out of the time. The unified
-model's loops fire the same hooks. A group's `T_group` is `GroupClock`
-(`src/fugue/strategies/base.py`), shared by the four dispatchers. Every
+model's loops fire the same hooks. A group runs through one fixed sequence,
+`run_group()` (`src/fugue/strategies/base.py`): `start()`, the plan (once,
+lazily, through `RunContext.plan()`), the group's `GroupClock`, `execute()`,
+`stop()` whatever happened, then `finish()`. A strategy written as `execute()`
+gets the clock, the plan and the group row from it; mp, ray and the unified
+model still override `dispatch()` whole until they are ported (#1). Every
 training process starts through `src/fugue/training/worker.py`: `bootstrap()`
 then `run_unit(slug, unit, opts)` — a child gets the slug, not the class.
 
@@ -129,7 +133,7 @@ core/cli.py                   # ExperimentRunner
 core/campaign.py              # The matrix: expand, resume, retries, watchdog
 core/workloads.py             # Workload registry + the four built-in workloads
 strategies/catalog.py         # Strategy declarations + STRATEGIES; load_trainer(), build_dispatcher(). Torch-free
-strategies/base.py            # Dispatcher: budget(), plan(), dispatch(), finish() → aggregate()
+strategies/base.py            # Dispatcher, RunContext, run_group(): start → plan → clock → execute → stop → finish
 strategies/sequential.py      # The baseline
 strategies/mps.py             # MPS clients (+ MPSManager, the daemon and its teardown)
 strategies/ray.py             # Ray actors and Tune trials (+ the head-node measure hook, Ray-only helpers)

@@ -36,6 +36,7 @@ DEFINED_IN = {
     "GPUMonitor": "fugue.helpers.hardware",
     "JobSpec": "fugue.training.trainer",
     "OptimizerSpec": "fugue.helpers.optimizers",
+    "RunContext": "fugue.strategies.base",
     "RunOptions": "fugue.core.options",
     "SplitSpec": "fugue.helpers.splitting",
     "Strategy": "fugue.strategies.catalog",

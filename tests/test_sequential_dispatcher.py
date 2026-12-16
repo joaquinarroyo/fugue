@@ -11,7 +11,7 @@ import pytest
 
 from fugue.helpers.splitting import SplitSpec
 from fugue.strategies import SequentialDispatcher
-from fugue.strategies import sequential as seq_mod
+from fugue.strategies import base as base_mod
 from fugue.training.trainer import JobSpec
 
 
@@ -53,7 +53,7 @@ def mocked_train_one(monkeypatch):
             }
         ]
 
-    monkeypatch.setattr(seq_mod, "run_unit", fake_run_unit)
+    monkeypatch.setattr(base_mod, "run_unit", fake_run_unit)
     return calls
 
 
@@ -216,6 +216,6 @@ def test_energy_is_blank_when_no_job_measured_it(monkeypatch) -> None:
             }
         ]
 
-    monkeypatch.setattr(seq_mod, "run_unit", fake_run_unit)
+    monkeypatch.setattr(base_mod, "run_unit", fake_run_unit)
     _, gm = SequentialDispatcher().dispatch(_make_jobs(2), gpu_index=0, seed=0)
     assert gm["energy_group"] is None

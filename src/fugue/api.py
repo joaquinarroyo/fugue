@@ -21,7 +21,7 @@ Every name here is also importable from where it is defined; this module only
 gathers them, so a plugin does not depend on the package's internal layout.
 
 Importing this module costs no torch. The names whose definition needs torch
-(``Trainer``, ``Dispatcher``, ``JobSpec``, ``Unit``, ``UnitOptions``,
+(``Trainer``, ``Dispatcher``, ``RunContext``, ``JobSpec``, ``Unit``, ``UnitOptions``,
 ``GPUMonitor``, ``SplitSpec``, ``register_split``, ``register_template_rule``,
 ``TemplateRule``, ``dataset_missing``, ``torchvision_split``) are resolved on
 first access,
@@ -56,13 +56,14 @@ if TYPE_CHECKING:
     from fugue.helpers.datasets import dataset_missing, torchvision_split
     from fugue.helpers.hardware import GPUMonitor
     from fugue.helpers.splitting import SplitSpec, register_split
-    from fugue.strategies.base import Dispatcher
+    from fugue.strategies.base import Dispatcher, RunContext
     from fugue.strategies.unified_model import TemplateRule, register_template_rule
     from fugue.training.trainer import JobSpec, Trainer, Unit, UnitOptions
 
 #: Name -> module, for the names that import torch where they are defined.
 _LAZY = {
     "Dispatcher": "fugue.strategies.base",
+    "RunContext": "fugue.strategies.base",
     "Trainer": "fugue.training.trainer",
     "JobSpec": "fugue.training.trainer",
     "Unit": "fugue.training.trainer",
@@ -88,6 +89,7 @@ __all__ = [
     "JobSpec",
     "MODELS",
     "OptimizerSpec",
+    "RunContext",
     "RunOptions",
     "SplitSpec",
     "Strategy",

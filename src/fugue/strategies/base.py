@@ -1,11 +1,16 @@
 """The dispatcher — a strategy's role in the launching process — and what
-every dispatcher shares: the group's clock, its aggregation, its profiles."""
+every dispatcher shares: the group's clock, its aggregation, its profiles.
+
+A strategy says how a group's units run (:meth:`Dispatcher.execute`), and the
+framework does the rest in one fixed sequence (:func:`run_group`): bring up
+what the strategy owns, plan, start the group's clock, execute, stop the clock,
+take down what the strategy owns, and sum the group up.
+"""
 
 from __future__ import annotations
 
 import time
 import uuid
-from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -20,7 +25,8 @@ from fugue.helpers.layout import (
 )
 from fugue.helpers.registries import HOST_KEY, Registries
 from fugue.helpers.safety import DEFAULT_SAFETY
-from fugue.training.trainer import JobSpec
+from fugue.training.trainer import JobSpec, Unit, UnitOptions
+from fugue.training.worker import run_unit
 
 if TYPE_CHECKING:
     from fugue.core.workloads import WorkloadStrategy
@@ -150,7 +156,118 @@ class GroupClock:
         return self.monitor.summary()
 
 
-class Dispatcher(ABC):
+class RunContext:
+    """What one group's run offers the strategy that executes it.
+
+    Built by :func:`run_group` and handed to :meth:`Dispatcher.start`,
+    :meth:`Dispatcher.execute` and :meth:`Dispatcher.stop`. The plan is lazy
+    and asked for once: a strategy that has to plan at a particular moment of
+    its own setup — after its daemon is up, before its head node starts —
+    calls :meth:`plan` in :meth:`Dispatcher.start`; otherwise the framework
+    plans right before the clock starts.
+    """
+
+    def __init__(
+        self,
+        dispatcher: Dispatcher,
+        jobs: list[JobSpec],
+        *,
+        gpu_index: int,
+        seed: int,
+        workload: WorkloadStrategy | None = None,
+    ) -> None:
+        self.dispatcher = dispatcher
+        self.jobs = jobs
+        self.gpu_index = gpu_index
+        self.seed = seed
+        self.workload = workload
+        self.group_id = dispatcher.new_group_id()
+        self._layout: Layout | None = None
+        self._recorded: dict[str, Any] = {}
+
+    def plan(self) -> Layout:
+        """The group's :class:`Layout`, planned the first time it is asked for."""
+        if self._layout is None:
+            d = self.dispatcher
+            self._layout = d.plan(self.jobs, d.budget(self.gpu_index))
+        return self._layout
+
+    @property
+    def layout(self) -> Layout:
+        """The plan (see :meth:`plan`)."""
+        return self.plan()
+
+    @property
+    def workers(self) -> int:
+        """DataLoader workers per unit, as planned."""
+        return self.plan().workers
+
+    def unit_options(self, **overrides: Any) -> UnitOptions:
+        """How a unit of this group trains: this group's device, the planned
+        workers and, for a strategy whose jobs run one at a time, each job's
+        own GPU monitor. ``overrides`` replace any of them."""
+        values: dict[str, Any] = {
+            "gpu_index": self.gpu_index,
+            "num_workers": self.workers,
+            "monitor_gpu": not _spec_of(self.dispatcher.slug).group_gpu_metrics,
+        }
+        values.update(overrides)
+        return UnitOptions(**values)
+
+    def here(self, unit: Unit, opts: UnitOptions | None = None) -> list[dict[str, Any]]:
+        """Train ``unit`` in this process with the strategy's trainer: its rows."""
+        return run_unit(self.dispatcher.slug, unit, opts or self.unit_options())
+
+    def record(self, **columns: Any) -> None:
+        """Columns of the group row only this strategy knows, as declared in
+        its ``records``."""
+        self._recorded.update(columns)
+
+
+def run_group(
+    dispatcher: Dispatcher,
+    jobs: list[JobSpec],
+    gpu_index: int,
+    seed: int,
+    *,
+    workload: WorkloadStrategy | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The framework's sequence for one group, the same for every strategy.
+
+    The group's clock is built first, so its device monitor sees whatever the
+    strategy brings onto the device in :meth:`~Dispatcher.start` as the
+    group's (MPS's server). Then: start, the plan if start did not ask for it,
+    the clock, :meth:`~Dispatcher.execute`, the clock stops, and
+    :meth:`~Dispatcher.stop` runs whatever happened before it. Each job is
+    its own unit, seeded ``seed + i``, the same for every strategy.
+    """
+    run = RunContext(
+        dispatcher, jobs, gpu_index=gpu_index, seed=seed, workload=workload
+    )
+    units = [Unit.of(job, seed + i) for i, job in enumerate(jobs)]
+    group = GroupClock(gpu_index)
+    try:
+        dispatcher.start(run)
+        layout = run.plan()
+        group.start()
+        results = dispatcher.execute(units, run)
+    finally:
+        group.stop()
+        dispatcher.stop(run)
+    parallel = _spec_of(dispatcher.slug).parallel
+    return results, dispatcher.finish(
+        jobs,
+        results,
+        T_group=group.T_group,
+        workers=layout.workers,
+        units=layout.units if parallel else None,
+        gpu_group=group.summary(),
+        group_id=run.group_id,
+        **run._recorded,
+    )
+
+
+class Dispatcher:
     """A strategy's role in the launching process: how a group's jobs are
     spread (:meth:`plan`), launched (:meth:`dispatch`) and summed up
     (:meth:`finish`). The other role, training, is the strategy's
@@ -290,7 +407,26 @@ class Dispatcher(ABC):
             workers = self._num_workers
         return units, workers
 
-    @abstractmethod
+    def start(self, run: RunContext) -> None:
+        """Bring up what this strategy owns before the group's clock starts: a
+        daemon, a head node. Nothing by default. Call ``run.plan()`` here to
+        plan at a particular moment of the setup."""
+
+    def execute(self, units: list[Unit], run: RunContext) -> list[dict[str, Any]]:
+        """How this strategy runs the group's units: one row per job.
+
+        The only step a strategy has to write. The framework wraps it in the
+        group's clock and device monitor, and sums its rows up (see
+        :func:`run_group`).
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} defines neither execute() nor dispatch()"
+        )
+
+    def stop(self, run: RunContext) -> None:
+        """Take down what :meth:`start` brought up. Nothing by default; called
+        whatever happened before it, once the clock has stopped."""
+
     def dispatch(
         self,
         jobs: list[JobSpec],
@@ -312,8 +448,11 @@ class Dispatcher(ABC):
 
         Returns:
             Tuple of (results list, group_metrics dict)
+
+        The framework's sequence (:func:`run_group`) around :meth:`execute`.
+        A strategy not yet written as ``execute`` overrides this whole.
         """
-        ...
+        return run_group(self, jobs, gpu_index, seed, workload=workload)
 
     def finish(
         self,
