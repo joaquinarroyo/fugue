@@ -25,18 +25,22 @@ exactly "mark this member finished mid-run".
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 import torch
 
 from fugue.helpers.splitting import SplitSpec
-from fugue.helpers.stacked_optim import (
-    StackedAdam,
-    StackedSGD,
-    _SlicedStacked,
-    build_bucket_optimizer,
-)
+from fugue.helpers.stacked_optim import _SlicedStacked, build_bucket_optimizer
 from fugue.strategies.unified_model import MultiModel
 from fugue.training.trainer import JobSpec
+from tests.unified_run import (
+    assert_trained_alone,
+    distance,
+    job,
+    train_alone,
+    train_unified,
+)
 
 K = 3
 CPU = torch.device("cpu")
@@ -45,7 +49,7 @@ CPU = torch.device("cpu")
 def _job(epochs: int = 5, lr: float = 0.1, optimizer: str = "sgd", **over) -> JobSpec:
     base = dict(
         job_id=f"j{epochs}",
-        exp_id="E01",
+        exp_id="demo",
         dataset="cifar10",
         model="mlp",
         batch_size=8,
@@ -123,170 +127,57 @@ def test_a_small_output_head_does_not_break_the_bucket() -> None:
 
 # ── The freeze itself ────────────────────────────────────────────────────────
 
-
-def _stacked_sgd(momentum: float) -> tuple[torch.Tensor, StackedSGD]:
-    param = torch.zeros(K, 4, requires_grad=True)
-    opt = StackedSGD(
-        [param],
-        lr=torch.full((K,), 0.1),
-        momentum=torch.full((K,), momentum),
-        weight_decay=torch.zeros(K),
-    )
-    return param, opt
-
-
-def test_a_zero_gradient_alone_does_not_stop_momentum() -> None:
-    """The premise of the whole fix, pinned so it cannot be argued away: with
-    momentum, masking the loss is not enough."""
-    param, opt = _stacked_sgd(momentum=0.9)
-    opt.zero_grad()
-    param.sum().backward()  # everyone gets a gradient of 1
-    opt.step()
-
-    moved_once = param[0].clone()
-    for _ in range(5):  # gradient now zero for every member, no freeze applied
-        opt.zero_grad(set_to_none=False)
-        opt.step()
-    assert not torch.allclose(param[0], moved_once), (
-        "the velocity buffer should still be moving the weights"
-    )
+#: The four families of the thesis' appendix, plus SGD's coupled decay.
+FAMILIES: dict[str, tuple[str, dict[str, Any]]] = {
+    "sgd": ("sgd", {}),
+    "sgd_momentum": ("sgd", {"momentum": 0.9}),
+    "sgd_decay": ("sgd", {"weight_decay": 0.05}),
+    "adam": ("adam", {}),
+    "adamw": ("adamw", {}),
+}
+#: Where a zero gradient does hold the weights still: no momentum, no decay.
+MASK_IS_ENOUGH = {"sgd"}
 
 
-def test_freezing_holds_the_member_still_despite_momentum() -> None:
-    param, opt = _stacked_sgd(momentum=0.9)
-    opt.zero_grad()
-    param.sum().backward()
-    opt.step()
-
-    opt.freeze_sub(0)
-    frozen = param[0].clone()
-    active = param[1].clone()
-    for _ in range(5):
-        opt.zero_grad(set_to_none=False)
-        opt.step()
-
-    assert torch.equal(param[0], frozen), "the frozen member moved"
-    assert not torch.allclose(param[1], active), "the others must keep training"
+def _uneven(family: str) -> list[JobSpec]:
+    """Member 0 finishes first and is dispatched for two more epochs."""
+    kind, kwargs = FAMILIES[family]
+    lr = 0.05 if kind == "sgd" else 5e-3
+    return [job(i, kind, lr=lr, epochs=e, **kwargs) for i, e in enumerate((1, 2, 3))]
 
 
-def test_freezing_survives_further_gradients() -> None:
-    """A frozen member still gets fed batches to keep the tensor shape, so a
-    stray gradient must not revive it."""
-    param, opt = _stacked_sgd(momentum=0.0)
-    opt.freeze_sub(1)
-    frozen = param[1].clone()
-    for _ in range(3):
-        opt.zero_grad()
-        param.sum().backward()
-        opt.step()
-    assert torch.equal(param[1], frozen)
+@pytest.mark.parametrize("family", FAMILIES)
+def test_a_finished_member_stays_where_its_budget_left_it(family: str) -> None:
+    """Each member against training alone for its own number of epochs: the ones that
+    finish early must not move again, and the rest must not notice."""
+    jobs = _uneven(family)
+    assert_trained_alone(train_unified(jobs), jobs)
 
 
-def _stacked_sgd_with_decay(decay: float) -> tuple[torch.Tensor, StackedSGD]:
-    param = torch.ones(K, 4, requires_grad=True)
-    opt = StackedSGD(
-        [param],
-        lr=torch.full((K,), 0.1),
-        momentum=torch.zeros(K),
-        weight_decay=torch.full((K,), decay),
-    )
-    return param, opt
+@pytest.mark.parametrize("family", FAMILIES)
+def test_the_mask_alone_does_not_freeze(
+    family: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The premise of the fix, and what gives the test above its teeth: without
+    ``freeze_sub`` the finished member drifts, in every family but plain SGD."""
+    monkeypatch.setattr(_SlicedStacked, "freeze_sub", lambda self, i: None)
+    jobs = _uneven(family)
+    run = train_unified(jobs)
+    drift = distance(run.final[0], train_alone(jobs[0], run, 0))
+    if family in MASK_IS_ENOUGH:
+        assert drift < 1e-8
+    else:
+        assert drift > 1e-5
+    # The one that trains to the end is right either way.
+    assert distance(run.final[2], train_alone(jobs[2], run, 2)) < 1e-8
 
 
-def test_a_zero_gradient_alone_does_not_stop_coupled_weight_decay() -> None:
-    """The one case where the mask does look sufficient, and is not.
-
-    Without momentum a zero gradient leaves SGD's update at zero — but only
-    while ``weight_decay`` is zero as well. Coupled decay enters as
-    ``g <- g + lambda*p`` *before* the momentum recurrence, so a masked member
-    keeps shrinking from ``p`` alone, with no gradient involved. Weight decay
-    is one of the hyperparameters an HPO sweep varies, so a bucket can reach
-    this.
-    """
-    param, opt = _stacked_sgd_with_decay(0.01)
-    param.sum().backward()  # materialise .grad so it can be zeroed
-    opt.zero_grad(set_to_none=False)
-
-    still = param[0].clone()
-    for _ in range(4):
-        opt.step()
-        opt.zero_grad(set_to_none=False)
-
-    assert not torch.allclose(param[0], still), (
-        "coupled decay should still be shrinking the masked member"
-    )
-
-
-def test_freezing_stops_coupled_weight_decay_too() -> None:
-    """And zeroing the member's learning rate does cover it: the decay term is
-    scaled by ``lr`` like every other."""
-    param, opt = _stacked_sgd_with_decay(0.01)
-    param.sum().backward()
-    opt.zero_grad(set_to_none=False)
-
-    opt.freeze_sub(0)
-    frozen = param[0].clone()
-    active = param[1].clone()
-    for _ in range(4):
-        opt.step()
-        opt.zero_grad(set_to_none=False)
-
-    assert torch.equal(param[0], frozen), "the frozen member moved"
-    assert not torch.allclose(param[1], active), "the others must keep decaying"
-
-
-@pytest.mark.parametrize("decoupled", [False, True], ids=["adam", "adamw"])
-def test_freezing_stops_adam_and_adamw(decoupled: bool) -> None:
-    """Adam keeps stepping from its moving averages, and AdamW also shrinks
-    weights from p alone. The benchmark's adamw entries carry no kwargs, i.e.
-    PyTorch's default weight_decay=0.01.
-
-    The real step first is what gives the test its teeth: it fills the moments
-    and materialises ``.grad``. PyTorch skips a parameter whose ``.grad`` is
-    None, so without it nothing moves, frozen or not.
-    """
-    param = torch.nn.Parameter(torch.ones(K, 4))
-    opt = StackedAdam(
-        [param],
-        lr=torch.full((K,), 0.1),
-        beta1=torch.full((K,), 0.9),
-        beta2=torch.full((K,), 0.999),
-        eps=torch.full((K,), 1e-8),
-        weight_decay=torch.full((K,), 0.01 if decoupled else 0.0),
-        decoupled=decoupled,
-    )
-    param.sum().backward()
-    opt.step()
-
-    opt.freeze_sub(0)
-    frozen = param[0].clone()
-    active = param[1].clone()
-    for _ in range(4):
-        opt.zero_grad(set_to_none=False)
-        opt.step()
-
-    assert torch.equal(param[0], frozen), "the frozen member moved"
-    assert not torch.allclose(param[1], active), "a zero gradient must not stop it"
-
-
-def test_freezing_one_member_leaves_the_others_untouched() -> None:
-    param, opt = _stacked_sgd(momentum=0.9)
-    opt.freeze_sub(2)
-    for _ in range(3):
-        opt.zero_grad()
-        param.sum().backward()
-        opt.step()
-    assert torch.equal(param[2], torch.zeros(4))
-    assert (param[0].abs() > 0).all()
-    assert (param[1].abs() > 0).all()
-
-
-def test_freeze_is_idempotent() -> None:
-    param, opt = _stacked_sgd(momentum=0.9)
-    opt.freeze_sub(0)
-    opt.freeze_sub(0)
-    frozen = param[0].clone()
-    opt.zero_grad()
-    param.sum().backward()
-    opt.step()
-    assert torch.equal(param[0], frozen)
+def test_statistics_need_their_own_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Neither the mask nor the lr reaches BatchNorm, whose buffers are written by the
+    forward: without the gate a finished member goes on absorbing batches."""
+    monkeypatch.setattr(MultiModel, "close_stat_gates", lambda self, i: None)
+    jobs = _uneven("adamw")
+    run = train_unified(jobs)
+    alone = train_alone(jobs[0], run, 0)
+    assert distance(run.final[0], alone) < 1e-8
+    assert distance(run.final[0], alone, statistics=True) > 1e-3

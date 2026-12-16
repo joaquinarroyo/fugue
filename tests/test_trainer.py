@@ -112,30 +112,25 @@ def test_language_modeling_shares_the_cross_entropy_criterion() -> None:
     assert isinstance(crit, nn.CrossEntropyLoss)
 
 
-def test_there_is_no_amp_scaler_without_cuda() -> None:
-    """A scaler on CPU would scale gradients nothing ever unscales."""
-    _, scaler, _ = make_optimizer(_job(amp=True), nn.Linear(2, 2), CPU)
-    assert scaler is None
+@pytest.mark.parametrize("amp", [True, False])
+def test_the_amp_scaler_follows_the_job_and_not_the_device(amp: bool) -> None:
+    _, scaler, _ = make_optimizer(_job(amp=amp), nn.Linear(2, 2), CPU)
+    assert (scaler is not None) == amp
+    if scaler is not None:
+        assert scaler.is_enabled()
 
 
 # ── Compile gate ─────────────────────────────────────────────────────────────
 
 
-def test_compile_is_skipped_on_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Inductor needs CUDA here; compiling on CPU would measure a different
-    thing under the same label."""
-    called = False
-
-    def spy(*a: Any, **k: Any) -> nn.Module:
-        nonlocal called
-        called = True
-        return a[0]
-
-    monkeypatch.setattr(torch, "compile", spy)
-    model = nn.Linear(2, 2)
-    out = maybe_compile(model, _job(compile=True), CPU)
-    assert out is model
-    assert not called
+def test_a_job_that_asks_for_it_is_compiled_on_any_device(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its row says ``compile=True``, so running it eagerly would mislabel it."""
+    monkeypatch.setattr(torch, "compile", lambda model, mode: ("compiled", mode))
+    job = _job(compile=True)
+    out = maybe_compile(nn.Linear(2, 2), job, CPU)
+    assert out == ("compiled", job.compile_mode)  # type: ignore[comparison-overlap]
 
 
 def test_compile_is_skipped_when_not_requested(
