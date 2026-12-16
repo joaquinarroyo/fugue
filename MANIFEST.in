@@ -1,0 +1,5 @@
+# The sdist is what builds the wheel, plus README and LICENSE. setuptools adds
+# tests/test_*.py on its own, but they need the clone around them (the example
+# plugin, the skills, smoke_plugin.py): a test suite that cannot run is left
+# out rather than half shipped. Run the tests from a clone.
+prune tests

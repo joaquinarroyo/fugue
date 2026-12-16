@@ -94,7 +94,7 @@ jobs:
       # site-packages once installed; checking the source tree while the
       # installed copy says something else is how the two drift apart.
       - run: pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-      - run: pip install "$(grep -oE 'mypy==[0-9.]+' pyproject.toml)" types-PyYAML pytest
+      - run: pip install "$(grep -oE 'mypy==[0-9.]+' pyproject.toml)" pytest
       - run: pip install -e . --no-deps
       - uses: actions/cache@v6
         with:
@@ -134,8 +134,8 @@ jobs:
 
       # The environment, not only the wheels. `cache: pip` above saves the
       # download and pays the unpack again every run: 83 of this job's 181
-      # seconds went to installing a dependency set — ray, transformers,
-      # datasets and the torch trio — that changes when pyproject does and not
+      # seconds went to installing a dependency set — ray and the torch pair —
+      # that changes when pyproject does and not
       # otherwise. On a miss `restore-keys` still hands over the closest older
       # environment, so the install below only has to move the pins that
       # changed rather than resolve everything again.
@@ -150,13 +150,13 @@ jobs:
           key: tests-env-${{ env.pythonLocation }}-${{ hashFiles('pyproject.toml') }}
           restore-keys: tests-env-${{ env.pythonLocation }}-
 
-      # The torch trio first and from the CPU index — the pins are read out of
+      # torch and torchvision first and from the CPU index — the pins are read out of
       # pyproject rather than written again here, so pip sees them already
       # satisfied on the next line and never reaches for the CUDA build, which
       # is ~2.5 GB downloaded to never be loaded on a runner with no GPU.
       - run: |
           pip install --index-url https://download.pytorch.org/whl/cpu \
-            $(grep -oE '"torch(vision|audio)?==[0-9.]+"' pyproject.toml | tr -d '"' | tr '\n' ' ')
+            $(grep -oE '"torch(vision)?==[0-9.]+"' pyproject.toml | tr -d '"' | tr '\n' ' ')
 
       # Everything the package declares, ray included, plus the dev extra
       # (pytest and its plugins). That nothing heavy is imported at module

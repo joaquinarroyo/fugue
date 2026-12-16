@@ -44,7 +44,6 @@ requires-python = ">=3.13,<3.14"
 dependencies = [
     "torch==2.11.0",
     "torchvision==0.26.0",
-    "torchaudio==2.11.0",
     "nvidia-ml-py==13.590.44",
     "numpy>=2.4.0",
     # Not imported by fugue: Ray Tune needs them at runtime (its ResultGrid is
