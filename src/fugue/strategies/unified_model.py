@@ -657,7 +657,8 @@ class BucketBuilder:
                 self.trainer.device,
                 data.train,
             )
-            if s.multi._compiled
+            # The helper process warms a GPU's compile cache.
+            if s.multi._compiled and self.trainer.device.type == "cuda"
             else None
         )
 
@@ -969,8 +970,7 @@ class UnifiedModelTrainer(CachingTrainer):
         """
         multi = _multi(model)
         ref = unit.jobs[0]
-        device = self.device
-        if not (ref.compile and device.type == "cuda"):
+        if not ref.compile:
             return multi
         target = "forward" if loader_count(list(unit.jobs)) == 1 else "forward_per_sub"
         print(
@@ -1555,7 +1555,7 @@ def _native_bn(
     if running_mean is None or running_var is None:
         # Without statistics it normalises with the batch, evaluating too. The
         # kernel asked for eval without them reads a null pointer.
-        with torch.amp.autocast("cuda", enabled=False):
+        with torch.amp.autocast(x.device.type, enabled=False):
             out, _, _ = torch.native_batch_norm(
                 x, weight, bias, None, None, True, momentum, eps
             )
@@ -1584,7 +1584,7 @@ def _native_bn(
         return out
 
     if training:
-        with torch.amp.autocast("cuda", enabled=False):
+        with torch.amp.autocast(x.device.type, enabled=False):
             out, save_mean, save_invstd = torch.native_batch_norm(
                 x, weight, bias, None, None, True, momentum, eps
             )
@@ -1611,7 +1611,7 @@ def _native_bn(
         return out.to(x.dtype)
 
     if x.dtype == running_mean.dtype:
-        with torch.amp.autocast("cuda", enabled=False):
+        with torch.amp.autocast(x.device.type, enabled=False):
             out, _, _ = torch.native_batch_norm(
                 x,
                 weight,
@@ -1625,7 +1625,7 @@ def _native_bn(
         return out
 
     dt = x.dtype
-    with torch.amp.autocast("cuda", enabled=False):
+    with torch.amp.autocast(x.device.type, enabled=False):
         out, _, _ = torch.native_batch_norm(
             x.float(),
             weight.float() if weight is not None else None,
@@ -1714,7 +1714,7 @@ class Float32LayerNorm(nn.LayerNorm):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # LayerNorm has no cuDNN path; F.layer_norm goes straight to native
         # ATen kernel which respects Python-level dtype casts.
-        with torch.amp.autocast("cuda", enabled=False):
+        with torch.amp.autocast(x.device.type, enabled=False):
             return F.layer_norm(
                 x,
                 self.normalized_shape,
@@ -1765,6 +1765,12 @@ def _make_vmap_safe_norms(model: nn.Module) -> nn.Module:
         else:
             _make_vmap_safe_norms(child)
     return model
+
+
+def _autocast_dtype(t: torch.Tensor) -> torch.dtype | None:
+    """The dtype autocast is casting to on ``t``'s device; None when it is off."""
+    kind = t.device.type
+    return torch.get_autocast_dtype(kind) if torch.is_autocast_enabled(kind) else None
 
 
 class MultiModel(nn.Module):
@@ -1967,9 +1973,9 @@ class MultiModel(nn.Module):
         the per-layer dtype mismatches that bite models with Conv2d(bias=True)
         in SqueezeExcitation blocks (MobileNetV3, EfficientNet, ...).
         """
-        if not torch.is_autocast_enabled():
+        dt = _autocast_dtype(next(iter(params.values())))
+        if dt is None:
             return params
-        dt = torch.get_autocast_dtype("cuda")
         return {k: v.to(dt) if v.dtype != dt else v for k, v in params.items()}
 
     @staticmethod
@@ -1986,10 +1992,10 @@ class MultiModel(nn.Module):
         gets a chance.  Casting the input upfront sidesteps the broken
         propagation; no-op when autocast is off or input already matches.
         """
-        if not torch.is_autocast_enabled():
-            return x
-        dt = torch.get_autocast_dtype("cuda")
-        return x if x.dtype == dt else x.to(dt)
+        if not x.is_floating_point():
+            return x  # token ids: they index an embedding
+        dt = _autocast_dtype(x)
+        return x if dt is None or x.dtype == dt else x.to(dt)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self._use_vmap:

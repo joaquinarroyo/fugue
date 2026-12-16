@@ -604,7 +604,7 @@ def eval_context(device: torch.device, amp: bool) -> Iterator[None]:
             deterministic=cudnn.deterministic,
             allow_tf32=cudnn.allow_tf32,
         ),
-        torch.amp.autocast(device.type, enabled=amp and device.type == "cuda"),
+        torch.amp.autocast(device.type, enabled=amp),
     ):
         yield
 
@@ -654,8 +654,9 @@ class CachingTrainer(Trainer):
 
 
 def make_scaler(job: JobSpec, device: torch.device) -> torch.amp.GradScaler | None:
-    """The AMP gradient scaler a job trains with, or None without AMP on CUDA."""
-    return torch.amp.GradScaler("cuda") if (job.amp and device.type == "cuda") else None
+    """The loss scaler of a job trained under AMP, on whichever device it runs;
+    None without AMP."""
+    return torch.amp.GradScaler(device.type) if job.amp else None
 
 
 def make_optimizer(
@@ -757,7 +758,7 @@ def make_eval_loader(
 
 
 def maybe_compile(model: nn.Module, job: JobSpec, device: torch.device) -> nn.Module:
-    """Apply torch.compile in ``job.compile_mode`` if requested and the device is CUDA.
+    """Apply torch.compile in ``job.compile_mode`` if requested.
 
     The mode comes from the job, not from the caller: every strategy
     compiles the same way, so a comparison between them is a comparison
@@ -767,7 +768,7 @@ def maybe_compile(model: nn.Module, job: JobSpec, device: torch.device) -> nn.Mo
     it eagerly would record a measurement of something else. A campaign
     survives it, since ``campaign.run_matrix`` moves on to the next cell.
     """
-    if not (job.compile and device.type == "cuda"):
+    if not job.compile:
         return model
     mode = job.compile_mode
     print(
