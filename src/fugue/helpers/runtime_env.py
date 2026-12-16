@@ -76,3 +76,33 @@ def setup_process_env() -> None:
     # Not setdefault: a compiled run wipes this directory to measure a cold
     # warmup, so it can never be the one the user keeps for their own work.
     os.environ["TORCHINDUCTOR_CACHE_DIR"] = str(inductor_cache_dir())
+
+
+#: Ray's minimum object store. What travels through it is a job's spec and its
+#: row, a few kB each.
+RAY_OBJECT_STORE_MB = 78
+
+
+def ray_init_kwargs(
+    *, log_to_driver: bool, temp_dir: Path | None = None
+) -> dict[str, object]:
+    """The arguments every ``ray.init`` in fugue passes: the Ray strategy's
+    and the profiler's, which measures what that one starts.
+
+    Written once: five copies of the same call drifted only where they had a
+    reason to — whether worker output reaches the driver, and where the
+    session lives.
+    """
+    kwargs: dict[str, object] = {
+        "num_cpus": os.cpu_count() or 4,
+        "num_gpus": 1,
+        "object_store_memory": RAY_OBJECT_STORE_MB * 1024 * 1024,
+        "ignore_reinit_error": True,
+        "logging_level": "error",
+        "configure_logging": False,
+        "log_to_driver": log_to_driver,
+        "include_dashboard": False,
+    }
+    if temp_dir is not None:
+        kwargs["_temp_dir"] = str(temp_dir)
+    return kwargs

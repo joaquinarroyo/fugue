@@ -15,14 +15,14 @@ from fugue.helpers.hardware import workers_for_concurrency
 from fugue.helpers.models import MLP
 from fugue.helpers.registries import Registries
 from fugue.helpers.splitting import SplitSpec
-from fugue.helpers.training import JobSpec
-from fugue.strategies.base import ExecutionStrategy
+from fugue.strategies.base import Dispatcher
+from fugue.training.trainer import JobSpec
 
 
-class _Strategy(ExecutionStrategy):
+class _Strategy(Dispatcher):
     """Concrete stand-in: only the layout helpers are under test."""
 
-    def execute(self, jobs, gpu_index, seed):  # pragma: no cover - never called
+    def dispatch(self, jobs, gpu_index, seed):  # pragma: no cover - never called
         raise NotImplementedError
 
 

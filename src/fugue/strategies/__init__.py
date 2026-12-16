@@ -1,8 +1,9 @@
-"""Execution strategies: the catalog, and the four built-in strategies.
+"""Strategies: the catalog, and the four built-in ones (a dispatcher and a
+trainer each).
 
 Every name here is imported lazily. Reading the registry — which is what the
 CLI does to list ``--exec`` choices — must not drag in torch, and importing one
-executor must not import the other three (Ray in particular is expensive and
+strategy must not import the other three (Ray in particular is expensive and
 optional).
 """
 
@@ -12,7 +13,7 @@ from fugue.strategies.catalog import (
     STRATEGIES,
     Strategy,
     baseline_slug,
-    build_executor,
+    build_dispatcher,
     declared_sweeps,
     default_scheduler,
     feature_strategies,
@@ -28,11 +29,16 @@ from fugue.strategies.catalog import (
 )
 
 _LAZY = {
-    "ExecutionStrategy": "fugue.strategies.base:ExecutionStrategy",
-    "SequentialExecutor": "fugue.strategies.sequential:SequentialExecutor",
-    "MPSExecutor": "fugue.strategies.mps:MPSExecutor",
-    "RayExecutor": "fugue.strategies.ray:RayExecutor",
-    "UnifiedModelExecutor": "fugue.strategies.unified_model:UnifiedModelExecutor",
+    "Dispatcher": "fugue.strategies.base:Dispatcher",
+    "SequentialDispatcher": "fugue.strategies.sequential:SequentialDispatcher",
+    "MPSDispatcher": "fugue.strategies.mps:MPSDispatcher",
+    "RayDispatcher": "fugue.strategies.ray:RayDispatcher",
+    "UnifiedModelDispatcher": "fugue.strategies.unified_model:UnifiedModelDispatcher",
+    "SequentialTrainer": "fugue.strategies.sequential:SequentialTrainer",
+    "MPSTrainer": "fugue.strategies.mps:MPSTrainer",
+    "RayTrainer": "fugue.strategies.ray:RayTrainer",
+    "RayTuneTrainer": "fugue.strategies.ray:RayTuneTrainer",
+    "UnifiedModelTrainer": "fugue.strategies.unified_model:UnifiedModelTrainer",
 }
 
 
@@ -46,15 +52,20 @@ def __getattr__(name: str):
 
 
 __all__ = [
-    "ExecutionStrategy",
-    "MPSExecutor",
-    "RayExecutor",
+    "Dispatcher",
+    "MPSDispatcher",
+    "MPSTrainer",
+    "RayDispatcher",
+    "RayTrainer",
+    "RayTuneTrainer",
     "STRATEGIES",
-    "SequentialExecutor",
+    "SequentialDispatcher",
+    "SequentialTrainer",
     "Strategy",
-    "UnifiedModelExecutor",
+    "UnifiedModelDispatcher",
+    "UnifiedModelTrainer",
     "baseline_slug",
-    "build_executor",
+    "build_dispatcher",
     "declared_sweeps",
     "default_scheduler",
     "feature_strategies",

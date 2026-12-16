@@ -1,4 +1,4 @@
-"""Tests for RayExecutor's scheduling decisions, with the cluster mocked out.
+"""Tests for RayDispatcher's scheduling decisions, with the cluster mocked out.
 
 Ray itself needs a GPU host, but what decides how many trials run at once is
 plain arithmetic over the profile: one process per trial, each charged its
@@ -17,10 +17,10 @@ import pytest
 
 from fugue.helpers.registries import Registries
 from fugue.helpers.splitting import SplitSpec
-from fugue.helpers.training import JobSpec
 from fugue.strategies import base as base_mod
 from fugue.strategies.base import ProfileBudget
-from fugue.strategies.ray import RayExecutor
+from fugue.strategies.ray import RayDispatcher
+from fugue.training.trainer import JobSpec
 
 
 def _job(model: str = "resnet18", dataset: str = "cifar10", compile_: bool = False):
@@ -85,7 +85,7 @@ def test_layout_is_estimated_in_one_pass_capped_at_k(
 ) -> None:
     """Each actor's runtime is inside ``ram_mb_ray``, so nothing depends on a
     preliminary actor count: one pass, capped at the trial count."""
-    RayExecutor().resolve_layout([_job()] * 3, gpu_index=0)
+    RayDispatcher().resolve_layout([_job()] * 3, gpu_index=0)
     assert len(layouts) == 1
     assert layouts[0]["max_jobs"] == 3
 
@@ -95,7 +95,7 @@ def test_only_the_head_is_charged_once(
 ) -> None:
     """The head comes from the profile; no per-actor runtime on top, which
     ``ram_mb_ray`` already holds."""
-    RayExecutor().resolve_layout([_job()] * 6, gpu_index=0)
+    RayDispatcher().resolve_layout([_job()] * 6, gpu_index=0)
     assert layouts[0]["fixed_ram_mb"] == pytest.approx(500.0)
     assert layouts[0]["fixed_vram_mb"] == 0.0
 
@@ -103,7 +103,7 @@ def test_only_the_head_is_charged_once(
 def test_ray_charges_each_actor_its_own_process_vram(
     profiles: None, layouts: list[dict[str, Any]]
 ) -> None:
-    RayExecutor().resolve_layout([_job()] * 6, gpu_index=0)
+    RayDispatcher().resolve_layout([_job()] * 6, gpu_index=0)
     assert layouts[0]["process_vram_mb"] == pytest.approx(140.0)
     assert layouts[0]["worker_ram_mb"] == pytest.approx(200.0)
 
@@ -116,14 +116,14 @@ def test_a_compiled_run_reads_the_compiled_process_field(
     }
     monkeypatch.setattr(Registries, "_profiles", compiled, raising=False)
     monkeypatch.setattr(Registries, "_host_profile", HOST, raising=False)
-    RayExecutor().resolve_layout([_job(compile_=True)] * 2, gpu_index=0)
+    RayDispatcher().resolve_layout([_job(compile_=True)] * 2, gpu_index=0)
     assert layouts[0]["process_vram_mb"] == pytest.approx(300.0)
 
 
 def test_homogeneous_jobs_use_their_single_profile(
     profiles: None, layouts: list[dict[str, Any]]
 ) -> None:
-    RayExecutor().resolve_layout([_job()] * 2, gpu_index=0)
+    RayDispatcher().resolve_layout([_job()] * 2, gpu_index=0)
     assert layouts[0]["vram_mb"] == pytest.approx(200.0)
     assert layouts[0]["ram_mb"] == pytest.approx(800.0)  # the ray-specific figure
 
@@ -132,7 +132,7 @@ def test_homogeneous_jobs_use_their_single_profile(
 
 
 def test_ray_needs_its_host_fields(monkeypatch: pytest.MonkeyPatch) -> None:
-    missing = RayExecutor.missing_profile_fields(
+    missing = RayDispatcher.missing_profile_fields(
         {"resnet18__cifar10": PROFILES["resnet18__cifar10"]},
         {"ram_worker_mb": 200.0},
     )
@@ -140,7 +140,7 @@ def test_ray_needs_its_host_fields(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_a_compiled_run_without_the_compiled_field_is_incomplete() -> None:
-    missing = RayExecutor.missing_profile_fields(
+    missing = RayDispatcher.missing_profile_fields(
         {"resnet18__cifar10": PROFILES["resnet18__cifar10"]}, HOST, compiled=True
     )
     assert missing == ["resnet18__cifar10.vram_process_compiled_mb"]
@@ -157,7 +157,7 @@ def test_without_the_head_figure_every_trial_runs(
     monkeypatch.setattr(
         Registries, "_host_profile", {"ram_worker_mb": 200.0}, raising=False
     )
-    eff, _ = RayExecutor().resolve_layout([_job()] * 6, gpu_index=0)
+    eff, _ = RayDispatcher().resolve_layout([_job()] * 6, gpu_index=0)
     assert eff == 6
     assert layouts == []
     assert "_host.ram_ray_head_mb" in capsys.readouterr().out
@@ -172,7 +172,7 @@ def test_heterogeneous_jobs_are_sized_by_the_heaviest_member(
     """Slots are uniform, so the biggest model sets the cost. Averaging would
     let the scheduler open a slot the ResNet-50 job cannot fit in."""
     jobs = [_job(), _job("resnet50", "cifar100")]
-    RayExecutor().resolve_layout(jobs, gpu_index=0)
+    RayDispatcher().resolve_layout(jobs, gpu_index=0)
     assert layouts[0]["vram_mb"] == pytest.approx(900.0)
     assert layouts[0]["ram_mb"] == pytest.approx(1800.0)
     assert layouts[0]["process_vram_mb"] == pytest.approx(160.0)
@@ -182,7 +182,7 @@ def test_heterogeneous_marginal_is_the_largest_when_all_are_known(
     profiles: None, layouts: list[dict[str, Any]]
 ) -> None:
     jobs = [_job(), _job("resnet50", "cifar100")]
-    RayExecutor().resolve_layout(jobs, gpu_index=0)
+    RayDispatcher().resolve_layout(jobs, gpu_index=0)
     assert layouts[0]["ram_marginal_mb"] == pytest.approx(900.0)
 
 
@@ -203,13 +203,13 @@ def test_a_single_unknown_marginal_disables_the_two_value_model(
     monkeypatch.setattr(Registries, "_profiles", partial, raising=False)
     monkeypatch.setattr(Registries, "_host_profile", HOST, raising=False)
     jobs = [_job(), _job("resnet50", "cifar100")]
-    RayExecutor().resolve_layout(jobs, gpu_index=0)
+    RayDispatcher().resolve_layout(jobs, gpu_index=0)
     assert layouts[0]["ram_marginal_mb"] is None
 
 
 def test_heterogeneity_is_detected_from_model_and_dataset() -> None:
-    assert RayExecutor._is_heterogeneous([_job(), _job("resnet50", "cifar100")])
-    assert not RayExecutor._is_heterogeneous([_job(), _job()])
+    assert RayDispatcher._is_heterogeneous([_job(), _job("resnet50", "cifar100")])
+    assert not RayDispatcher._is_heterogeneous([_job(), _job()])
 
 
 # ── Pinned DataLoader workers ────────────────────────────────────────────────
@@ -242,7 +242,7 @@ def test_pinned_workers_re_estimate_the_trial_count(
         return 3
 
     monkeypatch.setattr(base_mod, "estimate_max_parallel", fake_estimate)
-    layout = RayExecutor.plan_layout(
+    layout = RayDispatcher.plan_layout(
         _budget(),
         K=8,
         gpu_index=0,
@@ -261,7 +261,7 @@ def test_pinned_workers_cannot_ask_for_more_trials_than_jobs(
     from fugue.helpers.hardware import HardwareBudget
 
     monkeypatch.setattr(base_mod, "estimate_max_parallel", lambda **kw: 99)
-    layout = RayExecutor.plan_layout(
+    layout = RayDispatcher.plan_layout(
         _budget(),
         K=2,
         gpu_index=0,
@@ -275,7 +275,7 @@ def test_without_a_pin_the_layout_is_still_the_joint_optimum(
     profiles: None, layouts: list[dict[str, Any]]
 ) -> None:
     """Without a pin, one joint optimisation and no re-estimation."""
-    eff, nw = RayExecutor().resolve_layout([_job()] * 6, gpu_index=0)
+    eff, nw = RayDispatcher().resolve_layout([_job()] * 6, gpu_index=0)
     assert (eff, nw) == (4, 2)
     assert len(layouts) == 1
 
@@ -283,7 +283,7 @@ def test_without_a_pin_the_layout_is_still_the_joint_optimum(
 def test_user_overrides_win_over_the_estimate(
     profiles: None, layouts: list[dict[str, Any]]
 ) -> None:
-    eff, _ = RayExecutor(max_parallel=6).resolve_layout([_job()] * 6, gpu_index=0)
+    eff, _ = RayDispatcher(max_parallel=6).resolve_layout([_job()] * 6, gpu_index=0)
     assert eff == 6
 
 
@@ -297,9 +297,9 @@ def test_the_grace_period_never_outlasts_the_run() -> None:
     is what made it possible, and it died on a real GPU rather than here."""
     import inspect
 
-    from fugue.strategies.ray import RayExecutor
+    from fugue.strategies.ray import RayDispatcher
 
-    src = inspect.getsource(RayExecutor._execute_hpo)
+    src = inspect.getsource(RayDispatcher._execute_hpo)
     assert "min(max_epochs, max(2, max_epochs // 2))" in src
 
     for epochs in (1, 2, 3, 10):
@@ -309,10 +309,10 @@ def test_the_grace_period_never_outlasts_the_run() -> None:
 
 def test_asha_accepts_the_grace_period_for_a_one_epoch_sweep() -> None:
     pytest.importorskip("ray.tune")
-    from fugue.strategies.ray import RayExecutor
+    from fugue.strategies.ray import RayDispatcher
 
     # The call that raised: max_t=1 with the old grace period of 2.
-    scheduler = RayExecutor._make_tune_scheduler("asha", 1, min(1, max(2, 0)))
+    scheduler = RayDispatcher._make_tune_scheduler("asha", 1, min(1, max(2, 0)))
     assert scheduler is not None
 
 
@@ -321,6 +321,6 @@ def test_every_declared_scheduler_can_be_built() -> None:
     from fugue.strategies import get_strategy
 
     for name in get_strategy("ray").options["scheduler"]:
-        assert RayExecutor._make_tune_scheduler(name, 4, 2) is not None
+        assert RayDispatcher._make_tune_scheduler(name, 4, 2) is not None
     with pytest.raises(ValueError, match="Unknown scheduler"):
-        RayExecutor._make_tune_scheduler("greedy", 4, 2)
+        RayDispatcher._make_tune_scheduler("greedy", 4, 2)

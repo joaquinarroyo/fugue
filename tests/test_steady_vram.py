@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import torch
 
-from fugue.helpers.training import TrainingManager
 from fugue.strategies.base import _group_steady_vram
+from fugue.training.callbacks import mark_warmup_done, steady_vram_mb
 
 ROWS = [{"vram_steady_mb": v} for v in (300.0, 250.0, 280.0)]
 
@@ -34,8 +34,8 @@ def test_a_missing_job_blanks_the_group_rather_than_shrinking_it() -> None:
 
 def test_off_the_gpu_there_is_nothing_to_measure() -> None:
     cpu = torch.device("cpu")
-    TrainingManager.mark_warmup_done(cpu)
-    assert TrainingManager.steady_vram_mb(cpu) is None
+    mark_warmup_done(cpu)
+    assert steady_vram_mb(cpu) is None
 
 
 def test_a_trial_stopped_at_its_first_epoch_is_left_out():

@@ -417,10 +417,11 @@ An executor is declared once, with its slug, and everything else asks: the slug
 is what `--exec` accepts and what is stored in the CSV's `executor` column.
 
 ```python
-from fugue.strategies import ExecutionStrategy, Strategy, register_strategy
+from fugue.strategies import Dispatcher, Strategy, register_strategy
+from fugue.training.trainer import Trainer
 
-class MyExecutor(ExecutionStrategy):
-    def execute(self, jobs, gpu_index, seed):
+class MyDispatcher(Dispatcher):
+    def dispatch(self, jobs, gpu_index, seed):
         units, workers = self.resolve_layout(jobs, gpu_index)
         results = [...]                   # however this strategy runs them
         return results, self.finish(
@@ -432,7 +433,8 @@ class MyExecutor(ExecutionStrategy):
 class Mine(Strategy):
     slug = "mine"
     label = "Mine"
-    dispatcher = MyExecutor
+    dispatcher = MyDispatcher
+    trainer = Trainer                     # or a subclass overriding some steps
     records = ("my_column",)
 ```
 

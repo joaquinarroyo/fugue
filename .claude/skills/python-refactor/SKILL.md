@@ -15,7 +15,7 @@ New executors and workloads always extend an ABC. Follow this template:
 from abc import ABC, abstractmethod
 from typing import Any
 
-class ExecutionStrategy(ABC):
+class Dispatcher(ABC):
     def __init__(
         self,
         *,
@@ -25,7 +25,7 @@ class ExecutionStrategy(ABC):
         ...
 
     @abstractmethod
-    def execute(
+    def dispatch(
         self,
         jobs: list[JobSpec],
         gpu_index: int,
@@ -81,11 +81,11 @@ def estimate_max_parallel(
 | Module | Owns |
 |--------|------|
 | `src/fugue/core/cli.py` | CLI parsing, `ExperimentRunner` orchestration |
-| `src/fugue/strategies/` | `SequentialExecutor`, `MPSExecutor` (+`MPSManager`), `RayExecutor`, `UnifiedModelExecutor` |
+| `src/fugue/strategies/` | `SequentialDispatcher`, `MPSDispatcher` (+`MPSManager`), `RayDispatcher`, `UnifiedModelDispatcher` |
 | `src/fugue/core/workloads.py` | `EnsembleWorkload`, `CVWorkload`, `HPOWorkload`, `MultiModelWorkload` |
 | `src/fugue/strategies/unified_model.py` | `MultiModel` + the unified trainer |
 | `src/fugue/helpers/stacked_optim.py` | Optimizers over stacked params, per-sub-model hyperparameters |
-| `src/fugue/helpers/training.py` | `JobSpec`, `train_one()` — the actual training loop |
+| `src/fugue/training/trainer.py` | `JobSpec`, `Trainer` — the common training path |
 | `src/fugue/helpers/artifacts.py` | CSV persistence (`ArtifactManager`) |
 | `src/fugue/helpers/hardware.py` | `GPUMonitor`, `estimate_max_parallel()` |
 | `src/fugue/helpers/registry.py` | `Registry[T]`, external plugin loading |
@@ -123,7 +123,7 @@ Keep side-effect-free utilities in `src/fugue/helpers/utils.py`. If a function t
 
 ### Adding a new Executor
 
-1. Subclass `ExecutionStrategy` in a new module under `src/fugue/strategies/` (one file per executor)
+1. Subclass `Dispatcher` in a new module under `src/fugue/strategies/` (one file per executor)
 2. Implement `execute()` with the standard signature
 3. Declare it in the executor registry with a `Strategy` subclass under `@register_strategy` in `src/fugue/strategies/catalog.py` — slug, label and capabilities. That one declaration feeds the `--exec` choices and the runner; there is no second place to edit and no choices list to extend. The slug is also the value written to the `executor` column of the master CSVs, so renaming one orphans every run already recorded under the old name.
 

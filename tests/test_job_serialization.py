@@ -1,4 +1,4 @@
-"""Tests for TrainingManager.job_to_ray_dict / ray_dict_to_job round-trip.
+"""Tests for the Unit / JobSpec ``to_dict`` / ``from_dict`` round-trip.
 
 This contract is critical: Ray crosses process boundaries, so any field that
 fails to round-trip silently corrupts what the worker actually trains.
@@ -7,7 +7,7 @@ fails to round-trip silently corrupts what the worker actually trains.
 from __future__ import annotations
 
 from fugue.helpers.splitting import SplitSpec
-from fugue.helpers.training import JobSpec, TrainingManager
+from fugue.training.trainer import JobSpec, Unit
 
 
 def _full_job() -> JobSpec:
@@ -30,17 +30,16 @@ def _full_job() -> JobSpec:
 
 def test_round_trip_preserves_all_fields() -> None:
     job = _full_job()
-    d = TrainingManager.job_to_ray_dict(job, seed=42, gpu_index=0)
-    restored, seed, gpu = TrainingManager.ray_dict_to_job(d)
-    assert restored == job
-    assert seed == 42
-    assert gpu == 0
+    d = Unit(job, 42).to_dict()
+    unit = Unit.from_dict(d)
+    assert unit.job == job
+    assert unit.seed == 42
 
 
 def test_round_trip_preserves_split_subfields() -> None:
     job = _full_job()
-    d = TrainingManager.job_to_ray_dict(job, seed=0, gpu_index=0)
-    restored, _, _ = TrainingManager.ray_dict_to_job(d)
+    d = Unit(job, 0).to_dict()
+    restored = Unit.from_dict(d).job
     assert restored.split.kind == "holdout"
     assert restored.split.split_id == 3
     assert restored.split.seed == 7
@@ -50,8 +49,8 @@ def test_round_trip_preserves_split_subfields() -> None:
 
 def test_optimizer_kwargs_remain_hashable_tuple() -> None:
     job = _full_job()
-    d = TrainingManager.job_to_ray_dict(job, seed=0, gpu_index=0)
-    restored, _, _ = TrainingManager.ray_dict_to_job(d)
+    d = Unit(job, 0).to_dict()
+    restored = Unit.from_dict(d).job
     assert isinstance(restored.optimizer_kwargs, tuple)
     # All inner pairs are tuples too — required for hashability
     for pair in restored.optimizer_kwargs:
@@ -72,8 +71,8 @@ def test_default_optional_fields_survive_round_trip() -> None:
         lr=0.01,
         split=SplitSpec(kind="fixed"),
     )
-    d = TrainingManager.job_to_ray_dict(job, seed=1, gpu_index=0)
-    restored, _, _ = TrainingManager.ray_dict_to_job(d)
+    d = Unit(job, 1).to_dict()
+    restored = Unit.from_dict(d).job
     assert restored == job
     assert restored.amp is True  # default
     assert restored.optimizer == "adamw"  # default
@@ -87,8 +86,8 @@ def test_dict_is_json_serializable() -> None:
     import json
 
     job = _full_job()
-    d = TrainingManager.job_to_ray_dict(job, seed=0, gpu_index=0)
+    d = Unit(job, 0).to_dict()
     encoded = json.dumps(d)
     decoded = json.loads(encoded)
-    restored, _, _ = TrainingManager.ray_dict_to_job(decoded)
+    restored = Unit.from_dict(decoded).job
     assert restored == job

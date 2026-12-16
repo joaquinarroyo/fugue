@@ -167,7 +167,7 @@ def test_a_failed_layout_still_stops_the_daemon(
     def boom(*a: Any, **k: Any) -> None:
         raise KeyError("ram_mb")
 
-    executor = mps_mod.MPSExecutor()
+    executor = mps_mod.MPSDispatcher()
     monkeypatch.setattr(executor, "resolve_layout", boom)
     with pytest.raises(KeyError):
         executor._execute_under_mps([], 0, 0, "g")

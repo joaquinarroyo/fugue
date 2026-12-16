@@ -18,8 +18,8 @@ from fugue.helpers.hardware import (
     workers_for_concurrency,
 )
 from fugue.helpers.splitting import SplitSpec
-from fugue.helpers.training import JobSpec
 from fugue.strategies.unified_model import loader_count
+from fugue.training.trainer import JobSpec
 
 BOX = HardwareBudget(cpus=8, ram_mb=28000, vram_mb=15000)
 

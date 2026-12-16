@@ -210,7 +210,7 @@ class _RegistriesMeta(type):
         What the machine costs per process rather than per (model, dataset):
         RAM per DataLoader worker, per Ray actor, Ray's head node. Empty when
         never measured, which leaves every executor that needs one of them
-        without an estimate (see ``ExecutionStrategy.missing_profile_fields``).
+        without an estimate (see ``Dispatcher.missing_profile_fields``).
         """
         if cls._host_profile is None:
             bucket = cls.ALL_PROFILES.get(cls.GPU_KEY, {})

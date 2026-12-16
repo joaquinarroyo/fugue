@@ -15,8 +15,8 @@ import torch.nn as nn
 
 from fugue.helpers.experiments import BUILTIN
 from fugue.helpers.splitting import SplitSpec
-from fugue.helpers.training import JobSpec, TrainingManager
 from fugue.strategies.unified_model import _clip_grads
+from fugue.training.trainer import JobSpec, Unit
 
 
 def _with_grads(scale: float) -> nn.Module:
@@ -83,9 +83,7 @@ def test_grad_clip_survives_the_trip_through_ray() -> None:
         split=SplitSpec(kind="fixed"),
         grad_clip=0.5,
     )
-    restored, _, _ = TrainingManager.ray_dict_to_job(
-        TrainingManager.job_to_ray_dict(job, 0, 0)
-    )
+    restored = Unit.from_dict(Unit(job, 0).to_dict()).job
     assert restored.grad_clip == 0.5
 
 

@@ -1,4 +1,4 @@
-"""A complete plugin: a model, a dataset, a workload and an executor.
+"""A complete plugin: a model, a dataset, a workload and a strategy.
 
 Nothing here edits fugue. Everything is registered from outside, the way code
 in your own repository would do it, and every name imported below is part of
@@ -43,10 +43,10 @@ from fugue.helpers.hardware import GPUMonitor
 from fugue.helpers.registries import DatasetBundle, register_dataset, register_model
 from fugue.helpers.safety import DEFAULT_SAFETY
 from fugue.helpers.splitting import SplitSpec
-from fugue.helpers.training import JobSpec, TrainingManager
-from fugue.strategies.base import ExecutionStrategy
+from fugue.strategies.base import Dispatcher
 from fugue.strategies.catalog import Strategy, register_strategy
 from fugue.strategies.features import Feature, FeatureSet, Rung, Sweep
+from fugue.training.trainer import JobSpec, Trainer, Unit, UnitOptions
 
 # ── A model and a dataset ────────────────────────────────────────────────────
 # Both are name -> factory. The model gets the shape of the data and returns a
@@ -164,10 +164,17 @@ FEATURES = FeatureSet(
 )
 
 
-# ── The executor ─────────────────────────────────────────────────────────────
+# ── The strategy: a dispatcher and a trainer ─────────────────────────────────
+# The dispatcher decides how a group's jobs are spread — here, over threads of
+# this process. The trainer trains each one; it inherits every step of the
+# common path, so a job trains here exactly as it does under the baseline.
 
 
-class ThreadedExecutor(ExecutionStrategy):
+class ThreadsTrainer(Trainer):
+    """Overrides no step: what differs is where jobs run, not how."""
+
+
+class ThreadsDispatcher(Dispatcher):
     """Run a group's jobs in N threads of a single process."""
 
     def __init__(
@@ -187,7 +194,7 @@ class ThreadedExecutor(ExecutionStrategy):
         )
         self.features = features or ThreadFeatures()
 
-    def execute(
+    def dispatch(
         self,
         jobs: list[JobSpec],
         gpu_index: int,
@@ -204,19 +211,14 @@ class ThreadedExecutor(ExecutionStrategy):
                 if self.features.streams and torch.cuda.is_available()
                 else None
             )
+            # No per-job monitor (monitor_gpu stays off), because these jobs
+            # overlap: a per-job monitor samples the whole device, so K of them
+            # would each report the card's total utilisation and energy as if
+            # it were one job's. Concurrent strategies monitor once, below.
+            opts = UnitOptions(gpu_index=gpu_index, num_workers=workers)
             with torch.cuda.stream(stream) if stream else nullcontext():
-                result = TrainingManager.train_one(
-                    job,
-                    gpu_index=gpu_index,
-                    seed=seed + slot,
-                    num_workers=workers,
-                    # Off, because these jobs overlap: a per-job monitor samples
-                    # the whole device, so K of them would each report the
-                    # card's total utilisation and energy as if it were one
-                    # job's. Concurrent executors monitor once, below.
-                    monitor_gpu=False,
-                )
-            # A per-job column of this executor's own: which slot ran it.
+                result = ThreadsTrainer(opts).run(Unit(job, seed + slot))
+            # A per-job column of this strategy's own: which slot ran it.
             result["thread_slot"] = slot
             return result
 
@@ -258,7 +260,8 @@ class ThreadedExecutor(ExecutionStrategy):
 class Threads(Strategy):
     slug = "threads"
     label = "Threads"
-    dispatcher = ThreadedExecutor
+    dispatcher = ThreadsDispatcher
+    trainer = ThreadsTrainer
     records = ("features",)
     records_job = ("thread_slot",)
     features_target = FEATURES

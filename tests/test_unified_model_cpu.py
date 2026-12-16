@@ -19,7 +19,6 @@ import torch
 import torch.nn as nn
 
 from fugue.helpers.splitting import SplitSpec
-from fugue.helpers.training import JobSpec, TrainingManager
 from fugue.strategies.unified_model import (
     Float32BatchNorm1d,
     Float32BatchNorm2d,
@@ -30,6 +29,7 @@ from fugue.strategies.unified_model import (
     _multi_loss,
     group_by_homogeneity,
 )
+from fugue.training.trainer import JobSpec, job_result
 
 
 def _job(**over) -> JobSpec:
@@ -253,7 +253,7 @@ def test_running_stats_move_in_train_mode() -> None:
 def test_job_result_matches_the_schema_the_csv_expects() -> None:
     """ArtifactManager writes the same columns whatever the executor, so this
     dict is built in one place for all of them."""
-    result = TrainingManager.job_result(
+    result = job_result(
         _job(),
         pid=1,
         vram_steady_mb=None,
@@ -274,7 +274,7 @@ def test_job_result_matches_the_schema_the_csv_expects() -> None:
 def test_job_result_reports_no_per_job_gpu_stats() -> None:
     """The unified executor monitors the device at group level, so per-job GPU
     figures are None rather than a plausible-looking zero."""
-    result = TrainingManager.job_result(
+    result = job_result(
         _job(),
         pid=1,
         vram_steady_mb=None,

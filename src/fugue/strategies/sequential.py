@@ -1,4 +1,9 @@
-"""Sequential execution strategy."""
+"""The baseline: one job at a time, in the launching process.
+
+Laid out like every strategy file: 1. the dispatcher, 2. the trainer, 3. the
+transport to the process that trains (none here: it is this one), 4. the
+strategy's own pieces (none).
+"""
 
 from __future__ import annotations
 
@@ -6,14 +11,17 @@ import time
 from typing import Any
 
 from fugue.helpers.hardware import GPUMonitor, workers_for_concurrency
-from fugue.helpers.training import JobSpec, TrainingManager
-from fugue.strategies.base import ExecutionStrategy
+from fugue.strategies.base import Dispatcher
+from fugue.training.trainer import JobSpec, Trainer, Unit, UnitOptions
+from fugue.training.worker import run_unit
+
+# ── 1. Dispatcher ────────────────────────────────────────────────────────────
 
 
-class SequentialExecutor(ExecutionStrategy):
+class SequentialDispatcher(Dispatcher):
     """Execute jobs sequentially on a single GPU."""
 
-    def execute(
+    def dispatch(
         self,
         jobs: list[JobSpec],
         gpu_index: int,
@@ -52,14 +60,14 @@ class SequentialExecutor(ExecutionStrategy):
         group_mon = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)
         group_mon.start()
         t0 = time.perf_counter()
+        # Each job's own GPU window, too: they run one at a time, so the
+        # device during one is that job's.
+        opts = UnitOptions(
+            gpu_index=gpu_index, num_workers=self._num_workers, monitor_gpu=True
+        )
         try:
             results = [
-                TrainingManager.train_one(
-                    job,
-                    gpu_index=gpu_index,
-                    seed=seed + i,
-                    num_workers=self._num_workers,
-                )
+                run_unit(self.slug, Unit(job, seed + i), opts)
                 for i, job in enumerate(jobs)
             ]
         finally:
@@ -77,3 +85,11 @@ class SequentialExecutor(ExecutionStrategy):
             workers=effective_nw,
             gpu_group=group_mon.summary(),
         )
+
+
+# ── 2. Trainer ───────────────────────────────────────────────────────────────
+
+
+class SequentialTrainer(Trainer):
+    """The common path, unchanged: the baseline every other strategy is
+    measured against overrides no step."""

@@ -58,22 +58,23 @@ def test_unknown_slug_lists_what_is_registered() -> None:
 
 
 def test_registering_a_new_executor_makes_it_visible(scratch_registry) -> None:
-    from fugue.strategies.base import ExecutionStrategy
+    from fugue.strategies.base import Dispatcher
 
-    class ToyExecutor(ExecutionStrategy):
-        def execute(self, jobs, gpu_index, seed):  # pragma: no cover
+    class ToyDispatcher(Dispatcher):
+        def dispatch(self, jobs, gpu_index, seed):  # pragma: no cover
             raise NotImplementedError
 
     @reg.register_strategy
     class Toy(reg.Strategy):
         slug = "toy"
         label = "Toy"
-        dispatcher = ToyExecutor
+        dispatcher = ToyDispatcher
+        trainer = "fugue.strategies.sequential:SequentialTrainer"
 
     assert reg.get_strategy("toy").parallel
     assert "toy" in reg.strategy_slugs()
     assert reg.get_strategy("toy").label == "Toy"
-    assert isinstance(reg.build_executor("toy"), ToyExecutor)
+    assert isinstance(reg.build_dispatcher("toy"), ToyDispatcher)
 
 
 def test_a_slug_cannot_be_claimed_twice(scratch_registry) -> None:
@@ -81,6 +82,7 @@ def test_a_slug_cannot_be_claimed_twice(scratch_registry) -> None:
         slug = "seq"
         label = "Other"
         dispatcher = "x:Y"
+        trainer = "fugue.strategies.sequential:SequentialTrainer"
 
     with pytest.raises(ValueError, match="already registered"):
         reg.register_strategy(Other)
@@ -97,11 +99,11 @@ def test_a_declaration_must_say_what_it_is(scratch_registry) -> None:
 def test_build_passes_only_what_the_executor_declares(scratch_registry) -> None:
     """A scheduler handed to an executor that does not take one is a TypeError
     waiting to happen; the spec is what decides."""
-    from fugue.strategies.base import ExecutionStrategy
+    from fugue.strategies.base import Dispatcher
 
     seen: dict[str, object] = {}
 
-    class ToyExecutor(ExecutionStrategy):
+    class ToyDispatcher(Dispatcher):
         def __init__(self, **kwargs):
             seen.update(kwargs)
             super().__init__(
@@ -109,16 +111,17 @@ def test_build_passes_only_what_the_executor_declares(scratch_registry) -> None:
                 num_workers=kwargs.get("num_workers"),
             )
 
-        def execute(self, jobs, gpu_index, seed):  # pragma: no cover
+        def dispatch(self, jobs, gpu_index, seed):  # pragma: no cover
             raise NotImplementedError
 
     @reg.register_strategy
     class Toy(reg.Strategy):
         slug = "toy"
         label = "Toy"
-        dispatcher = ToyExecutor
+        dispatcher = ToyDispatcher
+        trainer = "fugue.strategies.sequential:SequentialTrainer"
 
-    reg.build_executor("toy", scheduler="asha", features=object(), max_parallel=2)
+    reg.build_dispatcher("toy", scheduler="asha", features=object(), max_parallel=2)
     assert "scheduler" not in seen
     assert "features" not in seen
     assert seen["max_parallel"] == 2

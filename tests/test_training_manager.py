@@ -1,4 +1,4 @@
-"""Tests for helpers.TrainingManager on CPU.
+"""Tests for the common training path (training.trainer) on CPU.
 
 The training loop needs a GPU to be worth timing, but not to be worth checking:
 the optimizer/scaler/criterion wiring, the compile gate, the DataLoader
@@ -22,7 +22,19 @@ import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
 
 from fugue.helpers.splitting import SplitSpec
-from fugue.helpers.training import JobSpec, TrainingManager
+from fugue.training import trainer
+from fugue.training.callbacks import Callback, clock
+from fugue.training.trainer import (
+    JobSpec,
+    JobState,
+    Trainer,
+    Unit,
+    job_record_fields,
+    make_dataloaders,
+    make_optimizer,
+    maybe_compile,
+    trained_samples,
+)
 
 
 def _job(**over: Any) -> JobSpec:
@@ -57,16 +69,12 @@ CPU = torch.device("cpu")
 )
 def test_each_supported_optimizer_is_built(name: str, cls: type) -> None:
     model = nn.Linear(3, 2)
-    opt, _, _ = TrainingManager._make_optimizer_scaler_crit(
-        _job(optimizer=name), model, CPU
-    )
+    opt, _, _ = make_optimizer(_job(optimizer=name), model, CPU)
     assert isinstance(opt, cls)
 
 
 def test_optimizer_name_is_case_insensitive() -> None:
-    opt, _, _ = TrainingManager._make_optimizer_scaler_crit(
-        _job(optimizer="AdamW"), nn.Linear(2, 2), CPU
-    )
+    opt, _, _ = make_optimizer(_job(optimizer="AdamW"), nn.Linear(2, 2), CPU)
     assert isinstance(opt, torch.optim.AdamW)
 
 
@@ -74,20 +82,16 @@ def test_an_unknown_optimizer_fails_loudly() -> None:
     """Silently falling back would make an HPO sweep report results for an
     optimizer it never used."""
     with pytest.raises(ValueError, match="unknown optimizer 'lion'"):
-        TrainingManager._make_optimizer_scaler_crit(
-            _job(optimizer="lion"), nn.Linear(2, 2), CPU
-        )
+        make_optimizer(_job(optimizer="lion"), nn.Linear(2, 2), CPU)
 
 
 def test_the_learning_rate_reaches_the_optimizer() -> None:
-    opt, _, _ = TrainingManager._make_optimizer_scaler_crit(
-        _job(lr=0.123), nn.Linear(2, 2), CPU
-    )
+    opt, _, _ = make_optimizer(_job(lr=0.123), nn.Linear(2, 2), CPU)
     assert opt.param_groups[0]["lr"] == pytest.approx(0.123)
 
 
 def test_optimizer_kwargs_are_forwarded() -> None:
-    opt, _, _ = TrainingManager._make_optimizer_scaler_crit(
+    opt, _, _ = make_optimizer(
         _job(optimizer="sgd", optimizer_kwargs=(("momentum", 0.9),)),
         nn.Linear(2, 2),
         CPU,
@@ -96,28 +100,20 @@ def test_optimizer_kwargs_are_forwarded() -> None:
 
 
 def test_regression_uses_mse_and_classification_cross_entropy() -> None:
-    _, _, crit = TrainingManager._make_optimizer_scaler_crit(
-        _job(task="regression"), nn.Linear(2, 2), CPU
-    )
+    _, _, crit = make_optimizer(_job(task="regression"), nn.Linear(2, 2), CPU)
     assert isinstance(crit, nn.MSELoss)
-    _, _, crit = TrainingManager._make_optimizer_scaler_crit(
-        _job(task="classification"), nn.Linear(2, 2), CPU
-    )
+    _, _, crit = make_optimizer(_job(task="classification"), nn.Linear(2, 2), CPU)
     assert isinstance(crit, nn.CrossEntropyLoss)
 
 
 def test_language_modeling_shares_the_cross_entropy_criterion() -> None:
-    _, _, crit = TrainingManager._make_optimizer_scaler_crit(
-        _job(task="language_modeling"), nn.Linear(2, 2), CPU
-    )
+    _, _, crit = make_optimizer(_job(task="language_modeling"), nn.Linear(2, 2), CPU)
     assert isinstance(crit, nn.CrossEntropyLoss)
 
 
 def test_there_is_no_amp_scaler_without_cuda() -> None:
     """A scaler on CPU would scale gradients nothing ever unscales."""
-    _, scaler, _ = TrainingManager._make_optimizer_scaler_crit(
-        _job(amp=True), nn.Linear(2, 2), CPU
-    )
+    _, scaler, _ = make_optimizer(_job(amp=True), nn.Linear(2, 2), CPU)
     assert scaler is None
 
 
@@ -136,7 +132,7 @@ def test_compile_is_skipped_on_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(torch, "compile", spy)
     model = nn.Linear(2, 2)
-    out = TrainingManager.maybe_compile(model, _job(compile=True), CPU)
+    out = maybe_compile(model, _job(compile=True), CPU)
     assert out is model
     assert not called
 
@@ -146,7 +142,7 @@ def test_compile_is_skipped_when_not_requested(
 ) -> None:
     monkeypatch.setattr(torch, "compile", lambda *a, **k: "compiled")
     model = nn.Linear(2, 2)
-    assert TrainingManager.maybe_compile(model, _job(compile=False), CPU) is model
+    assert maybe_compile(model, _job(compile=False), CPU) is model
 
 
 def test_compile_uses_the_mode_the_job_carries(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -161,27 +157,25 @@ def test_compile_uses_the_mode_the_job_carries(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr(torch, "compile", spy)
     cuda = torch.device("cuda")
-    TrainingManager.maybe_compile(nn.Linear(2, 2), _job(compile=True), cuda)
+    maybe_compile(nn.Linear(2, 2), _job(compile=True), cuda)
     assert seen["mode"] == "reduce-overhead"
 
-    TrainingManager.maybe_compile(
-        nn.Linear(2, 2), _job(compile=True, compile_mode="default"), cuda
-    )
+    maybe_compile(nn.Linear(2, 2), _job(compile=True, compile_mode="default"), cuda)
     assert seen["mode"] == "default"
 
 
 def test_the_recorded_mode_is_blank_when_nothing_compiled() -> None:
     """A mode next to ``compile=False`` would describe a run that never happened."""
-    on = TrainingManager.job_record_fields(_job(compile=True, compile_mode="default"))
-    off = TrainingManager.job_record_fields(_job(compile=False))
+    on = job_record_fields(_job(compile=True, compile_mode="default"))
+    off = job_record_fields(_job(compile=False))
     assert on["compile_mode"] == "default"
     assert off["compile_mode"] == ""
 
 
 def test_the_mode_survives_the_trip_through_ray() -> None:
     job = _job(compile=True, compile_mode="max-autotune")
-    d = TrainingManager.job_to_ray_dict(job, seed=0, gpu_index=0)
-    restored, _, _ = TrainingManager.ray_dict_to_job(d)
+    d = Unit(job, 0).to_dict()
+    restored = Unit.from_dict(d).job
     assert restored.compile_mode == "max-autotune"
 
 
@@ -194,18 +188,16 @@ def test_a_compile_failure_is_raised(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(torch, "compile", boom)
     with pytest.raises(RuntimeError, match="inductor exploded"):
-        TrainingManager.maybe_compile(
-            nn.Linear(2, 2), _job(compile=True), torch.device("cuda")
-        )
+        maybe_compile(nn.Linear(2, 2), _job(compile=True), torch.device("cuda"))
 
 
 def test_the_clock_waits_for_the_device(monkeypatch: pytest.MonkeyPatch) -> None:
     """Kernels still queued when training ends are training time too."""
     waited: list[torch.device] = []
     monkeypatch.setattr(torch.cuda, "synchronize", waited.append)
-    TrainingManager.clock(CPU)
+    clock(CPU)
     assert waited == []
-    TrainingManager.clock(torch.device("cuda"))
+    clock(torch.device("cuda"))
     assert waited == [torch.device("cuda")]
 
 
@@ -217,9 +209,7 @@ def _dataset(n: int = 16) -> TensorDataset:
 
 
 def _loaders(n_train: int, n_val: int, **kw: Any):
-    return TrainingManager.make_dataloaders(
-        _dataset(n_train), _dataset(n_val), 4, 0, CPU, 42, **kw
-    )
+    return make_dataloaders(_dataset(n_train), _dataset(n_val), 4, 0, CPU, 42, **kw)
 
 
 def test_dataloaders_use_the_requested_batch_size() -> None:
@@ -242,9 +232,9 @@ def test_a_training_set_smaller_than_a_batch_keeps_it() -> None:
 
 def test_the_trained_samples_leave_out_the_dropped_tail() -> None:
     train, _ = _loaders(10, 4)
-    assert TrainingManager.trained_samples(train, 10) == 8
+    assert trained_samples(train, 10) == 8
     small, _ = _loaders(3, 4)
-    assert TrainingManager.trained_samples(small, 3) == 3
+    assert trained_samples(small, 3) == 3
 
 
 def test_the_evaluation_loader_never_drops_its_tail() -> None:
@@ -262,26 +252,22 @@ def test_a_job_survives_the_ray_round_trip() -> None:
     job = _job(
         lr=0.007, batch_size=32, optimizer="sgd", optimizer_kwargs=(("momentum", 0.9),)
     )
-    restored, seed, gpu = TrainingManager.ray_dict_to_job(
-        TrainingManager.job_to_ray_dict(job, seed=7, gpu_index=1)
-    )
-    assert restored == job
-    assert (seed, gpu) == (7, 1)
+    unit = Unit.from_dict(Unit(job, 7).to_dict())
+    assert unit.job == job
+    assert unit.seed == 7
 
 
 def test_the_round_trip_keeps_optimizer_kwargs_hashable() -> None:
     """JobSpec is a frozen dataclass; a dict here would make it unhashable and
     break the bucketing that groups identical jobs."""
     job = _job(optimizer_kwargs=(("momentum", 0.9),))
-    restored, _, _ = TrainingManager.ray_dict_to_job(
-        TrainingManager.job_to_ray_dict(job, seed=0, gpu_index=0)
-    )
+    restored = Unit.from_dict(Unit(job, 0).to_dict()).job
     assert isinstance(restored.optimizer_kwargs, tuple)
     assert hash(restored) == hash(job)
 
 
 def test_keep_last_batch_keeps_the_tail() -> None:
-    train, _ = TrainingManager.make_dataloaders(
+    train, _ = make_dataloaders(
         _dataset(10), _dataset(4), 4, 0, CPU, 42, drop_last=False
     )
     assert len(list(train)) == 3  # 4 + 4 + 2
@@ -290,11 +276,26 @@ def test_keep_last_batch_keeps_the_tail() -> None:
 def test_the_round_trip_keeps_keep_last_batch() -> None:
     """A Ray trial that lost it would drop the tail the run asked to keep."""
     job = dataclasses.replace(_job(), drop_last=False)
-    restored, _, _ = TrainingManager.ray_dict_to_job(
-        TrainingManager.job_to_ray_dict(job, seed=0, gpu_index=0)
-    )
+    restored = Unit.from_dict(Unit(job, 0).to_dict()).job
     assert restored.drop_last is False
-    assert TrainingManager.job_record_fields(job)["drop_last"] is False
+    assert job_record_fields(job)["drop_last"] is False
+
+
+def _state(epochs: int) -> JobState:
+    job = dataclasses.replace(_job(), epochs=epochs)
+    loader = DataLoader(_dataset(1))
+    return JobState(
+        job=job,
+        seed=0,
+        data=None,  # type: ignore[arg-type]
+        model=torch.nn.Linear(2, 2),
+        train_subset=None,
+        val_subset=None,
+        train_eval=None,
+        train_loader=loader,
+        val_loader=None,
+        train_size=1,
+    )
 
 
 def test_an_epoch_hook_stays_out_of_the_clock(
@@ -306,26 +307,25 @@ def test_an_epoch_hook_stays_out_of_the_clock(
     steady = iter([100.0, 90.0])
     windows: list[float] = []
 
-    def epoch(*args: object) -> None:
+    def epoch(self: Trainer, state: JobState) -> None:
         now[0] += 10
 
-    monkeypatch.setattr(TrainingManager, "clock", lambda device: now[0])
-    monkeypatch.setattr(TrainingManager, "_run_one_epoch", epoch)
-    monkeypatch.setattr(TrainingManager, "steady_vram_mb", lambda device: next(steady))
+    monkeypatch.setattr(trainer, "clock", lambda device: now[0])
+    monkeypatch.setattr(Trainer, "train_epoch", epoch)
+    monkeypatch.setattr(trainer, "steady_vram_mb", lambda device: next(steady))
     monkeypatch.setattr(
-        TrainingManager, "mark_warmup_done", lambda device: windows.append(now[0])
+        trainer, "mark_warmup_done", lambda device: windows.append(now[0])
     )
     seen: list[tuple] = []
 
-    def validate(*figures: object) -> None:
-        seen.append(figures)
-        now[0] += 5
+    class Validate(Callback):
+        per_epoch = True
 
-    job = dataclasses.replace(_job(), epochs=3)
-    model = torch.nn.Linear(2, 2)
-    result = TrainingManager.train_epochs(
-        job, model, DataLoader(_dataset(1)), CPU, "cpu", after_epoch=validate
-    )
+        def on_epoch_end(self, trainer, state, epoch, elapsed_s, steady_mb):
+            seen.append((epoch, elapsed_s, steady_mb))
+            now[0] += 5
+
+    result = Trainer(callbacks=[Validate()]).train_epochs(_state(3))
     assert seen == [(0, 10.0, None), (1, 20.0, 100.0), (2, 30.0, 100.0)]
     assert windows == [15.0, 30.0, 45.0]
     assert result == (30.0, 100.0)
@@ -333,16 +333,24 @@ def test_an_epoch_hook_stays_out_of_the_clock(
 
 def test_without_a_hook_the_window_opens_once(monkeypatch: pytest.MonkeyPatch) -> None:
     windows: list[int] = []
-    monkeypatch.setattr(TrainingManager, "_run_one_epoch", lambda *a: None)
-    monkeypatch.setattr(TrainingManager, "steady_vram_mb", lambda device: 70.0)
-    monkeypatch.setattr(
-        TrainingManager, "mark_warmup_done", lambda device: windows.append(1)
-    )
-    model = torch.nn.Linear(2, 2)
+    monkeypatch.setattr(Trainer, "train_epoch", lambda self, state: None)
+    monkeypatch.setattr(trainer, "steady_vram_mb", lambda device: 70.0)
+    monkeypatch.setattr(trainer, "mark_warmup_done", lambda device: windows.append(1))
     for epochs, steady in ((3, 70.0), (1, None)):
         windows.clear()
-        job = dataclasses.replace(_job(), epochs=epochs)
-        _, got = TrainingManager.train_epochs(
-            job, model, DataLoader(_dataset(1)), CPU, "cpu"
-        )
+        _, got = Trainer().train_epochs(_state(epochs))
         assert (got, windows) == (steady, [1])
+
+
+def test_the_base_trainer_overrides_nothing() -> None:
+    """The common path is the reference: only a subclass departs from it."""
+    assert Trainer.overridden() == []
+    assert set(Trainer.STEPS) == {
+        "load_data",
+        "build_models",
+        "compile",
+        "build_loaders",
+        "build_optimizer",
+        "train_epoch",
+        "evaluate",
+    }

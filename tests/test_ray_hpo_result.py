@@ -14,8 +14,8 @@ import pytest
 
 from fugue.helpers.hardware import HardwareInfo
 from fugue.helpers.splitting import SplitSpec
-from fugue.helpers.training import JobSpec, TrainingManager
-from fugue.strategies.ray import RayExecutor
+from fugue.strategies.ray import RayDispatcher
+from fugue.training.trainer import JobSpec, Unit
 
 
 def _result(metrics: dict) -> SimpleNamespace:
@@ -29,7 +29,7 @@ def _result(metrics: dict) -> SimpleNamespace:
         lr=0.01,
         split=SplitSpec(kind="holdout", split_id=0),
     )
-    config = {"job_dict": TrainingManager.job_to_ray_dict(job, seed=0, gpu_index=0)}
+    config = {"unit": Unit(job, 0).to_dict()}
     return SimpleNamespace(error=None, metrics=metrics, config=config)
 
 
@@ -39,7 +39,7 @@ def _no_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_a_fifo_trial_carries_its_final_train_metrics() -> None:
-    row = RayExecutor._build_result_from_tune(
+    row = RayDispatcher._build_result_from_tune(
         _result(
             {
                 "val_loss": 1.1,
@@ -60,7 +60,7 @@ def test_a_fifo_trial_carries_its_final_train_metrics() -> None:
 
 
 def test_a_pruned_trial_reports_no_train_metrics() -> None:
-    row = RayExecutor._build_result_from_tune(
+    row = RayDispatcher._build_result_from_tune(
         _result(
             {
                 "val_loss": 2.0,

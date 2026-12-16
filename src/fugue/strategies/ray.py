@@ -1,7 +1,12 @@
-"""Ray execution strategy."""
+"""Ray: an actor pool for independent jobs, Ray Tune for the trials of a search.
+
+Laid out like every strategy file: 1. the dispatcher, 2. the trainers, 3. the
+transport to the process that trains, 4. the strategy's own pieces.
+"""
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import os
 import shutil
@@ -10,21 +15,13 @@ import uuid
 from collections.abc import Callable, Mapping
 from typing import Any
 
-import torch
-
-from fugue.helpers.hardware import (
-    GPUMonitor,
-    HardwareInfo,
-    gpu_compute_mode,
-)
-from fugue.helpers.registries import Registries
-from fugue.helpers.runtime_env import ray_session_dir, scratch_dir
+from fugue.helpers.hardware import GPUMonitor, HardwareInfo, gpu_compute_mode
+from fugue.helpers.registries import DatasetBundle, Registries
+from fugue.helpers.runtime_env import ray_init_kwargs, ray_session_dir, scratch_dir
 from fugue.helpers.safety import DEFAULT_SAFETY
-from fugue.helpers.splitting import Splitter
-from fugue.helpers.training import JobSpec, TrainingManager
-from fugue.helpers.utils import Utils
-from fugue.strategies.base import ExecutionStrategy
-from fugue.training.worker import bootstrap
+from fugue.strategies.base import Dispatcher
+from fugue.training.callbacks import TuneReport, report_to_tune
+from fugue.training.trainer import JobSpec, Trainer, Unit, UnitOptions, job_result
 
 
 def _uses_trial_scheduler(workload: str | None) -> bool:
@@ -41,14 +38,17 @@ def _uses_trial_scheduler(workload: str | None) -> bool:
         return False
 
 
-class RayExecutor(ExecutionStrategy):
+# ── 1. Dispatcher ────────────────────────────────────────────────────────────
+
+
+class RayDispatcher(Dispatcher):
     """
-    Executor using Ray for parallel training.
+    Dispatcher using Ray for parallel training.
 
     Two paths, chosen by the workload: those whose jobs are trials of one
     search (``uses_trial_scheduler``) run under Ray Tune, so a scheduler can
     stop the ones going worse; every other workload runs on an ActorPool of
-    eff_parallel pre-warmed actors with greedy scheduling.
+    eff_parallel actors, each a :class:`RayTrainer`, with greedy scheduling.
     """
 
     @staticmethod
@@ -138,40 +138,40 @@ class RayExecutor(ExecutionStrategy):
         effective_nw: int,
         eff_parallel: int,
     ) -> list[dict[str, Any]]:
-        """All workloads: eff_parallel pre-warmed actors share CUDA context
-        and dataset across all K jobs, eliminating per-job cold-start overhead."""
+        """Independent jobs: eff_parallel actors keep the CUDA context and the
+        dataset across the jobs each is handed, so neither is paid per job."""
         import ray
         from ray.util import ActorPool
 
-        job_dicts = [
-            TrainingManager.job_to_ray_dict(job, seed + i, gpu_index)
-            for i, job in enumerate(jobs)
-        ]
-        RemoteActor = ray.remote(TrainActor).options(
+        units = [Unit(job, seed + i) for i, job in enumerate(jobs)]
+        # The actor is the strategy's trainer itself, looked up by slug so a
+        # variant registered on this dispatcher trains with its own.
+        from fugue.strategies.catalog import get_strategy
+
+        trainer_cls = get_strategy(self.slug).load_trainer()
+        RemoteActor = ray.remote(trainer_cls).options(
             num_gpus=1.0 / eff_parallel, num_cpus=0.5
         )
-        # Heterogeneous workloads (multi_model) populate the actor's dataset
-        # cache lazily on the first run() call.  For homogeneous workloads we
-        # pre-load the single dataset to keep the warm-actor optimisation.
-        prewarm_ds = None if RayExecutor._is_heterogeneous(jobs) else jobs[0].dataset
-        actors = [
-            RemoteActor.remote(prewarm_ds, gpu_index, effective_nw, eff_parallel)
-            for _ in range(eff_parallel)
-        ]
+        # Heterogeneous workloads (multi_model) load each dataset on the first
+        # job that needs it. For homogeneous workloads the single dataset is
+        # loaded when the actor starts, before the group's clock.
+        prewarm_ds = None if RayDispatcher._is_heterogeneous(jobs) else jobs[0].dataset
+        opts = UnitOptions(gpu_index=gpu_index, num_workers=effective_nw)
+        actors = [RemoteActor.remote(opts, prewarm_ds) for _ in range(eff_parallel)]
         pool = ActorPool(actors)
         try:
             # Greedy scheduling: seed the pool, then fill each freed slot
             # immediately with the next job instead of round-robin assignment.
             results: list[dict[str, Any]] = []
-            pending = iter(job_dicts)
+            pending = iter(units)
             in_flight = 0
-            for jd in itertools.islice(pending, eff_parallel):
-                pool.submit(lambda a, jd=jd: a.run.remote(jd), jd)
+            for unit in itertools.islice(pending, eff_parallel):
+                pool.submit(lambda a, u: a.run.remote(u), unit)
                 in_flight += 1
-            for jd in pending:
+            for unit in pending:
                 results.append(pool.get_next_unordered())
                 in_flight -= 1
-                pool.submit(lambda a, jd=jd: a.run.remote(jd), jd)
+                pool.submit(lambda a, u: a.run.remote(u), unit)
                 in_flight += 1
             while in_flight > 0:
                 results.append(pool.get_next_unordered())
@@ -241,22 +241,19 @@ class RayExecutor(ExecutionStrategy):
         # came only from the registry, where every sweep trains for at least
         # five — `--epochs 1` on the command line is what made it possible.
         grace_period = min(max_epochs, max(2, max_epochs // 2))
-        job_dicts = [
-            TrainingManager.job_to_ray_dict(j, seed + i, gpu_index)
-            for i, j in enumerate(jobs)
-        ]
+        units = [Unit(job, seed + i).to_dict() for i, job in enumerate(jobs)]
+        opts = UnitOptions(gpu_index=gpu_index, num_workers=effective_nw)
 
         tune_scheduler = self._make_tune_scheduler(scheduler, max_epochs, grace_period)
 
         tuner = tune.Tuner(
             tune.with_resources(
-                HpoTrainable(),
+                _tune_trainable,
                 resources={"gpu": 1.0 / eff_parallel, "cpu": 0.5},
             ),
             param_space={
-                "job_dict": tune.grid_search(job_dicts),
-                "num_workers": effective_nw,
-                "eff_parallel": eff_parallel,
+                "unit": tune.grid_search(units),
+                "opts": dataclasses.asdict(opts),
                 # Only a scheduler that prunes reads the per-epoch validation.
                 # FIFO lets every trial finish, so its trials evaluate once at
                 # the end, like seq, mp and the unified model do.
@@ -299,14 +296,15 @@ class RayExecutor(ExecutionStrategy):
         """
         error = getattr(tune_result, "error", None)
         if error is not None:
-            job_id = (tune_result.config or {}).get("job_dict", {}).get("job_id", "?")
+            unit = (tune_result.config or {}).get("unit", {})
+            job_id = unit.get("job", {}).get("job_id", "?")
             raise RuntimeError(f"Ray Tune trial {job_id} failed: {error}")
         metrics = tune_result.metrics or {}
         # The seed the trial ran with, and its split_id, which is the trial id.
-        job, seed, _ = TrainingManager.ray_dict_to_job(tune_result.config["job_dict"])
-        return TrainingManager.job_result(
-            job,
-            seed=seed,
+        unit = Unit.from_dict(tune_result.config["unit"])
+        return job_result(
+            unit.job,
+            seed=unit.seed,
             pid=metrics.get("pid"),
             total_time_s=float(metrics.get("total_time_s", 0.0)),
             total_samples=int(metrics.get("total_samples", 0)),
@@ -328,7 +326,7 @@ class RayExecutor(ExecutionStrategy):
             epochs_run=int(metrics.get("epoch", 0)) + 1,
         )
 
-    def execute(
+    def dispatch(
         self,
         jobs: list[JobSpec],
         gpu_index: int,
@@ -341,7 +339,7 @@ class RayExecutor(ExecutionStrategy):
         the workload's jobs are trials of a single search. Concurrency and
         DataLoader workers are jointly optimised via optimize_cluster_layout.
         """
-        RayExecutor.setup_env()
+        RayDispatcher.setup_env()
 
         import ray
 
@@ -374,22 +372,11 @@ class RayExecutor(ExecutionStrategy):
         )
         eff_parallel, effective_nw = self.layout_for(jobs, gpu_index, budget)
 
-        _obj_store_mb = 78  # Ray minimum; job dicts are ~1KB each
         # Its own session directory, so removing it below cannot take another
         # Ray session's.
         ray_tmp = ray_session_dir()
         group_mon = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)
-        ray.init(
-            _temp_dir=str(ray_tmp),
-            num_cpus=os.cpu_count() or 4,
-            num_gpus=1,
-            object_store_memory=_obj_store_mb * 1024 * 1024,
-            ignore_reinit_error=True,
-            logging_level="error",
-            configure_logging=False,
-            log_to_driver=True,
-            include_dashboard=False,
-        )
+        ray.init(**ray_init_kwargs(log_to_driver=True, temp_dir=ray_tmp))
         try:
             if eff_parallel < K:
                 print(f"  [INFO] {K} jobs, max_parallel={eff_parallel}")
@@ -435,209 +422,78 @@ class RayExecutor(ExecutionStrategy):
                 shutil.rmtree(leftover, ignore_errors=True)
 
 
-# ── Ray actor ─────────────────────────────────────────────────────────────────
+# ── 2. Trainers ──────────────────────────────────────────────────────────────
 
 
-class TrainActor:
-    """Pre-warmed Ray actor for ensemble/CV jobs.
+class RayTrainer(Trainer):
+    """A Ray actor: trains every job the pool hands it, in one process.
 
-    The CUDA context and the dataset are initialised once in __init__ and
-    reused across run() calls (~200–700 ms of CUDA init + dataset I/O per
-    job otherwise). Each job builds its own DataLoaders, as in seq and MPS.
+    The actor keeps what is a property of the process — the CUDA context —
+    and the dataset, loaded once. Everything per job (model, loaders,
+    optimizer, the allocator's cache) is built and released per job, as in
+    seq and MPS.
     """
 
-    def __init__(
-        self,
-        dataset_name: str | None,
-        gpu_index: int,
-        num_workers: int,
-        eff_parallel: int,
-    ) -> None:
-        # ── Process setup (once) ──────────────────────────────────────
-        self.device, self.device_type = bootstrap(gpu_index)
+    reasons = {
+        "load_data": (
+            "an actor trains several jobs: each dataset is loaded once, on "
+            "the first job that needs it (at start-up for a homogeneous "
+            "group), and kept"
+        ),
+    }
 
-        # ── Datasets (lazy, keyed by name) ────────────────────────────
-        # Homogeneous workloads pre-load the only dataset they will see;
-        # heterogeneous (multi_model) workloads pass dataset_name=None and
-        # let run() populate the cache on demand.
-        self._datasets: dict[str, tuple[Any, Any, int, tuple]] = {}
-        if dataset_name is not None:
-            train_ds, test_ds, n_classes, in_shape = Registries.get_dataset(
-                dataset_name
-            )
-            self._datasets[dataset_name] = (train_ds, test_ds, n_classes, in_shape)
+    def __init__(self, opts: UnitOptions, dataset: str | None = None) -> None:
+        super().__init__(opts)
+        self._datasets: dict[str, DatasetBundle] = {}
+        if dataset is not None:
+            self._datasets[dataset] = Registries.get_dataset(dataset)
 
-        # ── Reused params ─────────────────────────────────────────────
-        self.num_workers = num_workers
-        self.eff_parallel = eff_parallel
-        self.gpu_index = gpu_index
-
-    def run(self, job_dict: dict) -> dict:
-        job, seed, _ = TrainingManager.ray_dict_to_job(job_dict)
-        Utils.set_seed(seed)
-
+    def load_data(self, job: JobSpec) -> DatasetBundle:
         if job.dataset not in self._datasets:
-            ds, test, n_cls, ishape = Registries.get_dataset(job.dataset)
-            self._datasets[job.dataset] = (ds, test, n_cls, ishape)
-        train_ds, test_ds, n_classes, in_shape = self._datasets[job.dataset]
-
-        train_subset, val_subset, train_eval = Splitter.resolve(
-            train_ds, test_ds, job.split
-        )
-
-        model: torch.nn.Module = Registries.get_model(
-            job.model,
-            n_classes=n_classes,
-            in_shape=in_shape,
-            dataset=job.dataset,
-        ).to(self.device)
-        model = TrainingManager.maybe_compile(model, job, self.device)
-
-        # Built per job, as seq and MPS do. A cache keyed on the subsets'
-        # ids matched every job of a fixed split, so each one inherited the
-        # first job's shuffling generator and worker processes.
-        train_loader, val_loader = TrainingManager.make_dataloaders(
-            train_subset,
-            val_subset,
-            job.batch_size,
-            self.num_workers,
-            self.device,
-            seed,
-            drop_last=job.drop_last,
-        )
-
-        train_size = TrainingManager.trained_samples(train_loader, len(train_subset))
-        (
-            total_time_s,
-            train_metrics,
-            val_metrics,
-            steady_vram_mb,
-        ) = TrainingManager._run_training_loop(
-            job,
-            model,
-            train_loader,
-            val_loader,
-            self.device,
-            self.device_type,
-            train_eval_loader=TrainingManager.make_eval_loader(
-                train_eval, job.batch_size, self.num_workers, self.device, seed
-            ),
-        )
-
-        result = TrainingManager.job_result(
-            job,
-            seed=seed,
-            pid=os.getpid(),
-            total_time_s=total_time_s,
-            total_samples=train_size * job.epochs,
-            train_metrics=train_metrics,
-            val_metrics=val_metrics,
-            vram_steady_mb=steady_vram_mb,
-            env=HardwareInfo.get_env_info(gpu_index=self.gpu_index),
-        )
-
-        # Free per-job objects; dataset and CUDA context stay alive in actor
-        del model
-
-        return result
+            self._datasets[job.dataset] = Registries.get_dataset(job.dataset)
+        return self._datasets[job.dataset]
 
 
-# ── Ray Tune trainable ────────────────────────────────────────────────────────
+class RayTuneTrainer(Trainer):
+    """A Ray Tune trial: one job, in a fresh worker, reported to the scheduler.
 
-
-class HpoTrainable:
-    """Ray Tune trainable for HPO with per-epoch metric reporting.
-
-    Implemented as a callable class following the project's class-based convention.
-    Ray Tune accepts any callable as a trainable, so this is passed directly to
-    ``tune.with_resources(HpoTrainable(), ...)``.
-
-    Expected config keys:
-        job_dict:     serialized JobSpec (from job_to_ray_dict)
-        num_workers:  DataLoader worker count
-        eff_parallel: concurrency level (used for CUDA memory fraction)
+    Overrides no step. A pruning scheduler gets the :class:`TuneReport`
+    callback, which validates after every epoch outside the clock; FIFO
+    reads none of that — validating each epoch was work only the ray rows of
+    an HPO experiment paid, in the one configuration that compares directly
+    with seq, mp and the unified model — so its trials train to the end,
+    evaluate once and report the final figures.
     """
 
-    def __call__(self, config: dict) -> None:
-        import ray.train
+    def __init__(self, opts: UnitOptions, *, evaluate_each_epoch: bool) -> None:
+        super().__init__(opts, callbacks=[TuneReport()] if evaluate_each_epoch else ())
 
-        job, seed, gpu_index = TrainingManager.ray_dict_to_job(config["job_dict"])
-        num_workers: int = config["num_workers"]
-
-        device, device_type = bootstrap(gpu_index)
-        Utils.set_seed(seed)
-
-        train_ds, test_ds, n_classes, in_shape = Registries.get_dataset(job.dataset)
-        train_subset, val_subset, train_eval = Splitter.resolve(
-            train_ds, test_ds, job.split
-        )
-
-        model: torch.nn.Module = Registries.get_model(
-            job.model, n_classes=n_classes, in_shape=in_shape, dataset=job.dataset
-        ).to(device)
-        model = TrainingManager.maybe_compile(model, job, device)
-
-        train_loader, val_loader = TrainingManager.make_dataloaders(
-            train_subset,
-            val_subset,
-            job.batch_size,
-            num_workers,
-            device,
-            seed,
-            drop_last=job.drop_last,
-        )
-
-        train_size = TrainingManager.trained_samples(train_loader, len(train_subset))
-
-        def report(
-            epoch: int, seconds: float, steady: float | None, **metrics: float
-        ) -> None:
-            ray.tune.report(
-                {
-                    **metrics,
-                    "epoch": epoch,
-                    "total_time_s": seconds,
-                    "total_samples": train_size * (epoch + 1),
-                    "vram_steady_mb": steady,
-                    "pid": os.getpid(),
-                }
-            )
-
-        # A pruning scheduler decides from the validation of every epoch. FIFO
-        # reads none of it: validating each epoch was work only the ray rows of
-        # an HPO experiment paid, in the one configuration that compares
-        # directly with seq, mp and the unified model, which train every trial
-        # to the end and evaluate once.
-        if config.get("evaluate_each_epoch", True):
-
-            def validate(epoch: int, seconds: float, steady: float | None) -> None:
-                val = TrainingManager._evaluate(
-                    model, val_loader, device, task=job.task, amp=job.amp
-                )
-                report(epoch, seconds, steady, val_loss=val["loss"], val_acc=val["acc"])
-
-            TrainingManager.train_epochs(
-                job, model, train_loader, device, device_type, after_epoch=validate
-            )
+    def run_trial(self, unit: Unit) -> None:
+        """Train the trial and report it to Ray Tune."""
+        if any(cb.per_epoch for cb in self.callbacks):
+            state = self.setup(unit)
+            for cb in self.callbacks:
+                cb.on_train_begin(self, state)
+            self.train_epochs(state)
             return
+        row = self.run(unit)
+        report_to_tune(
+            unit.job.epochs - 1,
+            row["total_time_s"],
+            row["vram_steady_mb"],
+            total_samples=row["total_samples"],
+            val_loss=row["final_val_loss"],
+            val_acc=row["final_val_acc"],
+            train_loss=row["final_train_loss"],
+            train_acc=row["final_train_acc"],
+        )
 
-        seconds, train, val, steady = TrainingManager._run_training_loop(
-            job,
-            model,
-            train_loader,
-            val_loader,
-            device,
-            device_type,
-            train_eval_loader=TrainingManager.make_eval_loader(
-                train_eval, job.batch_size, num_workers, device, seed
-            ),
-        )
-        report(
-            job.epochs - 1,
-            seconds,
-            steady,
-            val_loss=val["loss"],
-            val_acc=val["acc"],
-            train_loss=train["loss"],
-            train_acc=train["acc"],
-        )
+
+# ── 3. Transport ─────────────────────────────────────────────────────────────
+
+
+def _tune_trainable(config: dict[str, Any]) -> None:
+    """What Ray Tune calls in each trial's worker."""
+    opts = UnitOptions(**config["opts"])
+    trainer = RayTuneTrainer(opts, evaluate_each_epoch=config["evaluate_each_epoch"])
+    trainer.run_trial(Unit.from_dict(config["unit"]))

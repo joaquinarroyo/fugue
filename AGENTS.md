@@ -100,7 +100,7 @@ Strategy pattern throughout `src/fugue/core/`:
 ```
 ExperimentRunner (cli.py)
   ├── WorkloadStrategy    → EnsembleWorkload | CVWorkload | HPOWorkload | MultiModelWorkload
-  └── ExecutionStrategy   → SequentialExecutor | MPSExecutor | RayExecutor | UnifiedModelExecutor
+  └── Dispatcher   → SequentialDispatcher | MPSDispatcher | RayDispatcher | UnifiedModelDispatcher
 ```
 
 Both strategies come from a registry keyed by slug, not from a `match` in the
@@ -138,10 +138,12 @@ core/parser.py               # `fugue run`'s command line, and its entry point. 
 core/cli.py                  # ExperimentRunner + what `fugue run` does once the argv is accepted
 core/campaign.py             # Matrix behind a multi-cell `fugue run`: expand, resume, retries, watchdog
 strategies/catalog.py   # Executor specs by slug: class, label, colour, capabilities
-strategies/              # One file per executor: seq.py, mps.py (+MPSManager), ray.py (+TrainActor, HpoTrainable), unified.py (MultiModel + UnifiedTrainer)
+strategies/              # One file per strategy, each a Dispatcher + a Trainer: sequential.py, mps.py (+MPSManager), ray.py (+RayTuneTrainer), unified_model.py (MultiModel + UnifiedModelTrainer)
 core/workloads.py            # Workload registry + EnsembleWorkload, CVWorkload, HPOWorkload, MultiModelWorkload
 
-helpers/training.py          # JobSpec (frozen dataclass) + TrainingManager.train_one()
+training/trainer.py          # JobSpec + Trainer: the common training path, its steps overridable per strategy
+training/callbacks.py        # The measurement window (clock, VRAM) + callbacks: GPU monitor, Tune reporting
+training/worker.py           # bootstrap() + run_unit(): where a dispatcher hands a job to its strategy's trainer
 helpers/tasks.py             # Task registry: three names by import path, resolved on use. Torch-free
 helpers/task_kernels.py      # What those names resolve to: loss, output shaping, "acc", and the K-sub-model kernels
 helpers/optimizers.py        # Optimizer registry, same shape and same reason. Torch-free
@@ -151,7 +153,7 @@ helpers/hardware.py          # GPUMonitor, estimate_max_parallel(), optimize_clu
 helpers/prefetch.py          # Downloads the datasets ahead of a run, so a campaign does not stall on the network
 
 strategies/catalog.py    # Strategy declarations + STRATEGIES, torch-free
-strategies/base.py       # ExecutionStrategy ABC. resolve_layout(): profile -> layout. finish(): what an executor returns, given only what it alone knows
+strategies/base.py       # Dispatcher ABC. resolve_layout(): profile -> layout. finish(): what an executor returns, given only what it alone knows
 examples/plugin.py           # A whole plugin — model, dataset, workload, executor — registered from outside. tests/test_example_plugin.py runs it on CPU
 strategies/features.py   # FeatureSet: how an executor publishes its own CLI flags and ablation ladder
 strategies/unified_features.py # The unified model's three extensions and the six ablation rungs

@@ -43,7 +43,7 @@ INDIVIDUAL_COLUMNS = [
     "gpu_util_max",
     "vram_peak_mb",
     # PyTorch's reserved peak after the first epoch, before evaluating, of the
-    # process that trained the job (see TrainingManager.mark_warmup_done). No
+    # process that trained the job (see training.callbacks.mark_warmup_done). No
     # CUDA context. A unified-model row carries its whole process, i.e. all K
     # models: do not add those rows up. Blank for one-epoch jobs and in rows
     # from before the column.

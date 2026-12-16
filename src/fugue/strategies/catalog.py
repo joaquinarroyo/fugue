@@ -11,7 +11,8 @@ declaration:
     class Mine(Strategy):
         slug = "mine"
         label = "Mine"
-        dispatcher = "my_package.mine:MyExecutor"
+        dispatcher = "my_package.mine:MineDispatcher"
+        trainer = "my_package.mine:MineTrainer"
 
 and everything else asks :data:`STRATEGIES`. Plugins loaded through
 ``$FUGUE_PLUGINS`` (see :mod:`helpers.registry`) register their own the same
@@ -35,22 +36,34 @@ from fugue.helpers.safety import DEFAULT_SAFETY
 from fugue.strategies.features import FeatureSet, Sweep
 
 if TYPE_CHECKING:
-    from fugue.strategies.base import ExecutionStrategy
+    from fugue.strategies.base import Dispatcher
+    from fugue.training.trainer import Trainer
 
 
 class Strategy:
     """One execution strategy, declared by class attributes. Never instantiated.
 
-    A subclass sets ``slug``, ``label`` and ``dispatcher`` and overrides only
-    the defaults that differ; :func:`register_strategy` checks the rest.
+    A subclass sets ``slug``, ``label``, ``dispatcher`` and ``trainer`` and
+    overrides only the defaults that differ; :func:`register_strategy` checks
+    the rest.
+
+    A strategy has two roles, by composition: its *dispatcher* runs in the
+    launching process and decides how a group's jobs are spread (one at a
+    time, a process each, an actor pool, stacked into one model); its
+    *trainer* runs wherever they train and trains them, inheriting the common
+    steps of :class:`~training.trainer.Trainer`.
     """
 
     #: What ``--exec`` accepts and what the ``executor`` column records.
     slug: ClassVar[str] = ""
     #: What the CLI calls the strategy in its help.
     label: ClassVar[str] = ""
-    #: The class that runs it, or its ``"module:Class"``, resolved on first use.
+    #: The :class:`~strategies.base.Dispatcher` that spreads a group's jobs, or
+    #: its ``"module:Class"``, resolved on first use.
     dispatcher: ClassVar[str | type] = ""
+    #: The :class:`~training.trainer.Trainer` that trains them, or its
+    #: ``"module:Class"``, resolved on first use (see :meth:`load_trainer`).
+    trainer: ClassVar[str | type] = ""
     #: The reference the speedup is computed against. Exactly one strategy.
     baseline: ClassVar[bool] = False
     #: Runs jobs concurrently. Every strategy but the baseline; derived from
@@ -101,9 +114,17 @@ class Strategy:
         return loaded
 
     @classmethod
-    def load(cls) -> type[ExecutionStrategy]:
-        """The class that runs this strategy, imported on first use."""
+    def load(cls) -> type[Dispatcher]:
+        """The dispatcher class, imported on first use."""
         return resolve(cls.dispatcher)
+
+    @classmethod
+    def load_trainer(cls) -> type[Trainer]:
+        """The trainer class, imported on first use, told which strategy it
+        belongs to."""
+        trainer: type[Trainer] = resolve(cls.trainer)
+        trainer.strategy = cls
+        return trainer
 
 
 Strategy.parallel = True
@@ -120,7 +141,9 @@ def register_strategy[S: type[Strategy]](cls: S) -> S:
     Rejects a declaration missing what every strategy must say, and a slug
     that is already taken.
     """
-    missing = [a for a in ("slug", "label", "dispatcher") if not getattr(cls, a)]
+    missing = [
+        a for a in ("slug", "label", "dispatcher", "trainer") if not getattr(cls, a)
+    ]
     if missing:
         raise TypeError(f"strategy {cls.__name__} does not declare {missing}")
     STRATEGIES.register(cls.slug, cls)
@@ -233,7 +256,7 @@ def sweep_names() -> list[str]:
     return names
 
 
-def build_executor(
+def build_dispatcher(
     slug: str,
     *,
     scheduler: str | None = None,
@@ -242,8 +265,8 @@ def build_executor(
     num_workers: int | None = None,
     vram_safety: float = DEFAULT_SAFETY,
     ram_safety: float = DEFAULT_SAFETY,
-) -> ExecutionStrategy:
-    """Instantiate a strategy's runner, passing only what it declares it takes."""
+) -> Dispatcher:
+    """Instantiate a strategy's dispatcher, passing only what it declares it takes."""
     strategy = get_strategy(slug)
     kwargs: dict[str, Any] = {
         "max_parallel": max_parallel,
@@ -255,17 +278,17 @@ def build_executor(
         kwargs["scheduler"] = scheduler
     if strategy.has_features and features is not None:
         kwargs["features"] = features
-    executor = strategy.load()(**kwargs)
+    dispatcher = strategy.load()(**kwargs)
     # The slug that was asked for, which is not always the one the class
-    # resolves to: two declarations may share a runner — a preconfigured
+    # resolves to: two declarations may share a dispatcher — a preconfigured
     # variant registered beside the strategy it wraps — and a run of the
     # variant must record its own name, not the other's.
-    executor._slug = strategy.slug
-    return executor
+    dispatcher._slug = strategy.slug
+    return dispatcher
 
 
 # ── Built-ins ────────────────────────────────────────────────────────────────
-# The runners are named by import path so that reading the catalog costs
+# The roles are named by import path so that reading the catalog costs
 # nothing. Order matters: it is the order of the ``--exec`` choices.
 
 
@@ -273,7 +296,8 @@ def build_executor(
 class Sequential(Strategy):
     slug = "seq"
     label = "Baseline"
-    dispatcher = "fugue.strategies.sequential:SequentialExecutor"
+    dispatcher = "fugue.strategies.sequential:SequentialDispatcher"
+    trainer = "fugue.strategies.sequential:SequentialTrainer"
     baseline = True
     group_gpu_metrics = False
 
@@ -282,7 +306,8 @@ class Sequential(Strategy):
 class MPS(Strategy):
     slug = "mp"
     label = "MPS"
-    dispatcher = "fugue.strategies.mps:MPSExecutor"
+    dispatcher = "fugue.strategies.mps:MPSDispatcher"
+    trainer = "fugue.strategies.mps:MPSTrainer"
     process_per_job = True
 
 
@@ -290,7 +315,8 @@ class MPS(Strategy):
 class Ray(Strategy):
     slug = "ray"
     label = "Ray"
-    dispatcher = "fugue.strategies.ray:RayExecutor"
+    dispatcher = "fugue.strategies.ray:RayDispatcher"
+    trainer = "fugue.strategies.ray:RayTrainer"
     supports_scheduler = True
     process_per_job = True
     records = ("scheduler", "head_overhead_mb")
@@ -308,6 +334,7 @@ class Ray(Strategy):
 class UnifiedModel(Strategy):
     slug = "unified_model"
     label = "Unified Model"
-    dispatcher = "fugue.strategies.unified_model:UnifiedModelExecutor"
+    dispatcher = "fugue.strategies.unified_model:UnifiedModelDispatcher"
+    trainer = "fugue.strategies.unified_model:UnifiedModelTrainer"
     features_target = "fugue.strategies.unified_features:FEATURES"
     records = ("features",)

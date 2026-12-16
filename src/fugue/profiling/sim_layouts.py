@@ -50,7 +50,7 @@ from fugue.strategies import baseline_slug, get_strategy, parallel_slugs
 # and asking the driver about the card anyway.
 if TYPE_CHECKING:
     from fugue.helpers.hardware import HardwareBudget
-    from fugue.helpers.training import JobSpec
+    from fugue.training.trainer import JobSpec
 
 #: Same value as ``helpers.registries.HOST_KEY``, which imports torch.
 HOST_KEY = "_host"

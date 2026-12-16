@@ -19,7 +19,7 @@ from fugue.helpers.registry import Registry
 
 if TYPE_CHECKING:
     from fugue.helpers.splitting import SplitSpec
-    from fugue.helpers.training import JobSpec
+    from fugue.training.trainer import JobSpec
 
 # Job building needs torch — through JobSpec, the model registry and the task
 # kernels — but the metadata half of this module does not: job_count and
@@ -200,7 +200,7 @@ class WorkloadStrategy(ABC):
         """
         from fugue.helpers.registries import Registries
         from fugue.helpers.tasks import get_task
-        from fugue.helpers.training import JobSpec
+        from fugue.training.trainer import JobSpec
 
         cfg = Registries.RUNS[exp_id]
         overrides = overrides or {}

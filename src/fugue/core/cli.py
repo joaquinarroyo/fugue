@@ -35,7 +35,7 @@ from fugue.strategies import (
 
 if TYPE_CHECKING:
     from fugue.core.workloads import WorkloadStrategy
-    from fugue.strategies import ExecutionStrategy
+    from fugue.strategies import Dispatcher
 
 # ── Suppress noisy warnings ──────────────────────────────────────────
 # NumPy 2.4: torchvision CIFAR pickle loader calls dtype(align=0) instead of align=False
@@ -66,13 +66,13 @@ class ExperimentRunner:
     This class coordinates workload generation and execution strategies,
     following the Strategy pattern where:
     - Context: ExperimentRunner
-    - Strategies: WorkloadStrategy and ExecutionStrategy
+    - Strategies: WorkloadStrategy and Dispatcher
     """
 
     def __init__(self):
         """Initialize the experiment runner with no strategies set."""
         self._workload_strategy: WorkloadStrategy | None = None
-        self._executor_strategy: ExecutionStrategy | None = None
+        self._dispatcher: Dispatcher | None = None
         self._exp_config: dict[str, Any] = dict()
         self._exp_id: str | None = None
         self._mode: str | None = None
@@ -86,14 +86,14 @@ class ExperimentRunner:
         """
         self._workload_strategy = strategy
 
-    def set_executor_strategy(self, strategy: ExecutionStrategy):
+    def set_dispatcher(self, strategy: Dispatcher):
         """
         Set the execution strategy.
 
         Args:
-            strategy: Instance of ExecutionStrategy (SequentialExecutor, MPSExecutor, etc.)
+            strategy: Instance of Dispatcher (SequentialDispatcher, MPSDispatcher, etc.)
         """
-        self._executor_strategy = strategy
+        self._dispatcher = strategy
 
     def configure_experiment(self, exp_id: str):
         """
@@ -153,13 +153,11 @@ class ExperimentRunner:
         Raises:
             RuntimeError: If executor strategy not configured
         """
-        if self._executor_strategy is None:
-            raise RuntimeError(
-                "Executor strategy not set. Call set_executor_strategy() first."
-            )
+        if self._dispatcher is None:
+            raise RuntimeError("Dispatcher not set. Call set_dispatcher() first.")
 
-        self._executor_strategy.workload = self._mode
-        return self._executor_strategy.execute(
+        self._dispatcher.workload = self._mode
+        return self._dispatcher.dispatch(
             jobs=jobs,
             gpu_index=gpu_index,
             seed=seed,
@@ -272,7 +270,7 @@ class ExperimentRunner:
         Returns:
             Tuple of (results list, group_metrics dict)
         """
-        from fugue.strategies import build_executor
+        from fugue.strategies import build_dispatcher
 
         Registries.use_gpu(gpu_index)
 
@@ -282,8 +280,8 @@ class ExperimentRunner:
         # Both strategies come from their registry: which workload types and
         # which executors exist is not knowledge this function should carry.
         self.set_workload_strategy(build_workload(self._mode))
-        self.set_executor_strategy(
-            build_executor(
+        self.set_dispatcher(
+            build_dispatcher(
                 executor_name,
                 scheduler=scheduler,
                 features=features,

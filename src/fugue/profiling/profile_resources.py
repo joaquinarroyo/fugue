@@ -40,10 +40,9 @@ import subprocess
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import torch
-import torch.nn as nn
 from torch.utils.data import DataLoader
 
 logging.getLogger("torch._inductor").setLevel(logging.ERROR)
@@ -53,7 +52,16 @@ from fugue.helpers import paths
 from fugue.helpers.compiling import COMPILE_MODES, DEFAULT_COMPILE_MODE
 from fugue.helpers.hardware import HardwareInfo, process_vram_mb
 from fugue.helpers.registries import HOST_KEY, Registries
-from fugue.strategies import MPSExecutor, RayExecutor
+from fugue.helpers.runtime_env import ray_init_kwargs
+from fugue.helpers.splitting import SplitSpec
+from fugue.strategies import MPSDispatcher, RayDispatcher
+from fugue.training.trainer import (
+    JobSpec,
+    JobState,
+    Trainer,
+    UnitOptions,
+    trained_samples,
+)
 
 # ============================================================
 # Config extraction
@@ -73,7 +81,8 @@ def build_profile_configs() -> list[dict[str, Any]]:
     profiles already populated by E01–E15.
 
     Returns:
-        List of configuration dictionaries with model, dataset, batch_size, lr, and amp
+        List of configuration dictionaries with model, dataset, batch_size, lr,
+        amp, task, optimizer and optimizer_kwargs
     """
     seen: set[tuple[str, str]] = set()
     configs: list[dict[str, Any]] = []
@@ -85,6 +94,8 @@ def build_profile_configs() -> list[dict[str, Any]]:
         lr: float,
         amp: bool,
         task: str,
+        optimizer: str,
+        optimizer_kwargs: tuple,
     ) -> None:
         key = (model, dataset)
         if key in seen:
@@ -101,6 +112,10 @@ def build_profile_configs() -> list[dict[str, Any]]:
                 "lr": lr,
                 "amp": amp,
                 "task": task,
+                # The first experiment's optimizer: what the trainer builds,
+                # and so what the profile holds (see profile_one).
+                "optimizer": optimizer,
+                "optimizer_kwargs": optimizer_kwargs,
             }
         )
 
@@ -133,9 +148,18 @@ def build_profile_configs() -> list[dict[str, Any]]:
                 lr=entry.get("lr", exp.get("lr", 0.001)),
                 amp=entry.get("amp", exp.get("amp", False)),
                 task=entry.get("task", exp.get("task", "classification")),
+                optimizer=entry.get("optimizer", exp.get("optimizer", "adamw")),
+                optimizer_kwargs=_kwargs_pairs(
+                    entry.get("optimizer_kwargs", exp.get("optimizer_kwargs", {}))
+                ),
             )
 
     return configs
+
+
+def _kwargs_pairs(raw: Any) -> tuple:
+    """Optimizer kwargs as the pairs a JobSpec carries, from a dict or pairs."""
+    return tuple(raw.items()) if isinstance(raw, dict) else tuple(map(tuple, raw))
 
 
 def _entry_for(exp: dict[str, Any], model: str, dataset: str) -> dict[str, Any]:
@@ -177,6 +201,26 @@ def non_allocator_vram_mb(gpu: int) -> float | None:
 # ============================================================
 
 
+def _profile_job(cfg: dict[str, Any], compile_: bool, compile_mode: str) -> JobSpec:
+    """The one-epoch job the profiler trains for a (model, dataset) config."""
+    return JobSpec(
+        job_id=f"profile:{Registries.pair_key(cfg['model'], cfg['dataset'])}",
+        exp_id="profile",
+        dataset=cfg["dataset"],
+        model=cfg["model"],
+        batch_size=cfg["batch_size"],
+        epochs=1,
+        lr=cfg["lr"],
+        split=SplitSpec(),
+        amp=cfg["amp"],
+        optimizer=cfg.get("optimizer", "adamw"),
+        optimizer_kwargs=tuple(tuple(p) for p in cfg.get("optimizer_kwargs", ())),
+        task=cfg.get("task", "classification"),
+        compile=compile_,
+        compile_mode=compile_mode,
+    )
+
+
 def profile_one(
     cfg: dict[str, Any],
     gpu: int,
@@ -203,54 +247,42 @@ def profile_one(
     gc.collect()
 
     torch.cuda.set_device(gpu)
+    # Measured through the trainer's own steps, so the profile is what a run
+    # holds: the experiment's optimizer and its state (Adam keeps two moments
+    # per parameter where SGD with momentum keeps one), the task's loss, the
+    # run's loaders. A fixed SGD(momentum=0.9) here underestimated every
+    # pair an Adam experiment trains.
+    job = _profile_job(cfg, compile_, compile_mode)
+    trainer = Trainer(UnitOptions(gpu_index=gpu, num_workers=0))
+    # The profile measures tensors, not cuDNN's algorithm search, whose
+    # workspace is sized from whatever memory happens to be free (see
+    # training.callbacks.mark_warmup_done): benchmark mode stays off here.
+    torch.backends.cudnn.benchmark = False
     torch.cuda.empty_cache()
     torch.cuda.reset_peak_memory_stats(gpu)
+    # Measuring the pair is what this is for: no "unprofiled" warning.
+    Registries._unprofiled_warned.add(Registries.pair_key(job.model, job.dataset))
 
-    device = torch.device(f"cuda:{gpu}")
-
-    train_ds, _, n_classes, in_shape = Registries.get_dataset(cfg["dataset"])
-    model: nn.Module = Registries.build_module(cfg["model"], n_classes, in_shape).to(
-        device
+    data = trainer.load_data(job)
+    model = trainer.compile(job, trainer.build_models(job, data))
+    loader, _ = trainer.build_loaders(job, data.train, data.test, seed=0)
+    state = JobState(
+        job=job,
+        seed=0,
+        data=data,
+        model=model,
+        train_subset=data.train,
+        val_subset=data.test,
+        train_eval=None,
+        train_loader=loader,
+        val_loader=None,
+        train_size=trained_samples(loader, len(data.train)),
     )
+    state.opt, state.scaler, state.crit = trainer.build_optimizer(job, model)
 
-    if compile_:
-        model = cast(nn.Module, torch.compile(model, mode=compile_mode))
-
-    loader = DataLoader(
-        train_ds,
-        batch_size=cfg["batch_size"],
-        shuffle=True,
-        num_workers=0,
-        pin_memory=False,
-    )
-
-    optimizer = torch.optim.SGD(model.parameters(), lr=cfg["lr"], momentum=0.9)
-    task = cfg.get("task", "classification")
-    criterion = nn.MSELoss() if task == "regression" else nn.CrossEntropyLoss()
-    scaler = torch.amp.GradScaler(enabled=cfg["amp"])
-
-    model.train()
-    samples = 0
     t0 = time.perf_counter()
-
-    for data, target in loader:
-        data, target = data.to(device), target.to(device)
-        with torch.amp.autocast(device_type="cuda", enabled=cfg["amp"]):
-            out = model(data)
-            if task == "regression":
-                out = out.squeeze(-1)
-                loss = criterion(out, target)
-            elif task == "language_modeling":
-                # logits (B, S, V), target (B, S) → flatten for CE
-                b, s, v = out.shape
-                loss = criterion(out.reshape(b * s, v), target.reshape(b * s))
-            else:
-                loss = criterion(out, target)
-        optimizer.zero_grad(set_to_none=True)
-        scaler.scale(loss).backward()
-        scaler.step(optimizer)
-        scaler.update()
-        samples += data.size(0)
+    trainer.train_epoch(state)
+    samples = state.train_size
 
     elapsed = time.perf_counter() - t0
     vram_peak = torch.cuda.max_memory_allocated(gpu) / (1024**2)
@@ -263,7 +295,8 @@ def profile_one(
         hold_queue.put(("ready", None))
         hold_queue.get()  # wait for "done" from parent
 
-    del model, optimizer, criterion, scaler, loader, train_ds
+    del model, loader, data
+    trainer.release(state)
     gc.collect()
     torch.cuda.empty_cache()
 
@@ -558,16 +591,7 @@ def profile_ray_actor_n(
 
     was_init = ray.is_initialized()
     if not was_init:
-        ray.init(
-            num_cpus=os.cpu_count() or 4,
-            num_gpus=1,
-            object_store_memory=78 * 1024 * 1024,
-            ignore_reinit_error=True,
-            logging_level="error",
-            configure_logging=False,
-            log_to_driver=False,
-            include_dashboard=False,
-        )
+        ray.init(**ray_init_kwargs(log_to_driver=False))
 
     mem_after_init = _get_mem_available_mb()
 
@@ -652,19 +676,10 @@ def profile_ray_concurrent(
     """
     import ray
 
-    RayExecutor.setup_env()
+    RayDispatcher.setup_env()
     was_init = ray.is_initialized()
     if not was_init:
-        ray.init(
-            num_cpus=os.cpu_count() or 4,
-            num_gpus=1,
-            object_store_memory=78 * 1024 * 1024,
-            ignore_reinit_error=True,
-            logging_level="error",
-            configure_logging=False,
-            log_to_driver=False,
-            include_dashboard=False,
-        )
+        ray.init(**ray_init_kwargs(log_to_driver=False))
 
     # Baseline after ray.init — this is the production starting state.
     # (drop_caches is not useful here: Ray head keeps PyTorch in RSS.)
@@ -768,20 +783,11 @@ def profile_ray_head() -> float:
 
     if ray.is_initialized():
         raise RuntimeError("Ray is already running: its head cannot be measured")
-    RayExecutor.setup_env()
+    RayDispatcher.setup_env()
     gc.collect()
     time.sleep(0.3)
     before = _get_mem_available_mb()
-    ray.init(
-        num_cpus=os.cpu_count() or 4,
-        num_gpus=1,
-        object_store_memory=78 * 1024 * 1024,
-        ignore_reinit_error=True,
-        logging_level="error",
-        configure_logging=False,
-        log_to_driver=False,
-        include_dashboard=False,
-    )
+    ray.init(**ray_init_kwargs(log_to_driver=False))
     try:
         time.sleep(1.0)
         after = _get_mem_available_mb()
@@ -898,7 +904,7 @@ def _measure_subprocesses(
     with_margin: Callable[[float | None], int | None],
 ) -> None:
     """Phase 1: plain subprocesses — RAM, tensors, process VRAM, worker RAM."""
-    MPSExecutor.setup_env()
+    MPSDispatcher.setup_env()
     for i, cfg in enumerate(configs):
         key = Registries.pair_key(cfg["model"], cfg["dataset"])
         print(f"  [{i + 1}/{len(configs)}] {key} (bs={cfg['batch_size']})")
@@ -973,7 +979,7 @@ def _measure_ray(
     with_margin: Callable[[float | None], int | None],
 ) -> None:
     """Phase 2: Ray's head node, then each pair inside real actors."""
-    RayExecutor.setup_env()
+    RayDispatcher.setup_env()
     print("\n--- Ray head node ---\n")
     host["ram_ray_head_mb"] = with_margin(profile_ray_head())
     print(f"  {HOST_KEY}.ram_ray_head_mb = {host['ram_ray_head_mb']}MB")

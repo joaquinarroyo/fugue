@@ -18,7 +18,7 @@ import pytest
 from fugue.helpers import artifacts, paths
 from fugue.helpers.artifacts import ArtifactManager
 from fugue.strategies import catalog as reg
-from fugue.strategies.base import ExecutionStrategy
+from fugue.strategies.base import Dispatcher
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -131,28 +131,29 @@ def test_two_specs_sharing_a_class_keep_their_own_slugs(monkeypatch) -> None:
     """Registering a preconfigured variant beside the executor it wraps is the
     natural way to do it. Deriving the slug from the class alone gave both the
     same name, so the variant's runs were recorded as the other's."""
-    from fugue.strategies.ray import RayExecutor
+    from fugue.strategies.ray import RayDispatcher
 
     class RayAsha(reg.Strategy):
         slug = "ray_asha"
         label = "Ray (ASHA)"
-        dispatcher = "fugue.strategies.ray:RayExecutor"
+        dispatcher = "fugue.strategies.ray:RayDispatcher"
+        trainer = "fugue.strategies.ray:RayTrainer"
         supports_scheduler = True
         options = {"scheduler": {"asha": "ASHA"}}
         records = ("scheduler",)
 
     monkeypatch.setitem(reg.STRATEGIES._entries, "ray_asha", RayAsha)
 
-    built = reg.build_executor("ray_asha")
-    assert isinstance(built, RayExecutor)
+    built = reg.build_dispatcher("ray_asha")
+    assert isinstance(built, RayDispatcher)
     assert built.slug == "ray_asha"
     assert built.new_group_id().startswith("ray_asha_")
 
 
 def test_an_executor_built_directly_still_knows_its_slug() -> None:
-    from fugue.strategies.sequential import SequentialExecutor
+    from fugue.strategies.sequential import SequentialDispatcher
 
-    assert SequentialExecutor().slug == "seq"
+    assert SequentialDispatcher().slug == "seq"
 
 
 # ── What reaches the CSV ─────────────────────────────────────────────────────
@@ -162,7 +163,7 @@ def test_a_column_the_executor_does_not_declare_is_refused() -> None:
     """A named parameter caught a typo; ``**recorded`` did not, and the column
     came out blank for a whole campaign with no error anywhere."""
     with pytest.raises(TypeError, match="does not declare"):
-        ExecutionStrategy._build_group_metrics(
+        Dispatcher._build_group_metrics(
             "g1",
             "ray",
             [],
@@ -183,6 +184,7 @@ def test_a_recorded_zero_is_written_not_blanked(tmp_path, monkeypatch) -> None:
         slug = "counter"
         label = "Counter"
         dispatcher = "x:Y"
+        trainer = "fugue.strategies.sequential:SequentialTrainer"
         records = ("shards",)
 
     monkeypatch.setitem(reg.STRATEGIES._entries, "counter", Counter)
@@ -202,6 +204,7 @@ def test_the_schema_is_read_when_the_row_is_written(monkeypatch) -> None:
         slug = "late"
         label = "Late"
         dispatcher = "x:Y"
+        trainer = "fugue.strategies.sequential:SequentialTrainer"
         records = ("late_col",)
 
     monkeypatch.setitem(reg.STRATEGIES._entries, "late", Late)

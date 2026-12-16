@@ -110,7 +110,7 @@ def test_determinism_reaches_child_processes_through_the_environment(
 
 def test_evaluation_runs_on_the_uncompiled_module() -> None:
     """A compiled model would capture eval graphs inside the clock."""
-    from fugue.helpers.training import TrainingManager
+    from fugue.training.trainer import evaluate_model
 
     class Wrapped(nn.Module):
         def __init__(self) -> None:
@@ -124,7 +124,7 @@ def test_evaluation_runs_on_the_uncompiled_module() -> None:
         torch.utils.data.TensorDataset(torch.randn(4, 2), torch.tensor([0, 1, 0, 1])),
         batch_size=2,
     )
-    out = TrainingManager._evaluate(Wrapped(), loader, torch.device("cpu"))
+    out = evaluate_model(Wrapped(), loader, torch.device("cpu"))
     assert set(out) >= {"loss", "acc"}
 
 

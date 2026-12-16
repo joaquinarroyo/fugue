@@ -19,7 +19,7 @@ import pytest
 from fugue.helpers import paths
 from fugue.helpers.artifacts import GROUP_COLUMNS, ArtifactManager
 from fugue.strategies import get_strategy, recorded_columns
-from fugue.strategies.base import ExecutionStrategy
+from fugue.strategies.base import Dispatcher
 
 
 def test_the_schema_is_the_union_of_what_the_executors_declare() -> None:
@@ -39,13 +39,13 @@ def test_the_shared_builder_no_longer_names_anyone_s_column() -> None:
     its own needs no change here."""
     import inspect
 
-    params = inspect.signature(ExecutionStrategy._build_group_metrics).parameters
+    params = inspect.signature(Dispatcher._build_group_metrics).parameters
     assert "scheduler" not in params
     assert "recorded" in params
 
 
 def test_what_an_executor_records_reaches_the_metrics() -> None:
-    metrics = ExecutionStrategy._build_group_metrics(
+    metrics = Dispatcher._build_group_metrics(
         "g1",
         "ray",
         [{"total_samples": 10}],
@@ -99,6 +99,7 @@ def test_a_plugin_executor_gets_its_own_column(monkeypatch) -> None:
         slug = "probe_records"
         label = "Probe"
         dispatcher = "x:Y"
+        trainer = "fugue.strategies.sequential:SequentialTrainer"
         records = ("probe_col",)
 
     monkeypatch.setitem(reg.STRATEGIES._entries, "probe_records", Probe)

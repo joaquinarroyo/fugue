@@ -10,8 +10,8 @@ from torch.utils.data import DataLoader, Dataset, TensorDataset
 
 from fugue.helpers.registries import Registries
 from fugue.helpers.splitting import SplitSpec, Splitter
-from fugue.helpers.training import TrainingManager
 from fugue.strategies.unified_model import MultiModel, _evaluate_partitions
+from fugue.training.trainer import evaluate_model
 
 CPU = torch.device("cpu")
 
@@ -84,9 +84,7 @@ def test_one_pass_matches_each_member_alone(name: str) -> None:
             (fold.train_eval, train_metrics[i]),
             (fold.val, val_metrics[i]),
         ):
-            expected = TrainingManager._evaluate(
-                alone, DataLoader(side, batch_size=8), CPU
-            )
+            expected = evaluate_model(alone, DataLoader(side, batch_size=8), CPU)
             assert got["acc"] == pytest.approx(expected["acc"])
             assert got["loss"] == pytest.approx(expected["loss"], rel=1e-4)
 

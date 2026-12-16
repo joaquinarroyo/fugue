@@ -155,7 +155,7 @@ class TransformerLM(nn.Module):
     Forward signature: ``x (B, S)`` long tensor of token ids → ``(B, S, V)``
     logits.  Loss is computed externally as cross-entropy over flattened
     next-token predictions (see ``language_modeling`` branch in
-    ``helpers/training.py``).
+    ``training/trainer.py``).
     """
 
     def __init__(

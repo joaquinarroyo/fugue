@@ -18,13 +18,13 @@ import torch
 from torch.utils.data import DataLoader, TensorDataset
 
 from fugue.helpers.registries import Registries
-from fugue.helpers.training import TrainingManager
 from fugue.strategies import unified_model as unified
 from fugue.strategies.unified_model import (
     MultiModel,
     _evaluate_per_model,
     _member_wants_channels_last,
 )
+from fugue.training.trainer import evaluate_model
 
 
 def _member(name: str, classes: int) -> torch.nn.Module:
@@ -125,7 +125,7 @@ def test_one_pass_over_a_vmap_bucket_scores_each_member_as_alone(name: str) -> N
     for i, scored in enumerate(together):
         alone = Registries.build_module(name, 10, (3, 32, 32))
         alone.load_state_dict(multi.get_sub_model_state(i))
-        expected = TrainingManager._evaluate(alone, loader, cpu)
+        expected = evaluate_model(alone, loader, cpu)
         assert scored["acc"] == pytest.approx(expected["acc"])
         assert scored["loss"] == pytest.approx(expected["loss"], rel=1e-5)
 

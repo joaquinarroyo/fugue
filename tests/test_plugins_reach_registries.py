@@ -32,6 +32,7 @@ PLUGIN_SOURCE = "\n".join(
         '    slug = "probe_exec"',
         '    label = "Probe"',
         '    dispatcher = "x:Y"',
+        '    trainer = "x:Z"',
         "",
         "",
         'register_optimizer(OptimizerSpec(slug="probe_optim",',

@@ -17,7 +17,7 @@ from fugue.helpers.hardware import (
 )
 from fugue.helpers.registries import HOST_KEY, Registries
 from fugue.helpers.safety import DEFAULT_SAFETY
-from fugue.helpers.training import JobSpec
+from fugue.training.trainer import JobSpec
 
 if TYPE_CHECKING:
     from fugue.strategies.catalog import Strategy
@@ -28,7 +28,7 @@ class ProfileBudget:
     """What one unit of a group costs an executor, all read from the profile.
 
     Built only from a complete profile (see
-    :meth:`ExecutionStrategy.missing_profile_fields`): nothing here is a
+    :meth:`Dispatcher.missing_profile_fields`): nothing here is a
     default or a run-time measurement.
 
     Attributes:
@@ -192,7 +192,7 @@ def _group_energy(
     declares. Jobs that ran *concurrently* each sample the whole device, so
     adding their energies counts the same joules K times; only an executor
     whose jobs run one at a time (``group_gpu_metrics=False``) can be summed.
-    SequentialExecutor built that sum by hand while everyone else read the
+    SequentialDispatcher built that sum by hand while everyone else read the
     monitor, and here both answers come out of the same place.
     """
     measured = gpu_group.get("energy_j")
@@ -211,7 +211,7 @@ def _group_energy(
     return float(sum(e for e in per_job if e is not None))
 
 
-class ExecutionStrategy(ABC):
+class Dispatcher(ABC):
     """Abstract base class for execution strategies."""
 
     def __init__(
@@ -328,7 +328,7 @@ class ExecutionStrategy(ABC):
         return units, workers
 
     @abstractmethod
-    def execute(
+    def dispatch(
         self,
         jobs: list[JobSpec],
         gpu_index: int,
@@ -477,7 +477,7 @@ class ExecutionStrategy(ABC):
     #: executor driven without one.
     workload: str | None = None
 
-    #: The slug this instance was built for, stamped by ``build_executor``.
+    #: The slug this instance was built for, stamped by ``build_dispatcher``.
     #: Two specs may share one class, so the class alone cannot answer.
     _slug: str = ""
 

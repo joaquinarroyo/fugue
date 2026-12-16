@@ -464,9 +464,9 @@ def optimize_cluster_layout(
     Find the optimal (concurrent_units, num_workers) layout for the current hardware.
 
     A "concurrent unit" is whatever the caller treats as one parallel
-    consumer of VRAM/RAM/CPU: a process for ``MPSExecutor`` / ``RayExecutor``,
+    consumer of VRAM/RAM/CPU: a process for ``MPSDispatcher`` / ``RayDispatcher``,
     or the single process holding a bucket of sub-models for
-    ``UnifiedModelExecutor``. The estimator does not distinguish — it just
+    ``UnifiedModelDispatcher``. The estimator does not distinguish — it just
     counts how many such units fit under the hardware constraints.
 
     Iterates over all feasible DataLoader worker counts and selects the

@@ -1,4 +1,9 @@
-"""MPS multiprocessing execution strategy."""
+"""MPS: one spawned process per job, all of them clients of one MPS server.
+
+Laid out like every strategy file: 1. the dispatcher, 2. the trainer, 3. the
+transport to the process that trains, 4. the strategy's own pieces (the
+compute mode and the MPS daemon).
+"""
 
 from __future__ import annotations
 
@@ -15,8 +20,233 @@ from multiprocessing.process import BaseProcess
 from typing import Any
 
 from fugue.helpers.hardware import GPUMonitor, gpu_compute_mode
-from fugue.helpers.training import JobSpec, TrainingManager
-from fugue.strategies.base import ExecutionStrategy
+from fugue.strategies.base import Dispatcher
+from fugue.training.trainer import JobSpec, Trainer, Unit, UnitOptions
+from fugue.training.worker import run_unit
+
+# ── 1. Dispatcher ────────────────────────────────────────────────────────────
+
+
+class MPSDispatcher(Dispatcher):
+    """Execute jobs in parallel using multiprocessing with CUDA MPS for GPU time-slicing."""
+
+    # The layout charges each client the generic per-process cost, as if it
+    # had a CUDA context of its own. That overestimates a client, which uses
+    # the server's context, and leaves the server's own VRAM (one per group)
+    # to the safety margin. Overriding `process_vram_field(_compiled)` and
+    # `group_vram_mb` with a measured cost is the way to tighten it.
+
+    @staticmethod
+    def setup_env() -> None:
+        """Configure PyTorch and TorchInductor env vars for multi-process MPS execution.
+
+        Sets memory fragmentation mitigation and shared compilation cache so that
+        concurrent MPS workers don't each recompile from scratch. Call this before
+        spawning worker subprocesses (or at the top of each worker).
+        """
+        from fugue.helpers.runtime_env import setup_process_env
+
+        setup_process_env()
+
+    def dispatch(
+        self,
+        jobs: list[JobSpec],
+        gpu_index: int,
+        seed: int,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """
+        Execute jobs in parallel using multiprocessing with CUDA MPS for GPU time-slicing.
+        Concurrency and DataLoader workers are jointly optimised via optimize_cluster_layout.
+
+        Args:
+            jobs: List of JobSpec instances to execute
+            gpu_index: CUDA device index to use
+            seed: Base random seed for reproducibility
+
+        Returns:
+            Tuple of (results list, group_metrics dict)
+        """
+        if not jobs:
+            raise ValueError("No jobs to execute")
+        group_id = self.new_group_id()
+
+        with exclusive_process(gpu_index):
+            return self._execute_under_mps(jobs, gpu_index, seed, group_id)
+
+    def _execute_under_mps(
+        self,
+        jobs: list[JobSpec],
+        gpu_index: int,
+        seed: int,
+        group_id: str,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """Body of :meth:`dispatch`, with the compute mode already arranged."""
+        # Built before MPS starts, so the server it brings is the group's.
+        group_mon = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)
+        MPSManager.refuse_a_shared_daemon()
+        all_procs: list[mp.context.SpawnProcess] = []
+        try:
+            if not MPSManager.start(gpu_index=gpu_index):
+                raise RuntimeError(
+                    "MPS start failed, aborting multiprocessing execution"
+                )
+
+            # Jointly optimise parallel jobs and DataLoader workers for this
+            # hardware
+            K = len(jobs)
+            eff_parallel, effective_nw = self.resolve_layout(jobs, gpu_index)
+            if eff_parallel < K:
+                print(f"  [INFO] Pooling {K} jobs with max_parallel={eff_parallel}")
+
+            # Use spawn context to avoid inheriting CUDA state
+            ctx = mp.get_context("spawn")
+            q: mp.Queue = ctx.Queue()
+
+            # Group-level GPU monitor (device-wide metrics for the whole group)
+            group_mon.start()
+
+            # Measure wall-clock time for entire parallel group
+            t0 = time.perf_counter()
+
+            results: list[dict[str, Any]] = []
+
+            # Pool: stream jobs through eff_parallel concurrent slots.
+            # A new process is launched as soon as any slot frees up,
+            # eliminating the idle time caused by batch-level stragglers.
+            pending = list(enumerate(jobs))  # (seed_offset, job)
+            launched = 0
+            running_procs: list[mp.context.SpawnProcess] = []
+
+            def _launch(idx: int) -> None:
+                nonlocal launched
+                i, job = pending[idx]
+                p = ctx.Process(
+                    target=_spawn_target,
+                    args=(
+                        self.slug,
+                        Unit(job, seed + i),
+                        UnitOptions(gpu_index=gpu_index, num_workers=effective_nw),
+                        eff_parallel,
+                        q,
+                    ),
+                )
+                p.start()
+                all_procs.append(p)
+                running_procs.append(p)
+                launched += 1
+
+            # Seed the pool
+            while launched < min(eff_parallel, K):
+                _launch(launched)
+
+            # The tag is the whole point of the protocol: a worker that raised
+            # puts ("err", {...}) and one that trained puts ("ok", res). Both
+            # used to be appended to `results` unread, and nothing downstream
+            # could tell them apart — `_build_group_metrics` sums
+            # `total_samples` with a default of 0, so a crashed job contributed
+            # nothing to the numerator while the group's wall clock kept the
+            # full denominator. The row that came out looked like a slow group
+            # rather than a failed one, `run()` still returned 0, and
+            # `--resume` counted the cell as done.
+            failures: list[dict[str, Any]] = []
+
+            def _record(tag: str, payload: dict[str, Any]) -> None:
+                (results if tag == "ok" else failures).append(payload)
+
+            while len(results) + len(failures) < K:
+                try:
+                    _record(*q.get(timeout=1.0))
+                    # Prune finished processes and fill the freed slot
+                    running_procs[:] = [p for p in running_procs if p.is_alive()]
+                    if launched < K:
+                        _launch(launched)
+                except _queue.Empty:
+                    running_procs[:] = [p for p in running_procs if p.is_alive()]
+                    if not running_procs:
+                        # All active processes died; drain any remaining results
+                        while True:
+                            try:
+                                _record(*q.get_nowait())
+                            except _queue.Empty:
+                                break
+                        break
+
+            for p in all_procs:
+                p.join(timeout=3)
+                if p.is_alive():
+                    p.terminate()
+                    p.join(timeout=1)
+
+            gc.collect()
+
+            T_group = time.perf_counter() - t0
+            group_mon.stop()
+            gpu_group = group_mon.summary()
+
+            # A group that did not finish does not get a group row. Everything
+            # derived from one — throughput, energy per sample, the resume
+            # bookkeeping — is only meaningful over K completed jobs, and the
+            # second way to get here is worse than a raised exception: workers
+            # killed without reporting (OOM killer, segfault) leave the loop
+            # through `not running_procs` with fewer results than jobs, and the
+            # row went out claiming the full K anyway.
+            missing = K - len(results)
+            if missing:
+                reasons = (
+                    "; ".join(
+                        f"{f.get('job_id', '?')}: {f.get('error', 'died without reporting')}"
+                        for f in failures
+                    )
+                    or "no worker reported"
+                )
+                raise RuntimeError(
+                    f"MPS group {group_id}: {missing} of {K} jobs did not complete "
+                    f"({reasons})"
+                )
+
+            return results, self.finish(
+                jobs,
+                results,
+                group_id=group_id,
+                T_group=T_group,
+                units=eff_parallel,
+                workers=effective_nw,
+                gpu_group=gpu_group,
+                K=K,
+            )
+        finally:
+            group_mon.stop()
+            # Before the server they are clients of, and before this process
+            # exits, which waits for them without a limit.
+            _stop_workers(all_procs)
+            MPSManager.stop()
+
+
+# ── 2. Trainer ───────────────────────────────────────────────────────────────
+
+
+class MPSTrainer(Trainer):
+    """The common path, unchanged: each MPS client trains one job exactly as
+    the baseline does. What differs is only where it runs (see
+    :class:`MPSDispatcher`)."""
+
+
+# ── 3. Transport ─────────────────────────────────────────────────────────────
+
+
+def _spawn_target(
+    slug: str, unit: Unit, opts: UnitOptions, eff_parallel: int, out_q: mp.Queue
+) -> None:
+    """A spawned MPS client: set the process up as a client, train, report."""
+    try:
+        MPSDispatcher.setup_env()
+        os.environ["CUDA_MPS_ACTIVE_THREAD_PERCENTAGE"] = str(100 // eff_parallel)
+        out_q.put(("ok", run_unit(slug, unit, opts)))
+    except Exception as e:
+        out_q.put(("err", {"job_id": unit.job.job_id, "error": repr(e)}))
+
+
+# ── 4. The strategy's own pieces ─────────────────────────────────────────────
 
 # nvidia-cuda-mps-server may live in /usr/sbin which is not always in PATH
 _MPS_SBIN = "/usr/sbin"
@@ -115,229 +345,6 @@ def _stop_workers(procs: Sequence[BaseProcess], grace: float = 5.0) -> None:
         if p.is_alive():
             p.kill()
             p.join(timeout=grace)
-
-
-class MPSExecutor(ExecutionStrategy):
-    """Execute jobs in parallel using multiprocessing with CUDA MPS for GPU time-slicing."""
-
-    # The layout charges each client the generic per-process cost, as if it
-    # had a CUDA context of its own. That overestimates a client, which uses
-    # the server's context, and leaves the server's own VRAM (one per group)
-    # to the safety margin. Overriding `process_vram_field(_compiled)` and
-    # `group_vram_mb` with a measured cost is the way to tighten it.
-
-    @staticmethod
-    def setup_env() -> None:
-        """Configure PyTorch and TorchInductor env vars for multi-process MPS execution.
-
-        Sets memory fragmentation mitigation and shared compilation cache so that
-        concurrent MPS workers don't each recompile from scratch. Call this before
-        spawning worker subprocesses (or at the top of each worker).
-        """
-        from fugue.helpers.runtime_env import setup_process_env
-
-        setup_process_env()
-
-    @staticmethod
-    def _mp_worker(
-        job: JobSpec,
-        gpu_index: int,
-        seed: int,
-        num_workers: int | None,
-        eff_parallel: int,
-        out_q: mp.Queue,
-    ) -> None:
-        """
-        Worker process: train one job and send result to queue.
-
-        Args:
-            job: JobSpec instance to train
-            gpu_index: CUDA device index
-            seed: Random seed for this job
-            num_workers: Number of DataLoader workers
-            eff_parallel: Number of concurrent MPS clients (used to set SM thread percentage)
-            out_q: Queue for sending results back to parent
-        """
-        try:
-            MPSExecutor.setup_env()
-            os.environ["CUDA_MPS_ACTIVE_THREAD_PERCENTAGE"] = str(100 // eff_parallel)
-            res = TrainingManager.train_one(
-                job,
-                gpu_index=gpu_index,
-                seed=seed,
-                num_workers=num_workers,
-                monitor_gpu=False,
-            )
-            out_q.put(("ok", res))
-        except Exception as e:
-            out_q.put(("err", {"job_id": job.job_id, "error": repr(e)}))
-
-    def execute(
-        self,
-        jobs: list[JobSpec],
-        gpu_index: int,
-        seed: int,
-    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        """
-        Execute jobs in parallel using multiprocessing with CUDA MPS for GPU time-slicing.
-        Concurrency and DataLoader workers are jointly optimised via optimize_cluster_layout.
-
-        Args:
-            jobs: List of JobSpec instances to execute
-            gpu_index: CUDA device index to use
-            seed: Base random seed for reproducibility
-
-        Returns:
-            Tuple of (results list, group_metrics dict)
-        """
-        if not jobs:
-            raise ValueError("No jobs to execute")
-        group_id = self.new_group_id()
-
-        with exclusive_process(gpu_index):
-            return self._execute_under_mps(jobs, gpu_index, seed, group_id)
-
-    def _execute_under_mps(
-        self,
-        jobs: list[JobSpec],
-        gpu_index: int,
-        seed: int,
-        group_id: str,
-    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        """Body of :meth:`execute`, with the compute mode already arranged."""
-        # Built before MPS starts, so the server it brings is the group's.
-        group_mon = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)
-        MPSManager.refuse_a_shared_daemon()
-        all_procs: list[mp.context.SpawnProcess] = []
-        try:
-            if not MPSManager.start(gpu_index=gpu_index):
-                raise RuntimeError(
-                    "MPS start failed, aborting multiprocessing execution"
-                )
-
-            # Jointly optimise parallel jobs and DataLoader workers for this
-            # hardware
-            K = len(jobs)
-            eff_parallel, effective_nw = self.resolve_layout(jobs, gpu_index)
-            if eff_parallel < K:
-                print(f"  [INFO] Pooling {K} jobs with max_parallel={eff_parallel}")
-
-            # Use spawn context to avoid inheriting CUDA state
-            ctx = mp.get_context("spawn")
-            q: mp.Queue = ctx.Queue()
-
-            # Group-level GPU monitor (device-wide metrics for the whole group)
-            group_mon.start()
-
-            # Measure wall-clock time for entire parallel group
-            t0 = time.perf_counter()
-
-            results: list[dict[str, Any]] = []
-
-            # Pool: stream jobs through eff_parallel concurrent slots.
-            # A new process is launched as soon as any slot frees up,
-            # eliminating the idle time caused by batch-level stragglers.
-            pending = list(enumerate(jobs))  # (seed_offset, job)
-            launched = 0
-            running_procs: list[mp.context.SpawnProcess] = []
-
-            def _launch(idx: int) -> None:
-                nonlocal launched
-                i, job = pending[idx]
-                p = ctx.Process(
-                    target=self._mp_worker,
-                    args=(job, gpu_index, seed + i, effective_nw, eff_parallel, q),
-                )
-                p.start()
-                all_procs.append(p)
-                running_procs.append(p)
-                launched += 1
-
-            # Seed the pool
-            while launched < min(eff_parallel, K):
-                _launch(launched)
-
-            # The tag is the whole point of the protocol: a worker that raised
-            # puts ("err", {...}) and one that trained puts ("ok", res). Both
-            # used to be appended to `results` unread, and nothing downstream
-            # could tell them apart — `_build_group_metrics` sums
-            # `total_samples` with a default of 0, so a crashed job contributed
-            # nothing to the numerator while the group's wall clock kept the
-            # full denominator. The row that came out looked like a slow group
-            # rather than a failed one, `run()` still returned 0, and
-            # `--resume` counted the cell as done.
-            failures: list[dict[str, Any]] = []
-
-            def _record(tag: str, payload: dict[str, Any]) -> None:
-                (results if tag == "ok" else failures).append(payload)
-
-            while len(results) + len(failures) < K:
-                try:
-                    _record(*q.get(timeout=1.0))
-                    # Prune finished processes and fill the freed slot
-                    running_procs[:] = [p for p in running_procs if p.is_alive()]
-                    if launched < K:
-                        _launch(launched)
-                except _queue.Empty:
-                    running_procs[:] = [p for p in running_procs if p.is_alive()]
-                    if not running_procs:
-                        # All active processes died; drain any remaining results
-                        while True:
-                            try:
-                                _record(*q.get_nowait())
-                            except _queue.Empty:
-                                break
-                        break
-
-            for p in all_procs:
-                p.join(timeout=3)
-                if p.is_alive():
-                    p.terminate()
-                    p.join(timeout=1)
-
-            gc.collect()
-
-            T_group = time.perf_counter() - t0
-            group_mon.stop()
-            gpu_group = group_mon.summary()
-
-            # A group that did not finish does not get a group row. Everything
-            # derived from one — throughput, energy per sample, the resume
-            # bookkeeping — is only meaningful over K completed jobs, and the
-            # second way to get here is worse than a raised exception: workers
-            # killed without reporting (OOM killer, segfault) leave the loop
-            # through `not running_procs` with fewer results than jobs, and the
-            # row went out claiming the full K anyway.
-            missing = K - len(results)
-            if missing:
-                reasons = (
-                    "; ".join(
-                        f"{f.get('job_id', '?')}: {f.get('error', 'died without reporting')}"
-                        for f in failures
-                    )
-                    or "no worker reported"
-                )
-                raise RuntimeError(
-                    f"MPS group {group_id}: {missing} of {K} jobs did not complete "
-                    f"({reasons})"
-                )
-
-            return results, self.finish(
-                jobs,
-                results,
-                group_id=group_id,
-                T_group=T_group,
-                units=eff_parallel,
-                workers=effective_nw,
-                gpu_group=gpu_group,
-                K=K,
-            )
-        finally:
-            group_mon.stop()
-            # Before the server they are clients of, and before this process
-            # exits, which waits for them without a limit.
-            _stop_workers(all_procs)
-            MPSManager.stop()
 
 
 class MPSManager:

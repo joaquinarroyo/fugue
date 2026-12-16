@@ -42,7 +42,7 @@ Common scopes: `ray`, `mps`, `seq`, `cli`, `plots`, `registry`, `helpers`, `thes
 ## Examples from This Repo
 
 ```
-feat: Refactor RayExecutor to use native Ray APIs per workload type
+feat: Refactor RayDispatcher to use native Ray APIs per workload type
 fix: Update README to reflect changes in training logic and experiment size categorization
 feat: Add experiment size categorization and new plots for performance metrics
 add: new experiments + results
@@ -74,7 +74,7 @@ git log --oneline -5        # recent commit style reference
 ## Multi-line commits (when needed)
 
 ```bash
-git commit -m "feat(executors): add RayExecutor ensemble support
+git commit -m "feat(executors): add RayDispatcher ensemble support
 
 Uses per-workload Ray remote functions instead of generic actor pool.
 Reduces scheduling overhead ~20% on E01–E03."
