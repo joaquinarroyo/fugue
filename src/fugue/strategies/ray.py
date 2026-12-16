@@ -517,8 +517,11 @@ class RayDispatcher(Dispatcher):
 
     def stop(self, run: RunContext) -> None:
         """Ray down, and its session and Tune directories removed."""
-        import ray
-
+        try:
+            import ray
+        except ImportError:
+            # start() failed on the same import; its error is the one to see.
+            return
         ray.shutdown()
         leftovers = [scratch_dir() / "ray_tune"]
         if self._ray_tmp is not None:

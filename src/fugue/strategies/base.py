@@ -392,8 +392,12 @@ def run_group(
         group.start()
         results = dispatcher.execute(units, run)
     finally:
-        group.stop()
-        dispatcher.stop(run)
+        try:
+            group.stop()
+        finally:
+            # Even if the clock fails to stop: what start() brought up (a
+            # daemon, a compute mode) must not outlive the group.
+            dispatcher.stop(run)
     parallel = _spec_of(dispatcher.slug).parallel
     return results, dispatcher.finish(
         jobs,
