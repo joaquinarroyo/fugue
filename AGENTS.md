@@ -268,7 +268,7 @@ the release notes.
 
 ```bash
 # bump __version__ in src/fugue/__init__.py, commit, then:
-git tag v0.1.0 && git push origin v0.1.0
+git tag vX.Y.Z && git push origin vX.Y.Z
 ```
 
 `.github/workflows/release.yml` calls `ci.yml` as its gates, checks the tag
