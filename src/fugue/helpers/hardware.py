@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 import os
-import resource
 import threading
 import time
 from dataclasses import dataclass
@@ -252,18 +251,6 @@ def get_free_vram_mb(gpu_index: int = 0) -> float | None:
         return mem.free / (1024**2)
     except Exception:
         return None
-
-
-def get_process_rss_mb() -> float:
-    """Current RSS of this process in MB (used to estimate spawn overhead)."""
-    try:
-        with open("/proc/self/status") as f:
-            for line in f:
-                if line.startswith("VmRSS:"):
-                    return int(line.split()[1]) / 1024.0
-    except (FileNotFoundError, ValueError):
-        pass
-    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
 
 
 def estimate_max_parallel(

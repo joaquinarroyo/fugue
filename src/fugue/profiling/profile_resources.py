@@ -36,7 +36,6 @@ import warnings
 
 warnings.filterwarnings("ignore", category=RuntimeWarning, module="torch._dynamo")
 import os
-import resource
 import subprocess
 import time
 from collections.abc import Callable, Sequence
@@ -158,46 +157,6 @@ def _entry_for(exp: dict[str, Any], model: str, dataset: str) -> dict[str, Any]:
 # ============================================================
 
 
-def _proc_field(field: str) -> float:
-    """
-    Read a field from /proc/self/status and return value in MB.
-
-    Args:
-        field: Field name to read (e.g., "VmRSS:", "VmHWM:")
-
-    Returns:
-        Field value in megabytes
-    """
-    try:
-        with open("/proc/self/status") as f:
-            for line in f:
-                if line.startswith(field):
-                    return int(line.split()[1]) / 1024.0
-    except (FileNotFoundError, ValueError):
-        pass
-    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
-
-
-def rss_mb() -> float:
-    """
-    Get current RSS (Resident Set Size) in MB.
-
-    Returns:
-        Current RSS in megabytes
-    """
-    return _proc_field("VmRSS:")
-
-
-def hwm_mb() -> float:
-    """
-    Get peak RSS (High Water Mark) in MB.
-
-    Returns:
-        Peak RSS in megabytes
-    """
-    return _proc_field("VmHWM:")
-
-
 def non_allocator_vram_mb(gpu: int) -> float | None:
     """VRAM this process holds on ``gpu`` outside PyTorch's caching allocator.
 
@@ -239,12 +198,9 @@ def profile_one(
             while the process is still at its training peak.
 
     Returns:
-        Dictionary with ram_net_mb, vram_peak_mb, epoch_s, and samples
+        Dictionary with vram_peak_mb, vram_process_mb, epoch_s, and samples
     """
     gc.collect()
-    # Measure RAM before CUDA init so the profile includes the host-side
-    # CUDA context cost (~150-250 MB) that each parallel worker pays.
-    ram_before = rss_mb()
 
     torch.cuda.set_device(gpu)
     torch.cuda.empty_cache()
@@ -297,9 +253,6 @@ def profile_one(
         samples += data.size(0)
 
     elapsed = time.perf_counter() - t0
-    # Compiled runs: use peak RSS (VmHWM) to capture torch.compile spike.
-    # Baseline runs: use current RSS — no transient spike to worry about.
-    ram_net = (hwm_mb() if compile_ else rss_mb()) - ram_before
     vram_peak = torch.cuda.max_memory_allocated(gpu) / (1024**2)
     # Read while the model and optimizer are still alive, as in a training run.
     vram_process = non_allocator_vram_mb(gpu)
@@ -315,7 +268,6 @@ def profile_one(
     torch.cuda.empty_cache()
 
     return {
-        "ram_net_mb": round(ram_net, 1),
         "vram_peak_mb": round(vram_peak, 1),
         "vram_process_mb": None if vram_process is None else round(vram_process, 1),
         "epoch_s": round(elapsed, 1),
@@ -437,125 +389,6 @@ class _MemSampler:
         if self._baseline is not None and self._min is not None:
             return max(0.0, self._baseline - self._min)
         return None
-
-
-def profile_subprocess(
-    cfg: dict[str, Any],
-    gpu: int,
-    compile_: bool = False,
-    compile_mode: str = DEFAULT_COMPILE_MODE,
-) -> dict[str, Any]:
-    """
-    Profile in a single spawned subprocess — matches MPS worker behaviour.
-
-    Uses continuous MemAvailable sampling from the parent while the child trains.
-    The minimum MemAvailable observed corresponds to peak consumption.
-
-    Returns:
-        Profile result dict with ram_net_mb, vram_peak_mb, epoch_s.
-    """
-    ctx = mp.get_context("spawn")
-    queue: mp.Queue = ctx.Queue()
-
-    sampler = _MemSampler(interval_s=0.2).start()
-
-    proc = ctx.Process(
-        target=_subprocess_worker, args=(cfg, gpu, compile_, queue, compile_mode)
-    )
-    proc.start()
-
-    msg_type, _ = queue.get()  # ("ready", None) — child at peak, before cleanup
-    if msg_type == "error":
-        sampler.stop()
-        proc.join()
-        raise _
-
-    # Child is at peak (model+optimizer still allocated) — capture final sample
-    sampler.stop()
-    queue.put("done")  # release child to proceed with cleanup
-
-    msg_type, payload = queue.get()  # ("result", dict) — after cleanup
-    proc.join()
-    if msg_type == "error":
-        raise payload
-    result = payload
-
-    peak = sampler.peak_consumption_mb
-    if peak is not None:
-        result["ram_net_mb"] = round(peak, 1)
-        result["ram_method"] = "memavailable_sampled"
-    else:
-        result["ram_method"] = "rss"
-
-    return result
-
-
-def profile_ray_actor(
-    cfg: dict[str, Any],
-    gpu: int,
-    compile_: bool = False,
-    compile_mode: str = DEFAULT_COMPILE_MODE,
-) -> dict[str, Any]:
-    """
-    Profile inside a real Ray actor — captures actor overhead, object store,
-    CUDA context, and triton cache costs that plain subprocesses don't have.
-
-    Uses continuous MemAvailable sampling.  The sampler starts *after* Ray init
-    so the measured delta reflects only the actor cost (the estimator accounts
-    for Ray head overhead separately).
-
-    Returns:
-        Profile result dict with ram_net_mb, vram_peak_mb, epoch_s.
-    """
-    import ray
-
-    mem_before_ray = _get_mem_available_mb()
-
-    was_init = ray.is_initialized()
-    if not was_init:
-        ray.init(
-            num_cpus=os.cpu_count() or 4,
-            num_gpus=1,
-            object_store_memory=78 * 1024 * 1024,
-            ignore_reinit_error=True,
-            logging_level="error",
-            configure_logging=False,
-            log_to_driver=False,
-            include_dashboard=False,
-        )
-
-    mem_after_init = _get_mem_available_mb()
-
-    # Start sampling *after* ray.init — we only want the per-actor cost
-    sampler = _MemSampler(interval_s=0.2).start()
-
-    @ray.remote(num_gpus=1.0, num_cpus=0.5)
-    class _ProfileActor:
-        def run(self, cfg: dict, gpu: int, compile_: bool, mode: str) -> dict:
-            return profile_one(cfg, gpu, compile_=compile_, compile_mode=mode)
-
-    actor = _ProfileActor.remote()  # type: ignore[attr-defined]
-    result = ray.get(actor.run.remote(cfg, gpu, compile_, compile_mode))
-
-    sampler.stop()
-
-    ray.kill(actor)
-    del actor
-
-    if not was_init:
-        ray.shutdown()
-
-    peak = sampler.peak_consumption_mb
-    if peak is not None:
-        result["ram_net_mb"] = round(peak, 1)
-        result["ram_method"] = "memavailable_ray_sampled"
-    else:
-        result["ram_method"] = "rss"
-
-    if mem_before_ray is not None and mem_after_init is not None:
-        result["ram_ray_init_mb"] = round(max(0.0, mem_before_ray - mem_after_init), 1)
-
-    return result
 
 
 def _compute_marginal_costs(
@@ -959,13 +792,6 @@ def profile_ray_head() -> float:
     return max(0.0, before - after)
 
 
-def profile_unified_model(
-    cfg: dict[str, Any], gpu: int, compile_: bool = False
-) -> dict[str, Any]:
-    """Placeholder for unified-model executor profiling (not yet implemented)."""
-    raise NotImplementedError("Unified-model profiler not yet implemented")
-
-
 # ============================================================
 # Main
 # ============================================================
@@ -995,7 +821,11 @@ def select_configs(args) -> list[dict]:
         configs = build_profile_configs()
 
     if args.filter:
-        configs = [c for c in configs if f"{c['model']}__{c['dataset']}" == args.filter]
+        configs = [
+            c
+            for c in configs
+            if Registries.pair_key(c["model"], c["dataset"]) == args.filter.lower()
+        ]
         if not configs:
             raise SystemExit(
                 f"No experiment uses {args.filter!r}. To measure a pair that is "
@@ -1070,7 +900,7 @@ def _measure_subprocesses(
     """Phase 1: plain subprocesses — RAM, tensors, process VRAM, worker RAM."""
     MPSExecutor.setup_env()
     for i, cfg in enumerate(configs):
-        key = f"{cfg['model']}__{cfg['dataset']}"
+        key = Registries.pair_key(cfg["model"], cfg["dataset"])
         print(f"  [{i + 1}/{len(configs)}] {key} (bs={cfg['batch_size']})")
 
         print("    MPS base    ... ", end="", flush=True)
@@ -1149,7 +979,7 @@ def _measure_ray(
     print(f"  {HOST_KEY}.ram_ray_head_mb = {host['ram_ray_head_mb']}MB")
     print("\n--- Ray actor profiling ---\n")
     for i, cfg in enumerate(configs):
-        key = f"{cfg['model']}__{cfg['dataset']}"
+        key = Registries.pair_key(cfg["model"], cfg["dataset"])
         print(f"  [{i + 1}/{len(configs)}] {key}")
 
         print("    Ray base    ... ", end="", flush=True)

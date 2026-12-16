@@ -70,6 +70,28 @@ INDIVIDUAL_COLUMNS = [
     "amp",
 ]
 
+#: What the run's environment contributes to each group row, read from the
+#: ``env`` its jobs captured (``HardwareInfo.get_env_info``). One tuple for the
+#: schema and the writer: two lists used to say it, and ``determinism`` was in
+#: the env and in neither, so ``--deterministic`` never reached the CSV.
+#:
+#: The GPU, so a T4 campaign can be told from an L4 one; the CUDA stack and
+#: driver the thesis cites as provenance; the compute mode, without which an
+#: ``mp`` group whose clients never reached the MPS server looks like one that
+#: did; and which cudnn mode ran. Denormalised on purpose: one read, no join.
+ENV_COLUMNS: tuple[str, ...] = (
+    "gpu_name",
+    "torch_version",
+    "cuda_version",
+    "nv_driver_version",
+    "gpu_compute_mode",
+    "gpu_vram_total_mb",
+    "cpu_model",
+    "cpu_cores",
+    "determinism",
+)
+
+
 #: What every group row has, whatever ran it. The columns an executor records
 #: for itself — Ray's scheduler, the unified model's feature signature — are
 #: spliced in from the registry below rather than written out here: a column
@@ -101,29 +123,13 @@ _SHARED_GROUP_COLUMNS = [
     "gpu_util_mean",
     "gpu_util_max",
     "vram_peak_mb",
-    # Summed over concurrent processes (MPS, Ray), the largest job's elsewhere.
+    # With a process per job (MPS, Ray), the sum of the `max_parallel` largest
+    # jobs' values; with one process for all of them (seq, unified model), the
+    # largest. Plus, once, any process the group brought onto the device that
+    # no job owns, such as the MPS server (see _group_steady_vram).
     "vram_steady_mb",
     "timestamp",
-    # The GPU the group ran on. It lived only in group_summary.json's `env`,
-    # so the master CSVs could not separate a T4 campaign from an L4 one, and
-    # an analysis filtering by card found the column missing and kept every
-    # row without a word.
-    "gpu_name",
-    # Execution environment, previously only inside group_summary.json. It is
-    # the provenance the thesis cites (which CUDA stack, which driver), so it
-    # belongs with the numbers it qualifies rather than in a sidecar file that
-    # can be separated from them. Denormalised on purpose: one read, no join,
-    # and `groupby("torch_version")` works straight off the results file.
-    "torch_version",
-    "cuda_version",
-    "nv_driver_version",
-    # Which compute mode the GPU was in decides whether several processes could
-    # hold a context at once. An `mp` group whose clients never reached the MPS
-    # server is indistinguishable from one that did unless this is written down.
-    "gpu_compute_mode",
-    "gpu_vram_total_mb",
-    "cpu_model",
-    "cpu_cores",
+    *ENV_COLUMNS,
 ]
 
 
@@ -407,16 +413,7 @@ class ArtifactManager:
             # the measurement would be gone with nothing to show for it.
             row[column] = "" if value is None else value
         env = individual_results[0].get("env", {}) if individual_results else {}
-        for field in (
-            "gpu_name",
-            "torch_version",
-            "cuda_version",
-            "nv_driver_version",
-            "gpu_compute_mode",
-            "gpu_vram_total_mb",
-            "cpu_model",
-            "cpu_cores",
-        ):
+        for field in ENV_COLUMNS:
             row[field] = env.get(field, "")
 
         _append_row(master_path, columns, row)

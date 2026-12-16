@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import itertools
-import math
 import os
 import shutil
 import time
@@ -12,7 +11,6 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 import torch
-from torch.utils.data import DataLoader
 
 from fugue.core.executors.base import ExecutionStrategy
 from fugue.helpers.hardware import (
@@ -151,13 +149,12 @@ class RayExecutor(ExecutionStrategy):
         RemoteActor = ray.remote(TrainActor).options(
             num_gpus=1.0 / eff_parallel, num_cpus=0.5
         )
-        K = len(jobs)
         # Heterogeneous workloads (multi_model) populate the actor's dataset
         # cache lazily on the first run() call.  For homogeneous workloads we
         # pre-load the single dataset to keep the warm-actor optimisation.
         prewarm_ds = None if RayExecutor._is_heterogeneous(jobs) else jobs[0].dataset
         actors = [
-            RemoteActor.remote(prewarm_ds, gpu_index, effective_nw, eff_parallel, K)
+            RemoteActor.remote(prewarm_ds, gpu_index, effective_nw, eff_parallel)
             for _ in range(eff_parallel)
         ]
         pool = ActorPool(actors)
@@ -465,9 +462,9 @@ def _worker_process_setup(gpu_index: int) -> None:
 class TrainActor:
     """Pre-warmed Ray actor for ensemble/CV jobs.
 
-    CUDA context, dataset, and DataLoader workers are initialised once in
-    __init__ and reused across run() calls, eliminating per-job cold-start
-    overhead (~200–700 ms on first CUDA init + dataset I/O).
+    The CUDA context and the dataset are initialised once in __init__ and
+    reused across run() calls (~200–700 ms of CUDA init + dataset I/O per
+    job otherwise). Each job builds its own DataLoaders, as in seq and MPS.
     """
 
     def __init__(
@@ -476,7 +473,6 @@ class TrainActor:
         gpu_index: int,
         num_workers: int,
         eff_parallel: int,
-        k_jobs: int = 1,
     ) -> None:
         # ── Process setup (once) ──────────────────────────────────────
         _worker_process_setup(gpu_index)
@@ -502,52 +498,6 @@ class TrainActor:
         self.eff_parallel = eff_parallel
         self.gpu_index = gpu_index
 
-        # ── DataLoader LRU cache ──────────────────────────────────────
-        # Greedy scheduling means a fast actor may occasionally see more
-        # distinct splits than ceil(K / P), causing an LRU eviction and
-        # DataLoader re-creation (~50-100 ms).  This is acceptable: the
-        # cap keeps persistent_workers processes bounded (2 * nw per entry).
-        self._max_cached: int = math.ceil(k_jobs / eff_parallel)
-        self._loader_cache: dict[tuple, tuple[DataLoader, DataLoader]] = {}
-        self._loader_lru: list[tuple] = []  # oldest-first
-
-    def _get_or_create_loaders(
-        self,
-        job: JobSpec,
-        train_subset,
-        val_subset,
-        seed: int,
-    ) -> tuple[DataLoader, DataLoader]:
-        """Return cached (train, val) DataLoaders, creating them on miss.
-
-        Uses an LRU eviction policy bounded by ``_max_cached`` entries so
-        persistent-worker processes don't pile up across CV folds.
-        """
-        cache_key = (job.batch_size, id(train_subset), id(val_subset))
-
-        if cache_key in self._loader_cache:
-            self._loader_lru.remove(cache_key)
-            self._loader_lru.append(cache_key)
-            return self._loader_cache[cache_key]
-
-        # Evict oldest entry when at capacity
-        while len(self._loader_cache) >= self._max_cached:
-            evict_key = self._loader_lru.pop(0)
-            del self._loader_cache[evict_key]
-
-        train_loader, val_loader = TrainingManager.make_dataloaders(
-            train_subset,
-            val_subset,
-            job.batch_size,
-            self.num_workers,
-            self.device,
-            seed,
-            drop_last=job.drop_last,
-        )
-        self._loader_cache[cache_key] = (train_loader, val_loader)
-        self._loader_lru.append(cache_key)
-        return train_loader, val_loader
-
     def run(self, job_dict: dict) -> dict:
         job, seed, _ = TrainingManager.ray_dict_to_job(job_dict)
         Utils.set_seed(seed)
@@ -569,8 +519,17 @@ class TrainActor:
         ).to(self.device)
         model = TrainingManager.maybe_compile(model, job, self.device)
 
-        train_loader, val_loader = self._get_or_create_loaders(
-            job, train_subset, val_subset, seed
+        # Built per job, as seq and MPS do. A cache keyed on the subsets'
+        # ids matched every job of a fixed split, so each one inherited the
+        # first job's shuffling generator and worker processes.
+        train_loader, val_loader = TrainingManager.make_dataloaders(
+            train_subset,
+            val_subset,
+            job.batch_size,
+            self.num_workers,
+            self.device,
+            seed,
+            drop_last=job.drop_last,
         )
 
         train_size = TrainingManager.trained_samples(train_loader, len(train_subset))

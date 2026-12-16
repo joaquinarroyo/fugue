@@ -56,6 +56,11 @@ class SplitSpec:
     holdout: float = 0.2  # only for holdout, fraction for validation
     train_frac: float = 1.0  # any kind: how much of the train side to use
 
+    def __post_init__(self) -> None:
+        # Kinds are registered and compared lower-case; normalised once here
+        # so ``same_partition_as`` and the lookup agree on "KFold" and "kfold".
+        object.__setattr__(self, "kind", (self.kind or "fixed").lower())
+
     def same_partition_as(self, other: SplitSpec) -> bool:
         """Whether both specs cut the dataset the same way.
 
@@ -123,6 +128,8 @@ def register_split(
     afterwards by :meth:`Splitter.make_split`, so a new kind does not implement
     it and cannot forget to.
     """
+
+    kind = kind.lower()
 
     def wrap(fn: SplitFn) -> SplitFn:
         if kind in _SPLITS:
@@ -290,7 +297,7 @@ class Splitter:
             None, and a train side subsampled by ``train_frac`` still leaves
             the validation side as the dataset's own.
         """
-        kind = (spec.kind or "fixed").lower()
+        kind = spec.kind
         if kind not in _SPLITS:
             known = ", ".join(split_kinds())
             raise ValueError(
