@@ -6,6 +6,8 @@ stubbed, so these run anywhere.
 
 from __future__ import annotations
 
+import functools
+import os
 from typing import Any
 
 import pytest
@@ -116,3 +118,40 @@ def test_the_group_row_records_the_planned_workers(events: list[str]) -> None:
     _, group = run_group(Fake(events), [_job(0), _job(1)], 0, 7)
     assert group["num_workers"] == 3
     assert group["K"] == 2
+
+
+def test_stop_runs_when_start_raises_halfway(events: list[str]) -> None:
+    """A strategy that brought something up before failing in start() gets
+    stop() to take it down."""
+
+    class HalfStarted(Fake):
+        def start(self, run: RunContext) -> None:
+            self.log.append("daemon up")
+            raise RuntimeError("start failed")
+
+    with pytest.raises(RuntimeError, match="start failed"):
+        run_group(HalfStarted(events), [_job(0)], 0, 7)
+    assert events == ["daemon up", "clock.stop", "stop"]
+
+
+def _spawning_run() -> RunContext:
+    run = RunContext(Fake([]), [_job(0), _job(1)], gpu_index=0, seed=0)
+    run._layout = Layout(units=2, workers=0)
+    return run
+
+
+def test_spawn_raises_when_a_child_raises() -> None:
+    """The child's error is reported, and the group fails instead of writing a
+    row over fewer jobs than it was asked for. ``int("x")`` raises in the
+    child's init, before it trains."""
+    run = _spawning_run()
+    units = [Unit.of(job, i) for i, job in enumerate(run.jobs)]
+    with pytest.raises(RuntimeError, match=r"2 of 2 jobs did not complete.*j0"):
+        run.spawn(units, init=functools.partial(int, "x"))
+
+
+def test_spawn_raises_when_a_child_dies_without_reporting() -> None:
+    run = _spawning_run()
+    units = [Unit.of(job, i) for i, job in enumerate(run.jobs)]
+    with pytest.raises(RuntimeError, match="no worker reported"):
+        run.spawn(units, init=functools.partial(os._exit, 1))

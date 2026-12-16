@@ -125,7 +125,7 @@ def test_a_second_interrupt_still_kills_and_releases(
 
 
 def test_workers_do_not_outlive_the_group() -> None:
-    from fugue.strategies.mps import _stop_workers
+    from fugue.strategies.base import _stop_workers
 
     ctx = multiprocessing.get_context("spawn")
     workers = [ctx.Process(target=time.sleep, args=(60,)) for _ in range(2)]

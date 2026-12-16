@@ -9,9 +9,13 @@ take down what the strategy owns, and sum the group up.
 
 from __future__ import annotations
 
+import gc
+import multiprocessing as mp
+import queue as _queue
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from multiprocessing.process import BaseProcess
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from fugue.helpers.compiling import recorded_compile_mode
@@ -226,10 +230,138 @@ class RunContext:
         """Train ``unit`` in this process with the strategy's trainer: its rows."""
         return run_unit(self.dispatcher.slug, unit, opts or self.unit_options())
 
+    def spawn(
+        self, units: list[Unit], *, init: Callable[[], None] | None = None
+    ) -> list[dict[str, Any]]:
+        """Train each unit in a fresh spawned process, ``layout.units`` at a
+        time: its rows, one per job.
+
+        A process is launched as soon as one ends, so a straggler holds one
+        slot rather than a whole batch. ``init`` runs in each child before it
+        trains (it must pickle: a module-level function or a ``partial`` of
+        one). Every child is ended before this returns, however it returns.
+
+        Raises:
+            RuntimeError: when a job did not come back — its child raised, or
+                died without reporting (OOM killer, segfault).
+        """
+        K = len(units)
+        slots = self.layout.units
+        opts = self.unit_options()
+        # Spawned, so no child inherits this process's CUDA state.
+        ctx = mp.get_context("spawn")
+        q: mp.Queue = ctx.Queue()
+        results: list[dict[str, Any]] = []
+        # The tag is the whole point of the protocol: a child that raised
+        # puts ("err", {...}) and one that trained puts ("ok", rows). Both
+        # used to be appended to the results unread, and nothing downstream
+        # could tell them apart — `Dispatcher.aggregate` sums `total_samples`
+        # with a default of 0, so a crashed job contributed nothing to the
+        # numerator while the group's wall clock kept the full denominator.
+        # The row that came out looked like a slow group rather than a failed
+        # one, `run()` still returned 0, and `--resume` counted the cell done.
+        failures: list[dict[str, Any]] = []
+        all_procs: list[BaseProcess] = []
+        running: list[BaseProcess] = []
+
+        def launch() -> None:
+            p = ctx.Process(
+                target=_spawned_unit,
+                args=(self.dispatcher.slug, units[len(all_procs)], opts, init, q),
+            )
+            p.start()
+            all_procs.append(p)
+            running.append(p)
+
+        def report(tag: str, payload: Any) -> None:
+            if tag == "ok":
+                results.extend(payload)
+            else:
+                failures.append(payload)
+
+        try:
+            while len(all_procs) < min(slots, K):
+                launch()
+            while len(results) + len(failures) < K:
+                try:
+                    report(*q.get(timeout=1.0))
+                    running[:] = [p for p in running if p.is_alive()]
+                    if len(all_procs) < K:
+                        launch()
+                except _queue.Empty:
+                    running[:] = [p for p in running if p.is_alive()]
+                    if not running:
+                        # Every child is gone; drain what they left.
+                        while True:
+                            try:
+                                report(*q.get_nowait())
+                            except _queue.Empty:
+                                break
+                        break
+            for p in all_procs:
+                p.join(timeout=3)
+                if p.is_alive():
+                    p.terminate()
+                    p.join(timeout=1)
+            gc.collect()
+        finally:
+            # Before anything the strategy's stop() takes down that they are
+            # clients of, and before this process exits, which waits for them
+            # without a limit.
+            _stop_workers(all_procs)
+
+        # A group that did not finish does not get a group row. Everything
+        # derived from one — throughput, energy per sample, the resume
+        # bookkeeping — is only meaningful over K completed jobs, and children
+        # killed without reporting leave the loop with fewer rows than jobs.
+        missing = K - len(results)
+        if missing:
+            reasons = (
+                "; ".join(
+                    f"{f.get('job_id', '?')}: {f.get('error', 'died without reporting')}"
+                    for f in failures
+                )
+                or "no worker reported"
+            )
+            raise RuntimeError(
+                f"Group {self.group_id}: {missing} of {K} jobs did not complete "
+                f"({reasons})"
+            )
+        return results
+
     def record(self, **columns: Any) -> None:
         """Columns of the group row only this strategy knows, as declared in
         its ``records``."""
         self._recorded.update(columns)
+
+
+def _spawned_unit(
+    slug: str,
+    unit: Unit,
+    opts: UnitOptions,
+    init: Callable[[], None] | None,
+    out_q: mp.Queue,
+) -> None:
+    """A child of :meth:`RunContext.spawn`: set up, train, report."""
+    try:
+        if init is not None:
+            init()
+        out_q.put(("ok", run_unit(slug, unit, opts)))
+    except Exception as e:
+        out_q.put(("err", {"job_id": unit.job.job_id, "error": repr(e)}))
+
+
+def _stop_workers(procs: Sequence[BaseProcess], grace: float = 5.0) -> None:
+    """End every worker still alive. None is, when the group finished."""
+    alive = [p for p in procs if p.is_alive()]
+    for p in alive:
+        p.terminate()
+    deadline = time.monotonic() + grace
+    for p in alive:
+        p.join(timeout=max(0.0, deadline - time.monotonic()))
+        if p.is_alive():
+            p.kill()
+            p.join(timeout=grace)
 
 
 def run_group(
