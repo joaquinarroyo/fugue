@@ -1,6 +1,6 @@
 """Fetch the datasets the experiments use, so no download lands inside a run.
 
-Typical use on a fresh VM:
+Typical use, before the first run on a machine:
 
     fugue prefetch                        # every dataset the experiments name
     fugue prefetch --exp demo-ensemble    # only what those need
@@ -143,7 +143,11 @@ def fetch_downloads(dataset: str, root: Path) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        prog="fugue prefetch",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument(
         "--exp",
         nargs="+",
@@ -162,7 +166,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument(
         "--root",
         default=str(paths.data_dir()),
-        help="Dataset directory (default: $FUGUE_DATA_DIR, else <repo>/data).",
+        help=(
+            "Dataset directory (default: $FUGUE_DATA_DIR, else <repo>/data in "
+            "a clone, ~/.cache/fugue/data installed)."
+        ),
     )
     args = parser.parse_args(argv)
 

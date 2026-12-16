@@ -18,6 +18,7 @@ pay for torch.
 
 from __future__ import annotations
 
+import argparse
 import difflib
 import importlib
 import sys
@@ -74,9 +75,12 @@ def _usage() -> str:
 
 
 def _no_arguments(command: str, argv: Sequence[str]) -> None:
-    """Reject flags on the sub-commands that take none, including ``--help``."""
-    if argv:
-        raise SystemExit(f"fugue {command}: takes no arguments, got {' '.join(argv)}")
+    """Parse the arguments of a sub-command that takes none: ``--help`` prints
+    its usage, like every other command's, and anything else is refused."""
+    parser = argparse.ArgumentParser(
+        prog=f"fugue {command}", description=_COMMANDS[command][1]
+    )
+    parser.parse_args(list(argv))
 
 
 def _list(argv: Sequence[str]) -> None:

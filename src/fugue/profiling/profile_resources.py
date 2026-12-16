@@ -664,7 +664,10 @@ def select_configs(args) -> list[dict]:
 
 def build_parser() -> argparse.ArgumentParser:
     """What `fugue profile` accepts."""
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(
+        prog="fugue profile",
+        description="Measure the RAM/VRAM profile of each (model, dataset) pair",
+    )
     # Must land where Registries reads from. A CWD-relative default meant that
     # running the installed `fugue profile` from a work directory wrote a
     # profile nobody would ever load, and the next run still reported the
