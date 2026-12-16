@@ -142,7 +142,7 @@ class MPSDispatcher(Dispatcher):
             # The tag is the whole point of the protocol: a worker that raised
             # puts ("err", {...}) and one that trained puts ("ok", res). Both
             # used to be appended to `results` unread, and nothing downstream
-            # could tell them apart — `_build_group_metrics` sums
+            # could tell them apart — `Dispatcher.aggregate` sums
             # `total_samples` with a default of 0, so a crashed job contributed
             # nothing to the numerator while the group's wall clock kept the
             # full denominator. The row that came out looked like a slow group

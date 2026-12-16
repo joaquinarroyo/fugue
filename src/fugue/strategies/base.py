@@ -386,15 +386,14 @@ class Dispatcher(ABC):
                 logs. One is minted here otherwise.
             **recorded: this executor's own columns, as declared in its spec.
         """
-        return self._build_group_metrics(
-            group_id or self.new_group_id(),
-            self.slug,
+        return self.aggregate(
             results,
-            T_group,
-            len(jobs) if K is None else K,
-            gpu_group or {},
-            units,
-            workers,
+            T_group=T_group,
+            K=len(jobs) if K is None else K,
+            gpu_group=gpu_group or {},
+            units=units,
+            workers=workers,
+            group_id=group_id or self.new_group_id(),
             compile=jobs[0].compile if jobs else False,
             compile_mode=(
                 recorded_compile_mode(jobs[0].compile, jobs[0].compile_mode)
@@ -405,29 +404,35 @@ class Dispatcher(ABC):
             **recorded,
         )
 
-    @staticmethod
-    def _build_group_metrics(
-        group_id: str,
-        executor: str,
+    def aggregate(
+        self,
         results: list[dict[str, Any]],
+        *,
         T_group: float,
         K: int,
         gpu_group: dict[str, Any],
-        eff_parallel: int | None,
-        effective_nw: int,
+        units: int | None,
+        workers: int,
+        group_id: str,
         compile: bool = False,
         compile_mode: str = "",
         drop_last: bool | str = "",
         **recorded: Any,
     ) -> dict[str, Any]:
-        """Build the group-level metrics dict from a completed parallel run.
+        """The group row, from the rows its jobs returned.
 
-        ``recorded`` carries whatever the executor declares in its spec's
-        ``records`` — Ray's scheduler, the unified model's feature signature.
-        This used to take ``scheduler`` by name, so the shared builder knew a
-        concept only one executor has, and a second executor with a column of
-        its own had to assign it onto the returned dict afterwards.
+        The shared default every built-in uses: throughput over the group's
+        wall clock, energy and steady memory as the strategy's declaration says
+        they combine (``group_gpu_metrics``, ``process_per_job``). A strategy
+        whose jobs combine differently overrides this, and nothing else.
+
+        ``recorded`` carries whatever the strategy declares in ``records`` —
+        Ray's scheduler, the unified model's feature signature. It used to take
+        ``scheduler`` by name, so the shared builder knew a concept only one
+        strategy has, and a second one with a column of its own had to assign
+        it onto the returned dict afterwards.
         """
+        executor = self.slug
         declared = set(_spec_of(executor).records)
         unknown = set(recorded) - declared
         if unknown:
@@ -453,7 +458,7 @@ class Dispatcher(ABC):
             "vram_steady_mb": _group_steady_vram(
                 executor,
                 results,
-                eff_parallel,
+                units,
                 gpu_group.get("device_processes"),
             ),
             "K": K,
@@ -461,8 +466,8 @@ class Dispatcher(ABC):
             "compile": compile,
             "compile_mode": compile_mode,
             "drop_last": drop_last,
-            "max_parallel": eff_parallel,
-            "num_workers": effective_nw,
+            "max_parallel": units,
+            "num_workers": workers,
             **recorded,
         }
 

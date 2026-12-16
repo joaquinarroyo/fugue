@@ -23,6 +23,7 @@ setup_process_env()
 
 from fugue.core.workloads import build_workload, workload_class
 from fugue.helpers import paths
+from fugue.helpers.artifacts import RunRecord
 from fugue.helpers.compiling import DEFAULT_COMPILE_MODE
 from fugue.helpers.experiments import config_id
 from fugue.helpers.registries import Registries
@@ -48,7 +49,7 @@ warnings.filterwarnings("ignore", category=DeprecationWarning, module="ray")
 warnings.filterwarnings(
     "ignore", category=FutureWarning, message=r".*pynvml.*deprecated.*"
 )
-# pandas 2.3: concat with empty/all-NA DataFrames in ArtifactManager CSV append
+# pandas 2.3: concat with empty/all-NA DataFrames in RunRecord CSV append
 warnings.filterwarnings(
     "ignore",
     category=FutureWarning,
@@ -165,67 +166,40 @@ class ExperimentRunner:
 
     def save_metrics(
         self,
-        results: list[dict[str, Any]],
-        group_metrics: dict[str, Any],
-        exp_id: str,
-        executor_name: str,
+        record: RunRecord,
         save_results: bool = True,
     ) -> tuple[str, Path]:
-        """
-        Save experiment metrics and artifacts to disk.
-
-        Args:
-            results: List of individual job results
-            group_metrics: Aggregated group-level metrics
-            exp_id: Experiment ID
-            executor_name: Name of the executor used
-            save_results: Whether to save results to disk
+        """Print the run's summary and append its rows to the master CSVs.
 
         Returns:
             Tuple of (group_id, the directory the CSVs are in)
         """
-        from fugue.helpers.artifacts import ArtifactManager
-
-        # Add metadata to group_metrics
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        group_metrics["exp_id"] = exp_id
-        group_metrics["mode"] = self._mode
-        group_metrics["size"] = self._exp_config.get("size")
-        group_metrics["timestamp"] = timestamp
-        group_id = group_metrics["group_id"]
-
+        group = record.group
         # Results are rows in the master CSVs; there is no per-run directory
-        # tree any more. See ArtifactManager for why it went away.
+        # tree any more. See RunRecord for why it went away.
         runs_dir = paths.runs_dir()
-
-        for result in results:
-            if save_results:
-                ArtifactManager.append_individual(
-                    result,
-                    group_id=group_id,
-                    executor=executor_name,
-                    num_workers=group_metrics.get("num_workers"),
-                )
+        if save_results:
+            record.write_jobs()
+            for result in record.jobs:
                 print(f"  Saved: {result.get('job_id', 'unknown')}")
 
         # Print summary. Energy comes from NVML and is None on a host without
         # it — a run that finished should not die in its own summary line.
-        energy = group_metrics.get("energy_group")
+        energy = group.get("energy_group")
         print(f"\n{'=' * 50}")
-        print(f"T_group: {group_metrics['T_group']:.2f}s")
-        print(f"Throughput: {group_metrics['throughput_group']:.1f} samples/s")
+        print(f"T_group: {group['T_group']:.2f}s")
+        print(f"Throughput: {group['throughput_group']:.1f} samples/s")
         print(f"Energy: {energy:.1f} J" if energy is not None else "Energy: n/a")
 
-        # Save group-level metrics and master CSVs
         if save_results:
-            ArtifactManager.append_group(group_metrics, results)
-            print(f"Group: {group_id}")
+            record.write_group()
+            print(f"Group: {record.group_id}")
             print(
                 f"Master CSVs: {runs_dir / 'master_individual.csv'}, "
                 f"{runs_dir / 'master_groups.csv'}"
             )
 
-        return group_id, runs_dir
+        return record.group_id, runs_dir
 
     def run(
         self,
@@ -325,18 +299,20 @@ class ExperimentRunner:
             seed=seed,
         )
 
-        group_metrics["seed"] = seed
-        group_metrics["split_seed"] = split_seed
-        group_metrics["config_id"] = config_id(self._exp_config)
-
-        # Save metrics and artifacts
-        self.save_metrics(
-            results=results,
-            group_metrics=group_metrics,
+        record = RunRecord(
+            group_metrics,
+            results,
             exp_id=exp_id,
-            executor_name=executor_name,
-            save_results=save_results,
+            mode=self._mode,
+            size=self._exp_config.get("size"),
+            seed=seed,
+            split_seed=split_seed,
+            config_id=config_id(self._exp_config),
+            timestamp=datetime.now().strftime("%Y%m%d_%H%M%S"),
         )
+        self.save_metrics(record, save_results=save_results)
+        # The caller reads the group row with the run's context in it.
+        group_metrics = record.group_row()
 
         return results, group_metrics
 

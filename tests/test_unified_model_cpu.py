@@ -251,7 +251,7 @@ def test_running_stats_move_in_train_mode() -> None:
 
 
 def test_job_result_matches_the_schema_the_csv_expects() -> None:
-    """ArtifactManager writes the same columns whatever the executor, so this
+    """RunRecord writes the same columns whatever the executor, so this
     dict is built in one place for all of them."""
     result = job_result(
         _job(),

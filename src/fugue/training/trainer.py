@@ -646,7 +646,7 @@ def job_result(
     gpu: Mapping[str, Any] | None = None,
     gpu_samples: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """One job's result, the dict ``ArtifactManager`` writes as its row.
+    """One job's result, the dict ``RunRecord`` writes as its row.
 
     Built here for every strategy: four copies of it existed, and the one
     that forgot a field wrote a blank column with no error anywhere.

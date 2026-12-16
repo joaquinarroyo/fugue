@@ -245,3 +245,19 @@ def test_a_plugin_file_is_imported_once_even_if_something_imports_it_by_name(
     finally:
         sys.modules.pop("counted_plugin", None)
         registry._plugins_loaded = False
+
+
+def test_a_relative_plugin_path_is_made_absolute_for_child_processes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Ray Tune trial runs in a directory of its own and loads the plugins
+    again from the inherited variable: a relative path named nothing there."""
+    plugin = tmp_path / "rel_plugin.py"
+    plugin.write_text("")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(registry.PLUGINS_ENV, "rel_plugin.py, some.module")
+    monkeypatch.setattr(registry, "_plugins_loaded", False)
+    monkeypatch.setattr(registry, "_loaded_files", set())
+    monkeypatch.setattr(registry.importlib, "import_module", lambda name: None)
+    registry.load_plugins()
+    assert os.environ[registry.PLUGINS_ENV] == f"{plugin.resolve()},some.module"

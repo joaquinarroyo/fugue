@@ -16,9 +16,9 @@ from pathlib import Path
 import pytest
 
 from fugue.helpers import artifacts, paths
-from fugue.helpers.artifacts import ArtifactManager
+from fugue.helpers.artifacts import RunRecord
+from fugue.strategies import build_dispatcher
 from fugue.strategies import catalog as reg
-from fugue.strategies.base import Dispatcher
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -49,14 +49,14 @@ def test_a_csv_with_the_old_column_name_is_upgraded_not_ignored(
             }
         )
 
-    ArtifactManager.append_group(
+    RunRecord(
         {
             "group_id": "unified_model_def",
             "executor": "unified_model",
             "features": "vf:0,s:0,fl:0",
         },
         [],
-    )
+    ).write_group()
 
     rows = list(csv.DictReader(old.open(newline="")))
     assert [r["features"] for r in rows] == ["vf:1,s:1,fl:0", "vf:0,s:0,fl:0"]
@@ -163,15 +163,14 @@ def test_a_column_the_executor_does_not_declare_is_refused() -> None:
     """A named parameter caught a typo; ``**recorded`` did not, and the column
     came out blank for a whole campaign with no error anywhere."""
     with pytest.raises(TypeError, match="does not declare"):
-        Dispatcher._build_group_metrics(
-            "g1",
-            "ray",
+        build_dispatcher("ray").aggregate(
             [],
+            group_id="g1",
             T_group=1.0,
             K=1,
             gpu_group={},
-            eff_parallel=1,
-            effective_nw=0,
+            units=1,
+            workers=0,
             schedular="asha",  # codespell:ignore
         )
 
@@ -189,9 +188,9 @@ def test_a_recorded_zero_is_written_not_blanked(tmp_path, monkeypatch) -> None:
 
     monkeypatch.setitem(reg.STRATEGIES._entries, "counter", Counter)
 
-    ArtifactManager.append_group(
+    RunRecord(
         {"group_id": "counter_1", "executor": "counter", "shards": 0}, []
-    )
+    ).write_group()
     row = next(csv.DictReader((tmp_path / "master_groups.csv").open(newline="")))
     assert row["shards"] == "0"
 

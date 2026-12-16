@@ -17,8 +17,8 @@ import csv
 import pytest
 
 from fugue.helpers import paths
-from fugue.helpers.artifacts import GROUP_COLUMNS, ArtifactManager
-from fugue.strategies import get_strategy, recorded_columns
+from fugue.helpers.artifacts import GROUP_COLUMNS, RunRecord
+from fugue.strategies import build_dispatcher, get_strategy, recorded_columns
 from fugue.strategies.base import Dispatcher
 
 
@@ -39,21 +39,20 @@ def test_the_shared_builder_no_longer_names_anyone_s_column() -> None:
     its own needs no change here."""
     import inspect
 
-    params = inspect.signature(Dispatcher._build_group_metrics).parameters
+    params = inspect.signature(Dispatcher.aggregate).parameters
     assert "scheduler" not in params
     assert "recorded" in params
 
 
 def test_what_an_executor_records_reaches_the_metrics() -> None:
-    metrics = Dispatcher._build_group_metrics(
-        "g1",
-        "ray",
+    metrics = build_dispatcher("ray").aggregate(
         [{"total_samples": 10}],
+        group_id="g1",
         T_group=2.0,
         K=1,
         gpu_group={},
-        eff_parallel=1,
-        effective_nw=0,
+        units=1,
+        workers=0,
         scheduler="asha",
     )
     assert metrics["scheduler"] == "asha"
@@ -65,10 +64,10 @@ def test_an_executor_that_records_nothing_leaves_the_columns_blank(
     """Readable in a spreadsheet, and the same thing the recorded campaign
     already holds for seq, mp and the unified model's scheduler."""
     monkeypatch.setenv(paths.RUNS_DIR_ENV, str(tmp_path))
-    ArtifactManager.append_group(
+    RunRecord(
         {"group_id": "g1", "exp_id": "E01", "executor": "seq", "T_group": 1.0},
         [],
-    )
+    ).write_group()
     with (tmp_path / "master_groups.csv").open(newline="") as fh:
         row = next(csv.DictReader(fh))
     for column in recorded_columns():
@@ -77,7 +76,7 @@ def test_an_executor_that_records_nothing_leaves_the_columns_blank(
 
 def test_a_recorded_value_lands_in_its_column(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv(paths.RUNS_DIR_ENV, str(tmp_path))
-    ArtifactManager.append_group(
+    RunRecord(
         {
             "group_id": "g2",
             "exp_id": "E16",
@@ -85,7 +84,7 @@ def test_a_recorded_value_lands_in_its_column(tmp_path, monkeypatch) -> None:
             "features": "vf:1,s:0,fl:1",
         },
         [],
-    )
+    ).write_group()
     with (tmp_path / "master_groups.csv").open(newline="") as fh:
         row = next(csv.DictReader(fh))
     # Read with csv, not by splitting on commas: the value contains them.

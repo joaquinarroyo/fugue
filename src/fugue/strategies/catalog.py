@@ -94,7 +94,7 @@ class Strategy:
     records: ClassVar[tuple[str, ...]] = ()
     #: Columns this strategy writes into ``master_individual.csv`` beyond the
     #: ones every job has — what its own machinery did with one job. Filled
-    #: from the per-job result dict; see ``helpers.artifacts.append_individual``.
+    #: from the per-job result dict; see ``helpers.artifacts.RunRecord.job_row``.
     records_job: ClassVar[tuple[str, ...]] = ()
     options: ClassVar[dict[str, Any]] = {}
 
@@ -123,11 +123,32 @@ class Strategy:
         """The trainer class, imported on first use, told which strategy it
         belongs to."""
         trainer: type[Trainer] = resolve(cls.trainer)
+        check_reasons(trainer)
         trainer.strategy = cls
         return trainer
 
 
 Strategy.parallel = True
+
+
+def check_reasons(trainer: type[Trainer]) -> None:
+    """Fail unless ``trainer`` says why it overrides each step it overrides.
+
+    A departure from the common path is how the asymmetries between
+    strategies went unnoticed before (a decision taken for one never reached
+    the others), so one is only accepted with its reason written next to it.
+    A reason for a step the trainer does not override is refused too: it
+    would document a departure that does not happen.
+    """
+    overridden = set(trainer.overridden())
+    declared = set(trainer.reasons)
+    problems = []
+    if missing := [s for s in trainer.STEPS if s in overridden - declared]:
+        problems.append(f"overrides {missing} without a reason in `reasons`")
+    if stale := sorted(declared - overridden):
+        problems.append(f"gives reasons for {stale}, which it does not override")
+    if problems:
+        raise TypeError(f"{trainer.__qualname__} " + "; ".join(problems))
 
 
 #: Every registered strategy, by slug, in registration order — the order of

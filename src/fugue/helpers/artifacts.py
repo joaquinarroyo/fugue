@@ -5,12 +5,12 @@ from __future__ import annotations
 import csv
 import os
 import shutil
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from fugue.helpers import paths
-from fugue.helpers.utils import Utils
 
 # CSV column definitions aligned with benchmark methodology
 INDIVIDUAL_COLUMNS = [
@@ -238,7 +238,7 @@ def _sync_header(path: Path, columns: list[str]) -> list[str]:
 
 def _append_row(path: Path, columns: list[str], row: dict[str, Any]) -> None:
     """Append one row, creating the file with a header when it is new."""
-    Utils.safe_mkdir(path.parent)
+    path.parent.mkdir(parents=True, exist_ok=True)
     fieldnames = _sync_header(path, columns)
     write_header = not path.exists()
     with path.open("a", newline="") as fh:
@@ -248,9 +248,47 @@ def _append_row(path: Path, columns: list[str], row: dict[str, Any]) -> None:
         writer.writerow(row)
 
 
-class ArtifactManager:
+def save_gpu_samples(result: dict[str, Any], group_id: str) -> None:
+    """Persist the GPU sampling time series of one job, when there is one.
+
+    The only per-job artifact that is not a single row, so the only one that
+    cannot live in the master CSVs.
     """
-    Handles saving artifacts for benchmark runs.
+    gpu_samples = result.get("gpu_samples", [])
+    if not gpu_samples:
+        return
+    out_dir = paths.runs_dir() / "samples"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    job_id = result.get("job_id", "unknown")
+    with open(out_dir / f"{group_id}__{job_id}.csv", "w", newline="") as f:
+        writer = csv.DictWriter(
+            f, fieldnames=["t", "gpu_util_pct", "vram_mb", "power_w"]
+        )
+        writer.writeheader()
+        writer.writerows(gpu_samples)
+
+
+#: Per-job columns read from the job's ``config`` rather than from the result.
+_FROM_CONFIG = ("dataset", "model", "batch_size", "epochs", "lr", "amp")
+
+#: What a column says when the run did not set it, where blank would misread.
+_GROUP_DEFAULTS: dict[str, Any] = {
+    "compile": False,
+    "compile_mode": "",
+    "drop_last": "",
+}
+_JOB_DEFAULTS: dict[str, Any] = {**_GROUP_DEFAULTS, "early_stopped": False}
+
+
+@dataclass
+class RunRecord:
+    """One run, as it lands in the two master CSVs.
+
+    Built from what ran: the group row the dispatcher aggregated
+    (:meth:`Dispatcher.aggregate`), the result each job returned, and what only
+    the runner knows (which experiment, which seeds, when). The rows come out
+    of here and nowhere else; the runner no longer writes its context into the
+    dispatcher's dict for a writer to read back out.
 
     LAYOUT.  Everything a run produces lands in the two master CSVs.  The only
     thing written outside them is the GPU sampling time series, because it is
@@ -270,150 +308,81 @@ class ArtifactManager:
     accuracies it was the sole holder of.
     """
 
-    @staticmethod
-    def save_gpu_samples(result: dict[str, Any], group_id: str) -> None:
-        """Persist the GPU sampling time series of one job, when there is one.
+    #: The group row as the dispatcher aggregated it.
+    group: dict[str, Any]
+    #: One result per job, as the trainers returned them.
+    jobs: list[dict[str, Any]] = field(default_factory=list)
+    exp_id: str | None = None
+    mode: str | None = None
+    size: str | None = None
+    seed: int | None = None
+    split_seed: int | None = None
+    config_id: str | None = None
+    timestamp: str | None = None
 
-        The only per-job artifact that is not a single row, so the only one
-        that cannot live in the master CSVs.
+    @property
+    def group_id(self) -> str:
+        return str(self.group.get("group_id"))
+
+    def _context(self) -> dict[str, Any]:
+        """What the runner adds to the group row; unset fields add nothing."""
+        context = {
+            "exp_id": self.exp_id,
+            "mode": self.mode,
+            "size": self.size,
+            "seed": self.seed,
+            "split_seed": self.split_seed,
+            "config_id": self.config_id,
+            "timestamp": self.timestamp,
+        }
+        return {k: v for k, v in context.items() if v is not None}
+
+    def group_row(self) -> dict[str, Any]:
+        """The ``master_groups.csv`` row. The environment comes from the first
+        job's ``env``: the GPU name and the CUDA stack live there."""
+        row = {**_GROUP_DEFAULTS, **self.group, **self._context()}
+        env = self.jobs[0].get("env", {}) if self.jobs else {}
+        for column in ENV_COLUMNS:
+            row[column] = env.get(column, "")
+        return row
+
+    def job_row(self, result: dict[str, Any]) -> dict[str, Any]:
+        """The ``master_individual.csv`` row of one job.
+
+        The columns a workload or a strategy declares for a single job are read
+        from the result first and from its ``extra`` second: the workload knows
+        which point of a sweep the job is, the strategy what its own machinery
+        did with it.
         """
-        gpu_samples = result.get("gpu_samples", [])
-        if not gpu_samples:
-            return
-        out_dir = paths.runs_dir() / "samples"
-        Utils.safe_mkdir(out_dir)
-        job_id = result.get("job_id", "unknown")
-        with open(out_dir / f"{group_id}__{job_id}.csv", "w", newline="") as f:
-            writer = csv.DictWriter(
-                f, fieldnames=["t", "gpu_util_pct", "vram_mb", "power_w"]
-            )
-            writer.writeheader()
-            writer.writerows(gpu_samples)
-
-    @staticmethod
-    def append_individual(
-        result: dict[str, Any], group_id: str, executor: str, num_workers: int | None
-    ) -> None:
-        """
-        Append a row to runs/master_individual.csv master tracking file.
-
-        Args:
-            result: Dictionary containing individual run results
-            group_id: Unique identifier for the execution group
-            executor: Name of the executor used for this run
-            num_workers: Number of DataLoader workers used for this job
-        """
-        master_path = paths.runs_dir() / "master_individual.csv"
-
         config = result.get("config", {})
         row = {
-            "group_id": group_id,
-            "job_id": result.get("job_id"),
-            "exp_id": result.get("exp_id"),
-            "dataset": config.get("dataset"),
-            "model": config.get("model"),
-            "executor": executor,
-            "compile": result.get("compile", False),
-            "compile_mode": result.get("compile_mode", ""),
-            "drop_last": result.get("drop_last", ""),
-            "num_workers": num_workers,
-            "split_id": result.get("split_id"),
-            "train_frac": result.get("train_frac"),
-            "total_time_s": result.get("total_time_s"),
-            "total_samples": result.get("total_samples"),
-            "throughput_sps": result.get("throughput_sps"),
-            "gpu_util_mean": result.get("gpu_util_mean"),
-            "gpu_util_max": result.get("gpu_util_max"),
-            "vram_peak_mb": result.get("vram_peak_mb"),
-            "vram_steady_mb": result.get("vram_steady_mb"),
-            "energy_j": result.get("energy_j"),
-            "early_stopped": result.get("early_stopped", False),
-            "epochs_run": result.get("epochs_run"),
+            **_JOB_DEFAULTS,
+            **result,
+            **{c: config.get(c) for c in _FROM_CONFIG},
+            "group_id": self.group.get("group_id"),
+            "executor": self.group.get("executor"),
+            "num_workers": self.group.get("num_workers"),
             "gpu_name": result.get("env", {}).get("gpu_name", ""),
-            "final_train_loss": result.get("final_train_loss"),
-            "final_train_acc": result.get("final_train_acc"),
-            "final_val_loss": result.get("final_val_loss"),
-            "final_val_acc": result.get("final_val_acc"),
-            "seed": result.get("seed"),
-            "batch_size": config.get("batch_size"),
-            "epochs": config.get("epochs"),
-            "lr": config.get("lr"),
-            "amp": config.get("amp"),
         }
-
-        # What the workload attached to this job, plus anything the executor
-        # measured per job. Two sources because they know different things: the
-        # workload knows which point of a sweep this job is, the executor knows
-        # what its own machinery did with it. Read from ``extra`` first and from
-        # the result itself second, so an executor can record without going
-        # through the JobSpec it was handed.
-        columns = _individual_columns()
         extra = result.get("extra") or {}
-        for column in columns:
-            if column in INDIVIDUAL_COLUMNS:
-                continue
-            value = result.get(column, extra.get(column))
-            # Not `or ""`: a recorded 0 or False is a measurement, not a blank.
-            row[column] = "" if value is None else value
+        for column in _individual_columns():
+            if column not in INDIVIDUAL_COLUMNS and column not in result:
+                row[column] = extra.get(column)
+        return row
 
-        _append_row(master_path, columns, row)
-        ArtifactManager.save_gpu_samples(result, group_id)
+    def write(self) -> None:
+        """Append every job row, then the group row, and any GPU samples."""
+        self.write_jobs()
+        self.write_group()
 
-    @staticmethod
-    def append_group(
-        group_metrics: dict[str, Any],
-        individual_results: list[dict[str, Any]] | None = None,
-    ) -> None:
-        """
-        Append a row to runs/master_groups.csv master tracking file.
+    def write_jobs(self) -> None:
+        path = paths.runs_dir() / "master_individual.csv"
+        columns = _individual_columns()
+        for result in self.jobs:
+            _append_row(path, columns, self.job_row(result))
+            save_gpu_samples(result, self.group_id)
 
-        Args:
-            group_metrics: Dictionary containing group-level metrics
-            individual_results: Per-job results, used only to read the ``env``
-                of the run (the GPU name lives there, not in group_metrics)
-        """
-        master_path = paths.runs_dir() / "master_groups.csv"
-        columns = _group_columns()
-
-        row = {
-            "group_id": group_metrics.get("group_id"),
-            "exp_id": group_metrics.get("exp_id"),
-            "executor": group_metrics.get("executor"),
-            "compile": group_metrics.get("compile", False),
-            "compile_mode": group_metrics.get("compile_mode", ""),
-            "drop_last": group_metrics.get("drop_last", ""),
-            "seed": group_metrics.get("seed"),
-            "split_seed": group_metrics.get("split_seed"),
-            "config_id": group_metrics.get("config_id"),
-            "mode": group_metrics.get("mode"),
-            "size": group_metrics.get("size"),
-            "K": group_metrics.get("K"),
-            "max_parallel": group_metrics.get("max_parallel"),
-            "num_workers": group_metrics.get("num_workers"),
-            "T_group": group_metrics.get("T_group"),
-            "total_samples": group_metrics.get("total_samples"),
-            "throughput_group": group_metrics.get("throughput_group"),
-            "energy_group": group_metrics.get("energy_group"),
-            "gpu_util_mean": group_metrics.get("gpu_util_mean"),
-            "gpu_util_max": group_metrics.get("gpu_util_max"),
-            "vram_peak_mb": group_metrics.get("vram_peak_mb"),
-            "vram_steady_mb": group_metrics.get("vram_steady_mb"),
-            "timestamp": group_metrics.get("timestamp"),
-        }
-        # Whatever the executor that ran this declared it records. An empty
-        # string for the executors that record nothing, so the column stays
-        # readable in a spreadsheet. Naming those columns here meant the writer
-        # knew which executor produces which — and a column somebody else's
-        # executor records had nowhere to land.
-        from fugue.strategies import recorded_columns
-
-        for column in recorded_columns():
-            value = group_metrics.get(column)
-            # `or ""` would turn a recorded 0 or False into a blank cell, and
-            # the measurement would be gone with nothing to show for it.
-            row[column] = "" if value is None else value
-        env = individual_results[0].get("env", {}) if individual_results else {}
-        for field in ENV_COLUMNS:
-            row[field] = env.get(field, "")
-
-        _append_row(master_path, columns, row)
+    def write_group(self) -> None:
+        _append_row(
+            paths.runs_dir() / "master_groups.csv", _group_columns(), self.group_row()
+        )

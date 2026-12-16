@@ -169,12 +169,38 @@ _loaded_files: set[Path] = set()
 _PLUGIN_MODULE_PREFIX = "fugue_plugin_"
 
 
+def _is_file_spec(spec: str) -> bool:
+    return spec.endswith(".py") or os.sep in spec
+
+
+def _absolutize_plugins_env() -> None:
+    """Rewrite ``$FUGUE_PLUGINS`` with every file path made absolute.
+
+    Every process that trains inherits the variable and loads the plugins
+    again — MPS clients, Ray actors, Tune trials. A Tune trial runs in a
+    directory of its own, so a relative path that resolved in the shell that
+    launched the run named nothing there, and the trial died on "plugin file
+    not found". Resolved once, here, against the directory the run was
+    launched from, before any child is started.
+    """
+    raw = os.environ.get(PLUGINS_ENV, "")
+    if not raw:
+        return
+    specs = [s.strip() for s in raw.split(",")]
+    fixed = [
+        str(Path(s).expanduser().resolve()) if s and _is_file_spec(s) else s
+        for s in specs
+    ]
+    if fixed != specs:
+        os.environ[PLUGINS_ENV] = ",".join(fixed)
+
+
 def _import_plugin(spec: str) -> None:
     """Import one plugin, given either a module path or a filesystem path."""
     spec = spec.strip()
     if not spec:
         return
-    if spec.endswith(".py") or os.sep in spec:
+    if _is_file_spec(spec):
         path = Path(spec).expanduser().resolve()
         if not path.is_file():
             raise FileNotFoundError(f"Plugin file not found: {path}")
@@ -236,6 +262,7 @@ def load_plugins(force: bool = False) -> None:
         return
     _plugins_loading = True
     try:
+        _absolutize_plugins_env()
         for spec in os.environ.get(PLUGINS_ENV, "").split(","):
             _import_plugin(spec)
 
