@@ -91,8 +91,9 @@ model's loops fire the same hooks. A group runs through one fixed sequence,
 `run_group()` (`src/fugue/strategies/base.py`): `start()`, the plan (once,
 lazily, through `RunContext.plan()`), the group's `GroupClock`, `execute()`,
 `stop()` whatever happened, then `finish()`. A strategy written as `execute()`
-gets the clock, the plan and the group row from it; mp and ray still
-override `dispatch()` whole until they are ported (#1). A plan that cuts the
+gets the clock, the plan and the group row from it; mp still overrides
+`dispatch()` whole until it is ported (#1). Ray plans in `start()` before
+`ray.init`, so the head's RAM is charged once, from the profile. A plan that cuts the
 group into stretches run one after another says so in `Layout.parts` (the
 unified model's buckets when they do not fit together), so `fugue simulate`
 reads the layout that runs. Every

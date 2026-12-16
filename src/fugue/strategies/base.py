@@ -182,14 +182,22 @@ class RunContext:
         self.seed = seed
         self.workload = workload
         self.group_id = dispatcher.new_group_id()
+        self._budget: Budget | None = None
         self._layout: Layout | None = None
         self._recorded: dict[str, Any] = {}
+
+    @property
+    def budget(self) -> Budget:
+        """What the plan is computed against, read once: the device's free
+        memory and the profiles (see :meth:`Dispatcher.budget`)."""
+        if self._budget is None:
+            self._budget = self.dispatcher.budget(self.gpu_index)
+        return self._budget
 
     def plan(self) -> Layout:
         """The group's :class:`Layout`, planned the first time it is asked for."""
         if self._layout is None:
-            d = self.dispatcher
-            self._layout = d.plan(self.jobs, d.budget(self.gpu_index))
+            self._layout = self.dispatcher.plan(self.jobs, self.budget)
         return self._layout
 
     @property

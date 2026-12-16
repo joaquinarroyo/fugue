@@ -19,7 +19,7 @@ import uuid
 import warnings
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from fugue.helpers.compiling import DEFAULT_COMPILE_MODE
 from fugue.helpers.hardware import HardwareInfo, gpu_compute_mode
@@ -27,7 +27,7 @@ from fugue.helpers.layout import get_available_ram_mb
 from fugue.helpers.registries import HOST_KEY, Registries
 from fugue.helpers.runtime_env import scratch_dir
 from fugue.helpers.safety import DEFAULT_SAFETY
-from fugue.strategies.base import Dispatcher, GroupClock
+from fugue.strategies.base import Dispatcher, RunContext
 from fugue.training.callbacks import Callback
 from fugue.training.trainer import (
     CachingTrainer,
@@ -39,10 +39,6 @@ from fugue.training.trainer import (
     UnitState,
     job_result,
 )
-
-if TYPE_CHECKING:
-    from fugue.core.workloads import WorkloadStrategy
-
 
 # Ray 2.53: internal FutureWarnings about API changes (tune, air, accelerators)
 warnings.filterwarnings("ignore", category=FutureWarning, module="ray")
@@ -164,6 +160,9 @@ class RayDispatcher(Dispatcher):
     eff_parallel actors, each a :class:`RayTrainer`, with greedy scheduling.
     """
 
+    #: The session directory :meth:`start` opened, for :meth:`stop` to remove.
+    _ray_tmp: Path | None = None
+
     @staticmethod
     def setup_env() -> None:
         """Configure env vars for Ray actor execution.
@@ -267,7 +266,8 @@ class RayDispatcher(Dispatcher):
         )
         # Heterogeneous workloads (multi_model) load each dataset on the first
         # job that needs it. For homogeneous workloads the single dataset is
-        # loaded when the actor starts, before the group's clock.
+        # loaded when the actor starts — inside the group's clock, which is
+        # already running when the actors are created.
         prewarm_ds = None if RayDispatcher._is_heterogeneous(jobs) else jobs[0].dataset
         opts = UnitOptions(gpu_index=gpu_index, num_workers=effective_nw)
         actors = [RemoteActor.remote(opts, prewarm_ds) for _ in range(eff_parallel)]
@@ -443,26 +443,19 @@ class RayDispatcher(Dispatcher):
             epochs_run=int(metrics.get("epoch", 0)) + 1,
         )
 
-    def dispatch(
-        self,
-        jobs: list[JobSpec],
-        gpu_index: int,
-        seed: int,
-        *,
-        workload: WorkloadStrategy | None = None,
-    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        """
-        Execute jobs using Ray.
+    def start(self, run: RunContext) -> None:
+        """Bring Ray up for the group, planned first.
 
-        Dispatches to the Tune path or the ActorPool one depending on whether
-        the workload's jobs are trials of a single search. Concurrency and
-        DataLoader workers come from :meth:`plan`.
+        The plan comes before ``ray.init``: the head's RAM is charged to the
+        layout from the profile (:meth:`group_ram_mb`), and measuring free RAM
+        with the head already up would count it a second time. ``ray.init``
+        itself stays outside the group's clock, which starts after this.
         """
         RayDispatcher.setup_env()
 
         import ray
 
-        if not jobs:
+        if not run.jobs:
             raise ValueError("No jobs to execute")
 
         # Ray opens one CUDA context per worker, which EXCLUSIVE_PROCESS
@@ -471,75 +464,68 @@ class RayDispatcher(Dispatcher):
         # precondition is fatal, so fail on it rather than warn and then bury
         # the cause under a wall of actor tracebacks — once per cell, with the
         # remedy on the last line.
-        if gpu_compute_mode(gpu_index) == "EXCLUSIVE_PROCESS":
+        if gpu_compute_mode(run.gpu_index) == "EXCLUSIVE_PROCESS":
             raise RuntimeError(
-                f"GPU {gpu_index} is in EXCLUSIVE_PROCESS, which lets only one "
+                f"GPU {run.gpu_index} is in EXCLUSIVE_PROCESS, which lets only one "
                 "process hold a CUDA context, so Ray workers cannot start. "
-                f"Run: nvidia-smi -i {gpu_index} -c DEFAULT"
+                f"Run: nvidia-smi -i {run.gpu_index} -c DEFAULT"
             )
-
-        group_id = self.new_group_id()
-        K = len(jobs)
 
         # The head's RAM is a cost of the group, so it comes from the profile
         # like every other cost; it is recorded with the row so a narrow
         # layout can be traced back to the figure it was planned with. Blank
         # when the profile is incomplete and nothing was charged.
-        budget = self.budget(gpu_index)
-        layout = self.plan(jobs, budget)
-        head_overhead_mb = (
-            float(budget.host_section()["ram_ray_head_mb"])
-            if layout.estimated
-            else None
-        )
-        eff_parallel, effective_nw = layout.units, layout.workers
-
-        # Its own session directory, so removing it below cannot take another
-        # Ray session's.
-        ray_tmp = ray_session_dir()
-        group = GroupClock(gpu_index)
-        ray.init(**ray_init_kwargs(log_to_driver=True, temp_dir=ray_tmp))
-        try:
-            if eff_parallel < K:
-                print(f"  [INFO] {K} jobs, max_parallel={eff_parallel}")
-
-            group.start()
-
-            scheduled = workload is not None and workload.uses_trial_scheduler
-            if scheduled:
-                print(f"  [ray] scheduler={self._scheduler}")
-                results = self._execute_hpo(
-                    jobs, gpu_index, seed, effective_nw, eff_parallel, self._scheduler
-                )
-            else:
-                results = self._execute_tasks(
-                    jobs, gpu_index, seed, effective_nw, eff_parallel
-                )
-
-            T_group = group.stop()
-            gpu_group = group.summary()
-
-            return results, self.finish(
-                jobs,
-                results,
-                group_id=group_id,
-                T_group=T_group,
-                units=eff_parallel,
-                workers=effective_nw,
-                gpu_group=gpu_group,
-                K=K,
-                # Declared in this executor's spec as ``records``; only a run
-                # that schedules trials has one to report.
-                scheduler=self._scheduler if scheduled else None,
-                # The other one is the head's RAM the layout charged, from
-                # the profile's `_host` section.
-                head_overhead_mb=head_overhead_mb,
+        layout = run.plan()
+        run.record(
+            head_overhead_mb=(
+                float(run.budget.host_section()["ram_ray_head_mb"])
+                if layout.estimated
+                else None
             )
-        finally:
-            group.stop()
-            ray.shutdown()
-            for leftover in (ray_tmp, scratch_dir() / "ray_tune"):
-                shutil.rmtree(leftover, ignore_errors=True)
+        )
+
+        # Its own session directory, so removing it in stop() cannot take
+        # another Ray session's.
+        self._ray_tmp = ray_session_dir()
+        ray.init(**ray_init_kwargs(log_to_driver=True, temp_dir=self._ray_tmp))
+
+    def execute(self, units: list[Unit], run: RunContext) -> list[dict[str, Any]]:
+        """The Tune path or the ActorPool one, depending on whether the
+        workload's jobs are trials of a single search."""
+        jobs = [unit.job for unit in units]
+        eff_parallel, effective_nw = run.layout.units, run.layout.workers
+        if eff_parallel < len(jobs):
+            print(f"  [INFO] {len(jobs)} jobs, max_parallel={eff_parallel}")
+
+        scheduled = run.workload is not None and run.workload.uses_trial_scheduler
+        # Declared in this executor's spec as ``records``; only a run that
+        # schedules trials has one to report.
+        run.record(scheduler=self._scheduler if scheduled else None)
+        if scheduled:
+            print(f"  [ray] scheduler={self._scheduler}")
+            return self._execute_hpo(
+                jobs,
+                run.gpu_index,
+                run.seed,
+                effective_nw,
+                eff_parallel,
+                self._scheduler,
+            )
+        return self._execute_tasks(
+            jobs, run.gpu_index, run.seed, effective_nw, eff_parallel
+        )
+
+    def stop(self, run: RunContext) -> None:
+        """Ray down, and its session and Tune directories removed."""
+        import ray
+
+        ray.shutdown()
+        leftovers = [scratch_dir() / "ray_tune"]
+        if self._ray_tmp is not None:
+            leftovers.insert(0, self._ray_tmp)
+            self._ray_tmp = None
+        for leftover in leftovers:
+            shutil.rmtree(leftover, ignore_errors=True)
 
 
 # ── 2. Trainers ──────────────────────────────────────────────────────────────
