@@ -1,6 +1,6 @@
 ---
 name: fugue-plugin
-description: Extend fugue from outside the package with a plugin — register models, datasets, experiments, workload types, tasks, optimizers, splits or a whole new concurrency strategy through `fugue.api`. Use when the user wants to benchmark their own model or dataset with fugue, define experiments, write `registry/experiments.json`, add a strategy (Strategy + Dispatcher + Trainer), or load code with FUGUE_PLUGINS or the `fugue.plugins` entry point.
+description: Extend fugue from outside the package with a plugin — register models, datasets, experiments, workload types, tasks, optimizers, splits or a whole new concurrency strategy through `fugue.api`. Use when the user wants to benchmark their own model or dataset with fugue, define experiments, write an `experiments.json` (`~/.local/share/fugue/` when pip-installed, `registry/` in a clone, or `$FUGUE_EXPERIMENTS_DIR`), add a strategy (Strategy + Dispatcher + Trainer), or load code with FUGUE_PLUGINS or the `fugue.plugins` entry point.
 ---
 
 # Extending fugue with a plugin

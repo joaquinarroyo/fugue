@@ -25,7 +25,7 @@ adds columns after `mode`.
 | `max_parallel`, `num_workers` | Concurrency and DataLoader workers actually used |
 | `scheduler` | Ray Tune scheduler; blank for other strategies |
 | `head_overhead_mb` | RAM charged to Ray's head node when the layout was planned (from the profile); blank when not estimated or not Ray |
-| `features` | A strategy's switches as run, e.g. `vf:1,s:0,fl:1`; blank for strategies with none |
+| `features` | A strategy's switches as run, e.g. `vf:1,s:0,fl:1`; blank for strategies with none (`seq`, `mp`, `ray`) |
 | `T_group` | Wall-clock of the whole group, seconds |
 | `total_samples`, `throughput_group` | Samples trained, and `total_samples / T_group` |
 | `energy_group` | GPU energy over the group, joules |
@@ -52,7 +52,9 @@ adds columns after `mode`.
 ## Rules when comparing
 
 - Speedup is not stored: `T_group` of `seq` over `T_group` of the strategy, for
-  the same `exp_id`, `compile`, `gpu_name` and `features`.
+  the same `exp_id`, `compile` and `gpu_name`. `seq` rows have no `features`:
+  match on it only among rows of the strategy that declares them, where it
+  tells one variant from another.
 - Never mix `gpu_name` values in one comparison.
 - Compare memory on both `vram_peak_mb` and `vram_steady_mb`: one includes
   CUDA contexts (one per Ray actor, shared under MPS, one for the unified

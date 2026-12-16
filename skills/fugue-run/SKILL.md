@@ -39,7 +39,9 @@ fugue prefetch --exp demo-ensemble                 # download datasets outside t
 
 `fugue validate` takes the same flags as `fugue run` and reports every error at
 once (unknown id, a `--features` key no selected strategy declares,
-`--scheduler` with no strategy that takes one). Exit code 2 on an error.
+`--scheduler` with no strategy that takes one), then checks every experiment
+definition. Exit code 2 when the command line is wrong, 1 when an experiment
+is broken (a model or dataset not registered, a missing key), 0 otherwise.
 
 ## Strategies (`--exec`)
 
@@ -128,4 +130,4 @@ skill `fugue-results`.
 | MPS daemon left running | `nvidia-cuda-mps-control -d quit`, or `sudo pkill -f nvidia-cuda-mps && sudo rm -rf /tmp/mps_pipe /tmp/mps_log` |
 | `nvidia-smi` fails after a kernel update | Rebuild the module `dkms status` names: `sudo dkms install <module>/<version> -k $(uname -r)`, then `sudo modprobe nvidia` |
 | `torch.compile` fails on `ptxas`/Triton | Reinstall the official torch wheel (it ships `ptxas`) |
-| Validation error, exit 2 | Read the list it prints; every input error is reported together |
+| Validation error, exit 2 or 1 | Read the list it prints: 2 is the command line, 1 an experiment definition; every error is reported together |

@@ -77,16 +77,22 @@ _RUNTIME = ("runs/", "/tmp/")
 #: Stand-ins in an example, naming no particular file.
 _PLACEHOLDERS = ("path/to/", "your/", "my_lab/")
 
+#: Environment assignments in front of a call: ``FUGUE_PLUGINS=x fugue run``
+#: is a call to ``fugue run``, and most plugin examples are written that way.
+_ENV = r"(?:[A-Z_][A-Z0-9_]*=\S*\s+)*"
 #: Backticked, so Spanish prose that happens to follow the word "fugue" is not
 #: mistaken for a command.
-_COMMAND = re.compile(r"`fugue ([a-z][a-z-]*)")
+_COMMAND = re.compile(rf"`{_ENV}fugue ([a-z][a-z-]*)")
 #: Every sub-command, not just ``run`` — a flag on another one sat wrong in a
 #: skill for as long as this only looked at ``run``.
-_ANY_FLAGS = re.compile(r"`fugue ([a-z][a-z-]*) ([^`]*)`")
+_ANY_FLAGS = re.compile(rf"`{_ENV}fugue ([a-z][a-z-]*) ([^`]*)`")
 #: And most examples are not inline at all: they live in fenced blocks.
 _FENCE = re.compile(r"```([\w+-]*)\n(.*?)```", re.S)
 _SHELL = ("", "bash", "sh", "console", "shell")
-_FENCED_CALL = re.compile(r"^\s*(?:\$ )?fugue ([a-z][a-z-]*)([^\n#]*)", re.M)
+_FENCED_CALL = re.compile(rf"^\s*(?:\$ )?{_ENV}fugue ([a-z][a-z-]*)([^\n#]*)", re.M)
+#: A line ending in a backslash goes on on the next one: the flags of a long
+#: example sit past the break, where a line-based match never read them.
+_CONTINUATION = re.compile(r"\s*\\\n\s*")
 
 
 def _docs() -> list[tuple[Path, str]]:
@@ -98,8 +104,24 @@ def _fugue_calls(text: str) -> list[tuple[str, str]]:
     calls = [(m.group(1), m.group(2)) for m in _ANY_FLAGS.finditer(text)]
     for lang, body in _FENCE.findall(text):
         if lang.lower() in _SHELL:
+            body = _CONTINUATION.sub(" ", body)
             calls += [(m.group(1), m.group(2)) for m in _FENCED_CALL.finditer(body)]
     return calls
+
+
+def test_the_call_finder_reads_prefixed_and_continued_calls() -> None:
+    """The two shapes the finder used to skip, so their flags went unchecked."""
+    doc = (
+        "```bash\n"
+        "FUGUE_PLUGINS=x.py FUGUE_EXPERIMENTS_DIR=e fugue validate --exp A\n"
+        "fugue run --exp A \\\n    --exec seq --epochs 1\n"
+        "```\n"
+        "and inline `FUGUE_OFFLINE=1 fugue prefetch --all`."
+    )
+    calls = _fugue_calls(doc)
+    assert ("prefetch", "--all") in calls
+    assert ("validate", " --exp A") in calls
+    assert ("run", " --exp A --exec seq --epochs 1") in calls
 
 
 def _is_a_path_claim(raw: str) -> bool:

@@ -250,11 +250,14 @@ extra. `setup.sh` exists for the torch index URL that PEP 621 cannot express
   every `Tensor` collapses to `Any`).
 - **tests**: `pip install -e ".[dev]"` over CPU torch, `pytest -n auto --cov`
   (two workers; most slow tests wait on subprocesses). `timeout = 300` per test.
-- **package**: build the wheel, `twine check`, install it clean, `fugue --help`.
+- **package**: build the wheel, `twine check`, install it alone with
+  `--no-deps`, check it installs only `fugue` at the declared version, then run
+  `fugue --help`, `fugue list`, `fugue run --help` and `import fugue.api`
+  without torch.
 
-The installed environment is cached per `pyproject.toml` hash. Path filters
-skip CI when a change touches only `*.md` or `runs/`, so a docs-only PR does
-not run the docs tests: they run on the next PR that touches code.
+The installed environment is cached per `pyproject.toml` hash. The path filter
+skips CI when a change touches only `*.md` files, so a docs-only PR does not
+run the docs tests: they run on the next PR that touches code.
 
 ## Releasing
 
@@ -301,5 +304,7 @@ CSV schema in `references/`), `fugue-profile`. `.claude/skills/` links to
 them, so an agent working here reads what users get. They are written for a
 user with `pip install fugue-bench`: no internal source paths, no thesis, no
 dev conventions. A change to a flag, a column or the plugin API updates the
-skill that shows it; the docs test checks every command, flag and path they
-show.
+skill that shows it. The docs test checks the sub-commands and flags of the
+`fugue` calls they show (inline or in shell blocks, env-prefixed or continued
+with `\`), the backticked paths and the CSV headers; a flag in a table, or a
+wrong value for a real flag, it does not see.
