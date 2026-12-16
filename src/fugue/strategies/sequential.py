@@ -8,12 +8,16 @@ strategy's own pieces (none).
 from __future__ import annotations
 
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from fugue.helpers.hardware import GPUMonitor, workers_for_concurrency
+from fugue.helpers.hardware import GPUMonitor
+from fugue.helpers.layout import Budget, Layout, workers_for_concurrency
 from fugue.strategies.base import Dispatcher
 from fugue.training.trainer import JobSpec, Trainer, Unit, UnitOptions
 from fugue.training.worker import run_unit
+
+if TYPE_CHECKING:
+    from fugue.core.workloads import WorkloadStrategy
 
 # ── 1. Dispatcher ────────────────────────────────────────────────────────────
 
@@ -21,11 +25,23 @@ from fugue.training.worker import run_unit
 class SequentialDispatcher(Dispatcher):
     """Execute jobs sequentially on a single GPU."""
 
+    def plan(
+        self, jobs: list[JobSpec], budget: Budget, *, verbose: bool = True
+    ) -> Layout:
+        """One job at a time, so there is nothing to lay out: ``--max-parallel``
+        has no meaning here and only ``--num-workers`` changes anything. One
+        unit with one loader, under the same CPU rule as every other strategy."""
+        return Layout(
+            1, self._workers(workers_for_concurrency(1, cpus=budget.hardware.cpus))
+        )
+
     def dispatch(
         self,
         jobs: list[JobSpec],
         gpu_index: int,
         seed: int,
+        *,
+        workload: WorkloadStrategy | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """
         Execute jobs sequentially on a single GPU.
@@ -38,10 +54,7 @@ class SequentialDispatcher(Dispatcher):
         Returns:
             Tuple of (results list, group_metrics dict)
         """
-        # One job at a time, so there is nothing to lay out: --max-parallel has
-        # no meaning here and only --num-workers changes anything.
-        # One unit with one loader, under the same rule as every other executor.
-        effective_nw = self._workers(workers_for_concurrency(1))
+        effective_nw = self.plan(jobs, self.budget(gpu_index)).workers
 
         # The group is measured over the group, as it is for every other
         # executor. Its energy used to be the sum of the per-job windows, and

@@ -11,7 +11,7 @@ from __future__ import annotations
 import pytest
 
 import fugue.profiling.sim_layouts as sim
-from fugue.helpers.hardware import HardwareBudget
+from fugue.helpers.layout import HardwareBudget
 
 # A budget with everything stated, so nothing depends on the machine running
 # the suite: CI has no GPU and no MemAvailable to read.
@@ -87,7 +87,7 @@ def test_an_unregistered_workload_type_is_skipped() -> None:
 
 def test_the_layout_is_capped_by_the_job_count() -> None:
     layout = sim.layout_for(PROFILE, "mp", K=2, compiled=False, hardware=BOX, host=HOST)
-    assert layout["jobs"] == 2
+    assert layout.units == 2
 
 
 def test_ray_fits_fewer_jobs_than_mps_for_the_same_profile() -> None:
@@ -95,18 +95,18 @@ def test_ray_fits_fewer_jobs_than_mps_for_the_same_profile() -> None:
     client holds less. Same numbers, fewer slots."""
     mps = sim.layout_for(PROFILE, "mp", K=64, compiled=False, hardware=BOX, host=HOST)
     ray = sim.layout_for(PROFILE, "ray", K=64, compiled=False, hardware=BOX, host=HOST)
-    assert ray["jobs"] < mps["jobs"]
+    assert ray.units < mps.units
 
 
 def test_a_smaller_box_grants_fewer_jobs() -> None:
     small = HardwareBudget(cpus=8, ram_mb=4000, vram_mb=15000)
     assert (
-        sim.layout_for(PROFILE, "mp", K=64, compiled=False, hardware=small, host=HOST)[
-            "jobs"
-        ]
-        < sim.layout_for(PROFILE, "mp", K=64, compiled=False, hardware=BOX, host=HOST)[
-            "jobs"
-        ]
+        sim.layout_for(
+            PROFILE, "mp", K=64, compiled=False, hardware=small, host=HOST
+        ).units
+        < sim.layout_for(
+            PROFILE, "mp", K=64, compiled=False, hardware=BOX, host=HOST
+        ).units
     )
 
 
@@ -116,7 +116,7 @@ def test_the_compiled_profile_is_the_one_read_when_compiling() -> None:
     compiled = sim.layout_for(
         PROFILE, "mp", K=64, compiled=True, hardware=BOX, host=HOST
     )
-    assert compiled["jobs"] <= plain["jobs"]
+    assert compiled.units <= plain.units
 
 
 # ── The comparison ───────────────────────────────────────────────────────────
@@ -152,7 +152,7 @@ def test_cheaper_profiles_grant_more_jobs() -> None:
         },
     )
     assert rows
-    assert any(row["later"]["jobs"] > row["now"]["jobs"] for row in rows)
+    assert any(row["later"].units > row["now"].units for row in rows)
 
 
 def test_a_pair_missing_from_the_candidate_is_a_gap_not_a_zero() -> None:
@@ -187,8 +187,8 @@ def test_an_incomplete_profile_simulates_the_fallback() -> None:
         layout = sim.layout_for(
             old, executor, K=9, compiled=False, hardware=BOX, host=HOST
         )
-        assert layout["jobs"] == 9
-        assert layout["estimated"] is False
+        assert layout.units == 9
+        assert layout.estimated is False
 
 
 def test_mps_reads_the_generic_process_field() -> None:
@@ -199,14 +199,14 @@ def test_mps_reads_the_generic_process_field() -> None:
         layout = sim.layout_for(
             no_own, executor, K=9, compiled=False, hardware=BOX, host=HOST
         )
-        assert layout["estimated"] is False, executor
+        assert layout.estimated is False, executor
     no_head = {"ram_worker_mb": 200.0}
     mps = sim.layout_for(PROFILE, "mp", K=9, compiled=False, hardware=BOX, host=no_head)
     ray = sim.layout_for(
         PROFILE, "ray", K=9, compiled=False, hardware=BOX, host=no_head
     )
-    assert mps["estimated"] is True
-    assert ray["estimated"] is False
+    assert mps.estimated is True
+    assert ray.estimated is False
 
 
 def test_a_missing_host_section_leaves_every_executor_unestimated() -> None:
@@ -214,7 +214,7 @@ def test_a_missing_host_section_leaves_every_executor_unestimated() -> None:
         layout = sim.layout_for(
             PROFILE, executor, K=5, compiled=False, hardware=BOX, host={}
         )
-        assert layout["estimated"] is False
+        assert layout.estimated is False
 
 
 def test_the_table_marks_unestimated_layouts(capsys: pytest.CaptureFixture) -> None:

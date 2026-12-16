@@ -29,6 +29,7 @@ already recorded under the old name.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from fugue.core.options import Features, Flag
@@ -96,6 +97,20 @@ class Strategy:
     #: from the per-job result dict; see ``helpers.artifacts.RunRecord.job_row``.
     records_job: ClassVar[tuple[str, ...]] = ()
     options: ClassVar[dict[str, Any]] = {}
+    #: ``"module:function"`` (or the function) that undoes what a run of this
+    #: strategy leaves on the machine when its cell is killed before it can
+    #: clean up: called as ``teardown(gpu_index, mode_before)``, where
+    #: ``mode_before`` is the GPU's compute mode before the campaign started.
+    #: It must be a no-op when there is nothing to undo — the campaign calls
+    #: every declared one after a killed cell. Empty when nothing outlives a
+    #: run (MPS's daemon and compute mode do).
+    teardown: ClassVar[str | Callable[..., None]] = ""
+    #: ``"module:function"`` (or the function) that ``fugue profile`` calls to
+    #: measure what this strategy costs beyond a plain training process, as
+    #: ``measure(configs, args, profiles, host, with_margin)``, writing the
+    #: fields its dispatcher reads into ``profiles`` and ``host``. Empty when
+    #: the shared per-process measurements are all it reads.
+    measure: ClassVar[str | Callable[..., None]] = ""
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
@@ -263,6 +278,14 @@ def feature_strategies() -> list[type[Strategy]]:
     return STRATEGIES.where(has_features=True)
 
 
+def release_gpu(gpu_index: int, mode_before: str | None) -> None:
+    """Run every declared :attr:`Strategy.teardown`: what the campaign calls
+    after a cell it had to kill, which could not clean up after itself."""
+    for strategy in STRATEGIES.values():
+        if strategy.teardown:
+            resolve(strategy.teardown)(gpu_index, mode_before)
+
+
 def build_dispatcher(slug: str, opts: RunOptions | None = None) -> Dispatcher:
     """Instantiate a strategy's dispatcher for a run with ``opts``, passing
     only what the strategy declares it takes."""
@@ -311,6 +334,7 @@ class MPS(Strategy):
     dispatcher = "fugue.strategies.mps:MPSDispatcher"
     trainer = "fugue.strategies.mps:MPSTrainer"
     process_per_job = True
+    teardown = "fugue.strategies.mps:release_gpu"
 
 
 @register_strategy
@@ -321,6 +345,7 @@ class Ray(Strategy):
     trainer = "fugue.strategies.ray:RayTrainer"
     supports_scheduler = True
     process_per_job = True
+    measure = "fugue.strategies.ray:measure"
     records = ("scheduler", "head_overhead_mb")
     options = {
         "scheduler": {

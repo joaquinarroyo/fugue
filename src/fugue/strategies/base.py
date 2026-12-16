@@ -5,14 +5,14 @@ from __future__ import annotations
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from fugue.helpers.compiling import recorded_compile_mode
-from fugue.helpers.hardware import (
-    HardwareBudget,
-    estimate_max_parallel,
-    optimize_cluster_layout,
+from fugue.helpers.layout import (
+    Budget,
+    Layout,
+    ProfileBudget,
+    plan_units,
     workers_for_concurrency,
 )
 from fugue.helpers.registries import HOST_KEY, Registries
@@ -20,106 +20,8 @@ from fugue.helpers.safety import DEFAULT_SAFETY
 from fugue.training.trainer import JobSpec
 
 if TYPE_CHECKING:
+    from fugue.core.workloads import WorkloadStrategy
     from fugue.strategies.catalog import Strategy
-
-
-@dataclass(frozen=True)
-class ProfileBudget:
-    """What one unit of a group costs an executor, all read from the profile.
-
-    Built only from a complete profile (see
-    :meth:`Dispatcher.missing_profile_fields`): nothing here is a
-    default or a run-time measurement.
-
-    Attributes:
-        vram_mb: Tensor VRAM of the heaviest job (``vram_mb``).
-        process_vram_mb: VRAM each of the executor's processes holds outside
-            PyTorch's allocator, from the field the executor declares.
-        ram_mb: Host RAM of the first unit (cold page cache).
-        ram_marginal_mb: Host RAM of each further unit, or None (uniform model).
-        worker_ram_mb: Host RAM per DataLoader worker (``_host``).
-        fixed_ram_mb: Host RAM the group needs once, beyond its units (Ray's
-            head node), as the executor declares it from ``_host``.
-        fixed_vram_mb: VRAM the group needs once, beyond its units (MPS's
-            server), as the executor declares it from ``_host``.
-        host: The whole ``_host`` section.
-    """
-
-    vram_mb: float
-    process_vram_mb: float
-    ram_mb: float
-    ram_marginal_mb: float | None
-    worker_ram_mb: float
-    fixed_ram_mb: float = 0.0
-    fixed_vram_mb: float = 0.0
-    host: Mapping[str, float] = field(default_factory=dict)
-
-
-def _plan_units(
-    budget: ProfileBudget,
-    *,
-    gpu_index: int,
-    max_jobs: int | None,
-    num_workers: int | None,
-    hardware: HardwareBudget | None,
-    verbose: bool,
-    vram_mb: float | None = None,
-    loaders: int = 1,
-    ram_safety: float = DEFAULT_SAFETY,
-    vram_safety: float = DEFAULT_SAFETY,
-) -> dict:
-    """``{"jobs", "workers"}`` for units that each cost ``budget``.
-
-    The one path every executor's layout goes through. ``num_workers`` pins
-    the DataLoader workers, which changes the question: the joint optimiser
-    answers "N units *at W workers*", so a pinned W re-estimates N at W rather
-    than swapping W into an answer computed for another one — the way a capped
-    run OOMs anyway. ``vram_mb`` overrides the tensor figure for a unit that
-    holds several jobs (the unified model's bucket). What the group needs
-    once (``budget.fixed_ram_mb``, ``budget.fixed_vram_mb``) is subtracted
-    from the budget before dividing it among the units. ``ram_safety`` and
-    ``vram_safety`` are the fractions of that budget a layout may fill.
-    """
-    vram = budget.vram_mb if vram_mb is None else vram_mb
-    if num_workers is not None:
-        hw = hardware or HardwareBudget.measured(gpu_index)
-        jobs = estimate_max_parallel(
-            vram_mb=vram,
-            ram_mb=budget.ram_mb,
-            num_workers=num_workers,
-            gpu_index=gpu_index,
-            process_vram_mb=budget.process_vram_mb,
-            worker_ram_mb=budget.worker_ram_mb,
-            fixed_ram_mb=budget.fixed_ram_mb,
-            fixed_vram_mb=budget.fixed_vram_mb,
-            ram_safety=ram_safety,
-            vram_safety=vram_safety,
-            ram_marginal_mb=budget.ram_marginal_mb,
-            verbose=verbose,
-            _cached_ram=hw.ram_mb,
-            _cached_vram=hw.vram_mb,
-            _cached_cpus=hw.cpus,
-            loaders_per_unit=loaders,
-        )
-        if max_jobs is not None:
-            jobs = min(jobs, max_jobs)
-        return {"jobs": jobs, "workers": num_workers}
-    return optimize_cluster_layout(
-        vram_mb=vram,
-        ram_mb=budget.ram_mb,
-        gpu_index=gpu_index,
-        process_vram_mb=budget.process_vram_mb,
-        worker_ram_mb=budget.worker_ram_mb,
-        fixed_ram_mb=budget.fixed_ram_mb,
-        fixed_vram_mb=budget.fixed_vram_mb,
-        ram_safety=ram_safety,
-        vram_safety=vram_safety,
-        max_jobs=max_jobs,
-        ram_marginal_mb=budget.ram_marginal_mb,
-        hardware=hardware,
-        verbose=verbose,
-        loaders_per_unit=loaders,
-    )
 
 
 def _spec_of(slug: str) -> type[Strategy]:
@@ -233,8 +135,17 @@ class Dispatcher(ABC):
         self._vram_safety = vram_safety
         self._ram_safety = ram_safety
 
-    def resolve_layout(self, jobs: list[JobSpec], gpu_index: int) -> tuple[int, int]:
-        """Return ``(concurrent_units, num_workers)`` for this group.
+    def budget(self, gpu_index: int) -> Budget:
+        """What this machine offers now, at this run's safety fractions, with
+        the registry's profiles: the :class:`Budget` a live run plans against."""
+        return Budget.measured(
+            gpu_index, ram_safety=self._ram_safety, vram_safety=self._vram_safety
+        )
+
+    def plan(
+        self, jobs: list[JobSpec], budget: Budget, *, verbose: bool = True
+    ) -> Layout:
+        """The :class:`Layout` this strategy runs ``jobs`` with, on ``budget``.
 
         Three ways to get there, in order of precedence:
 
@@ -242,66 +153,79 @@ class Dispatcher(ABC):
            explicit number always wins — it is the knob for tuning a layout by
            hand on hardware nobody profiled.
         2. The estimate from the measured profile, when it is complete for
-           this executor (:meth:`missing_profile_fields`).
+           this strategy (:meth:`missing_profile_fields`).
         3. Everything at once. Without a complete profile there is no figure
            to divide by, and inventing one — a constant, or a cost measured
            now — would be worse than admitting it: the run launches all K
            units and either fits or OOMs, which is the signal to lower
            ``--max-parallel`` (or profile the pair).
-        """
-        return self.layout_for(jobs, gpu_index, self.profile_budget(jobs))
 
-    def layout_for(
-        self, jobs: list[JobSpec], gpu_index: int, budget: ProfileBudget | None
-    ) -> tuple[int, int]:
-        """:meth:`resolve_layout` for an executor that already has the group's
-        :meth:`profile_budget` in hand."""
+        The budget is passed, not read here, so ``fugue simulate`` asks the
+        strategy itself about a machine or a profile file other than this
+        one's. The default is one process per job, each charged its tensors
+        plus its process's own VRAM, capped at K, after what the group needs
+        once (Ray's head, MPS's server; see :meth:`group_ram_mb`,
+        :meth:`group_vram_mb`).
+        """
         K = len(jobs)
-        if budget is None:
+        unit = self.unit_cost(jobs, budget)
+        if unit is None:
             missing = self.missing_profile_fields(
-                self.group_profiles(jobs),
-                Registries.HOST,
+                budget.profiles_for(jobs),
+                budget.host_section(),
                 bool(jobs and jobs[0].compile),
             )
-            return self.unprofiled_layout(K, missing)
-        layout = self.plan_layout(
-            budget,
-            K=K,
-            gpu_index=gpu_index,
+            return self.unprofiled_layout(
+                K, missing, cpus=budget.hardware.cpus, verbose=verbose
+            )
+        layout = plan_units(
+            unit,
+            budget.hardware,
+            gpu_index=budget.gpu_index,
+            max_jobs=K,
             num_workers=self._num_workers,
-            ram_safety=self._ram_safety,
-            vram_safety=self._vram_safety,
+            verbose=verbose,
         )
-        return self._apply_overrides(layout["jobs"], layout["workers"], K)
+        units, workers = self._apply_overrides(
+            layout.units, layout.workers, K, verbose=verbose
+        )
+        return Layout(units, workers)
 
     def unprofiled_layout(
-        self, K: int, missing: Sequence[str], loaders: int = 1
-    ) -> tuple[int, int]:
+        self,
+        K: int,
+        missing: Sequence[str],
+        loaders: int = 1,
+        *,
+        cpus: int | None = None,
+        verbose: bool = True,
+    ) -> Layout:
         """Path 3: all K units at once (or ``--max-parallel``), with a warning.
 
         The warning names what is missing, so an incomplete profile reads
         differently from an absent one and says what to re-measure.
         """
-        plan = self.unprofiled_plan(K, loaders=loaders)
-        units = self._capped(K) or plan["jobs"]
-        workers = (
-            self._num_workers if self._num_workers is not None else plan["workers"]
-        )
-        print(
-            f"  [WARN] No complete profile for this workload under {self.slug} "
-            f"(missing: {', '.join(missing)}): running {units}/{K} "
-            f"units at once with {workers} workers, without a memory check."
-        )
-        return units, workers
+        plan = self.unprofiled_plan(K, loaders=loaders, cpus=cpus)
+        units = self._capped(K) or plan.units
+        workers = self._workers(plan.workers)
+        if verbose:
+            print(
+                f"  [WARN] No complete profile for this workload under {self.slug} "
+                f"(missing: {', '.join(missing)}): running {units}/{K} "
+                f"units at once with {workers} workers, without a memory check."
+            )
+        return Layout(units, workers, estimated=False, missing=tuple(missing))
 
     @classmethod
-    def unprofiled_plan(cls, K: int, loaders: int = 1, cpus: int | None = None) -> dict:
-        """``{"jobs", "workers"}`` path 3 gives: every unit, workers from the CPU term.
+    def unprofiled_plan(
+        cls, K: int, loaders: int = 1, cpus: int | None = None
+    ) -> Layout:
+        """What path 3 gives: every unit, workers from the CPU term.
 
         One process per job: K units, each feeding one loader. The unified
         model overrides it — its K sub-models are one process.
         """
-        return {"jobs": K, "workers": workers_for_concurrency(K, cpus=cpus)}
+        return Layout(K, workers_for_concurrency(K, cpus=cpus), estimated=False)
 
     def _workers(self, estimated: int) -> int:
         """``--num-workers`` if the user set it, the estimate otherwise."""
@@ -316,14 +240,18 @@ class Dispatcher(ABC):
         """
         return None if self._max_parallel is None else min(self._max_parallel, K)
 
-    def _apply_overrides(self, units: int, workers: int, K: int) -> tuple[int, int]:
+    def _apply_overrides(
+        self, units: int, workers: int, K: int, *, verbose: bool = True
+    ) -> tuple[int, int]:
         """Let explicit CLI numbers win over an estimate, saying so when they do."""
         cap = self._capped(K)
         if cap is not None and cap != units:
-            print(f"  [INFO] --max-parallel={self._max_parallel} overrides {units}")
+            if verbose:
+                print(f"  [INFO] --max-parallel={self._max_parallel} overrides {units}")
             units = cap
         if self._num_workers is not None and self._num_workers != workers:
-            print(f"  [INFO] --num-workers={self._num_workers} overrides {workers}")
+            if verbose:
+                print(f"  [INFO] --num-workers={self._num_workers} overrides {workers}")
             workers = self._num_workers
         return units, workers
 
@@ -333,6 +261,8 @@ class Dispatcher(ABC):
         jobs: list[JobSpec],
         gpu_index: int,
         seed: int,
+        *,
+        workload: WorkloadStrategy | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """
         Execute a list of jobs using a specific execution strategy.
@@ -341,6 +271,9 @@ class Dispatcher(ABC):
             jobs: List of JobSpec instances to execute
             gpu_index: CUDA device index to use
             seed: Base random seed for reproducibility
+            workload: The workload the jobs come from, for a strategy whose
+                dispatch depends on it (Ray schedules the trials of a search
+                apart). Passed, not stamped on the dispatcher beforehand.
 
         Returns:
             Tuple of (results list, group_metrics dict)
@@ -477,10 +410,6 @@ class Dispatcher(ABC):
     # itself, so the layout simulator can ask any of them — it used to branch on
     # the slug and reach into these as private statics, which meant a plugin
     # executor could not be simulated at all.
-
-    #: The workload type the jobs come from, stamped by the runner. None for an
-    #: executor driven without one.
-    workload: str | None = None
 
     #: The slug this instance was built for, stamped by ``build_dispatcher``.
     #: Two specs may share one class, so the class alone cannot answer.
@@ -638,60 +567,17 @@ class Dispatcher(ABC):
             host=dict(host),
         )
 
-    @staticmethod
-    def group_profiles(jobs: list[JobSpec]) -> dict[str, dict[str, Any] | None]:
-        """``model__dataset`` → profile (or None) for each distinct pair in ``jobs``."""
-        return {
-            Registries.pair_key(j.model, j.dataset): Registries.profile_for(
-                j.model, j.dataset
-            )
-            for j in jobs
-        }
-
     @classmethod
-    def profile_budget(cls, jobs: list[JobSpec]) -> ProfileBudget | None:
-        """The group's per-unit cost, or None when the profile is incomplete."""
+    def unit_cost(cls, jobs: list[JobSpec], budget: Budget) -> ProfileBudget | None:
+        """What one unit of the group costs, or None when the profile is
+        incomplete for this strategy."""
         compiled = bool(jobs and jobs[0].compile)
-        profiles = cls.group_profiles(jobs)
-        if cls.missing_profile_fields(profiles, Registries.HOST, compiled):
+        profiles = budget.profiles_for(jobs)
+        host = budget.host_section()
+        if cls.missing_profile_fields(profiles, host, compiled):
             return None
         return cls.budget_from_profiles(
-            [p for p in profiles.values() if p is not None],
-            Registries.HOST,
-            compiled=compiled,
-        )
-
-    @classmethod
-    def plan_layout(
-        cls,
-        budget: ProfileBudget,
-        *,
-        K: int,
-        gpu_index: int,
-        num_workers: int | None = None,
-        hardware: HardwareBudget | None = None,
-        verbose: bool = True,
-        ram_safety: float = DEFAULT_SAFETY,
-        vram_safety: float = DEFAULT_SAFETY,
-    ) -> dict:
-        """``{"jobs", "workers"}`` this executor would run for a complete profile.
-
-        The default is one process per job, each charged its tensors plus its
-        process's own VRAM, capped at K, after what the group needs once
-        (Ray's head, MPS's server; see :meth:`group_ram_mb`,
-        :meth:`group_vram_mb`). The unified model overrides it to charge one
-        process for K sub-models.
-        A classmethod so ``fugue simulate`` asks the executor itself.
-        """
-        return _plan_units(
-            budget,
-            gpu_index=gpu_index,
-            max_jobs=K,
-            num_workers=num_workers,
-            hardware=hardware,
-            verbose=verbose,
-            ram_safety=ram_safety,
-            vram_safety=vram_safety,
+            [p for p in profiles.values() if p is not None], host, compiled=compiled
         )
 
     @staticmethod

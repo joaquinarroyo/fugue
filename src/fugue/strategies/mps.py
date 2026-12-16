@@ -14,15 +14,19 @@ import os
 import queue as _queue
 import shutil
 import subprocess
+import sys
 import time
 from collections.abc import Iterator, Sequence
 from multiprocessing.process import BaseProcess
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fugue.helpers.hardware import GPUMonitor, gpu_compute_mode
 from fugue.strategies.base import Dispatcher
 from fugue.training.trainer import JobSpec, Trainer, Unit, UnitOptions
 from fugue.training.worker import run_unit
+
+if TYPE_CHECKING:
+    from fugue.core.workloads import WorkloadStrategy
 
 # ── 1. Dispatcher ────────────────────────────────────────────────────────────
 
@@ -53,10 +57,12 @@ class MPSDispatcher(Dispatcher):
         jobs: list[JobSpec],
         gpu_index: int,
         seed: int,
+        *,
+        workload: WorkloadStrategy | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """
         Execute jobs in parallel using multiprocessing with CUDA MPS for GPU time-slicing.
-        Concurrency and DataLoader workers are jointly optimised via optimize_cluster_layout.
+        Concurrency and DataLoader workers come from :meth:`plan`.
 
         Args:
             jobs: List of JobSpec instances to execute
@@ -94,7 +100,8 @@ class MPSDispatcher(Dispatcher):
             # Jointly optimise parallel jobs and DataLoader workers for this
             # hardware
             K = len(jobs)
-            eff_parallel, effective_nw = self.resolve_layout(jobs, gpu_index)
+            layout = self.plan(jobs, self.budget(gpu_index))
+            eff_parallel, effective_nw = layout.units, layout.workers
             if eff_parallel < K:
                 print(f"  [INFO] Pooling {K} jobs with max_parallel={eff_parallel}")
 
@@ -635,3 +642,20 @@ class MPSManager:
             return False
         MPSManager._unsign()
         return True
+
+
+def release_gpu(gpu_index: int, mode_before: str | None) -> None:
+    """This strategy's teardown (``MPS.teardown`` in the catalog): what a
+    killed cell leaves behind — an orphaned daemon, and the GPU in
+    EXCLUSIVE_PROCESS when it was DEFAULT before the campaign. A no-op when
+    neither is there."""
+    if MPSManager.is_running() and MPSManager.orphaned():
+        MPSManager.stop()
+    if mode_before == "DEFAULT" and gpu_compute_mode(gpu_index) == "EXCLUSIVE_PROCESS":
+        ok, why = MPSManager.set_compute_mode(gpu_index, mode_before)
+        if not ok:
+            print(
+                f"  [WARN] GPU {gpu_index} is still in EXCLUSIVE_PROCESS ({why}). "
+                f"Run: nvidia-smi -i {gpu_index} -c {mode_before}",
+                file=sys.stderr,
+            )

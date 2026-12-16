@@ -152,11 +152,11 @@ class ExperimentRunner:
         if self._dispatcher is None:
             raise RuntimeError("Dispatcher not set. Call set_dispatcher() first.")
 
-        self._dispatcher.workload = self._mode
         return self._dispatcher.dispatch(
             jobs=jobs,
             gpu_index=gpu_index,
             seed=seed,
+            workload=self._workload_strategy,
         )
 
     def save_metrics(

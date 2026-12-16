@@ -325,20 +325,11 @@ def _terminate(
 
 
 def _release_gpu(gpu_index: int, mode_before: str | None) -> None:
-    """Undo what a killed MPS cell could not: its daemon and the compute mode."""
-    from fugue.helpers.hardware import gpu_compute_mode
-    from fugue.strategies.mps import MPSManager
+    """Undo what a killed cell could not: each strategy's declared teardown
+    (MPS's daemon and the compute mode)."""
+    from fugue.strategies import catalog
 
-    if MPSManager.is_running() and MPSManager.orphaned():
-        MPSManager.stop()
-    if mode_before == "DEFAULT" and gpu_compute_mode(gpu_index) == "EXCLUSIVE_PROCESS":
-        ok, why = MPSManager.set_compute_mode(gpu_index, mode_before)
-        if not ok:
-            print(
-                f"  [WARN] GPU {gpu_index} is still in EXCLUSIVE_PROCESS ({why}). "
-                f"Run: nvidia-smi -i {gpu_index} -c {mode_before}",
-                file=sys.stderr,
-            )
+    catalog.release_gpu(gpu_index, mode_before)
 
 
 def _wait_with_watchdog(

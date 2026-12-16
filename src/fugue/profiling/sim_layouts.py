@@ -4,7 +4,7 @@ Re-profiling changes how many jobs the estimator grants, and the way to find
 that out should not be launching a campaign and reading the ``max_parallel``
 column afterwards. This runs the estimator over two sets of profiles — the ones
 in ``ram_profiles.json`` and a candidate file — and prints the difference per
-(experiment, executor, compile).
+(experiment, strategy, compile).
 
 WHAT THIS IS NOT ANY MORE: a second estimator. It used to carry its own copies
 of ``estimate_max_parallel`` and ``optimize_cluster_layout``, the hardware as
@@ -14,10 +14,12 @@ that reimplements what it predicts is right only until the two drift, and the
 drift is silent: the simulation keeps answering, just not about this code.
 
 Everything now comes from where it lives — the estimator from
-``helpers.hardware``, the profiles from the registry, the experiments and their
-K from ``Registries.RUNS`` and the workloads, the RAM field per executor from
-the executors themselves. The hardware is measured, and overridable when the
-question is about a machine you are not sitting in front of.
+``helpers.layout``, the profiles from the registry, the experiments and their
+jobs from ``Registries.RUNS`` and the workloads, and each layout from the
+strategy's own ``plan()``, the call a run makes. Which strategies appear is the
+catalog's answer (every one declared ``parallel``): this file names none. The
+hardware is measured, and overridable when the question is about a machine you
+are not sitting in front of.
 
 Each candidate file carries its own ``_host`` section (RAM per DataLoader
 worker, per Ray actor, Ray's head), read like the executors read it. A profile
@@ -33,23 +35,20 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import inspect
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fugue.core.options import add_safety_arguments
 from fugue.core.workloads import workload_class
-from fugue.helpers.safety import DEFAULT_SAFETY
-from fugue.strategies import baseline_slug, get_strategy, parallel_slugs
+from fugue.helpers.layout import Budget, HardwareBudget, Layout
+from fugue.strategies import STRATEGIES, build_dispatcher
 
-# `HardwareBudget` and `Registries` are imported where they are used, not here:
-# both pull torch, and `fugue simulate --help` is a page of flags. The
-# simulation itself imports them, and by then the process is reading profiles
-# and asking the driver about the card anyway.
+# The strategies' own modules and `JobSpec` are imported where they are used,
+# not here: they pull torch, and `fugue simulate --help` is a page of flags.
 if TYPE_CHECKING:
-    from fugue.helpers.hardware import HardwareBudget
     from fugue.training.trainer import JobSpec
 
 #: Same value as ``helpers.registries.HOST_KEY``, which imports torch.
@@ -99,31 +98,37 @@ def _experiment_jobs(exp_id: str) -> list[JobSpec]:
         return []
 
 
-def experiment_buckets(exp_id: str) -> list[int] | None:
-    """How many of ``exp_id``'s jobs fall into each of the unified model's
-    buckets, which train apart when they do not fit together."""
-    from fugue.strategies.unified_model import group_by_homogeneity
+def pair_jobs(key: str, K: int) -> list[JobSpec]:
+    """K identical jobs of one ``model__dataset`` pair on a fixed split: what
+    an ad hoc pair, or an experiment whose jobs cannot be built, plans as."""
+    from fugue.helpers.splitting import SplitSpec
+    from fugue.training.trainer import JobSpec
 
-    return [len(b) for b in group_by_homogeneity(_experiment_jobs(exp_id))] or None
+    model, _, dataset = key.partition("__")
+    return [
+        JobSpec(
+            job_id=f"sim_{i}",
+            exp_id="sim",
+            dataset=dataset,
+            model=model,
+            batch_size=1,
+            epochs=1,
+            lr=0.0,
+            split=SplitSpec(),
+        )
+        for i in range(K)
+    ]
 
 
-def experiment_loaders(exp_id: str) -> int:
-    """How many DataLoaders the unified model would feed for ``exp_id``.
+def plan_for(executor: str, jobs: list[JobSpec], budget: Budget) -> Layout:
+    """The layout the strategy would run ``jobs`` with on ``budget``.
 
-    Read off the experiment's own jobs with the same rule the executor uses
-    (``_loaders_in``): planning the workers for one loader where CV builds
-    one per fold is the mistake this exists to avoid repeating here. One when
-    the jobs cannot be built (an ad-hoc pair, an unknown workload).
+    Asked of the strategy rather than decided here: which fields it needs,
+    how it reads them and how it charges its processes are its business. The
+    layout is ``estimated=False`` when the profile is incomplete for it, and
+    is then the strategy's fallback, every job at once.
     """
-    from fugue.strategies.unified_model import _loaders_in
-
-    jobs = _experiment_jobs(exp_id)
-    if not jobs:
-        return 1
-    # Summed over the buckets the jobs fall into, exactly as the executor
-    # plans it: HPO trials share a partition but split into one bucket per
-    # batch size, each with its own loader.
-    return max(1, _loaders_in(jobs))
+    return build_dispatcher(executor).plan(jobs, budget, verbose=False)
 
 
 def layout_for(
@@ -135,43 +140,12 @@ def layout_for(
     hardware: HardwareBudget,
     host: Mapping[str, Any],
     gpu_index: int = 0,
-    loaders: int = 1,
-    buckets: Sequence[int] | None = None,
-    ram_safety: float = DEFAULT_SAFETY,
-    vram_safety: float = DEFAULT_SAFETY,
-) -> dict[str, Any]:
-    """The layout the executor would run for one profile.
-
-    Asked of the executor rather than decided here: which fields it needs,
-    how it reads them and how it charges its processes are its business.
-    ``"estimated"`` is False when the profile is incomplete for it, and the
-    layout is then the executor's fallback, every job at once.
-    """
-    if executor == baseline_slug():
-        # One job at a time: there is no layout to estimate.
-        return {"jobs": 1, "workers": 0, "estimated": True}
-    cls = get_strategy(executor).load()
-    if cls.missing_profile_fields({"pair": profile}, host, compiled):
-        fallback = cls.unprofiled_plan(K, loaders=loaders, cpus=hardware.cpus)
-        return {**fallback, "estimated": False}
-    kwargs: dict[str, Any] = {}
-    # Only an executor that feeds several loaders from one unit takes it.
-    if "loaders" in inspect.signature(cls.plan_layout).parameters:
-        kwargs["loaders"] = loaders
-    if "buckets" in inspect.signature(cls.plan_layout).parameters:
-        kwargs["buckets"] = buckets
-    budget = cls.budget_from_profiles([profile], host, compiled)
-    layout = cls.plan_layout(
-        budget,
-        K=K,
-        gpu_index=gpu_index,
-        hardware=hardware,
-        verbose=False,
-        ram_safety=ram_safety,
-        vram_safety=vram_safety,
-        **kwargs,
-    )
-    return {**layout, "estimated": True}
+    key: str = "sim__pair",
+) -> Layout:
+    """:func:`plan_for` K jobs of one pair whose profile is ``profile``."""
+    jobs = [replace(j, compile=compiled) for j in pair_jobs(key, K)]
+    budget = Budget(hardware, profiles={key: profile}, host=host, gpu_index=gpu_index)
+    return plan_for(executor, jobs, budget)
 
 
 def compare(
@@ -183,10 +157,8 @@ def compare(
     gpu_index: int = 0,
     registry: dict[str, Any] | None = None,
     plan: list[tuple[str, str, int]] | None = None,
-    ram_safety: float = DEFAULT_SAFETY,
-    vram_safety: float = DEFAULT_SAFETY,
 ) -> list[dict[str, Any]]:
-    """One row per (experiment, executor, compile), with both layouts.
+    """One row per (experiment, strategy, compile), with both layouts.
 
     ``current`` and ``candidate`` are GPU buckets as stored: pairs by
     ``model__dataset``, plus their own ``_host`` section.
@@ -195,9 +167,13 @@ def compare(
     experiment gets simulated: you can run it ad hoc and profile it ad hoc, so
     refusing to plan for it was the odd one out.
     """
-    # Every executor that runs more than one job at a time, from the registry:
+    # Every strategy that runs more than one job at a time, from the catalog:
     # naming two of them here left the unified model out of its own simulator.
-    executors = executors if executors is not None else parallel_slugs()
+    executors = (
+        executors
+        if executors is not None
+        else [s.slug for s in STRATEGIES.where(parallel=True)]
+    )
     now_host = current.get(HOST_KEY, {})
     later_host = (candidate or {}).get(HOST_KEY, {})
     rows: list[dict[str, Any]] = []
@@ -205,37 +181,31 @@ def compare(
         now = current.get(key)
         if now is None:
             continue
-        loaders = experiment_loaders(exp_id) if plan is None else 1
-        buckets = experiment_buckets(exp_id) if plan is None else None
         later = (candidate or {}).get(key)
+        # The experiment's own jobs, so each strategy reads its buckets and
+        # loaders off them as it does when it runs; K copies of the pair when
+        # they cannot be built.
+        jobs = (_experiment_jobs(exp_id) if plan is None else []) or pair_jobs(key, K)
         for executor in executors:
             for compiled in (False, True):
-                now_layout = layout_for(
-                    now,
+                run = [replace(j, compile=compiled) for j in jobs]
+                now_layout = plan_for(
                     executor,
-                    K,
-                    compiled=compiled,
-                    hardware=hardware,
-                    host=now_host,
-                    gpu_index=gpu_index,
-                    loaders=loaders,
-                    buckets=buckets,
-                    ram_safety=ram_safety,
-                    vram_safety=vram_safety,
+                    run,
+                    Budget(
+                        hardware, profiles=current, host=now_host, gpu_index=gpu_index
+                    ),
                 )
                 later_layout = (
-                    layout_for(
-                        later,
+                    plan_for(
                         executor,
-                        K,
-                        compiled=compiled,
-                        hardware=hardware,
-                        host=later_host,
-                        gpu_index=gpu_index,
-                        loaders=loaders,
-                        buckets=buckets,
-                        ram_safety=ram_safety,
-                        vram_safety=vram_safety,
+                        run,
+                        Budget(
+                            hardware,
+                            profiles=candidate,
+                            host=later_host,
+                            gpu_index=gpu_index,
+                        ),
                     )
                     if later is not None
                     else None
@@ -254,14 +224,14 @@ def compare(
     return rows
 
 
-def _jobs_cell(layout: dict[str, Any]) -> str:
+def _jobs_cell(layout: Layout) -> str:
     """The job count, starred when the profile could not estimate it."""
-    return f"{layout['jobs']}{'' if layout.get('estimated', True) else '*'}"
+    return f"{layout.units}{'' if layout.estimated else '*'}"
 
 
 def _print_table(rows: list[dict[str, Any]], comparing: bool) -> None:
     # The executor column is as wide as the widest slug: a fixed 5 truncated
-    # every executor whose name is longer than "ray".
+    # every longer one.
     w = max((len(r["executor"]) for r in rows), default=5)
     header = ("{:<5} {:<" + str(w) + "} {:<6} {:>3}  {:>5} {:>5}").format(
         "Exp", "Exec", "Comp", "K", "Jobs", "Work"
@@ -280,7 +250,7 @@ def _print_table(rows: list[dict[str, Any]], comparing: bool) -> None:
             "yes" if row["compile"] else "no",
             row["K"],
             _jobs_cell(now),
-            now["workers"],
+            now.workers,
         )
         if comparing:
             later = row["later"]
@@ -289,17 +259,15 @@ def _print_table(rows: list[dict[str, Any]], comparing: bool) -> None:
                 # layout that stayed the same. Saying "0" would hide it.
                 line += "  {:>5} {:>5}  {:>4}".format("---", "---", "-")
             else:
-                delta = later["jobs"] - now["jobs"]
+                delta = later.units - now.units
                 # A layout is the pair: moving workers with the job count fixed
                 # is still a different run, and counting only dJ hides it.
-                changed += later != now
-                line += "  {:>5} {:>5}  {:>+4d}".format(
-                    _jobs_cell(later), later["workers"], delta
-                )
+                changed += (later.units, later.workers) != (now.units, now.workers)
+                line += f"  {_jobs_cell(later):>5} {later.workers:>5}  {delta:>+4d}"
         print(line)
 
     unestimated = any(
-        not layout.get("estimated", True)
+        not layout.estimated
         for row in rows
         for layout in (row["now"], row["later"])
         if layout is not None
@@ -351,7 +319,6 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     args = parser.parse_args(argv)
 
-    from fugue.helpers.hardware import HardwareBudget
     from fugue.helpers.registries import Registries
 
     measured = HardwareBudget.measured(args.gpu)
@@ -359,6 +326,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         cpus=args.cpus or measured.cpus,
         ram_mb=args.ram if args.ram is not None else measured.ram_mb,
         vram_mb=args.vram if args.vram is not None else measured.vram_mb,
+        ram_safety=args.ram_safety,
+        vram_safety=args.vram_safety,
     )
 
     # The stored bucket, `_host` section included: the simulation reads it the
@@ -410,8 +379,6 @@ def main(argv: Sequence[str] | None = None) -> None:
         hardware=hardware,
         gpu_index=args.gpu,
         plan=plan,
-        ram_safety=args.ram_safety,
-        vram_safety=args.vram_safety,
     )
     if not rows:
         raise SystemExit(

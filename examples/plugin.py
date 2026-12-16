@@ -164,11 +164,14 @@ class ThreadsDispatcher(Dispatcher):
         jobs: list[JobSpec],
         gpu_index: int,
         seed: int,
+        *,
+        workload: WorkloadStrategy | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         # How many at once, and with how many DataLoader workers. A complete
         # measured profile decides it; --max-parallel always wins; with
         # neither, everything runs at once and says what is missing.
-        units, workers = self.resolve_layout(jobs, gpu_index)
+        layout = self.plan(jobs, self.budget(gpu_index))
+        units, workers = layout.units, layout.workers
 
         def run(slot: int, job: JobSpec) -> dict[str, Any]:
             stream = (

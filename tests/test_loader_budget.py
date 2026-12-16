@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import pytest
 
-from fugue.helpers.hardware import (
+from fugue.helpers.layout import (
     HardwareBudget,
+    Layout,
     estimate_max_parallel,
     optimize_cluster_layout,
     workers_for_concurrency,
@@ -94,8 +95,8 @@ def test_one_process_with_five_loaders_gets_its_own_per_loader_count() -> None:
         process_vram_mb=150,
         worker_ram_mb=200,
     )
-    assert five == {"jobs": 1, "workers": 6}
-    assert one == {"jobs": 1, "workers": 8}
+    assert five == Layout(units=1, workers=6)
+    assert one == Layout(units=1, workers=8)
 
 
 @pytest.mark.parametrize("loaders, expected", [(1, 8), (5, 6)])
@@ -108,9 +109,12 @@ def test_the_unprofiled_rule_divides_by_loaders(
     assert workers_for_concurrency(1, loaders) == expected
 
 
-def test_the_simulator_counts_the_folds_of_a_cv_experiment() -> None:
-    from fugue.profiling.sim_layouts import experiment_loaders
+def test_the_simulator_plans_with_the_experiments_own_jobs() -> None:
+    """``fugue simulate`` hands the strategy the experiment's jobs, so the
+    unified model counts their loaders as it does when it runs."""
+    from fugue.profiling.sim_layouts import _experiment_jobs
+    from fugue.strategies.unified_model import _loaders_in
 
-    assert experiment_loaders("E10") == 5  # CV, five folds
-    assert experiment_loaders("E02") == 1  # ensemble, one shared loader
-    assert experiment_loaders("E12") == 2  # HPO: one shared loader per batch size
+    assert _loaders_in(_experiment_jobs("E10")) == 5  # CV, five folds
+    assert _loaders_in(_experiment_jobs("E02")) == 1  # ensemble, one shared loader
+    assert _loaders_in(_experiment_jobs("E12")) == 2  # HPO: one per batch size

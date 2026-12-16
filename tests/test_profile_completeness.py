@@ -13,10 +13,15 @@ import dataclasses
 
 import pytest
 
-from fugue.helpers.hardware import HardwareBudget
+from fugue.helpers.layout import (
+    Budget,
+    HardwareBudget,
+    Layout,
+    ProfileBudget,
+    plan_units,
+)
 from fugue.helpers.registries import Registries
 from fugue.helpers.splitting import SplitSpec
-from fugue.strategies.base import ProfileBudget
 from fugue.strategies.mps import MPSDispatcher
 from fugue.strategies.ray import RayDispatcher
 from fugue.strategies.unified_model import UnifiedModelDispatcher, split_to_fit
@@ -183,23 +188,19 @@ def test_fixed_vram_is_subtracted_once_from_the_vram() -> None:
         fixed_vram_mb=1520.0,
     )
     # (10000 - 1520) x 0.95 = 8056 -> 8056 / 1060 = 7 clients (8 without it).
-    layout = MPSDispatcher.plan_layout(
-        budget, K=20, gpu_index=0, hardware=BOX, verbose=False
-    )
-    assert layout["jobs"] == 7
+    layout = plan_units(budget, BOX, max_jobs=20, num_workers=None, verbose=False)
+    assert layout.units == 7
 
 
 def test_a_process_per_job_pays_its_process_vram_per_unit() -> None:
     # 10000 MB free x 0.95 = 9500. Tensors 1000 + 60 per client: 8 units.
-    mps = MPSDispatcher.plan_layout(
-        _budget(60.0), K=20, gpu_index=0, hardware=BOX, verbose=False
-    )
-    assert mps["jobs"] == 8
+    mps = plan_units(_budget(60.0), BOX, max_jobs=20, num_workers=None, verbose=False)
+    assert mps.units == 8
     # Plus 900 per process instead: 9500 / 1900 = 5.
-    heavy = MPSDispatcher.plan_layout(
-        _budget(900.0), K=20, gpu_index=0, hardware=BOX, verbose=False
+    heavy = plan_units(
+        _budget(900.0), BOX, max_jobs=20, num_workers=None, verbose=False
     )
-    assert heavy["jobs"] == 5
+    assert heavy.units == 5
 
 
 def test_the_unified_model_pays_its_process_vram_once(
@@ -207,23 +208,21 @@ def test_the_unified_model_pays_its_process_vram_once(
 ) -> None:
     """One process for K sub-models: 4 x 1000 + 500 = 4500 MB, not 4 x 1500."""
     fits = HardwareBudget(cpus=8, ram_mb=1_000_000, vram_mb=5000)  # 4750 usable
-    layout = UnifiedModelDispatcher.plan_layout(
-        _budget(500.0), K=4, gpu_index=0, hardware=fits, verbose=False
-    )
-    assert layout["jobs"] == 4
+    pair = {"vram_mb": 1000.0, "ram_mb": 1000.0, "vram_process_mb": 500.0}
+    budget = Budget(fits, profiles={"resnet18__cifar10": pair}, host=HOST)
+    layout = UnifiedModelDispatcher().plan(_jobs(4), budget, verbose=False)
+    assert layout.units == 4
 
-    from fugue.strategies import base
+    from fugue.helpers import layout as layout_module
 
     seen: list[dict] = []
 
     def fake(**kw):
         seen.append(kw)
-        return {"jobs": 1, "workers": 2}
+        return Layout(units=1, workers=2)
 
-    monkeypatch.setattr(base, "optimize_cluster_layout", fake)
-    UnifiedModelDispatcher.plan_layout(
-        _budget(500.0), K=4, gpu_index=0, hardware=fits, verbose=False
-    )
+    monkeypatch.setattr(layout_module, "optimize_cluster_layout", fake)
+    UnifiedModelDispatcher().plan(_jobs(4), budget, verbose=False)
     # One unit: the K sub-models' tensors, and one process's own VRAM.
     assert seen[0]["max_jobs"] == 1
     assert seen[0]["vram_mb"] == 4000.0
@@ -242,15 +241,11 @@ def test_ray_charges_the_profiled_head_once_and_each_whole_actor() -> None:
         fixed_ram_mb=2000.0,
     )
     box = HardwareBudget(cpus=8, ram_mb=10_000, vram_mb=100_000)
-    layout = RayDispatcher.plan_layout(
-        budget, K=20, gpu_index=0, num_workers=0, hardware=box, verbose=False
-    )
+    layout = plan_units(budget, box, max_jobs=20, num_workers=0, verbose=False)
     # (10000 - 2000) x 0.95 = 7600 -> 7 actors of 1000 MB.
-    assert layout == {"jobs": 7, "workers": 0}
-    capped = RayDispatcher.plan_layout(
-        budget, K=3, gpu_index=0, num_workers=0, hardware=box, verbose=False
-    )
-    assert capped["jobs"] == 3
+    assert layout == Layout(units=7, workers=0)
+    capped = plan_units(budget, box, max_jobs=3, num_workers=0, verbose=False)
+    assert capped.units == 3
 
 
 # ── The three paths, in order ────────────────────────────────────────────────
@@ -260,7 +255,7 @@ def test_an_incomplete_profile_runs_all_k(
     registry, capsys: pytest.CaptureFixture[str]
 ) -> None:
     registry(OLD, HOST)
-    units, _ = MPSDispatcher().resolve_layout(_jobs(9), gpu_index=0)
+    units = MPSDispatcher().plan(_jobs(9), Budget(BOX)).units
     assert units == 9
     out = capsys.readouterr().out
     assert "resnet18__cifar10.vram_process_mb" in out
@@ -269,45 +264,45 @@ def test_an_incomplete_profile_runs_all_k(
 
 def test_a_missing_host_section_runs_all_k(registry) -> None:
     registry(NEW, {})
-    units, _ = MPSDispatcher().resolve_layout(_jobs(9), gpu_index=0)
+    units = MPSDispatcher().plan(_jobs(9), Budget(BOX)).units
     assert units == 9
 
 
 def test_the_user_wins_over_the_fallback(registry) -> None:
     registry(OLD, {})
-    units, workers = MPSDispatcher(max_parallel=3, num_workers=1).resolve_layout(
-        _jobs(9), gpu_index=0
-    )
+    layout = MPSDispatcher(max_parallel=3, num_workers=1).plan(_jobs(9), Budget(BOX))
+    units, workers = layout.units, layout.workers
     assert (units, workers) == (3, 1)
 
 
 def test_the_user_wins_over_the_estimate(
     registry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from fugue.strategies import base
+    from fugue.helpers import layout as layout_module
 
     registry(NEW, HOST)
     monkeypatch.setattr(
-        base, "optimize_cluster_layout", lambda **kw: {"jobs": 2, "workers": 4}
+        layout_module, "optimize_cluster_layout", lambda **kw: Layout(2, 4)
     )
-    units, workers = MPSDispatcher(max_parallel=7).resolve_layout(_jobs(9), gpu_index=0)
-    assert (units, workers) == (7, 4)
+    layout = MPSDispatcher(max_parallel=7).plan(_jobs(9), Budget(BOX))
+    assert (layout.units, layout.workers) == (7, 4)
 
 
 def test_a_complete_profile_is_estimated(
     registry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from fugue.strategies import base
+    from fugue.helpers import layout as layout_module
 
     seen: list[dict] = []
 
     def fake(**kw):
         seen.append(kw)
-        return {"jobs": 2, "workers": 4}
+        return Layout(2, 4)
 
     registry(NEW, HOST)
-    monkeypatch.setattr(base, "optimize_cluster_layout", fake)
-    assert MPSDispatcher().resolve_layout(_jobs(9), gpu_index=0) == (2, 4)
+    monkeypatch.setattr(layout_module, "optimize_cluster_layout", fake)
+    layout = MPSDispatcher().plan(_jobs(9), Budget(BOX))
+    assert (layout.units, layout.workers) == (2, 4)
     # MPS clients pay the generic per-process cost.
     assert seen[0]["process_vram_mb"] == 140.0
     assert seen[0]["worker_ram_mb"] == 200.0
@@ -316,10 +311,10 @@ def test_a_complete_profile_is_estimated(
 
 def test_the_unified_model_falls_back_to_one_process_with_k_sub_models() -> None:
     plan = UnifiedModelDispatcher.unprofiled_plan(6, loaders=1, cpus=8)
-    assert plan["jobs"] == 6
+    assert plan.units == 6
     # The CPU term is for one unit, not six.
-    assert plan["workers"] == 8
-    assert MPSDispatcher.unprofiled_plan(6, cpus=8)["workers"] < plan["workers"]
+    assert plan.workers == 8
+    assert MPSDispatcher.unprofiled_plan(6, cpus=8).workers < plan.workers
 
 
 # ── The unified model in parts ───────────────────────────────────────────────
@@ -344,16 +339,15 @@ def test_buckets_that_do_not_fit_are_split() -> None:
 def test_the_prediction_is_the_layout_that_runs(
     registry, monkeypatch: pytest.MonkeyPatch, free: float, kind: str
 ) -> None:
-    """``fugue simulate`` asks plan_layout; ``execute`` builds its own plan."""
+    """``fugue simulate`` asks ``plan``; ``dispatch`` builds its own plan."""
     from fugue.helpers import hardware
-    from fugue.strategies import unified_model as unified
+    from fugue.helpers import layout as layout_module
 
     registry(NEW, HOST)
     box = HardwareBudget(cpus=8, ram_mb=64_000, vram_mb=free)
-    monkeypatch.setattr(unified, "get_free_vram_mb", lambda gpu_index=0: free)
     monkeypatch.setattr(hardware, "get_free_vram_mb", lambda gpu_index=0: free)
-    monkeypatch.setattr(hardware, "get_available_ram_mb", lambda: box.ram_mb)
-    monkeypatch.setattr(hardware.os, "cpu_count", lambda: box.cpus)
+    monkeypatch.setattr(layout_module, "get_available_ram_mb", lambda: box.ram_mb)
+    monkeypatch.setattr(layout_module.os, "cpu_count", lambda: box.cpus)
     plans: list = []
 
     def capture(self, jobs, gpu_index, seed, plan):
@@ -368,15 +362,6 @@ def test_the_prediction_is_the_layout_that_runs(
     UnifiedModelDispatcher().dispatch(jobs, 0, 0)
     assert [j for part, _, _ in plans for j in part] == jobs
 
-    budget = UnifiedModelDispatcher.profile_budget(jobs)
-    assert budget is not None
-    predicted = UnifiedModelDispatcher.plan_layout(
-        budget,
-        K=5,
-        gpu_index=0,
-        hardware=box,
-        verbose=False,
-        loaders=unified._loaders_in(jobs),
-    )
+    predicted = UnifiedModelDispatcher().plan(jobs, Budget(box), verbose=False)
     biggest = max(plans, key=lambda p: len(p[0]))
-    assert predicted == {"jobs": len(biggest[0]), "workers": biggest[1]}
+    assert predicted == Layout(units=len(biggest[0]), workers=biggest[1])

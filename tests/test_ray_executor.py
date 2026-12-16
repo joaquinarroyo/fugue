@@ -15,10 +15,16 @@ from typing import Any
 
 import pytest
 
+from fugue.helpers import layout as layout_mod
+from fugue.helpers.layout import (
+    Budget,
+    HardwareBudget,
+    Layout,
+    ProfileBudget,
+    plan_units,
+)
 from fugue.helpers.registries import Registries
 from fugue.helpers.splitting import SplitSpec
-from fugue.strategies import base as base_mod
-from fugue.strategies.base import ProfileBudget
 from fugue.strategies.ray import RayDispatcher
 from fugue.training.trainer import JobSpec
 
@@ -57,6 +63,15 @@ PROFILES = {
 
 HOST = {"ram_worker_mb": 200.0, "ram_ray_head_mb": 500.0}
 
+#: Cores to plan with and nothing else read: the registry's profiles, as each
+#: test installs them, are what the layout is computed from.
+BUDGET = Budget(HardwareBudget(cpus=8, ram_mb=None, vram_mb=None))
+
+
+def _plan(dispatcher: RayDispatcher, jobs: list[JobSpec]) -> tuple[int, int]:
+    layout = dispatcher.plan(jobs, BUDGET)
+    return layout.units, layout.workers
+
 
 @pytest.fixture
 def profiles(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -69,11 +84,11 @@ def layouts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """Record every layout request and answer with a fixed plan."""
     seen: list[dict[str, Any]] = []
 
-    def fake_layout(**kwargs: Any) -> dict[str, int]:
+    def fake_layout(**kwargs: Any) -> Layout:
         seen.append(kwargs)
-        return {"jobs": 4, "workers": 2}
+        return Layout(units=4, workers=2)
 
-    monkeypatch.setattr(base_mod, "optimize_cluster_layout", fake_layout)
+    monkeypatch.setattr(layout_mod, "optimize_cluster_layout", fake_layout)
     return seen
 
 
@@ -85,7 +100,7 @@ def test_layout_is_estimated_in_one_pass_capped_at_k(
 ) -> None:
     """Each actor's runtime is inside ``ram_mb_ray``, so nothing depends on a
     preliminary actor count: one pass, capped at the trial count."""
-    RayDispatcher().resolve_layout([_job()] * 3, gpu_index=0)
+    _plan(RayDispatcher(), [_job()] * 3)
     assert len(layouts) == 1
     assert layouts[0]["max_jobs"] == 3
 
@@ -95,7 +110,7 @@ def test_only_the_head_is_charged_once(
 ) -> None:
     """The head comes from the profile; no per-actor runtime on top, which
     ``ram_mb_ray`` already holds."""
-    RayDispatcher().resolve_layout([_job()] * 6, gpu_index=0)
+    _plan(RayDispatcher(), [_job()] * 6)
     assert layouts[0]["fixed_ram_mb"] == pytest.approx(500.0)
     assert layouts[0]["fixed_vram_mb"] == 0.0
 
@@ -103,7 +118,7 @@ def test_only_the_head_is_charged_once(
 def test_ray_charges_each_actor_its_own_process_vram(
     profiles: None, layouts: list[dict[str, Any]]
 ) -> None:
-    RayDispatcher().resolve_layout([_job()] * 6, gpu_index=0)
+    _plan(RayDispatcher(), [_job()] * 6)
     assert layouts[0]["process_vram_mb"] == pytest.approx(140.0)
     assert layouts[0]["worker_ram_mb"] == pytest.approx(200.0)
 
@@ -116,14 +131,14 @@ def test_a_compiled_run_reads_the_compiled_process_field(
     }
     monkeypatch.setattr(Registries, "_profiles", compiled, raising=False)
     monkeypatch.setattr(Registries, "_host_profile", HOST, raising=False)
-    RayDispatcher().resolve_layout([_job(compile_=True)] * 2, gpu_index=0)
+    _plan(RayDispatcher(), [_job(compile_=True)] * 2)
     assert layouts[0]["process_vram_mb"] == pytest.approx(300.0)
 
 
 def test_homogeneous_jobs_use_their_single_profile(
     profiles: None, layouts: list[dict[str, Any]]
 ) -> None:
-    RayDispatcher().resolve_layout([_job()] * 2, gpu_index=0)
+    _plan(RayDispatcher(), [_job()] * 2)
     assert layouts[0]["vram_mb"] == pytest.approx(200.0)
     assert layouts[0]["ram_mb"] == pytest.approx(800.0)  # the ray-specific figure
 
@@ -157,7 +172,7 @@ def test_without_the_head_figure_every_trial_runs(
     monkeypatch.setattr(
         Registries, "_host_profile", {"ram_worker_mb": 200.0}, raising=False
     )
-    eff, _ = RayDispatcher().resolve_layout([_job()] * 6, gpu_index=0)
+    eff, _ = _plan(RayDispatcher(), [_job()] * 6)
     assert eff == 6
     assert layouts == []
     assert "_host.ram_ray_head_mb" in capsys.readouterr().out
@@ -172,7 +187,7 @@ def test_heterogeneous_jobs_are_sized_by_the_heaviest_member(
     """Slots are uniform, so the biggest model sets the cost. Averaging would
     let the scheduler open a slot the ResNet-50 job cannot fit in."""
     jobs = [_job(), _job("resnet50", "cifar100")]
-    RayDispatcher().resolve_layout(jobs, gpu_index=0)
+    _plan(RayDispatcher(), jobs)
     assert layouts[0]["vram_mb"] == pytest.approx(900.0)
     assert layouts[0]["ram_mb"] == pytest.approx(1800.0)
     assert layouts[0]["process_vram_mb"] == pytest.approx(160.0)
@@ -182,7 +197,7 @@ def test_heterogeneous_marginal_is_the_largest_when_all_are_known(
     profiles: None, layouts: list[dict[str, Any]]
 ) -> None:
     jobs = [_job(), _job("resnet50", "cifar100")]
-    RayDispatcher().resolve_layout(jobs, gpu_index=0)
+    _plan(RayDispatcher(), jobs)
     assert layouts[0]["ram_marginal_mb"] == pytest.approx(900.0)
 
 
@@ -203,7 +218,7 @@ def test_a_single_unknown_marginal_disables_the_two_value_model(
     monkeypatch.setattr(Registries, "_profiles", partial, raising=False)
     monkeypatch.setattr(Registries, "_host_profile", HOST, raising=False)
     jobs = [_job(), _job("resnet50", "cifar100")]
-    RayDispatcher().resolve_layout(jobs, gpu_index=0)
+    _plan(RayDispatcher(), jobs)
     assert layouts[0]["ram_marginal_mb"] is None
 
 
@@ -233,23 +248,21 @@ def test_pinned_workers_re_estimate_the_trial_count(
     """The joint optimiser answers "N trials *at W workers*", because each
     worker costs CPU share and its own RAM. Keeping N and swapping in a
     different W is how a capped run OOMs anyway."""
-    from fugue.helpers.hardware import HardwareBudget
-
     seen: list[dict[str, Any]] = []
 
     def fake_estimate(**kwargs: Any) -> int:
         seen.append(kwargs)
         return 3
 
-    monkeypatch.setattr(base_mod, "estimate_max_parallel", fake_estimate)
-    layout = RayDispatcher.plan_layout(
+    monkeypatch.setattr(layout_mod, "estimate_max_parallel", fake_estimate)
+    layout = plan_units(
         _budget(),
-        K=8,
-        gpu_index=0,
+        HardwareBudget(cpus=8, ram_mb=26500, vram_mb=15000),
+        max_jobs=8,
         num_workers=6,
-        hardware=HardwareBudget(cpus=8, ram_mb=26500, vram_mb=15000),
+        verbose=True,
     )
-    assert layout == {"jobs": 3, "workers": 6}
+    assert layout == Layout(units=3, workers=6)
     assert seen[0]["num_workers"] == 6
     assert seen[0]["fixed_ram_mb"] == pytest.approx(500.0)
     assert layouts == []  # no joint optimisation when W is pinned
@@ -258,24 +271,22 @@ def test_pinned_workers_re_estimate_the_trial_count(
 def test_pinned_workers_cannot_ask_for_more_trials_than_jobs(
     monkeypatch: pytest.MonkeyPatch, layouts: list[dict[str, Any]]
 ) -> None:
-    from fugue.helpers.hardware import HardwareBudget
-
-    monkeypatch.setattr(base_mod, "estimate_max_parallel", lambda **kw: 99)
-    layout = RayDispatcher.plan_layout(
+    monkeypatch.setattr(layout_mod, "estimate_max_parallel", lambda **kw: 99)
+    layout = plan_units(
         _budget(),
-        K=2,
-        gpu_index=0,
+        HardwareBudget(cpus=8, ram_mb=26500, vram_mb=15000),
+        max_jobs=2,
         num_workers=4,
-        hardware=HardwareBudget(cpus=8, ram_mb=26500, vram_mb=15000),
+        verbose=True,
     )
-    assert layout["jobs"] == 2
+    assert layout.units == 2
 
 
 def test_without_a_pin_the_layout_is_still_the_joint_optimum(
     profiles: None, layouts: list[dict[str, Any]]
 ) -> None:
     """Without a pin, one joint optimisation and no re-estimation."""
-    eff, nw = RayDispatcher().resolve_layout([_job()] * 6, gpu_index=0)
+    eff, nw = _plan(RayDispatcher(), [_job()] * 6)
     assert (eff, nw) == (4, 2)
     assert len(layouts) == 1
 
@@ -283,7 +294,7 @@ def test_without_a_pin_the_layout_is_still_the_joint_optimum(
 def test_user_overrides_win_over_the_estimate(
     profiles: None, layouts: list[dict[str, Any]]
 ) -> None:
-    eff, _ = RayDispatcher(max_parallel=6).resolve_layout([_job()] * 6, gpu_index=0)
+    eff, _ = _plan(RayDispatcher(max_parallel=6), [_job()] * 6)
     assert eff == 6
 
 

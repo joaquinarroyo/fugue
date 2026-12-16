@@ -1,10 +1,12 @@
 """
 profile_resources.py — Empirical RAM/VRAM profiling per (model, dataset).
 
-Profiles are executor-specific: MPS jobs run in plain subprocesses, Ray jobs
-run inside real Ray actors, and the unified model has a placeholder for future work.
-MemAvailable deltas from the parent capture the true system-level cost (RSS +
-mmap, page cache, triton .so caches, etc.).
+Every pair is first measured in plain subprocesses, which is what every
+strategy reads. A strategy whose processes cost something else declares a
+``measure`` in the catalog and is called afterwards: Ray measures its head node
+and real actors (see ``strategies/ray.py``). MemAvailable deltas from the
+parent capture the true system-level cost (RSS + mmap, page cache, triton .so
+caches, etc.).
 
 Besides the tensors (``vram_mb``) each pair records what a training process
 holds on the device outside PyTorch's allocator — its CUDA context, loaded
@@ -52,9 +54,10 @@ from fugue.helpers import paths
 from fugue.helpers.compiling import COMPILE_MODES, DEFAULT_COMPILE_MODE
 from fugue.helpers.hardware import HardwareInfo, process_vram_mb
 from fugue.helpers.registries import HOST_KEY, Registries
-from fugue.helpers.runtime_env import ray_init_kwargs
+from fugue.helpers.registry import resolve
+from fugue.helpers.runtime_env import setup_process_env
 from fugue.helpers.splitting import SplitSpec
-from fugue.strategies import MPSDispatcher, RayDispatcher
+from fugue.strategies import STRATEGIES
 from fugue.training.trainer import (
     JobSpec,
     JobState,
@@ -565,164 +568,6 @@ def profile_subprocess_n(
     }
 
 
-def profile_ray_actor_n(
-    cfg: dict[str, Any],
-    gpu: int,
-    n: int = 3,
-    compile_: bool = False,
-    compile_mode: str = DEFAULT_COMPILE_MODE,
-) -> dict[str, Any]:
-    """
-    Launch n Ray actors sequentially, each staying alive, to measure
-    incremental RAM costs inside the Ray runtime.
-
-    Because the Ray head already loaded torch/cuda before actor 1 starts,
-    all actors typically pay the marginal cost (no cold-cache spike). This
-    function verifies that empirically via the same delta approach as
-    profile_subprocess_n.
-
-    Returns:
-        Dict with ram_first_mb, ram_marginal_mb, vram_peak_mb, epoch_s,
-        costs_mb list, and ram_ray_init_mb.
-    """
-    import ray
-
-    mem_before_ray = _get_mem_available_mb()
-
-    was_init = ray.is_initialized()
-    if not was_init:
-        ray.init(**ray_init_kwargs(log_to_driver=False))
-
-    mem_after_init = _get_mem_available_mb()
-
-    # Drop page cache after ray.init so actor1 measures a true cold-start cost.
-    # ray.init overhead is captured separately via mem_before_ray / mem_after_init.
-    dropped = _drop_page_cache()
-    if not dropped:
-        print(
-            "    [warn] drop_caches failed (no root?) — first actor cost may be underestimated"
-        )
-    baseline = _get_mem_available_mb()
-    if baseline is None:
-        raise RuntimeError("Cannot read /proc/meminfo after ray.init")
-
-    gpu_frac = 1.0 / n
-
-    @ray.remote(num_gpus=gpu_frac, num_cpus=0.5)
-    class _ProfileActorN:
-        def run(self, cfg: dict, gpu: int, compile_: bool, mode: str) -> dict:
-            return profile_one(cfg, gpu, compile_=compile_, compile_mode=mode)
-
-    actors = []
-    mem_samples: list[float] = []
-    first_result: dict[str, Any] | None = None
-
-    for _ in range(n):
-        actor = _ProfileActorN.remote()  # type: ignore[attr-defined]
-        actors.append(actor)
-        result = ray.get(actor.run.remote(cfg, gpu, compile_, compile_mode))
-        if first_result is None:
-            first_result = result
-        time.sleep(0.5)
-        mem_samples.append(_get_mem_available_mb() or baseline)
-
-    for actor in actors:
-        ray.kill(actor)
-
-    if not was_init:
-        ray.shutdown()
-
-    costs, ram_marginal = _compute_marginal_costs(baseline, mem_samples)
-    assert first_result is not None
-    out: dict[str, Any] = {
-        "costs_mb": [round(c, 1) for c in costs],
-        "ram_first_mb": round(costs[0], 1),
-        "ram_marginal_mb": round(ram_marginal, 1),
-        "vram_peak_mb": first_result["vram_peak_mb"],
-        "epoch_s": first_result["epoch_s"],
-    }
-
-    if mem_before_ray is not None and mem_after_init is not None:
-        out["ram_ray_init_mb"] = round(max(0.0, mem_before_ray - mem_after_init), 1)
-
-    return out
-
-
-def profile_ray_concurrent(
-    cfg: dict[str, Any],
-    gpu: int,
-    n: int = 3,
-    compile_: bool = False,
-    compile_mode: str = DEFAULT_COMPILE_MODE,
-) -> dict[str, Any]:
-    """
-    Profile RAM by launching n Ray actors CONCURRENTLY and measuring peak.
-
-    All n actors train simultaneously (including compilation for compile_=True).
-    A continuous _MemSampler captures the minimum MemAvailable during the full
-    concurrent training window — this is the true peak including:
-      - n compiled models' .so files mapped in parallel
-      - n sets of triton daemons coexisting during compilation
-      - concurrent activation/gradient memory during backward passes
-
-    Per-actor cost = (baseline − min_MemAvailable) / n
-
-    This replaces the sequential profile_ray_actor_n for compiled jobs where
-    simultaneous execution produces higher memory pressure than sequential
-    profiling can capture.
-
-    Returns:
-        Dict with ram_per_actor_mb, vram_peak_mb, epoch_s, n_actors.
-    """
-    import ray
-
-    RayDispatcher.setup_env()
-    was_init = ray.is_initialized()
-    if not was_init:
-        ray.init(**ray_init_kwargs(log_to_driver=False))
-
-    # Baseline after ray.init — this is the production starting state.
-    # (drop_caches is not useful here: Ray head keeps PyTorch in RSS.)
-    baseline = _get_mem_available_mb()
-    if baseline is None:
-        raise RuntimeError("Cannot read /proc/meminfo")
-
-    gpu_frac = 1.0 / n
-
-    @ray.remote(num_gpus=gpu_frac, num_cpus=0.5)
-    class _ConcurrentActor:
-        def run(self, cfg: dict, gpu: int, compile_: bool, mode: str) -> dict:
-            return profile_one(cfg, gpu, compile_=compile_, compile_mode=mode)
-
-    actors = [_ConcurrentActor.remote() for _ in range(n)]  # type: ignore[attr-defined]
-
-    # Launch all actors simultaneously; sampler runs during concurrent training.
-    sampler = _MemSampler(interval_s=0.1).start()
-    refs = [actor.run.remote(cfg, gpu, compile_, compile_mode) for actor in actors]
-    results = ray.get(refs)  # blocks until all n actors finish
-    sampler.stop()
-
-    for actor in actors:
-        ray.kill(actor)
-    if not was_init:
-        ray.shutdown()
-
-    min_mem = sampler.min_observed
-    if min_mem is None:
-        min_mem = _get_mem_available_mb() or baseline
-    total_drop = max(0.0, baseline - min_mem)
-    ram_per_actor = total_drop / n
-
-    first_result = results[0]
-    return {
-        "ram_per_actor_mb": round(ram_per_actor, 1),
-        "total_drop_mb": round(total_drop, 1),
-        "vram_peak_mb": first_result["vram_peak_mb"],
-        "epoch_s": first_result["epoch_s"],
-        "n_actors": n,
-    }
-
-
 def _worker_ram_child(cfg: dict[str, Any], n_workers: int, out_q: mp.Queue) -> None:
     """Spawned: RAM that ``n_workers`` DataLoader workers add, per worker.
 
@@ -769,38 +614,6 @@ def profile_worker_ram(cfg: dict[str, Any], n_workers: int = 2) -> float | None:
     if kind == "error":
         raise RuntimeError(f"worker RAM measurement failed: {payload}")
     return payload
-
-
-def profile_ray_head() -> float:
-    """RAM of Ray's head node: the MemAvailable drop across ``ray.init``.
-
-    With the executor's arguments, and nothing else started. What each actor
-    costs is not measured here: ``ram_mb_ray`` already holds it, runtime
-    included, because its baseline is taken after ``ray.init`` and before the
-    actor exists. Needs a Ray that is not running yet.
-    """
-    import ray
-
-    if ray.is_initialized():
-        raise RuntimeError("Ray is already running: its head cannot be measured")
-    RayDispatcher.setup_env()
-    gc.collect()
-    time.sleep(0.3)
-    before = _get_mem_available_mb()
-    ray.init(**ray_init_kwargs(log_to_driver=False))
-    try:
-        time.sleep(1.0)
-        after = _get_mem_available_mb()
-    finally:
-        ray.shutdown()
-    if before is None or after is None:
-        raise RuntimeError("Cannot read /proc/meminfo")
-    return max(0.0, before - after)
-
-
-# ============================================================
-# Main
-# ============================================================
 
 
 def select_configs(args) -> list[dict]:
@@ -903,8 +716,11 @@ def _measure_subprocesses(
     host: dict[str, Any],
     with_margin: Callable[[float | None], int | None],
 ) -> None:
-    """Phase 1: plain subprocesses — RAM, tensors, process VRAM, worker RAM."""
-    MPSDispatcher.setup_env()
+    """Phase 1: plain subprocesses — RAM, tensors, process VRAM, worker RAM.
+
+    What every strategy reads. A strategy that needs more declares a
+    ``measure`` in the catalog, and :func:`main` calls it afterwards."""
+    setup_process_env()
     for i, cfg in enumerate(configs):
         key = Registries.pair_key(cfg["model"], cfg["dataset"])
         print(f"  [{i + 1}/{len(configs)}] {key} (bs={cfg['batch_size']})")
@@ -971,65 +787,6 @@ def _measure_subprocesses(
             host["ram_worker_mb"] = max(worker_mb, host.get("ram_worker_mb") or 0)
 
 
-def _measure_ray(
-    configs: list[dict[str, Any]],
-    args: argparse.Namespace,
-    profiles: dict[str, dict[str, Any]],
-    host: dict[str, Any],
-    with_margin: Callable[[float | None], int | None],
-) -> None:
-    """Phase 2: Ray's head node, then each pair inside real actors."""
-    RayDispatcher.setup_env()
-    print("\n--- Ray head node ---\n")
-    host["ram_ray_head_mb"] = with_margin(profile_ray_head())
-    print(f"  {HOST_KEY}.ram_ray_head_mb = {host['ram_ray_head_mb']}MB")
-    print("\n--- Ray actor profiling ---\n")
-    for i, cfg in enumerate(configs):
-        key = Registries.pair_key(cfg["model"], cfg["dataset"])
-        print(f"  [{i + 1}/{len(configs)}] {key}")
-
-        print("    Ray base    ... ", end="", flush=True)
-        r = profile_ray_actor_n(cfg, args.gpu, n=args.n, compile_=False)
-        ram_ray = math.ceil(r["ram_first_mb"] * args.margin)
-        ram_ray_m = math.ceil(r["ram_marginal_mb"] * args.margin)
-        init_mb = r.get("ram_ray_init_mb", 0)
-        print(
-            f"RAM first={ram_ray}MB  marginal={ram_ray_m}MB  (init={init_mb:.0f}MB)  costs={r['costs_mb']}"
-        )
-
-        # Ray compiled: use concurrent measurement — n actors train simultaneously
-        # so the peak captures coexisting .so files, triton daemons, and
-        # activation memory from parallel backward passes.
-        # per_actor = (baseline − min_MemAvailable_during_concurrent_training) / n
-        print("    Ray compiled... ", end="", flush=True)
-        rc = profile_ray_concurrent(
-            cfg, args.gpu, n=args.n, compile_=True, compile_mode=args.compile_mode
-        )
-        ram_ray_c = math.ceil(rc["ram_per_actor_mb"] * args.margin)
-        print(
-            f"RAM per_actor={ram_ray_c}MB  (total_drop={rc['total_drop_mb']:.0f}MB, n={rc['n_actors']})"
-        )
-
-        # Invariant: Ray actor cost >= subprocess cost.
-        # Ray-base first is unreliable (head keeps libs in RSS after drop_caches),
-        # so clamp it to the subprocess floor.
-        # Ray-compiled uses concurrent measurement — no clamping needed, it
-        # measures the true concurrent peak directly.
-        # Every ram_mb_ray* figure is the whole actor — its Python process,
-        # Ray's core worker and the job — because its baseline is taken after
-        # ray.init and before the actor starts. Only the head is apart.
-        profiles[key]["ram_mb_ray"] = max(ram_ray, profiles[key]["ram_mb"])
-        profiles[key]["ram_mb_ray_marginal"] = max(
-            ram_ray_m, profiles[key]["ram_mb_marginal"]
-        )
-        profiles[key]["ram_mb_ray_compiled"] = max(
-            ram_ray_c, profiles[key]["ram_mb_compiled"]
-        )
-        profiles[key]["ram_mb_ray_marginal_compiled"] = (
-            None  # not used: executor forces uniform for compiled Ray
-        )
-
-
 def _print_summary(
     gpu_key: str, profiles: dict[str, dict[str, Any]], host: dict[str, Any]
 ) -> None:
@@ -1079,8 +836,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         f"GPU: {gpu_name} (key={gpu_key}) | Configs: {len(configs)} "
         f"| Margin: {args.margin:.0%} | N={args.n}"
     )
+    measures = [s for s in STRATEGIES.values() if s.measure]
     print("Phase 1: subprocess profiler — 3-process incremental, worker RAM")
-    print("Phase 2: Ray head node, then 3-actor incremental\n")
+    for phase, strategy in enumerate(measures, start=2):
+        print(f"Phase {phase}: what {strategy.label} costs beyond a plain process")
+    print()
 
     # Load existing profiles so a partial run (e.g. --filter) merges into
     # the file instead of overwriting unrelated entries.  The file is nested
@@ -1109,8 +869,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     # failing (Ray) must not throw away what the earlier ones measured.
     try:
         _measure_subprocesses(configs, args, profiles, host, _with_margin)
-        _save()
-        _measure_ray(configs, args, profiles, host, _with_margin)
+        # Then what each strategy declares it needs measured beyond that,
+        # saved after each so a later one failing keeps what came before.
+        for strategy in measures:
+            _save()
+            resolve(strategy.measure)(configs, args, profiles, host, _with_margin)
     finally:
         _save()
 

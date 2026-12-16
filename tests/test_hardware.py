@@ -1,4 +1,4 @@
-"""Tests for helpers.hardware concurrency estimation.
+"""Tests for the concurrency estimator (helpers.layout) and helpers.hardware.
 
 These tests bypass NVML/proc reads via the ``_cached_*`` parameters so they
 run on any host (no GPU required).
@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import pytest
 
-from fugue.helpers import hardware
-from fugue.helpers.hardware import (
+from fugue.helpers import hardware, layout
+from fugue.helpers.hardware import HardwareInfo
+from fugue.helpers.layout import (
     HardwareBudget,
-    HardwareInfo,
+    Layout,
     estimate_max_parallel,
     optimize_cluster_layout,
 )
@@ -102,7 +103,7 @@ def test_the_estimator_measures_no_job_cost() -> None:
     """The run-time CUDA-context probe is gone: every job cost is an argument."""
     assert not hasattr(hardware, "get_cuda_context_mb")
     assert not hasattr(hardware, "_WORKER_RAM_MB")
-    assert "cuda_context_mb" not in hardware.HardwareBudget.__dataclass_fields__
+    assert "cuda_context_mb" not in HardwareBudget.__dataclass_fields__
 
 
 def test_the_overheads_have_no_defaults() -> None:
@@ -117,9 +118,9 @@ def test_the_overheads_have_no_defaults() -> None:
 
 def test_optimize_cluster_layout_picks_best(monkeypatch) -> None:
     # Stub the hardware reads so the sweep is deterministic.
-    monkeypatch.setattr(hardware, "get_available_ram_mb", lambda: 16_000)
+    monkeypatch.setattr(layout, "get_available_ram_mb", lambda: 16_000)
     monkeypatch.setattr(hardware, "get_free_vram_mb", lambda gpu_index=0: 14_000)
-    monkeypatch.setattr(hardware.os, "cpu_count", lambda: 8)
+    monkeypatch.setattr(layout.os, "cpu_count", lambda: 8)
 
     out = optimize_cluster_layout(
         vram_mb=2000,
@@ -128,15 +129,15 @@ def test_optimize_cluster_layout_picks_best(monkeypatch) -> None:
         process_vram_mb=150,
         worker_ram_mb=200,
     )
-    assert "jobs" in out and "workers" in out
-    assert out["jobs"] >= 1
-    assert out["workers"] >= 0
+    assert isinstance(out, Layout)
+    assert out.units >= 1
+    assert out.workers >= 0
 
 
 def test_optimize_cluster_layout_respects_max_jobs(monkeypatch) -> None:
-    monkeypatch.setattr(hardware, "get_available_ram_mb", lambda: 32_000)
+    monkeypatch.setattr(layout, "get_available_ram_mb", lambda: 32_000)
     monkeypatch.setattr(hardware, "get_free_vram_mb", lambda gpu_index=0: 30_000)
-    monkeypatch.setattr(hardware.os, "cpu_count", lambda: 16)
+    monkeypatch.setattr(layout.os, "cpu_count", lambda: 16)
 
     out = optimize_cluster_layout(
         vram_mb=500,
@@ -146,7 +147,7 @@ def test_optimize_cluster_layout_respects_max_jobs(monkeypatch) -> None:
         process_vram_mb=150,
         worker_ram_mb=200,
     )
-    assert out["jobs"] == 3
+    assert out.units == 3
 
 
 # ── get_gpu_key slugification ────────────────────────────────────────────
@@ -205,5 +206,5 @@ def test_a_layout_where_nothing_fits_says_so(capsys) -> None:
         worker_ram_mb=100,
         hardware=tight,
     )
-    assert out == {"jobs": 1, "workers": 0}
+    assert (out.units, out.workers) == (1, 0)
     assert "Not even one unit fits" in capsys.readouterr().out

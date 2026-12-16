@@ -15,18 +15,18 @@ from typing import Any
 import pytest
 
 from fugue.core.parser import build_parser
-from fugue.helpers import hardware
+from fugue.helpers import layout
+from fugue.helpers.layout import Layout
 from fugue.helpers.registries import Registries
 from fugue.helpers.safety import DEFAULT_SAFETY, safety_fraction
 from fugue.helpers.splitting import SplitSpec
-from fugue.strategies import base
 from fugue.strategies.base import Dispatcher
 from fugue.strategies.unified_model import split_to_fit
 from fugue.training.trainer import JobSpec
 
 
 class _Strategy(Dispatcher):
-    def dispatch(self, jobs, gpu_index, seed):  # pragma: no cover - never called
+    def dispatch(self, jobs, gpu_index, seed, *, workload=None):  # pragma: no cover
         raise NotImplementedError
 
 
@@ -63,7 +63,7 @@ def profiled(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_the_default_is_the_one_constant() -> None:
     args = build_parser().parse_args(["--exp", "E01"])
     assert args.vram_safety == args.ram_safety == DEFAULT_SAFETY
-    for fn in (hardware.estimate_max_parallel, hardware.optimize_cluster_layout):
+    for fn in (layout.estimate_max_parallel, layout.optimize_cluster_layout):
         params = inspect.signature(fn).parameters
         assert params["vram_safety"].default == DEFAULT_SAFETY
         assert params["ram_safety"].default == DEFAULT_SAFETY
@@ -113,12 +113,13 @@ def test_the_joint_optimiser_gets_them(
 ) -> None:
     seen: list[dict[str, Any]] = []
 
-    def fake(**kw: Any) -> dict[str, int]:
+    def fake(**kw: Any) -> Layout:
         seen.append(kw)
-        return {"jobs": 2, "workers": 1}
+        return Layout(units=2, workers=1)
 
-    monkeypatch.setattr(base, "optimize_cluster_layout", fake)
-    _Strategy(vram_safety=0.8, ram_safety=0.7).resolve_layout(_jobs(4), gpu_index=0)
+    monkeypatch.setattr(layout, "optimize_cluster_layout", fake)
+    strategy = _Strategy(vram_safety=0.8, ram_safety=0.7)
+    strategy.plan(_jobs(4), strategy.budget(0))
     assert (seen[0]["vram_safety"], seen[0]["ram_safety"]) == (0.8, 0.7)
 
 
@@ -131,16 +132,15 @@ def test_a_pinned_worker_count_passes_them_to_the_estimate(
         seen.append(kw)
         return 3
 
-    monkeypatch.setattr(base, "estimate_max_parallel", fake)
-    _Strategy(num_workers=2, vram_safety=0.8, ram_safety=0.7).resolve_layout(
-        _jobs(4), gpu_index=0
-    )
+    monkeypatch.setattr(layout, "estimate_max_parallel", fake)
+    strategy = _Strategy(num_workers=2, vram_safety=0.8, ram_safety=0.7)
+    strategy.plan(_jobs(4), strategy.budget(0))
     assert (seen[0]["vram_safety"], seen[0]["ram_safety"]) == (0.8, 0.7)
 
 
 def test_the_estimate_scales_with_the_fraction() -> None:
     def est(vram_safety: float) -> int:
-        return hardware.estimate_max_parallel(
+        return layout.estimate_max_parallel(
             vram_mb=1000,
             ram_mb=10,
             num_workers=0,
@@ -166,7 +166,11 @@ def test_the_fit_check_reads_the_fraction() -> None:
 
 
 def test_the_unified_model_fit_check_uses_its_own_fraction() -> None:
+    """The fit check reads the fraction off the budget, which carries the
+    dispatcher's own."""
     from fugue.strategies.unified_model import UnifiedModelDispatcher
 
     src = inspect.getsource(UnifiedModelDispatcher.dispatch)
-    assert "safety=self._vram_safety" in src
+    assert "safety=budget.hardware.vram_safety" in src
+    budget = UnifiedModelDispatcher(vram_safety=0.7, ram_safety=0.6).budget(0)
+    assert (budget.hardware.vram_safety, budget.hardware.ram_safety) == (0.7, 0.6)

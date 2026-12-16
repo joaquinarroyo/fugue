@@ -61,7 +61,7 @@ def test_registering_a_new_executor_makes_it_visible(scratch_registry) -> None:
     from fugue.strategies.base import Dispatcher
 
     class ToyDispatcher(Dispatcher):
-        def dispatch(self, jobs, gpu_index, seed):  # pragma: no cover
+        def dispatch(self, jobs, gpu_index, seed, *, workload=None):  # pragma: no cover
             raise NotImplementedError
 
     @reg.register_strategy
@@ -111,7 +111,7 @@ def test_build_passes_only_what_the_executor_declares(scratch_registry) -> None:
                 num_workers=kwargs.get("num_workers"),
             )
 
-        def dispatch(self, jobs, gpu_index, seed):  # pragma: no cover
+        def dispatch(self, jobs, gpu_index, seed, *, workload=None):  # pragma: no cover
             raise NotImplementedError
 
     @reg.register_strategy
