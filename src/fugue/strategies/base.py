@@ -168,16 +168,11 @@ class Dispatcher(ABC):
         :meth:`group_vram_mb`).
         """
         K = len(jobs)
-        unit = self.unit_cost(jobs, budget)
-        if unit is None:
-            missing = self.missing_profile_fields(
-                budget.profiles_for(jobs),
-                budget.host_section(),
-                bool(jobs and jobs[0].compile),
-            )
+        if missing := self.profile_gaps(jobs, budget):
             return self.unprofiled_layout(
                 K, missing, cpus=budget.hardware.cpus, verbose=verbose
             )
+        unit = self.unit_cost(jobs, budget)
         layout = plan_units(
             unit,
             budget.hardware,
@@ -564,18 +559,25 @@ class Dispatcher(ABC):
             worker_ram_mb=float(host["ram_worker_mb"]),
             fixed_ram_mb=cls.group_ram_mb(host),
             fixed_vram_mb=cls.group_vram_mb(host),
-            host=dict(host),
         )
 
     @classmethod
-    def unit_cost(cls, jobs: list[JobSpec], budget: Budget) -> ProfileBudget | None:
-        """What one unit of the group costs, or None when the profile is
-        incomplete for this strategy."""
+    def profile_gaps(cls, jobs: list[JobSpec], budget: Budget) -> list[str]:
+        """What the profile lacks for this strategy to plan ``jobs``: empty
+        when :meth:`unit_cost` can be asked."""
+        return cls.missing_profile_fields(
+            budget.profiles_for(jobs),
+            budget.host_section(),
+            bool(jobs and jobs[0].compile),
+        )
+
+    @classmethod
+    def unit_cost(cls, jobs: list[JobSpec], budget: Budget) -> ProfileBudget:
+        """What one unit of the group costs. Ask :meth:`profile_gaps` first:
+        a gap here is a KeyError, not a guess."""
         compiled = bool(jobs and jobs[0].compile)
         profiles = budget.profiles_for(jobs)
         host = budget.host_section()
-        if cls.missing_profile_fields(profiles, host, compiled):
-            return None
         return cls.budget_from_profiles(
             [p for p in profiles.values() if p is not None], host, compiled=compiled
         )

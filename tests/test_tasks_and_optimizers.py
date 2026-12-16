@@ -17,7 +17,7 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
 
-from fugue.helpers.optimizers import build_optimizer, get_optimizer, optimizer_slugs
+from fugue.helpers.optimizers import OPTIMIZERS, build_optimizer, get_optimizer
 from fugue.helpers.tasks import TaskSpec, get_task, register_task, task_slugs
 
 CPU = torch.device("cpu")
@@ -46,7 +46,7 @@ def test_an_unknown_optimizer_names_the_ones_that_exist() -> None:
 def test_every_built_in_has_a_stacked_form() -> None:
     """An optimizer that seq/MPS/Ray accept and the unified model rejects makes
     the two halves of a comparison different experiments."""
-    for slug in optimizer_slugs():
+    for slug in OPTIMIZERS.names():
         assert callable(get_optimizer(slug).stacked_builder()), slug
 
 

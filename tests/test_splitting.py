@@ -143,7 +143,7 @@ def test_a_registered_split_is_dispatched_to_and_gets_train_frac_for_free() -> N
         )
 
     try:
-        assert "test_temporal" in splitting.split_kinds()
+        assert "test_temporal" in splitting.SPLITS.names()
         train, val = Splitter.make_split(
             _ds(100), SplitSpec(kind="test_temporal", train_frac=0.5)
         )
@@ -285,7 +285,7 @@ def test_a_split_registered_in_capitals_is_found_lower_cased() -> None:
         return None, None
 
     try:
-        assert "tailcut" in splitting.split_kinds()
+        assert "tailcut" in splitting.SPLITS.names()
         train, val = Splitter.make_split(_ds(10), SplitSpec(kind="TAILCUT"))
         assert train is None and val is None
     finally:

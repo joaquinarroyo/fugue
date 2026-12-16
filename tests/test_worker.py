@@ -2,27 +2,24 @@
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Iterator
 
 import pytest
 import torch
 
 from fugue.helpers.utils import Utils
-from fugue.training.worker import INTRAOP_THREADS_ENV, bootstrap
+from fugue.training.trainer import UnitOptions
+from fugue.training.worker import bootstrap
 
 
 @pytest.fixture
-def torch_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def torch_state() -> Iterator[None]:
     """Put back what bootstrap changes process-wide."""
     benchmark = torch.backends.cudnn.benchmark
     deterministic = torch.backends.cudnn.deterministic
     algorithms = torch.are_deterministic_algorithms_enabled()
     threads = torch.get_num_threads()
-    # setenv first so the undo restores the variable's absence even after
-    # Utils.set_determinism writes it straight into os.environ.
-    for var in ("FUGUE_DETERMINISTIC", INTRAOP_THREADS_ENV):
-        monkeypatch.setenv(var, "")
-        monkeypatch.delenv(var)
     yield
     torch.backends.cudnn.benchmark = benchmark
     torch.backends.cudnn.deterministic = deterministic
@@ -32,33 +29,39 @@ def torch_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 @pytest.mark.skipif(torch.cuda.is_available(), reason="checks the CPU fallback")
 def test_bootstrap_returns_the_cpu_without_a_gpu(torch_state: None) -> None:
-    device, device_type = bootstrap(0)
+    device, device_type = bootstrap(UnitOptions())
     assert device == torch.device("cpu")
     assert device_type == "cpu"
 
 
 def test_bootstrap_benchmarks_unless_determinism_was_asked_for(
-    torch_state: None, monkeypatch: pytest.MonkeyPatch
+    torch_state: None,
 ) -> None:
-    Utils.set_determinism(False)
-    bootstrap(0)
+    bootstrap(UnitOptions(deterministic=False))
     assert torch.backends.cudnn.benchmark is True
 
     # What a launching process with --deterministic hands its workers.
-    monkeypatch.setenv("FUGUE_DETERMINISTIC", "1")
-    bootstrap(0)
+    bootstrap(UnitOptions(deterministic=True))
     assert torch.backends.cudnn.deterministic is True
     assert torch.backends.cudnn.benchmark is False
 
 
-def test_bootstrap_applies_the_inherited_thread_count(
-    torch_state: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv(INTRAOP_THREADS_ENV, "2")
-    bootstrap(0)
+def test_bootstrap_applies_the_inherited_thread_count(torch_state: None) -> None:
+    bootstrap(UnitOptions(intraop_threads=2))
     assert torch.get_num_threads() == 2
 
 
+def test_unit_options_carry_the_launching_process_settings(
+    torch_state: None,
+) -> None:
+    """A worker rebuilds them from a dict and trains as the launcher chose."""
+    Utils.set_determinism(True)
+    torch.set_num_threads(3)
+    opts = UnitOptions()
+    assert (opts.deterministic, opts.intraop_threads) == (True, 3)
+    assert UnitOptions(**dataclasses.asdict(opts)) == opts
+
+
 def test_bootstrap_is_idempotent(torch_state: None) -> None:
-    first = bootstrap(0)
-    assert bootstrap(0) == first
+    first = bootstrap(UnitOptions())
+    assert bootstrap(UnitOptions()) == first

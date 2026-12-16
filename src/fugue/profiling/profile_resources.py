@@ -53,6 +53,7 @@ from fugue.core.workloads import workload_class
 from fugue.helpers import paths
 from fugue.helpers.compiling import COMPILE_MODES, DEFAULT_COMPILE_MODE
 from fugue.helpers.hardware import HardwareInfo, process_vram_mb
+from fugue.helpers.layout import get_available_ram_mb
 from fugue.helpers.registries import HOST_KEY, Registries
 from fugue.helpers.registry import resolve
 from fugue.helpers.runtime_env import setup_process_env
@@ -266,7 +267,15 @@ def profile_one(
     Registries._unprofiled_warned.add(Registries.pair_key(job.model, job.dataset))
 
     data = trainer.load_data(job)
-    model = trainer.compile(job, trainer.build_models(job, data))
+    # build_module, not the trainer's build_models: that one goes through
+    # get_model, which reads the profiles this run exists to produce and warns,
+    # in every subprocess, that the card has none yet.
+    model = trainer.compile(
+        job,
+        Registries.build_module(job.model, data.n_classes, data.in_shape).to(
+            trainer.device
+        ),
+    )
     loader, _ = trainer.build_loaders(job, data.train, data.test, seed=0)
     state = JobState(
         job=job,
@@ -338,18 +347,6 @@ def _subprocess_worker(
         queue.put(("error", exc))
 
 
-def _get_mem_available_mb() -> float | None:
-    """Read MemAvailable from /proc/meminfo (Linux only)."""
-    try:
-        with open("/proc/meminfo") as f:
-            for line in f:
-                if line.startswith("MemAvailable:"):
-                    return float(line.split()[1]) / 1024.0
-    except Exception:
-        pass
-    return None
-
-
 def _drop_page_cache() -> bool:
     """Drop Linux page/dentry/inode cache (requires root or CAP_SYS_ADMIN).
 
@@ -395,7 +392,7 @@ class _MemSampler:
         self._interval = interval_s
         self._stop = threading.Event()
         self._min: float | None = None
-        self._baseline: float | None = _get_mem_available_mb()
+        self._baseline: float | None = get_available_ram_mb()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
     def start(self) -> _MemSampler:
@@ -404,7 +401,7 @@ class _MemSampler:
 
     def _run(self) -> None:
         while not self._stop.is_set():
-            val = _get_mem_available_mb()
+            val = get_available_ram_mb()
             if val is not None and (self._min is None or val < self._min):
                 self._min = val
             self._stop.wait(self._interval)
@@ -475,7 +472,7 @@ def profile_subprocess_n(
         print(
             "    [warn] drop_caches failed (no root?) — first cost may be underestimated"
         )
-    baseline = _get_mem_available_mb()
+    baseline = get_available_ram_mb()
     if baseline is None:
         raise RuntimeError("Cannot read /proc/meminfo")
 
@@ -532,7 +529,7 @@ def profile_subprocess_n(
         time.sleep(0.5)  # let compile daemons settle / memory stabilise
         # Use sampler minimum — captures the true peak including compile spike,
         # even if daemons already terminated by the hold_queue pause.
-        mem_samples.append(sampler.min_observed or _get_mem_available_mb() or baseline)
+        mem_samples.append(sampler.min_observed or get_available_ram_mb() or baseline)
         # Keep proc i alive so the next proc trains against procs 0..i footprint.
 
     sampler.stop()
@@ -714,17 +711,20 @@ def _measure_subprocesses(
     profiles: dict[str, dict[str, Any]],
     host: dict[str, Any],
     with_margin: Callable[[float | None], int | None],
-) -> None:
+) -> set[str]:
     """Phase 1: plain subprocesses — RAM, tensors, process VRAM, worker RAM.
 
     What every strategy reads. A strategy that needs more declares a
-    ``measure`` in the catalog, and :func:`main` calls it afterwards."""
+    ``measure`` in the catalog, and :func:`main` calls it afterwards.
+    Returns the fields this phase wrote, so the summary can tell them from
+    what the strategies' own measurements added."""
     setup_process_env()
+    written: set[str] = set()
     for i, cfg in enumerate(configs):
         key = Registries.pair_key(cfg["model"], cfg["dataset"])
         print(f"  [{i + 1}/{len(configs)}] {key} (bs={cfg['batch_size']})")
 
-        print("    MPS base    ... ", end="", flush=True)
+        print("    subprocess base    ... ", end="", flush=True)
         r = profile_subprocess_n(cfg, args.gpu, n=args.n, compile_=False)
         ram = math.ceil(r["ram_first_mb"] * args.margin)
         ram_m = math.ceil(r["ram_marginal_mb"] * args.margin)
@@ -733,7 +733,7 @@ def _measure_subprocesses(
             f"RAM first={ram}MB  marginal={ram_m}MB  VRAM={vram}MB  costs={r['costs_mb']}"
         )
 
-        print("    MPS compiled... ", end="", flush=True)
+        print("    subprocess compiled... ", end="", flush=True)
         rc = profile_subprocess_n(
             cfg, args.gpu, n=args.n, compile_=True, compile_mode=args.compile_mode
         )
@@ -784,27 +784,51 @@ def _measure_subprocesses(
         print(f"{worker_mb}MB/worker")
         if worker_mb is not None:
             host["ram_worker_mb"] = max(worker_mb, host.get("ram_worker_mb") or 0)
+        written |= set(profiles[key])
+    return written
+
+
+#: The subprocess phase's figures the summary shows, with their headers.
+_BASE_COLUMNS = {
+    "vram_mb": "VRAM",
+    "ram_mb": "1st",
+    "ram_mb_marginal": "mrg",
+    "ram_mb_compiled": "(c)-1st",
+    "ram_mb_marginal_compiled": "(c)-mrg",
+}
 
 
 def _print_summary(
-    gpu_key: str, profiles: dict[str, dict[str, Any]], host: dict[str, Any]
+    gpu_key: str,
+    profiles: dict[str, dict[str, Any]],
+    host: dict[str, Any],
+    base_fields: set[str],
 ) -> None:
+    """One row per pair: the subprocess phase's figures, then whatever RAM
+    figures the strategies' ``measure`` added (``ram_mb_*`` fields phase 1
+    did not write), in the order they first appear."""
+    extra: list[str] = []
+    for k, p in profiles.items():
+        if k == HOST_KEY:
+            continue
+        for name in p:
+            if name.startswith("ram_mb") and name not in base_fields | set(extra):
+                extra.append(name)
+    columns = {**_BASE_COLUMNS, **{name: name for name in extra}}
+    widths = {name: max(len(header), 6) for name, header in columns.items()}
+
     print(f"\n=== {gpu_key} ===")
-    print(
-        f"\n{'Key':<35} {'VRAM':>5} {'MPS-1st':>8} {'MPS-mrg':>8} {'MPS(c)-1st':>11} {'MPS(c)-mrg':>11}"
-        f" {'Ray-1st':>8} {'Ray-mrg':>8} {'Ray(c)-1st':>11} {'Ray(c)-mrg':>11}"
-    )
-    print("-" * 120)
+    header = f"{'Key':<35}" + "".join(f" {columns[n]:>{widths[n]}}" for n in columns)
+    print(f"\n{header}")
+    print("-" * len(header))
     for k, p in profiles.items():
         if k == HOST_KEY or "ram_mb_marginal_compiled" not in p:
             continue
-        print(
-            f"{k:<35} {p['vram_mb']:>4}M"
-            f" {p['ram_mb']:>7}M {p['ram_mb_marginal']:>7}M"
-            f" {p['ram_mb_compiled']:>10}M {p['ram_mb_marginal_compiled']:>10}M"
-            f" {p.get('ram_mb_ray', 0):>7}M {p.get('ram_mb_ray_marginal', 0):>7}M"
-            f" {p.get('ram_mb_ray_compiled', 0):>10}M {p.get('ram_mb_ray_marginal_compiled') or '-':>10}"
+        cells = "".join(
+            f" {p.get(n) if p.get(n) is not None else '-':>{widths[n]}}"
+            for n in columns
         )
+        print(f"{k:<35}{cells}")
     print(f"\n{HOST_KEY}: {host}")
 
 
@@ -867,7 +891,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     # Saved after each phase, and on the way out of a failure: a later phase
     # failing (Ray) must not throw away what the earlier ones measured.
     try:
-        _measure_subprocesses(configs, args, profiles, host, _with_margin)
+        base_fields = _measure_subprocesses(configs, args, profiles, host, _with_margin)
         # Then what each strategy declares it needs measured beyond that,
         # saved after each so a later one failing keeps what came before.
         for strategy in measures:
@@ -876,5 +900,5 @@ def main(argv: Sequence[str] | None = None) -> None:
     finally:
         _save()
 
-    _print_summary(gpu_key, profiles, host)
+    _print_summary(gpu_key, profiles, host, base_fields)
     print(f"\nSaved: {args.output} (under key {gpu_key!r})")

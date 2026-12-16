@@ -63,8 +63,8 @@ def profiled(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_the_default_is_the_one_constant() -> None:
     args = build_parser().parse_args(["--exp", "E01"])
     assert args.vram_safety == args.ram_safety == DEFAULT_SAFETY
-    for fn in (layout.estimate_max_parallel, layout.optimize_cluster_layout):
-        params = inspect.signature(fn).parameters
+    for cls in (layout.HardwareBudget,):
+        params = inspect.signature(cls).parameters
         assert params["vram_safety"].default == DEFAULT_SAFETY
         assert params["ram_safety"].default == DEFAULT_SAFETY
     assert (
@@ -120,7 +120,8 @@ def test_the_joint_optimiser_gets_them(
     monkeypatch.setattr(layout, "optimize_cluster_layout", fake)
     strategy = _Strategy(vram_safety=0.8, ram_safety=0.7)
     strategy.plan(_jobs(4), strategy.budget(0))
-    assert (seen[0]["vram_safety"], seen[0]["ram_safety"]) == (0.8, 0.7)
+    hardware = seen[0]["hardware"]
+    assert (hardware.vram_safety, hardware.ram_safety) == (0.8, 0.7)
 
 
 def test_a_pinned_worker_count_passes_them_to_the_estimate(
@@ -135,23 +136,25 @@ def test_a_pinned_worker_count_passes_them_to_the_estimate(
     monkeypatch.setattr(layout, "estimate_max_parallel", fake)
     strategy = _Strategy(num_workers=2, vram_safety=0.8, ram_safety=0.7)
     strategy.plan(_jobs(4), strategy.budget(0))
-    assert (seen[0]["vram_safety"], seen[0]["ram_safety"]) == (0.8, 0.7)
+    hardware = seen[0]["hardware"]
+    assert (hardware.vram_safety, hardware.ram_safety) == (0.8, 0.7)
 
 
 def test_the_estimate_scales_with_the_fraction() -> None:
     def est(vram_safety: float) -> int:
         return layout.estimate_max_parallel(
-            vram_mb=1000,
-            ram_mb=10,
+            cost=layout.ProfileBudget(
+                vram_mb=1000,
+                process_vram_mb=0.0,
+                ram_mb=10,
+                ram_marginal_mb=None,
+                worker_ram_mb=200.0,
+            ),
+            hardware=layout.HardwareBudget(
+                cpus=64, ram_mb=1_000_000, vram_mb=10_000, vram_safety=vram_safety
+            ),
             num_workers=0,
-            gpu_index=0,
-            process_vram_mb=0.0,
-            worker_ram_mb=200.0,
-            vram_safety=vram_safety,
             verbose=False,
-            _cached_ram=1_000_000,
-            _cached_vram=10_000,
-            _cached_cpus=64,
         )
 
     assert est(DEFAULT_SAFETY) == 9  # 9500 / 1000

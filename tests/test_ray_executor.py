@@ -111,16 +111,16 @@ def test_only_the_head_is_charged_once(
     """The head comes from the profile; no per-actor runtime on top, which
     ``ram_mb_ray`` already holds."""
     _plan(RayDispatcher(), [_job()] * 6)
-    assert layouts[0]["fixed_ram_mb"] == pytest.approx(500.0)
-    assert layouts[0]["fixed_vram_mb"] == 0.0
+    assert layouts[0]["cost"].fixed_ram_mb == pytest.approx(500.0)
+    assert layouts[0]["cost"].fixed_vram_mb == 0.0
 
 
 def test_ray_charges_each_actor_its_own_process_vram(
     profiles: None, layouts: list[dict[str, Any]]
 ) -> None:
     _plan(RayDispatcher(), [_job()] * 6)
-    assert layouts[0]["process_vram_mb"] == pytest.approx(140.0)
-    assert layouts[0]["worker_ram_mb"] == pytest.approx(200.0)
+    assert layouts[0]["cost"].process_vram_mb == pytest.approx(140.0)
+    assert layouts[0]["cost"].worker_ram_mb == pytest.approx(200.0)
 
 
 def test_a_compiled_run_reads_the_compiled_process_field(
@@ -132,7 +132,7 @@ def test_a_compiled_run_reads_the_compiled_process_field(
     monkeypatch.setattr(Registries, "_profiles", compiled, raising=False)
     monkeypatch.setattr(Registries, "_host_profile", HOST, raising=False)
     _plan(RayDispatcher(), [_job(compile_=True)] * 2)
-    assert layouts[0]["process_vram_mb"] == pytest.approx(300.0)
+    assert layouts[0]["cost"].process_vram_mb == pytest.approx(300.0)
 
 
 def test_homogeneous_jobs_use_their_single_profile(
@@ -140,7 +140,7 @@ def test_homogeneous_jobs_use_their_single_profile(
 ) -> None:
     _plan(RayDispatcher(), [_job()] * 2)
     assert layouts[0]["vram_mb"] == pytest.approx(200.0)
-    assert layouts[0]["ram_mb"] == pytest.approx(800.0)  # the ray-specific figure
+    assert layouts[0]["cost"].ram_mb == pytest.approx(800.0)  # the ray-specific figure
 
 
 # ── Incomplete profiles ──────────────────────────────────────────────────────
@@ -189,8 +189,8 @@ def test_heterogeneous_jobs_are_sized_by_the_heaviest_member(
     jobs = [_job(), _job("resnet50", "cifar100")]
     _plan(RayDispatcher(), jobs)
     assert layouts[0]["vram_mb"] == pytest.approx(900.0)
-    assert layouts[0]["ram_mb"] == pytest.approx(1800.0)
-    assert layouts[0]["process_vram_mb"] == pytest.approx(160.0)
+    assert layouts[0]["cost"].ram_mb == pytest.approx(1800.0)
+    assert layouts[0]["cost"].process_vram_mb == pytest.approx(160.0)
 
 
 def test_heterogeneous_marginal_is_the_largest_when_all_are_known(
@@ -198,7 +198,7 @@ def test_heterogeneous_marginal_is_the_largest_when_all_are_known(
 ) -> None:
     jobs = [_job(), _job("resnet50", "cifar100")]
     _plan(RayDispatcher(), jobs)
-    assert layouts[0]["ram_marginal_mb"] == pytest.approx(900.0)
+    assert layouts[0]["cost"].ram_marginal_mb == pytest.approx(900.0)
 
 
 def test_a_single_unknown_marginal_disables_the_two_value_model(
@@ -219,7 +219,7 @@ def test_a_single_unknown_marginal_disables_the_two_value_model(
     monkeypatch.setattr(Registries, "_host_profile", HOST, raising=False)
     jobs = [_job(), _job("resnet50", "cifar100")]
     _plan(RayDispatcher(), jobs)
-    assert layouts[0]["ram_marginal_mb"] is None
+    assert layouts[0]["cost"].ram_marginal_mb is None
 
 
 def test_heterogeneity_is_detected_from_model_and_dataset() -> None:
@@ -238,7 +238,6 @@ def _budget() -> ProfileBudget:
         ram_marginal_mb=None,
         worker_ram_mb=200.0,
         fixed_ram_mb=500.0,
-        host=HOST,
     )
 
 
@@ -264,7 +263,7 @@ def test_pinned_workers_re_estimate_the_trial_count(
     )
     assert layout == Layout(units=3, workers=6)
     assert seen[0]["num_workers"] == 6
-    assert seen[0]["fixed_ram_mb"] == pytest.approx(500.0)
+    assert seen[0]["cost"].fixed_ram_mb == pytest.approx(500.0)
     assert layouts == []  # no joint optimisation when W is pinned
 
 

@@ -137,12 +137,19 @@ def _individual_columns() -> list[str]:
     workloads and executors declare about a single job spliced after its
     identity and before its measurements."""
     from fugue.core.workloads import recorded_job_columns as workload_job_columns
+    from fugue.helpers.registry import ordered_union
     from fugue.strategies import recorded_job_columns as executor_job_columns
 
-    declared = workload_job_columns()
-    declared += [c for c in executor_job_columns() if c not in declared]
+    declared = ordered_union([workload_job_columns(), executor_job_columns()])
     cut = INDIVIDUAL_COLUMNS.index("total_time_s")
     return INDIVIDUAL_COLUMNS[:cut] + declared + INDIVIDUAL_COLUMNS[cut:]
+
+
+def reserved_group_columns() -> set[str]:
+    """Every group column the tool fills itself, whatever the experiment says."""
+    from fugue.strategies import recorded_columns
+
+    return set(_SHARED_GROUP_COLUMNS) | set(recorded_columns())
 
 
 def _group_columns(experiment: tuple[str, ...] = ()) -> list[str]:
@@ -194,6 +201,14 @@ def _sync_header(path: Path, columns: list[str]) -> list[str]:
 
     if not existing:
         return list(columns)
+
+    if "unn_features" in existing and "features" not in existing:
+        # Renamed before the redesign; the migration that copied it over is
+        # gone. Refuse rather than rewrite the file with `features` blank.
+        raise ValueError(
+            f"{path} has the old 'unn_features' column: rename it to "
+            "'features' in the header before appending to it"
+        )
 
     if set(columns) <= set(existing):
         return existing
@@ -333,8 +348,11 @@ class RunRecord:
             row[column] = env.get(column, "")
         return row
 
-    def job_row(self, result: dict[str, Any]) -> dict[str, Any]:
-        """The ``master_individual.csv`` row of one job.
+    def job_row(
+        self, result: dict[str, Any], columns: list[str] | None = None
+    ) -> dict[str, Any]:
+        """The ``master_individual.csv`` row of one job, against ``columns``
+        (the per-job schema, worked out here when not given).
 
         The columns a workload or a strategy declares for a single job are read
         from the result first and from its ``extra`` second: the workload knows
@@ -352,21 +370,17 @@ class RunRecord:
             "gpu_name": result.get("env", {}).get("gpu_name", ""),
         }
         extra = result.get("extra") or {}
-        for column in _individual_columns():
-            if column not in INDIVIDUAL_COLUMNS and column not in result:
+        shared = set(INDIVIDUAL_COLUMNS)
+        for column in columns or _individual_columns():
+            if column not in shared and column not in result:
                 row[column] = extra.get(column)
         return row
-
-    def write(self) -> None:
-        """Append every job row, then the group row, and any GPU samples."""
-        self.write_jobs()
-        self.write_group()
 
     def write_jobs(self) -> None:
         path = paths.runs_dir() / "master_individual.csv"
         columns = _individual_columns()
         for result in self.jobs:
-            _append_row(path, columns, self.job_row(result))
+            _append_row(path, columns, self.job_row(result, columns))
             save_gpu_samples(result, self.group_id)
 
     def write_group(self) -> None:

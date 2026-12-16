@@ -29,7 +29,7 @@ already recorded under the old name.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from fugue.core.options import Features, Flag
@@ -79,15 +79,9 @@ class Strategy:
     #: (the baseline) or all at once (the unified model) -- and the group's is
     #: the largest any job recorded.
     process_per_job: ClassVar[bool] = False
-    #: Accepts ``--scheduler``; sweeping it for anything else duplicates runs.
-    #: The choices themselves live in ``options["scheduler"]`` — slug to display
-    #: name — so the CLI, the tables and the legend all read one list.
-    supports_scheduler: ClassVar[bool] = False
     #: The switches this strategy exposes through ``--features``, in the
     #: order its signature lists them. Empty when it has no optional behaviour.
     features: ClassVar[tuple[Flag, ...]] = ()
-    #: Whether it declares any switch. Derived.
-    has_features: ClassVar[bool] = False
     #: Columns this strategy writes into ``master_groups.csv`` beyond the ones
     #: every run has. The schema is the union of what is registered — a column
     #: nobody else can produce does not belong in everybody's header.
@@ -96,14 +90,22 @@ class Strategy:
     #: ones every job has — what its own machinery did with one job. Filled
     #: from the per-job result dict; see ``helpers.artifacts.RunRecord.job_row``.
     records_job: ClassVar[tuple[str, ...]] = ()
+    #: Choices of the options this strategy takes, by option: for
+    #: ``"scheduler"``, slug to display name, so the CLI, the tables and the
+    #: legend all read one list. A strategy that does not list an option does
+    #: not take it: sweeping ``--scheduler`` for it would duplicate runs.
     options: ClassVar[dict[str, Any]] = {}
+    #: ``"module:function"`` (or the function) that records, once before a
+    #: campaign starts, whatever :attr:`teardown` will need to put back:
+    #: ``prepare(gpu_index) -> state``. The state is opaque to the campaign,
+    #: kept by slug and handed back. Empty when the teardown needs nothing.
+    prepare: ClassVar[str | Callable[..., Any]] = ""
     #: ``"module:function"`` (or the function) that undoes what a run of this
     #: strategy leaves on the machine when its cell is killed before it can
-    #: clean up: called as ``teardown(gpu_index, mode_before)``, where
-    #: ``mode_before`` is the GPU's compute mode before the campaign started.
-    #: It must be a no-op when there is nothing to undo — the campaign calls
-    #: every declared one after a killed cell. Empty when nothing outlives a
-    #: run (MPS's daemon and compute mode do).
+    #: clean up: ``teardown(gpu_index, state)``, with what :attr:`prepare`
+    #: returned (None without one). It must be a no-op when there is nothing
+    #: to undo — the campaign calls every declared one after a killed cell.
+    #: Empty when nothing outlives a run (MPS's daemon and compute mode do).
     teardown: ClassVar[str | Callable[..., None]] = ""
     #: ``"module:function"`` (or the function) that ``fugue profile`` calls to
     #: measure what this strategy costs beyond a plain training process, as
@@ -116,7 +118,11 @@ class Strategy:
         super().__init_subclass__(**kwargs)
         if "parallel" not in cls.__dict__:
             cls.parallel = not cls.baseline
-        cls.has_features = bool(cls.features)
+
+    @classmethod
+    def takes(cls, option: str) -> bool:
+        """Whether this strategy takes ``option`` (it lists its choices)."""
+        return bool(cls.options.get(option))
 
     @classmethod
     def effective(cls, opts: RunOptions) -> Features:
@@ -147,11 +153,9 @@ class Strategy:
 
     @classmethod
     def load_trainer(cls) -> type[Trainer]:
-        """The trainer class, imported on first use, told which strategy it
-        belongs to."""
+        """The trainer class, imported on first use, its overrides checked."""
         trainer: type[Trainer] = resolve(cls.trainer)
         check_reasons(trainer)
-        trainer.strategy = cls
         return trainer
 
 
@@ -180,7 +184,9 @@ def check_reasons(trainer: type[Trainer]) -> None:
 
 #: Every registered strategy, by slug, in registration order — the order of
 #: the ``--exec`` choices.
-STRATEGIES: Registry[type[Strategy]] = Registry("executor")
+#: Matched exactly, not lower-cased: a slug is the ``executor`` column and
+#: ``--resume`` compares it as written.
+STRATEGIES: Registry[type[Strategy]] = Registry("executor", normalize=str)
 
 
 def register_strategy[S: type[Strategy]](cls: S) -> S:
@@ -224,18 +230,12 @@ def slug_for(cls: type) -> str:
 
 def recorded_columns() -> list[str]:
     """Every extra column the registered executors write, in registry order."""
-    columns: list[str] = []
-    for strategy in STRATEGIES.values():
-        columns += [c for c in strategy.records if c not in columns]
-    return columns
+    return STRATEGIES.union("records")
 
 
 def recorded_job_columns() -> list[str]:
     """Every per-job column the registered executors write, in registry order."""
-    columns: list[str] = []
-    for strategy in STRATEGIES.values():
-        columns += [c for c in strategy.records_job if c not in columns]
-    return columns
+    return STRATEGIES.union("records_job")
 
 
 def default_scheduler(slug: str) -> str:
@@ -247,16 +247,13 @@ def default_scheduler(slug: str) -> str:
     wrote it into the CSV.
     """
     strategy = get_strategy(slug)
-    options = (
-        strategy.options.get("scheduler", {}) if strategy.supports_scheduler else {}
-    )
-    return next(iter(options), "")
+    return next(iter(strategy.options.get("scheduler", {})), "")
 
 
 def scheduler_choices() -> dict[str, str]:
     """Scheduler slug → display name, across every strategy that takes one."""
     choices: dict[str, str] = {}
-    for strategy in STRATEGIES.where(supports_scheduler=True):
+    for strategy in STRATEGIES.values():
         choices.update(strategy.options.get("scheduler", {}))
     return choices
 
@@ -275,15 +272,25 @@ def parallel_slugs() -> list[str]:
 
 def feature_strategies() -> list[type[Strategy]]:
     """Every strategy that declares optional behaviour, in registry order."""
-    return STRATEGIES.where(has_features=True)
+    return [s for s in STRATEGIES.values() if s.features]
 
 
-def release_gpu(gpu_index: int, mode_before: str | None) -> None:
+def prepare_gpu(gpu_index: int) -> dict[str, Any]:
+    """Run every declared :attr:`Strategy.prepare`, once before a campaign:
+    each strategy's state, by slug, for :func:`release_gpu` to hand back."""
+    return {
+        strategy.slug: resolve(strategy.prepare)(gpu_index)
+        for strategy in STRATEGIES.values()
+        if strategy.prepare
+    }
+
+
+def release_gpu(gpu_index: int, states: Mapping[str, Any] | None = None) -> None:
     """Run every declared :attr:`Strategy.teardown`: what the campaign calls
     after a cell it had to kill, which could not clean up after itself."""
     for strategy in STRATEGIES.values():
         if strategy.teardown:
-            resolve(strategy.teardown)(gpu_index, mode_before)
+            resolve(strategy.teardown)(gpu_index, (states or {}).get(strategy.slug))
 
 
 def build_dispatcher(slug: str, opts: RunOptions | None = None) -> Dispatcher:
@@ -299,9 +306,9 @@ def build_dispatcher(slug: str, opts: RunOptions | None = None) -> Dispatcher:
         "vram_safety": opts.vram_safety,
         "ram_safety": opts.ram_safety,
     }
-    if strategy.supports_scheduler:
+    if strategy.takes("scheduler"):
         kwargs["scheduler"] = opts.scheduler or default_scheduler(slug)
-    if strategy.has_features:
+    if strategy.features:
         kwargs["features"] = opts.replace(executor=slug).effective_features
     dispatcher = strategy.load()(**kwargs)
     # The slug that was asked for, which is not always the one the class
@@ -334,6 +341,7 @@ class MPS(Strategy):
     dispatcher = "fugue.strategies.mps:MPSDispatcher"
     trainer = "fugue.strategies.mps:MPSTrainer"
     process_per_job = True
+    prepare = "fugue.strategies.mps:gpu_state"
     teardown = "fugue.strategies.mps:release_gpu"
 
 
@@ -343,7 +351,6 @@ class Ray(Strategy):
     label = "Ray"
     dispatcher = "fugue.strategies.ray:RayDispatcher"
     trainer = "fugue.strategies.ray:RayTrainer"
-    supports_scheduler = True
     process_per_job = True
     measure = "fugue.strategies.ray:measure"
     records = ("scheduler", "head_overhead_mb")

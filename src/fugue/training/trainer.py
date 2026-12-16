@@ -27,7 +27,7 @@ from __future__ import annotations
 import contextlib
 import os
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 import torch
@@ -52,7 +52,7 @@ from fugue.training.callbacks import (
 from fugue.training.worker import bootstrap
 
 if TYPE_CHECKING:
-    from fugue.strategies.catalog import Strategy
+    pass
 
 
 # ── What travels to the process that trains ──────────────────────────────────
@@ -89,8 +89,8 @@ class JobSpec:
     #: strategy; ``--keep-last-batch`` turns it off.
     drop_last: bool = True
     #: Max L2 norm of the gradient, clipped before each optimizer step; None
-    #: leaves it alone. Only a recipe that needs it sets it (E17's transformer:
-    #: SGD at lr 5.0 diverges without it).
+    #: leaves it alone. Only a recipe that needs it sets it (a transformer on
+    #: SGD at a high learning rate diverges without it).
     grad_clip: float | None = None
     #: What the workload that built this job wants recorded about it, as pairs
     #: rather than a dict: this dataclass is frozen and travels to spawned
@@ -143,11 +143,25 @@ class UnitOptions:
         monitor_gpu: Sample the device over each job's training. Only a
             strategy that trains one job at a time can attribute the device
             to a job; the others sample it once for the whole group.
+        deterministic: Deterministic kernels instead of cuDNN benchmark mode.
+        intraop_threads: torch's intra-op thread count. A Ray worker gets one
+            thread from its ``num_cpus`` and an MPS client torch's default,
+            so carrying the launching process's number is what makes every
+            strategy train with the same one.
+
+    The last two default to what the process building the options is set to:
+    the launching process, where the CLI chose them (``--deterministic``) and
+    nothing has changed the thread count yet. A worker that rebuilds them
+    from a dict gets the launching process's values with the rest.
     """
 
     gpu_index: int = 0
     num_workers: int | None = None
     monitor_gpu: bool = False
+    deterministic: bool = field(
+        default_factory=lambda: bool(torch.backends.cudnn.deterministic)
+    )
+    intraop_threads: int = field(default_factory=torch.get_num_threads)
 
 
 @dataclass
@@ -202,15 +216,11 @@ class Trainer:
     #: Checked against :meth:`overridden` when the trainer is loaded.
     reasons: ClassVar[dict[str, str]] = {}
 
-    #: The strategy declaration this trainer belongs to, set when the catalog
-    #: loads it. None for a trainer constructed on its own.
-    strategy: ClassVar[type[Strategy] | None] = None
-
     def __init__(
         self, opts: UnitOptions | None = None, callbacks: Sequence[Callback] = ()
     ) -> None:
         self.opts = opts or UnitOptions()
-        self.device, self.device_type = bootstrap(self.opts.gpu_index)
+        self.device, self.device_type = bootstrap(self.opts)
         # One worker per CPU when nobody planned a layout (a trainer driven
         # directly); every strategy passes the count it planned.
         self.num_workers = (
@@ -493,6 +503,31 @@ def evaluate_model(
         return get_task(task).evaluate(model, loader, device)
 
 
+class CachingTrainer(Trainer):
+    """A trainer that keeps every dataset it loads, for one that trains
+    several jobs in one process (a Ray actor, a unified-model bucket).
+
+    Still an override of ``load_data``: each subclass says in ``reasons``
+    why keeping them is part of its design.
+    """
+
+    def __init__(
+        self, opts: UnitOptions | None = None, callbacks: Sequence[Callback] = ()
+    ) -> None:
+        super().__init__(opts, callbacks)
+        self._datasets: dict[str, DatasetBundle] = {}
+
+    def load_data(self, job: JobSpec) -> DatasetBundle:
+        if job.dataset not in self._datasets:
+            self._datasets[job.dataset] = Registries.get_dataset(job.dataset)
+        return self._datasets[job.dataset]
+
+
+def make_scaler(job: JobSpec, device: torch.device) -> torch.amp.GradScaler | None:
+    """The AMP gradient scaler a job trains with, or None without AMP on CUDA."""
+    return torch.amp.GradScaler("cuda") if (job.amp and device.type == "cuda") else None
+
+
 def make_optimizer(
     job: JobSpec,
     model: nn.Module,
@@ -502,9 +537,7 @@ def make_optimizer(
     opt = build_optimizer(
         job.optimizer, model.parameters(), lr=job.lr, **dict(job.optimizer_kwargs)
     )
-    scaler = (
-        torch.amp.GradScaler("cuda") if (job.amp and device.type == "cuda") else None
-    )
+    scaler = make_scaler(job, device)
     crit: nn.Module = get_task(job.task).criterion()
     return opt, scaler, crit
 

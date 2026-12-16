@@ -96,7 +96,6 @@ def test_two_specs_sharing_a_class_keep_their_own_slugs(monkeypatch) -> None:
         label = "Ray (ASHA)"
         dispatcher = "fugue.strategies.ray:RayDispatcher"
         trainer = "fugue.strategies.ray:RayTrainer"
-        supports_scheduler = True
         options = {"scheduler": {"asha": "ASHA"}}
         records = ("scheduler",)
 
@@ -192,3 +191,39 @@ def test_the_documented_header_is_still_the_written_one() -> None:
     )
     assert proc.returncode == 0, proc.stderr
     assert int(proc.stdout.strip()) == int(documented.group(1))
+
+
+# ── Review of the redesign (#88–#96) ─────────────────────────────────────────
+
+
+def test_a_record_must_map_columns_to_values() -> None:
+    from fugue.helpers.experiments import recorded_fields
+
+    assert recorded_fields({"record": {"size": "medium"}}) == {"size": "medium"}
+    with pytest.raises(ValueError, match="must map column to value"):
+        recorded_fields({"record": ["size"]})
+
+
+@pytest.mark.parametrize("column", ["K", "T_group", "scheduler", "gpu_name"])
+def test_a_record_cannot_overwrite_a_column_the_tool_writes(column: str) -> None:
+    from fugue.helpers.experiments import recorded_fields
+
+    with pytest.raises(ValueError, match="cannot name columns the tool writes"):
+        recorded_fields({"record": {column: "x"}})
+
+
+def test_strategy_slugs_are_matched_exactly() -> None:
+    """A slug is the `executor` column; `--exec MP` must not record `mp`
+    under a cell that says `MP`, which --resume would never find."""
+    from fugue.strategies.catalog import STRATEGIES
+
+    assert "mp" in STRATEGIES
+    assert "MP" not in STRATEGIES
+
+
+def test_a_csv_with_the_old_features_column_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "master_groups.csv"
+    path.write_text("group_id,unn_features\ng1,vf:1\n")
+    with pytest.raises(ValueError, match="unn_features"):
+        artifacts._sync_header(path, ["group_id", "features"])
+    assert path.read_text() == "group_id,unn_features\ng1,vf:1\n"

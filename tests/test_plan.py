@@ -15,7 +15,7 @@ import pytest
 import fugue.profiling.sim_layouts as sim
 from fugue.helpers.layout import Budget, HardwareBudget, Layout
 from fugue.helpers.splitting import SplitSpec
-from fugue.strategies import STRATEGIES, build_dispatcher, release_gpu
+from fugue.strategies import STRATEGIES, build_dispatcher, prepare_gpu, release_gpu
 from fugue.strategies import catalog as reg
 
 PROFILE = {
@@ -169,15 +169,18 @@ def test_release_gpu_runs_every_declared_teardown(scratch_catalog: None) -> None
         label = "Owning"
         dispatcher = "fugue.strategies.sequential:SequentialDispatcher"
         trainer = "fugue.strategies.sequential:SequentialTrainer"
-        teardown = staticmethod(lambda gpu, mode: calls.append((gpu, mode)))
+        prepare = staticmethod(lambda gpu: f"state of {gpu}")
+        teardown = staticmethod(lambda gpu, state: calls.append((gpu, state)))
 
     for slug, strategy in list(reg.STRATEGIES.items()):
-        if slug != "owning_for_test" and strategy.teardown:
+        if slug != "owning_for_test" and (strategy.teardown or strategy.prepare):
             reg.STRATEGIES._entries[slug] = type(
-                strategy.__name__, (strategy,), {"teardown": ""}
+                strategy.__name__, (strategy,), {"teardown": "", "prepare": ""}
             )
-    release_gpu(1, "DEFAULT")
-    assert calls == [(1, "DEFAULT")]
+    states = prepare_gpu(1)
+    assert states == {"owning_for_test": "state of 1"}
+    release_gpu(1, states)
+    assert calls == [(1, "state of 1")]
 
 
 def test_mps_declares_its_teardown() -> None:
@@ -185,6 +188,7 @@ def test_mps_declares_its_teardown() -> None:
     from fugue.strategies import mps
 
     assert resolve(reg.get_strategy("mp").teardown) is mps.release_gpu
+    assert resolve(reg.get_strategy("mp").prepare) is mps.gpu_state
 
 
 def test_the_campaign_releases_through_the_catalog(

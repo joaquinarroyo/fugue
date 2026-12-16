@@ -132,7 +132,7 @@ def test_listing_the_optimizers_costs_no_torch() -> None:
     registers an optimizer of its own imports this module to do it, which is
     why it matters that the module is cheap."""
     loaded, _ = _torch_free(
-        "from fugue.helpers.optimizers import optimizer_slugs\n"
-        "assert optimizer_slugs() == ['sgd', 'adam', 'adamw']"
+        "from fugue.helpers.optimizers import OPTIMIZERS\n"
+        "assert OPTIMIZERS.names() == ['sgd', 'adam', 'adamw']"
     )
     assert not loaded

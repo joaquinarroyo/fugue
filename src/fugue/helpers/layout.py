@@ -22,7 +22,7 @@ from __future__ import annotations
 import math
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from fugue.helpers.safety import DEFAULT_SAFETY
@@ -128,7 +128,6 @@ class ProfileBudget:
             head node), as the strategy declares it from ``_host``.
         fixed_vram_mb: VRAM the group needs once, beyond its units (MPS's
             server), as the strategy declares it from ``_host``.
-        host: The whole ``_host`` section.
     """
 
     vram_mb: float
@@ -138,7 +137,6 @@ class ProfileBudget:
     worker_ram_mb: float
     fixed_ram_mb: float = 0.0
     fixed_vram_mb: float = 0.0
-    host: Mapping[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -209,66 +207,39 @@ class Budget:
 
 
 def estimate_max_parallel(
-    vram_mb: float,
-    ram_mb: float,
-    num_workers: int,
-    gpu_index: int,
     *,
-    process_vram_mb: float,
-    worker_ram_mb: float,
-    fixed_ram_mb: float = 0.0,
-    fixed_vram_mb: float = 0.0,
-    ram_safety: float = DEFAULT_SAFETY,
-    vram_safety: float = DEFAULT_SAFETY,
-    verbose: bool = True,
-    _cached_ram: float | None = None,
-    _cached_vram: float | None = None,
-    _cached_cpus: int | None = None,
-    ram_marginal_mb: float | None = None,
-    floor_at_one: bool = True,
+    cost: ProfileBudget,
+    hardware: HardwareBudget,
+    num_workers: int,
+    vram_mb: float | None = None,
+    gpu_index: int = 0,
     loaders_per_unit: int = 1,
-    main_process_cores: float = MAIN_PROCESS_CORES,
-    worker_cores: float = WORKER_CORES,
-    oversubscription: float = OVERSUBSCRIPTION,
+    floor_at_one: bool = True,
+    verbose: bool = True,
 ) -> int:
     """
     Estimate the maximum number of concurrent units the machine can hold without OOM.
     Considers CPU cores, RAM, and VRAM bottlenecks.
 
-    A unit costs, in VRAM, its tensors (``vram_mb``) plus what its process
-    holds outside PyTorch's allocator (``process_vram_mb``): the CUDA context,
+    A unit costs, in VRAM, its tensors (``vram_mb``, the profile's unless a
+    unit holding several jobs overrides it) plus what its process holds
+    outside PyTorch's allocator (``cost.process_vram_mb``): the CUDA context,
     loaded modules, library handles. The same rule for every strategy; which
     figure applies is the strategy's to say, from the profile.
 
-    When ram_marginal_mb is provided and less than ram_mb, uses a two-value
-    model: first unit pays ram_mb (cold page-cache), subsequent units pay
-    ram_marginal_mb (warm).  N = 1 + floor((usable - first) / marginal).
-    Otherwise falls back to the uniform model: N = usable / ram_mb.
+    When ``cost.ram_marginal_mb`` is given and less than ``cost.ram_mb``, uses
+    a two-value model: the first unit pays ``ram_mb`` (cold page-cache), the
+    others ``ram_marginal_mb`` (warm). N = 1 + floor((usable - first) /
+    marginal). Otherwise the uniform model: N = usable / ram_mb.
 
     Args:
-        vram_mb: Tensor VRAM per unit (profile ``vram_mb``)
-        ram_mb: RAM per unit — first-process cost (cold page-cache)
-        num_workers: DataLoader workers per loader
-        gpu_index: CUDA device ordinal
-        process_vram_mb: Non-allocator VRAM per unit, from the profile. The
-            strategy picks the field (eager or compiled, or its own if it
-            overrides the hook); there is no default, so a caller cannot
-            forget it.
-        worker_ram_mb: Host RAM per DataLoader worker process, from the profile
-        fixed_ram_mb: RAM the group needs once, beyond its units (Ray's head
-            node). From the profile, via the strategy.
-        fixed_vram_mb: VRAM the group needs once, beyond its units (MPS's
-            server). From the profile, via the strategy.
-        ram_safety: Fraction of available RAM to consider usable
-            (``--ram-safety``; default :data:`helpers.safety.DEFAULT_SAFETY`)
-        vram_safety: Fraction of free VRAM to consider usable
-            (``--vram-safety``; same default)
-        verbose: Print per-limit breakdown (set False when called in a sweep loop)
-        _cached_ram: Pre-read available RAM in MB (skips /proc/meminfo read)
-        _cached_vram: Pre-read free VRAM in MB (skips NVML call)
-        _cached_cpus: Pre-read CPU count (skips os.cpu_count())
-        ram_marginal_mb: Marginal RAM per additional unit (warm page-cache).
-            When None or >= ram_mb, falls back to uniform model.
+        cost: What one unit costs, from the profile (see :class:`ProfileBudget`).
+            What the group needs once (``fixed_ram_mb``, ``fixed_vram_mb``) is
+            subtracted before dividing.
+        hardware: What there is to spend, the safety fractions and the CPU
+            model. A RAM or VRAM figure it could not read (None) is read
+            again here, from this machine.
+        num_workers: DataLoader workers per loader.
         loaders_per_unit: DataLoaders each unit feeds, each with ``num_workers``
             workers. One for a process per job (MPS, Ray); the unified model's
             single process feeds one per data partition it trains on. Workers
@@ -277,17 +248,23 @@ def estimate_max_parallel(
             wants. Pass False to let the answer reach 0, which is the only
             way to learn that not even one job fits — `optimize_cluster_layout`
             needs that to tell a worker count that fits from one that does not.
-        main_process_cores, worker_cores, oversubscription: The CPU model
-            (see the module constants).
+        verbose: Print per-limit breakdown (False in a sweep loop).
     Returns:
         Maximum number of concurrent units (0 only when floor_at_one is False)
     """
+    vram_mb = cost.vram_mb if vram_mb is None else vram_mb
+    ram_mb, ram_marginal_mb = cost.ram_mb, cost.ram_marginal_mb
+    process_vram_mb, worker_ram_mb = cost.process_vram_mb, cost.worker_ram_mb
+    fixed_ram_mb, fixed_vram_mb = cost.fixed_ram_mb, cost.fixed_vram_mb
+    ram_safety, vram_safety = hardware.ram_safety, hardware.vram_safety
+    main_process_cores = hardware.main_process_cores
+    worker_cores = hardware.worker_cores
+    oversubscription = hardware.oversubscription
     limits: list[int] = []
     reasons: list[str] = []
 
     # 1. CPU limit (see the module constants).
-    cpus = _cached_cpus if _cached_cpus is not None else os.cpu_count()
-    assert cpus is not None
+    cpus = hardware.cpus
     loaders = max(1, loaders_per_unit)
     eff_cores_per_job = (
         main_process_cores + 2 * max(num_workers, 0) * worker_cores * loaders
@@ -307,7 +284,9 @@ def estimate_max_parallel(
     )
 
     # 2. RAM limit
-    avail_ram = _cached_ram if _cached_ram is not None else get_available_ram_mb()
+    avail_ram = (
+        hardware.ram_mb if hardware.ram_mb is not None else get_available_ram_mb()
+    )
     if avail_ram is not None:
         usable_ram = (avail_ram - fixed_ram_mb) * ram_safety
         # train+val loaders, per loader the unit feeds
@@ -345,12 +324,12 @@ def estimate_max_parallel(
         limits.append(ram_limit)
 
     # 3. VRAM limit
-    if _cached_vram is not None:
-        free_vram: float | None = _cached_vram
+    if hardware.vram_mb is not None:
+        free_vram: float | None = hardware.vram_mb
     else:
-        from fugue.helpers import hardware
+        from fugue.helpers import hardware as nvml
 
-        free_vram = hardware.get_free_vram_mb(gpu_index)
+        free_vram = nvml.get_free_vram_mb(gpu_index)
     if free_vram is not None:
         usable_vram = (free_vram - fixed_vram_mb) * vram_safety
         vram_per_job = vram_mb + process_vram_mb
@@ -375,21 +354,14 @@ def estimate_max_parallel(
 
 
 def optimize_cluster_layout(
-    vram_mb: float,
-    ram_mb: float,
-    gpu_index: int,
     *,
-    process_vram_mb: float,
-    worker_ram_mb: float,
-    fixed_ram_mb: float = 0.0,
-    fixed_vram_mb: float = 0.0,
-    ram_safety: float = DEFAULT_SAFETY,
-    vram_safety: float = DEFAULT_SAFETY,
+    cost: ProfileBudget,
+    hardware: HardwareBudget,
+    vram_mb: float | None = None,
+    gpu_index: int = 0,
     max_jobs: int | None = None,
-    ram_marginal_mb: float | None = None,
-    hardware: HardwareBudget | None = None,
-    verbose: bool = True,
     loaders_per_unit: int = 1,
+    verbose: bool = True,
 ) -> Layout:
     """
     Find the optimal (concurrent_units, num_workers) layout for the hardware.
@@ -405,29 +377,21 @@ def optimize_cluster_layout(
     ties by maximising num_workers (I/O throughput).
 
     Args:
-        vram_mb: Tensor VRAM per concurrent unit (from the profile)
-        ram_mb: RAM per concurrent unit (strategy-specific — subprocess for MPS, actor for Ray)
-        gpu_index: CUDA device ordinal
-        process_vram_mb, worker_ram_mb, fixed_ram_mb, fixed_vram_mb,
-        ram_safety, vram_safety: See
-            :func:`estimate_max_parallel`. All from the profile.
+        cost, hardware, vram_mb, gpu_index: See :func:`estimate_max_parallel`.
+            ``hardware`` may describe another box: that is how ``fugue
+            simulate`` asks what layout these profiles would give there,
+            without a copy of this function. Its CPU model is the one charged.
         max_jobs: Hard cap on concurrent units (e.g. K, the number of actual jobs in the
             group). When set, the search re-optimises worker count for this cap so that
             spare RAM/CPU headroom is allocated to DataLoader workers instead of being
             wasted on phantom extra units.
         loaders_per_unit: DataLoaders each unit feeds; ``workers`` is then per
             loader. See :func:`estimate_max_parallel`.
-        hardware: Budget to plan against. Defaults to what this machine reports.
-            Passing one is how ``fugue simulate`` asks "what layout would these
-            profiles give on that box" without having to be on it — and why the
-            simulator does not need its own copy of this function. Its CPU
-            model is the one charged.
 
     Returns:
         The :class:`Layout`: ``units`` at once, ``workers`` per loader.
     """
-    # Read the hardware once — it does not change within the sweep loop.
-    budget = hardware or HardwareBudget.measured(gpu_index)
+    budget = hardware
 
     best = (1, 0)
     fits = False
@@ -438,26 +402,14 @@ def optimize_cluster_layout(
     # and processes add up to is the CPU and RAM terms' business.
     for w in range(budget.cpus + 1):
         hw_jobs = estimate_max_parallel(
-            vram_mb=vram_mb,
-            ram_mb=ram_mb,
+            cost=cost,
+            hardware=budget,
             num_workers=w,
+            vram_mb=vram_mb,
             gpu_index=gpu_index,
-            process_vram_mb=process_vram_mb,
-            worker_ram_mb=worker_ram_mb,
-            fixed_ram_mb=fixed_ram_mb,
-            fixed_vram_mb=fixed_vram_mb,
-            ram_safety=ram_safety,
-            vram_safety=vram_safety,
-            verbose=False,
-            _cached_ram=budget.ram_mb,
-            _cached_vram=budget.vram_mb,
-            _cached_cpus=budget.cpus,
-            ram_marginal_mb=ram_marginal_mb,
-            floor_at_one=False,
             loaders_per_unit=loaders_per_unit,
-            main_process_cores=budget.main_process_cores,
-            worker_cores=budget.worker_cores,
-            oversubscription=budget.oversubscription,
+            floor_at_one=False,
+            verbose=False,
         )
         # A worker count that does not leave room for a single job is not a
         # layout, and the floored estimate could not say so: it reported 1
@@ -552,42 +504,23 @@ def plan_units(
     vram = budget.vram_mb if vram_mb is None else vram_mb
     if num_workers is not None:
         jobs = estimate_max_parallel(
-            vram_mb=vram,
-            ram_mb=budget.ram_mb,
+            cost=budget,
+            hardware=hardware,
             num_workers=num_workers,
+            vram_mb=vram,
             gpu_index=gpu_index,
-            process_vram_mb=budget.process_vram_mb,
-            worker_ram_mb=budget.worker_ram_mb,
-            fixed_ram_mb=budget.fixed_ram_mb,
-            fixed_vram_mb=budget.fixed_vram_mb,
-            ram_safety=hardware.ram_safety,
-            vram_safety=hardware.vram_safety,
-            ram_marginal_mb=budget.ram_marginal_mb,
-            verbose=verbose,
-            _cached_ram=hardware.ram_mb,
-            _cached_vram=hardware.vram_mb,
-            _cached_cpus=hardware.cpus,
             loaders_per_unit=loaders,
-            main_process_cores=hardware.main_process_cores,
-            worker_cores=hardware.worker_cores,
-            oversubscription=hardware.oversubscription,
+            verbose=verbose,
         )
         if max_jobs is not None:
             jobs = min(jobs, max_jobs)
         return Layout(units=jobs, workers=num_workers)
     return optimize_cluster_layout(
-        vram_mb=vram,
-        ram_mb=budget.ram_mb,
-        gpu_index=gpu_index,
-        process_vram_mb=budget.process_vram_mb,
-        worker_ram_mb=budget.worker_ram_mb,
-        fixed_ram_mb=budget.fixed_ram_mb,
-        fixed_vram_mb=budget.fixed_vram_mb,
-        ram_safety=hardware.ram_safety,
-        vram_safety=hardware.vram_safety,
-        max_jobs=max_jobs,
-        ram_marginal_mb=budget.ram_marginal_mb,
+        cost=budget,
         hardware=hardware,
-        verbose=verbose,
+        vram_mb=vram,
+        gpu_index=gpu_index,
+        max_jobs=max_jobs,
         loaders_per_unit=loaders,
+        verbose=verbose,
     )

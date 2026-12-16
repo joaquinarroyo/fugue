@@ -94,9 +94,18 @@ def recorded_fields(config: dict[str, Any]) -> dict[str, Any]:
     experiments that declare it, blank in the others.
     """
     record = config.get("record") or {}
-    if not isinstance(record, dict):
+    if not isinstance(record, dict) or not all(isinstance(k, str) for k in record):
         raise ValueError(
             f"an experiment's 'record' must map column to value, got {record!r}"
+        )
+    # A label must not land on a column the tool fills itself: it would
+    # overwrite the measurement (K, T_group) or put a column in the header
+    # twice (a strategy's own, such as scheduler).
+    from fugue.helpers.artifacts import reserved_group_columns
+
+    if taken := sorted(set(record) & reserved_group_columns()):
+        raise ValueError(
+            f"an experiment's 'record' cannot name columns the tool writes: {taken}"
         )
     return dict(record)
 

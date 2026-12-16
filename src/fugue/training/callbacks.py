@@ -9,8 +9,8 @@ Two kinds of thing live here.
   The epoch loop (:meth:`Trainer.train_epochs`, and the unified model's
   round-robin) drives them; they are functions, not observers, because where
   they start and stop *is* the measurement.
-* **Observers** (:class:`Callback`) — the GPU monitor, Ray Tune's per-epoch
-  report. They are told when training begins, after each epoch and when the
+* **Observers** (:class:`Callback`) — the GPU monitor here, and a strategy's
+  own (Ray Tune's per-epoch report lives with the Ray strategy). They are told when training begins, after each epoch and when the
   clock stops, and run outside the clock and outside the memory window: a
   pruning scheduler's validation is its input, not the workload.
 """
@@ -154,55 +154,3 @@ class GPUMonitorCallback(Callback):
     @property
     def samples(self) -> list[dict[str, Any]]:
         return self.monitor.samples
-
-
-class TuneReport(Callback):
-    """Ray Tune's per-epoch report: validate, and hand the figures to the
-    scheduler so it can stop the trials going worse.
-
-    Only a scheduler that prunes reads it. FIFO lets every trial finish, so
-    its trials evaluate once at the end, like seq, mp and the unified model.
-    """
-
-    per_epoch = True
-
-    def on_epoch_end(
-        self,
-        trainer: Trainer,
-        state: JobState,
-        epoch: int,
-        elapsed_s: float,
-        steady_mb: float | None,
-    ) -> None:
-        val = trainer.evaluate(state, state.val_loader)
-        report_to_tune(
-            epoch,
-            elapsed_s,
-            steady_mb,
-            total_samples=state.train_size * (epoch + 1),
-            val_loss=val["loss"],
-            val_acc=val["acc"],
-        )
-
-
-def report_to_tune(
-    epoch: int,
-    elapsed_s: float,
-    steady_mb: float | None,
-    *,
-    total_samples: int,
-    **metrics: float | None,
-) -> None:
-    """One report to Ray Tune, in the shape ``RayDispatcher`` reads back."""
-    import ray.tune
-
-    ray.tune.report(
-        {
-            **metrics,
-            "epoch": epoch,
-            "total_time_s": elapsed_s,
-            "total_samples": total_samples,
-            "vram_steady_mb": steady_mb,
-            "pid": os.getpid(),
-        }
-    )

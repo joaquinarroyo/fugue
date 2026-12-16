@@ -76,11 +76,6 @@ def get_optimizer(slug: str) -> OptimizerSpec:
     return OPTIMIZERS.get(slug)
 
 
-def optimizer_slugs() -> list[str]:
-    """Every optimizer that can be asked for, built-in or from a plugin."""
-    return OPTIMIZERS.names()
-
-
 def build_optimizer(slug: str, params, lr: float, **kwargs) -> optim.Optimizer:
     """The per-job optimizer: one model, one learning rate."""
     return get_optimizer(slug).build(params, lr=lr, **kwargs)

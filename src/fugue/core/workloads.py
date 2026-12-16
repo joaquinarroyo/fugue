@@ -49,10 +49,7 @@ def recorded_job_columns() -> list[str]:
     does for groups: the schema is the union of what is registered, so a
     workload from a plugin gets its column without editing the writer.
     """
-    columns: list[str] = []
-    for cls in WORKLOADS.values():
-        columns += [c for c in cls.records if c not in columns]
-    return columns
+    return WORKLOADS.union("records")
 
 
 def workload_class(slug: str | None) -> type[WorkloadStrategy]:

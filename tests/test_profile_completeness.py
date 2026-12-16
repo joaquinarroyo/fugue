@@ -64,7 +64,6 @@ def _budget(process_vram_mb: float) -> ProfileBudget:
         ram_mb=1000.0,
         ram_marginal_mb=None,
         worker_ram_mb=200.0,
-        host=HOST,
     )
 
 
@@ -226,7 +225,7 @@ def test_the_unified_model_pays_its_process_vram_once(
     # One unit: the K sub-models' tensors, and one process's own VRAM.
     assert seen[0]["max_jobs"] == 1
     assert seen[0]["vram_mb"] == 4000.0
-    assert seen[0]["process_vram_mb"] == 500.0
+    assert seen[0]["cost"].process_vram_mb == 500.0
 
 
 def test_ray_charges_the_profiled_head_once_and_each_whole_actor() -> None:
@@ -304,8 +303,8 @@ def test_a_complete_profile_is_estimated(
     layout = MPSDispatcher().plan(_jobs(9), Budget(BOX))
     assert (layout.units, layout.workers) == (2, 4)
     # MPS clients pay the generic per-process cost.
-    assert seen[0]["process_vram_mb"] == 140.0
-    assert seen[0]["worker_ram_mb"] == 200.0
+    assert seen[0]["cost"].process_vram_mb == 140.0
+    assert seen[0]["cost"].worker_ram_mb == 200.0
     assert seen[0]["max_jobs"] == 9
 
 

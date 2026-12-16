@@ -145,7 +145,7 @@ def test_workers_do_not_outlive_the_group() -> None:
 def test_rays_sockets_fit_in_their_path(
     monkeypatch: pytest.MonkeyPatch, scratch: str, own: bool
 ) -> None:
-    from fugue.helpers.runtime_env import ray_session_dir
+    from fugue.strategies.ray import ray_session_dir
 
     monkeypatch.setenv("FUGUE_SCRATCH_DIR", scratch)
     path = str(ray_session_dir())

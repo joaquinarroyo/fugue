@@ -1,38 +1,48 @@
 """Tests for the concurrency estimator (helpers.layout) and helpers.hardware.
 
-These tests bypass NVML/proc reads via the ``_cached_*`` parameters so they
-run on any host (no GPU required).
+These tests pass the machine as a ``HardwareBudget`` instead of reading NVML
+and /proc, so they run on any host (no GPU required).
 """
 
 from __future__ import annotations
 
 import pytest
 
-from fugue.helpers import hardware, layout
+from fugue.helpers import hardware
 from fugue.helpers.hardware import HardwareInfo
 from fugue.helpers.layout import (
     HardwareBudget,
     Layout,
+    ProfileBudget,
     estimate_max_parallel,
     optimize_cluster_layout,
 )
 
 
-def _est(**kw: object) -> int:
-    defaults: dict[str, object] = {
+def _est(
+    *,
+    num_workers: int = 0,
+    free_ram: float = 10_000,
+    free_vram: float = 10_000,
+    cpus: int = 8,
+    **cost: float,
+) -> int:
+    """The estimate for one unit costing ``cost`` (profile fields) on a box
+    with ``free_ram`` / ``free_vram`` and ``cpus``."""
+    fields: dict[str, float | None] = {
         "vram_mb": 1000,
         "ram_mb": 1000,
-        "num_workers": 0,
-        "gpu_index": 0,
-        "verbose": False,
-        "_cached_ram": 10_000,
-        "_cached_vram": 10_000,
-        "_cached_cpus": 8,
+        "ram_marginal_mb": None,
         "process_vram_mb": 0.0,
         "worker_ram_mb": 200.0,
     }
-    defaults.update(kw)
-    return estimate_max_parallel(**defaults)  # type: ignore[arg-type]
+    fields.update(cost)
+    return estimate_max_parallel(
+        cost=ProfileBudget(**fields),  # type: ignore[arg-type]
+        hardware=HardwareBudget(cpus=cpus, ram_mb=free_ram, vram_mb=free_vram),
+        num_workers=num_workers,
+        verbose=False,
+    )
 
 
 def test_uniform_ram_model_basic() -> None:
@@ -53,7 +63,7 @@ def test_marginal_ram_unbinds_when_vram_high() -> None:
         vram_mb=10,  # essentially unconstrained
         ram_mb=2000,
         ram_marginal_mb=500,
-        _cached_vram=100_000,
+        free_vram=100_000,
     )
     # ram limit: 1 + floor((9500-2000)/500) = 1 + 15 = 16
     # cpu limit: floor(8*2/0.5) = 32. min=16
@@ -74,7 +84,7 @@ def test_dataloader_workers_consume_ram() -> None:
 
 def test_worker_ram_is_the_profiled_figure_not_a_constant() -> None:
     """RAM per worker comes from the caller (the profile's ``_host``)."""
-    vram_free = {"vram_mb": 10, "_cached_vram": 100_000, "_cached_cpus": 64}
+    vram_free = {"vram_mb": 10, "free_vram": 100_000, "cpus": 64}
     # usable 9500; per job 1000 + 1 worker x 2 loaders x W
     assert _est(num_workers=1, worker_ram_mb=250, **vram_free) == 6  # 9500/1500
     assert _est(num_workers=1, worker_ram_mb=1000, **vram_free) == 3  # 9500/3000
@@ -110,42 +120,38 @@ def test_the_overheads_have_no_defaults() -> None:
     """A caller cannot forget them and silently get zero."""
     import inspect
 
-    for fn in (estimate_max_parallel, optimize_cluster_layout):
-        params = inspect.signature(fn).parameters
-        for name in ("process_vram_mb", "worker_ram_mb"):
-            assert params[name].default is inspect.Parameter.empty, (fn, name)
+    params = inspect.signature(ProfileBudget).parameters
+    for name in ("process_vram_mb", "worker_ram_mb"):
+        assert params[name].default is inspect.Parameter.empty, name
 
 
-def test_optimize_cluster_layout_picks_best(monkeypatch) -> None:
-    # Stub the hardware reads so the sweep is deterministic.
-    monkeypatch.setattr(layout, "get_available_ram_mb", lambda: 16_000)
-    monkeypatch.setattr(hardware, "get_free_vram_mb", lambda gpu_index=0: 14_000)
-    monkeypatch.setattr(layout.os, "cpu_count", lambda: 8)
+def _cost(
+    vram_mb: float, ram_mb: float, process: float, worker: float
+) -> ProfileBudget:
+    return ProfileBudget(
+        vram_mb=vram_mb,
+        process_vram_mb=process,
+        ram_mb=ram_mb,
+        ram_marginal_mb=None,
+        worker_ram_mb=worker,
+    )
 
+
+def test_optimize_cluster_layout_picks_best() -> None:
     out = optimize_cluster_layout(
-        vram_mb=2000,
-        ram_mb=1000,
-        gpu_index=0,
-        process_vram_mb=150,
-        worker_ram_mb=200,
+        cost=_cost(2000, 1000, 150, 200),
+        hardware=HardwareBudget(cpus=8, ram_mb=16_000, vram_mb=14_000),
     )
     assert isinstance(out, Layout)
     assert out.units >= 1
     assert out.workers >= 0
 
 
-def test_optimize_cluster_layout_respects_max_jobs(monkeypatch) -> None:
-    monkeypatch.setattr(layout, "get_available_ram_mb", lambda: 32_000)
-    monkeypatch.setattr(hardware, "get_free_vram_mb", lambda gpu_index=0: 30_000)
-    monkeypatch.setattr(layout.os, "cpu_count", lambda: 16)
-
+def test_optimize_cluster_layout_respects_max_jobs() -> None:
     out = optimize_cluster_layout(
-        vram_mb=500,
-        ram_mb=500,
-        gpu_index=0,
+        cost=_cost(500, 500, 150, 200),
+        hardware=HardwareBudget(cpus=16, ram_mb=32_000, vram_mb=30_000),
         max_jobs=3,
-        process_vram_mb=150,
-        worker_ram_mb=200,
     )
     assert out.units == 3
 
@@ -198,13 +204,6 @@ def test_get_gpu_key_handles_unknown_vendor(monkeypatch) -> None:
 def test_a_layout_where_nothing_fits_says_so(capsys) -> None:
     """It launches one unit anyway, and the OOM came with no explanation."""
     tight = HardwareBudget(cpus=4, ram_mb=100_000, vram_mb=500)
-    out = optimize_cluster_layout(
-        vram_mb=1000,
-        ram_mb=1000,
-        gpu_index=0,
-        process_vram_mb=100,
-        worker_ram_mb=100,
-        hardware=tight,
-    )
+    out = optimize_cluster_layout(cost=_cost(1000, 1000, 100, 100), hardware=tight)
     assert (out.units, out.workers) == (1, 0)
     assert "Not even one unit fits" in capsys.readouterr().out

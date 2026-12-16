@@ -10,25 +10,142 @@ import argparse
 import dataclasses
 import gc
 import itertools
+import logging
 import math
 import os
 import shutil
 import time
 import uuid
+import warnings
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fugue.helpers.compiling import DEFAULT_COMPILE_MODE
 from fugue.helpers.hardware import GPUMonitor, HardwareInfo, gpu_compute_mode
-from fugue.helpers.registries import HOST_KEY, DatasetBundle, Registries
-from fugue.helpers.runtime_env import ray_init_kwargs, ray_session_dir, scratch_dir
+from fugue.helpers.layout import get_available_ram_mb
+from fugue.helpers.registries import HOST_KEY, Registries
+from fugue.helpers.runtime_env import scratch_dir
 from fugue.helpers.safety import DEFAULT_SAFETY
 from fugue.strategies.base import Dispatcher
-from fugue.training.callbacks import TuneReport, report_to_tune
-from fugue.training.trainer import JobSpec, Trainer, Unit, UnitOptions, job_result
+from fugue.training.callbacks import Callback
+from fugue.training.trainer import (
+    CachingTrainer,
+    JobSpec,
+    JobState,
+    Trainer,
+    Unit,
+    UnitOptions,
+    job_result,
+)
 
 if TYPE_CHECKING:
     from fugue.core.workloads import WorkloadStrategy
+
+
+# Ray 2.53: internal FutureWarnings about API changes (tune, air, accelerators)
+warnings.filterwarnings("ignore", category=FutureWarning, module="ray")
+warnings.filterwarnings("ignore", category=DeprecationWarning, module="ray")
+# Reduce Ray log verbosity to errors only (skip scheduler/resource chatter)
+logging.getLogger("ray").setLevel(logging.ERROR)
+logging.getLogger("ray.tune").setLevel(logging.ERROR)
+
+
+#: Longest directory Ray can be given. A unix socket's path holds 103 bytes on
+#: macOS (107 on Linux), and Ray appends up to 64 to the directory:
+#: ``/session_<date>_<time>_<pid>/sockets/plasma_store``.
+_RAY_DIR_MAX = 103 - 64
+
+
+def ray_session_dir() -> Path:
+    """Where Ray keeps its session: the scratch directory, or a short path
+    under /tmp where that one is too long for its sockets (macOS's $TMPDIR)."""
+    path = scratch_dir() / "ray"
+    if len(os.fsencode(path)) <= _RAY_DIR_MAX:
+        return path
+    return Path("/tmp") / f"fugue_ray_{os.getpid()}"
+
+
+#: Ray's minimum object store. What travels through it is a job's spec and its
+#: row, a few kB each.
+RAY_OBJECT_STORE_MB = 78
+
+
+def ray_init_kwargs(
+    *, log_to_driver: bool, temp_dir: Path | None = None
+) -> dict[str, object]:
+    """The arguments every ``ray.init`` in fugue passes: the Ray strategy's
+    and the profiler's, which measures what that one starts.
+
+    Written once: five copies of the same call drifted only where they had a
+    reason to — whether worker output reaches the driver, and where the
+    session lives.
+    """
+    kwargs: dict[str, object] = {
+        "num_cpus": os.cpu_count() or 4,
+        "num_gpus": 1,
+        "object_store_memory": RAY_OBJECT_STORE_MB * 1024 * 1024,
+        "ignore_reinit_error": True,
+        "logging_level": "error",
+        "configure_logging": False,
+        "log_to_driver": log_to_driver,
+        "include_dashboard": False,
+    }
+    if temp_dir is not None:
+        kwargs["_temp_dir"] = str(temp_dir)
+    return kwargs
+
+
+class TuneReport(Callback):
+    """Ray Tune's per-epoch report: validate, and hand the figures to the
+    scheduler so it can stop the trials going worse.
+
+    Only a scheduler that prunes reads it. FIFO lets every trial finish, so
+    its trials evaluate once at the end, like seq, mp and the unified model.
+    """
+
+    per_epoch = True
+
+    def on_epoch_end(
+        self,
+        trainer: Trainer,
+        state: JobState,
+        epoch: int,
+        elapsed_s: float,
+        steady_mb: float | None,
+    ) -> None:
+        val = trainer.evaluate(state, state.val_loader)
+        report_to_tune(
+            epoch,
+            elapsed_s,
+            steady_mb,
+            total_samples=state.train_size * (epoch + 1),
+            val_loss=val["loss"],
+            val_acc=val["acc"],
+        )
+
+
+def report_to_tune(
+    epoch: int,
+    elapsed_s: float,
+    steady_mb: float | None,
+    *,
+    total_samples: int,
+    **metrics: float | None,
+) -> None:
+    """One report to Ray Tune, in the shape ``RayDispatcher`` reads back."""
+    import ray.tune
+
+    ray.tune.report(
+        {
+            **metrics,
+            "epoch": epoch,
+            "total_time_s": elapsed_s,
+            "total_samples": total_samples,
+            "vram_steady_mb": steady_mb,
+            "pid": os.getpid(),
+        }
+    )
 
 
 # ── 1. Dispatcher ────────────────────────────────────────────────────────────
@@ -423,7 +540,7 @@ class RayDispatcher(Dispatcher):
 # ── 2. Trainers ──────────────────────────────────────────────────────────────
 
 
-class RayTrainer(Trainer):
+class RayTrainer(CachingTrainer):
     """A Ray actor: trains every job the pool hands it, in one process.
 
     The actor keeps what is a property of the process — the CUDA context —
@@ -442,14 +559,8 @@ class RayTrainer(Trainer):
 
     def __init__(self, opts: UnitOptions, dataset: str | None = None) -> None:
         super().__init__(opts)
-        self._datasets: dict[str, DatasetBundle] = {}
         if dataset is not None:
             self._datasets[dataset] = Registries.get_dataset(dataset)
-
-    def load_data(self, job: JobSpec) -> DatasetBundle:
-        if job.dataset not in self._datasets:
-            self._datasets[job.dataset] = Registries.get_dataset(job.dataset)
-        return self._datasets[job.dataset]
 
 
 class RayTuneTrainer(Trainer):
@@ -529,13 +640,13 @@ def profile_actor_n(
 
     from fugue.profiling import profile_resources as prof
 
-    mem_before_ray = prof._get_mem_available_mb()
+    mem_before_ray = get_available_ram_mb()
 
     was_init = ray.is_initialized()
     if not was_init:
         ray.init(**ray_init_kwargs(log_to_driver=False))
 
-    mem_after_init = prof._get_mem_available_mb()
+    mem_after_init = get_available_ram_mb()
 
     # Drop page cache after ray.init so actor1 measures a true cold-start cost.
     # ray.init overhead is captured separately via mem_before_ray / mem_after_init.
@@ -544,7 +655,7 @@ def profile_actor_n(
         print(
             "    [warn] drop_caches failed (no root?) — first actor cost may be underestimated"
         )
-    baseline = prof._get_mem_available_mb()
+    baseline = get_available_ram_mb()
     if baseline is None:
         raise RuntimeError("Cannot read /proc/meminfo after ray.init")
 
@@ -566,7 +677,7 @@ def profile_actor_n(
         if first_result is None:
             first_result = result
         time.sleep(0.5)
-        mem_samples.append(prof._get_mem_available_mb() or baseline)
+        mem_samples.append(get_available_ram_mb() or baseline)
 
     for actor in actors:
         ray.kill(actor)
@@ -627,7 +738,7 @@ def profile_concurrent(
 
     # Baseline after ray.init — this is the production starting state.
     # (drop_caches is not useful here: Ray head keeps PyTorch in RSS.)
-    baseline = prof._get_mem_available_mb()
+    baseline = get_available_ram_mb()
     if baseline is None:
         raise RuntimeError("Cannot read /proc/meminfo")
 
@@ -653,7 +764,7 @@ def profile_concurrent(
 
     min_mem = sampler.min_observed
     if min_mem is None:
-        min_mem = prof._get_mem_available_mb() or baseline
+        min_mem = get_available_ram_mb() or baseline
     total_drop = max(0.0, baseline - min_mem)
     ram_per_actor = total_drop / n
 
@@ -677,18 +788,16 @@ def profile_head() -> float:
     """
     import ray
 
-    from fugue.profiling import profile_resources as prof
-
     if ray.is_initialized():
         raise RuntimeError("Ray is already running: its head cannot be measured")
     RayDispatcher.setup_env()
     gc.collect()
     time.sleep(0.3)
-    before = prof._get_mem_available_mb()
+    before = get_available_ram_mb()
     ray.init(**ray_init_kwargs(log_to_driver=False))
     try:
         time.sleep(1.0)
-        after = prof._get_mem_available_mb()
+        after = get_available_ram_mb()
     finally:
         ray.shutdown()
     if before is None or after is None:

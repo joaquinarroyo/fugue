@@ -14,6 +14,7 @@ import pytest
 from fugue.helpers.layout import (
     HardwareBudget,
     Layout,
+    ProfileBudget,
     estimate_max_parallel,
     optimize_cluster_layout,
     workers_for_concurrency,
@@ -23,6 +24,16 @@ from fugue.strategies.unified_model import loader_count
 from fugue.training.trainer import JobSpec
 
 BOX = HardwareBudget(cpus=8, ram_mb=28000, vram_mb=15000)
+
+
+def _cost(vram_mb: float, ram_mb: float) -> ProfileBudget:
+    return ProfileBudget(
+        vram_mb=vram_mb,
+        process_vram_mb=150,
+        ram_mb=ram_mb,
+        ram_marginal_mb=None,
+        worker_ram_mb=200,
+    )
 
 
 def _job(split: SplitSpec, i: int = 0) -> JobSpec:
@@ -51,17 +62,11 @@ def test_workers_are_charged_per_loader() -> None:
 
     def at(loaders: int) -> int:
         return estimate_max_parallel(
-            vram_mb=500,
-            ram_mb=1500,
+            cost=_cost(vram_mb=500, ram_mb=1500),
+            hardware=BOX,
             num_workers=6,
-            gpu_index=0,
             verbose=False,
-            _cached_ram=28000,
-            _cached_vram=15000,
-            _cached_cpus=8,
             loaders_per_unit=loaders,
-            process_vram_mb=150,
-            worker_ram_mb=200,
         )
 
     one, five = at(1), at(5)
@@ -74,27 +79,11 @@ def test_one_process_with_five_loaders_gets_its_own_per_loader_count() -> None:
     CPU model: 0.5 + 2 * W * 0.25 * 5 <= 16 cores-equivalent gives W = 6.
     One loader alone would be capped only by the 8 cores.
     """
+    cost = _cost(vram_mb=1200, ram_mb=1900)
     five = optimize_cluster_layout(
-        vram_mb=1200,
-        ram_mb=1900,
-        gpu_index=0,
-        max_jobs=1,
-        hardware=BOX,
-        verbose=False,
-        loaders_per_unit=5,
-        process_vram_mb=150,
-        worker_ram_mb=200,
+        cost=cost, hardware=BOX, max_jobs=1, verbose=False, loaders_per_unit=5
     )
-    one = optimize_cluster_layout(
-        vram_mb=1200,
-        ram_mb=1900,
-        gpu_index=0,
-        max_jobs=1,
-        hardware=BOX,
-        verbose=False,
-        process_vram_mb=150,
-        worker_ram_mb=200,
-    )
+    one = optimize_cluster_layout(cost=cost, hardware=BOX, max_jobs=1, verbose=False)
     assert five == Layout(units=1, workers=6)
     assert one == Layout(units=1, workers=8)
 

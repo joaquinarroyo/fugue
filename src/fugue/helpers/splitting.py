@@ -141,11 +141,6 @@ def register_split(
     return wrap
 
 
-def split_kinds() -> list[str]:
-    """Every registered ``kind``, in registration order."""
-    return SPLITS.names()
-
-
 def _shuffled_indices(n: int, seed: int) -> np.ndarray:
     idx = np.arange(n)
     np.random.default_rng(seed).shuffle(idx)

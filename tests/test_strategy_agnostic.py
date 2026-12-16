@@ -84,14 +84,11 @@ def test_grad_scaler_attributes_reach_the_inner_optimizer() -> None:
     assert not hasattr(opt._inner, "grad_scale")
 
 
-def test_determinism_reaches_child_processes_through_the_environment(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_determinism_reaches_workers_in_their_options() -> None:
+    """No environment channel: the choice travels in ``UnitOptions``."""
     from fugue.helpers.utils import Utils
+    from fugue.training.trainer import UnitOptions
 
-    # setenv registers the variable for undo even when it was absent, so the
-    # process leaves this test as it came in.
-    monkeypatch.setenv("FUGUE_DETERMINISTIC", "0")
     saved = (
         torch.backends.cudnn.deterministic,
         torch.backends.cudnn.benchmark,
@@ -99,10 +96,8 @@ def test_determinism_reaches_child_processes_through_the_environment(
     )
     Utils.set_determinism(True)
     try:
-        assert os.environ["FUGUE_DETERMINISTIC"] == "1"
-        torch.backends.cudnn.deterministic = False  # a fresh child's state
-        Utils.apply_inherited_determinism()
-        assert torch.backends.cudnn.deterministic is True
+        assert "FUGUE_DETERMINISTIC" not in os.environ
+        assert UnitOptions().deterministic is True
     finally:
         torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = saved[:2]
         torch.use_deterministic_algorithms(saved[2], warn_only=True)

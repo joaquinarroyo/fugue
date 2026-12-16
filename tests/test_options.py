@@ -224,6 +224,21 @@ def test_a_switch_value_must_be_zero_or_one() -> None:
     assert "must be 0 or 1" in problem
 
 
+def test_every_problem_of_a_features_token_is_reported() -> None:
+    """A bad value does not hide the unknown keys beside it."""
+    problems = validate_inputs(
+        _ns(executor=["seq", "ray"], features=["vf:0,fl:2,vf:1"])
+    )
+    assert sorted(problems) == sorted(
+        [
+            "--features: 'vf' is not a switch of seq, ray (declared: none)",
+            "--features: 'fl' is not a switch of seq, ray (declared: none)",
+            "--features: fl:2 must be 0 or 1",
+            "--features: 'vf' is given twice in 'vf:0,fl:2,vf:1'",
+        ]
+    )
+
+
 def test_a_scheduler_needs_a_strategy_that_takes_one() -> None:
     (problem,) = validate_inputs(_ns(executor=["seq"], scheduler=["asha"]))
     assert "none of seq takes a scheduler" in problem

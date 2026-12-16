@@ -30,7 +30,7 @@ imports :class:`Flag` from here.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -93,26 +93,41 @@ class Features:
     def csv(self) -> str:
         """What the ``features`` column records: ``vf:1,s:0,fl:1``, or blank
         for a strategy that declares nothing."""
-        return ",".join(f"{key}:{int(value)}" for key, value in self.values)
+        return format_features(self.as_dict())
+
+
+def _feature_parts(token: str) -> Iterator[tuple[str | None, bool | None, str | None]]:
+    """Each part of a ``--features`` token as ``(key, value, problem)``.
+
+    ``key`` is None when the part is malformed or repeats a key (nothing more
+    to say about it); ``value`` is None when it is not 0 or 1. One reader for
+    :func:`parse_features`, which stops at the first problem, and
+    :func:`validate_inputs`, which reports every one.
+    """
+    seen: set[str] = set()
+    for part in filter(None, (p.strip() for p in token.split(","))):
+        key, sep, raw = (x.strip() for x in part.partition(":"))
+        if not sep or not key:
+            yield None, None, f"--features: {part!r} is not KEY:0 or KEY:1"
+        elif key in seen:
+            yield None, None, f"--features: {key!r} is given twice in {token!r}"
+        else:
+            seen.add(key)
+            if raw in ("0", "1"):
+                yield key, raw == "1", None
+            else:
+                yield key, None, f"--features: {key}:{raw} must be 0 or 1"
 
 
 def parse_features(token: str) -> dict[str, bool]:
     """``"vf:1,s:0"`` → ``{"vf": True, "s": False}``. Raises ``ValueError``
     naming what is wrong with a malformed token."""
     values: dict[str, bool] = {}
-    for part in token.split(","):
-        part = part.strip()
-        if not part:
-            continue
-        key, sep, raw = part.partition(":")
-        key, raw = key.strip(), raw.strip()
-        if not sep or not key:
-            raise ValueError(f"--features: {part!r} is not KEY:0 or KEY:1")
-        if raw not in ("0", "1"):
-            raise ValueError(f"--features: {key}:{raw} must be 0 or 1")
-        if key in values:
-            raise ValueError(f"--features: {key!r} is given twice in {token!r}")
-        values[key] = raw == "1"
+    for key, value, problem in _feature_parts(token):
+        if problem:
+            raise ValueError(problem)
+        assert key is not None and value is not None
+        values[key] = value
     return values
 
 
@@ -251,7 +266,10 @@ class OptionSpec:
 
     def matches(self, row: Mapping[str, str], opts: RunOptions) -> bool:
         """Whether ``row`` recorded what this run will for this option."""
-        wanted = self.wanted(opts)
+        return self.recorded_as(row, self.wanted(opts))
+
+    def recorded_as(self, row: Mapping[str, str], wanted: Any) -> bool:
+        """Whether ``row`` recorded ``wanted`` (a :meth:`wanted` value)."""
         if wanted is None:
             return True
         recorded = row.get(self.resume) or ""
@@ -284,9 +302,9 @@ def _baseline_slug() -> list[str]:
 
 
 def _strategy_slugs() -> list[str]:
-    from fugue.strategies import strategy_slugs
+    from fugue.strategies.catalog import STRATEGIES
 
-    return strategy_slugs()
+    return STRATEGIES.names()
 
 
 def _scheduler_choices() -> list[str]:
@@ -305,9 +323,9 @@ def _feature_keys() -> list[str]:
 
 
 def _workload_slugs() -> list[str]:
-    from fugue.core.workloads import workload_slugs
+    from fugue.core.workloads import WORKLOADS
 
-    return workload_slugs()
+    return WORKLOADS.names()
 
 
 def _task_slugs() -> list[str]:
@@ -320,7 +338,7 @@ def _scheduled(opts: RunOptions) -> str | None:
     """A cell's scheduler, compared only for a strategy that records one."""
     from fugue.strategies import get_strategy
 
-    return opts.scheduler if get_strategy(opts.executor).supports_scheduler else None
+    return opts.scheduler if get_strategy(opts.executor).takes("scheduler") else None
 
 
 def _scheduler_argv(opts: RunOptions) -> list[str]:
@@ -731,10 +749,6 @@ class RunOptions:
         declares no switches."""
         return self.effective_features.csv()
 
-    @property
-    def compile_mode_csv(self) -> str:
-        return recorded_compile_mode(self.compile, self.compile_mode)
-
     def enabled(self, *keys: str) -> bool:
         """Whether every one of ``keys`` is on for this run. Raises on a key
         its strategy does not declare."""
@@ -756,9 +770,14 @@ class RunOptions:
         """The options ``--resume`` compares against a recorded row."""
         return [OPTIONS[d] for d in _CELL_DESTS if OPTIONS[d].resume]
 
+    def resume_key(self) -> list[tuple[OptionSpec, Any]]:
+        """Each compared option with the value this run will record, worked
+        out once: a resume check compares it against every recorded row."""
+        return [(spec, spec.wanted(self)) for spec in self.identity()]
+
     def matches(self, row: Mapping[str, str]) -> bool:
         """Whether ``row`` records a run of exactly these options."""
-        return all(spec.matches(row, self) for spec in self.identity())
+        return all(spec.recorded_as(row, wanted) for spec, wanted in self.resume_key())
 
     def describe(self) -> str:
         bits = [str(self.exp), str(self.executor)]
@@ -813,13 +832,10 @@ def validate_inputs(args: argparse.Namespace) -> list[str]:
 
     declared = {flag.key for strategy in selected for flag in strategy.features}
     for token in getattr(args, "features", None) or []:
-        try:
-            requested = parse_features(token)
-        except ValueError as exc:
-            errors.append(str(exc))
-            continue
-        for key in requested:
-            if key not in declared:
+        for key, _, problem in _feature_parts(token):
+            if problem:
+                errors.append(problem)
+            if key is not None and key not in declared:
                 errors.append(
                     f"--features: {key!r} is not a switch of "
                     f"{', '.join(slugs) or 'the selected strategies'} "
@@ -828,7 +844,7 @@ def validate_inputs(args: argparse.Namespace) -> list[str]:
 
     schedulers = getattr(args, "scheduler", None) or []
     if schedulers:
-        taking = [s for s in selected if s.supports_scheduler]
+        taking = [s for s in selected if s.takes("scheduler")]
         offered = {name for s in taking for name in s.options.get("scheduler", {})}
         if not taking and selected:
             errors.append(f"--scheduler: none of {', '.join(slugs)} takes a scheduler")

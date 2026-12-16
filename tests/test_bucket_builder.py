@@ -133,3 +133,94 @@ def test_a_plugin_rule_is_applied_after_the_built_ins(isolated_rules) -> None:
     base = multi._base
     assert settle_template(multi)[-1] == "plugin_mark"
     assert seen == [base]
+
+
+# ── BucketBuilder: one bucket's state, assembled in step order ───────────────
+
+
+@pytest.fixture
+def smoke(monkeypatch: pytest.MonkeyPatch):
+    """The synthetic plugin's model and datasets, registered for this test."""
+    import runpy
+    from pathlib import Path
+
+    from fugue.helpers.registries import DATASETS, MODELS
+
+    monkeypatch.setattr(MODELS, "_entries", dict(MODELS._entries))
+    monkeypatch.setattr(DATASETS, "_entries", dict(DATASETS._entries))
+    runpy.run_path(str(Path(__file__).with_name("smoke_plugin.py")))
+
+
+def _smoke_jobs(k: int = K, **over):
+    from fugue.helpers.splitting import SplitSpec
+    from fugue.training.trainer import JobSpec
+
+    return [
+        JobSpec(  # type: ignore[arg-type]
+            **{
+                "job_id": f"j{i}",
+                "exp_id": "bb",
+                "dataset": "smoke_clf",
+                "model": "smoke_net",
+                "batch_size": 16,
+                "epochs": 1,
+                "lr": 0.01,
+                "amp": False,
+                "split": SplitSpec(kind="fixed"),
+                **over,
+            }
+        )
+        for i in range(k)
+    ]
+
+
+def _trainer():
+    from fugue.strategies.unified_model import UnifiedModelTrainer
+    from fugue.training.trainer import UnitOptions
+
+    return UnifiedModelTrainer(UnitOptions(num_workers=0))
+
+
+@pytest.mark.parametrize("lockstep_path", [False, True])
+def test_the_bucket_builder_assembles_a_whole_bucket(smoke, lockstep_path) -> None:
+    from fugue.strategies.unified_model import BucketBuilder
+
+    trainer = _trainer()
+    jobs = _smoke_jobs()
+    state = BucketBuilder(
+        trainer,
+        jobs,
+        [0, 1, 2],
+        trainer.load_data(jobs[0]),
+        lockstep_path=lockstep_path,
+    ).build()
+
+    assert isinstance(state.multi, MultiModel)
+    assert state.shared_loader and len({id(dl) for dl in state.loaders}) == 1
+    assert state.precompile_spec is None  # nothing compiles on a CPU
+    assert state.features.csv() == "vf:1,s:1,fl:1"
+    assert state.fused_loss is True
+    assert state.max_epochs == [1, 1, 1] and state.active_count == K
+    assert state.can_run_lockstep
+    assert state.opt_fused.param_groups and state.scaler is None  # no AMP on CPU
+    if lockstep_path:
+        assert state.epoch_mask.numel() == 0 and state.epochs_done == []
+    else:
+        assert state.epoch_mask.tolist() == [1.0] * K
+        assert state.epochs_done == [0] * K
+
+
+def test_setup_builds_every_bucket_through_the_builder(smoke, monkeypatch) -> None:
+    from fugue.strategies import unified_model as um
+
+    built: list[int] = []
+    original = um.BucketBuilder.build
+
+    def counting(self):
+        built.append(len(self.jobs))
+        return original(self)
+
+    monkeypatch.setattr(um.BucketBuilder, "build", counting)
+    states = _trainer().setup(_smoke_jobs(), [0, 1, 2])
+    assert built == [K] and len(states) == 1
+    assert states[0].single_bucket and states[0].lockstep_run

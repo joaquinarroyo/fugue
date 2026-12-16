@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
-import logging
 import os
 import shutil
 import signal
@@ -37,9 +36,6 @@ if TYPE_CHECKING:
 # NumPy 2.4: torchvision CIFAR pickle loader calls dtype(align=0) instead of align=False
 warnings.filterwarnings("ignore", message=r".*dtype\(\):\s*align should be passed.*")
 warnings.filterwarnings("ignore", category=DeprecationWarning, message=".*align.*")
-# Ray 2.53: internal FutureWarnings about API changes (tune, air, accelerators)
-warnings.filterwarnings("ignore", category=FutureWarning, module="ray")
-warnings.filterwarnings("ignore", category=DeprecationWarning, module="ray")
 # pynvml: deprecation notice when nvidia-ml-py imports legacy bindings
 warnings.filterwarnings(
     "ignore", category=FutureWarning, message=r".*pynvml.*deprecated.*"
@@ -50,9 +46,6 @@ warnings.filterwarnings(
     category=FutureWarning,
     message=r".*DataFrame concatenation with empty or all-NA entries is deprecated.*",
 )
-# Reduce Ray log verbosity to errors only (skip scheduler/resource chatter)
-logging.getLogger("ray").setLevel(logging.ERROR)
-logging.getLogger("ray.tune").setLevel(logging.ERROR)
 
 
 class ExperimentRunner:
@@ -246,6 +239,9 @@ class ExperimentRunner:
             f"\n[Benchmark] Running {exp_id} ({self._mode}) with {len(jobs)} jobs using '{executor_name}' executor\n"
         )
 
+        # Read before training: a malformed `record` must not cost the run.
+        fields = recorded_fields(self._exp_config)
+
         # Execute jobs
         results, group_metrics = self.execute_jobs(
             jobs=jobs,
@@ -258,7 +254,7 @@ class ExperimentRunner:
             results,
             exp_id=exp_id,
             mode=self._mode,
-            record=recorded_fields(self._exp_config),
+            record=fields,
             seed=opts.seed,
             split_seed=opts.split_seed,
             config_id=config_id(self._exp_config),
@@ -343,6 +339,10 @@ class ExperimentRunner:
             # What a definition must contain is the workload's business, and
             # each one answers for its own shape.
             errors += workload.validate(exp_id, cfg)
+            try:
+                recorded_fields(cfg)
+            except ValueError as exc:
+                errors.append(f"{exp_id}: {exc}")
 
             for model, dataset in workload.model_dataset_pairs(cfg):
                 if not model or not dataset:
@@ -522,20 +522,13 @@ def execute(args: argparse.Namespace) -> int:
     cell = cells[0]
     # Once, here, before anything builds a model: the backend mode is a
     # property of the process, and `Utils.set_seed` runs per job inside the
-    # strategies where nothing knows what the run was asked for. It reaches
-    # MPS clients, Ray workers and the unified model's helper process through
-    # the environment (see `Utils.set_determinism`), because those are
-    # processes, not cells: none of them parses a command line.
+    # strategies where nothing knows what the run was asked for. MPS clients,
+    # Ray workers and the unified model's helper process get it, with this
+    # process's intra-op thread count, in their `UnitOptions`.
     from fugue.helpers.utils import Utils
 
     Utils.set_determinism(bool(cell.deterministic))
-    # Torch's default intra-op thread count in a fresh process, which is what
-    # every MPS child gets. Ray overrides it from num_cpus in its workers, and
-    # they set it back from here (see training.worker.bootstrap).
-    import torch
-
-    os.environ.setdefault("FUGUE_INTRAOP_THREADS", str(torch.get_num_threads()))
-    if get_strategy(cell.executor).has_features:
+    if get_strategy(cell.executor).features:
         print(f"  [{cell.executor}/features] {cell.features_csv}")
 
     ExperimentRunner().run(cell)

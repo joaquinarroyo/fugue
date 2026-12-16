@@ -644,6 +644,12 @@ class MPSManager:
         return True
 
 
+def gpu_state(gpu_index: int) -> str | None:
+    """This strategy's ``prepare``: the GPU's compute mode before the
+    campaign, which :func:`release_gpu` puts back."""
+    return gpu_compute_mode(gpu_index)
+
+
 def release_gpu(gpu_index: int, mode_before: str | None) -> None:
     """This strategy's teardown (``MPS.teardown`` in the catalog): what a
     killed cell leaves behind — an orphaned daemon, and the GPU in

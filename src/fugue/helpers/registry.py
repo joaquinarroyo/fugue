@@ -32,7 +32,7 @@ import importlib
 import importlib.util
 import os
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from pkgutil import resolve_name
 from typing import Any
@@ -152,8 +152,18 @@ class Registry[T]:
             if all(getattr(obj, attr, None) == value for attr, value in attrs.items())
         ]
 
+    def union(self, attr: str) -> list[str]:
+        """Every item of each entry's ``attr`` tuple, deduplicated in
+        registration order: the columns the registered entries record."""
+        return ordered_union(getattr(obj, attr, ()) for obj in self.values())
+
     def __repr__(self) -> str:
         return f"Registry({self.kind!r}, {list(self._entries)})"
+
+
+def ordered_union(groups: Iterable[Iterable[str]]) -> list[str]:
+    """The items of ``groups`` in first-seen order, each once."""
+    return list(dict.fromkeys(item for group in groups for item in group))
 
 
 # ── Plugins ──────────────────────────────────────────────────────────────────
