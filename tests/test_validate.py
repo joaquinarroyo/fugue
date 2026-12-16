@@ -28,7 +28,7 @@ def _valid_ensemble() -> dict[str, Any]:
 
 
 def test_shipped_registry_validates() -> None:
-    """The 17 experiments in the repo must all resolve."""
+    """The demos, and the test catalogue registered beside them, all resolve."""
     assert ExperimentRunner.validate_experiments() == 0
 
 
@@ -119,7 +119,7 @@ def test_multi_model_entry_missing_a_key_is_an_error(
                 "epochs": 1,
                 "lr": 0.1,
             },
-            {"name": "lenet", "dataset": "mnist", "batch_size": 64},  # no epochs/lr
+            {"name": "simplecnn", "dataset": "mnist", "batch_size": 64},  # no epochs/lr
         ],
     }
     monkeypatch.setattr(Registries, "_runs", {"X01": cfg}, raising=False)
@@ -128,12 +128,28 @@ def test_multi_model_entry_missing_a_key_is_an_error(
     assert "models[1]" in out
 
 
+def test_a_multi_model_priority_is_an_error_not_ignored(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Accepted and ignored until nothing read it: now it says so."""
+    entry = {"name": "resnet18", "dataset": "cifar10", "batch_size": 64}
+    cfg = {
+        "type": "multi_model",
+        "epochs": 1,
+        "lr": 0.1,
+        "models": [{**entry, "epochs": 1, "lr": 0.1, "priority": 1}],
+    }
+    monkeypatch.setattr(Registries, "_runs", {"X01": cfg}, raising=False)
+    assert ExperimentRunner.validate_experiments() == 1
+    assert "'priority', which nothing reads" in capsys.readouterr().out
+
+
 def test_missing_profile_is_a_warning_not_an_error(
     monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
     """An unprofiled pair blocks that experiment but is not a registry defect —
     it is fixed by running the profiler, so it must not fail the whole check."""
-    cfg = _valid_ensemble() | {"model": "vgg16_cbam", "dataset": "imagenette"}
+    cfg = _valid_ensemble() | {"model": "resnet50", "dataset": "cifar100"}
     monkeypatch.setattr(Registries, "_runs", {"X01": cfg}, raising=False)
     # Patch on Registries, NOT on type(Registries): the metaclass property does
     # `cls._profiles = ...` with cls=Registries, so after the first read the

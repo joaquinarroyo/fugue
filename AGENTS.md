@@ -6,8 +6,8 @@ sync.
 ## What this project does
 
 Benchmarks GPU concurrency strategies for neural network training on a single NVIDIA GPU.
-Executors (sequential, MPS multiprocessing, Ray, unified model) run the same workloads (ensemble, CV, HPO, multi_model) across 17 experiments (E01–E17).
-Results accumulate in `runs/master_groups.csv` and `runs/master_individual.csv`.
+Executors (sequential, MPS multiprocessing, Ray, unified model) run the same workloads (ensemble, CV, HPO, multi_model). The tool ships three demo experiments; the thesis's 17 (E01–E17) come from its plugin, `fugue_thesis`, in the thesis repo.
+Results accumulate in `runs/master_groups.csv` and `runs/master_individual.csv` (not versioned; the thesis's campaign is in the thesis repo's `data/`).
 
 ## Current stage (as of 2026-08): results analysis + thesis writing
 
@@ -18,8 +18,8 @@ Orient help accordingly:
 
 - **Reach for** the ★ skill in the *Available skills* table below: `analyze-results`.
   The figures and tables the document includes are generated in the `thesis` repo
-  (`gen/`), which reads these CSVs and `registry/ram_profiles.json` and does not
-  import fugue; the skills that work on the document (`research`, `pdf-annotations`, `latex-tables`) live there too. The generic
+  (`gen/`), which reads the campaign's CSVs (versioned there, in `data/`) and does
+  not import fugue; the skills that work on the document (`research`, `pdf-annotations`, `latex-tables`) live there too. The generic
   scientific-writing toolkit (`scientific-writing`, `peer-review`, `statistical-*`,
   `uncertainty-and-units`, `scientific-visualization`, `experimental-design`) lives at
   user level, not in this repo — it is reusable anywhere and carries no project content.
@@ -70,21 +70,22 @@ fugue simulate --against new.json  # what those profiles would do to the layout
 fugue simulate --card nvidia-t4  # another card's profiles; needed where there is no GPU
 fugue prefetch                   # download datasets before measuring
 
-# Run a single experiment (example: E01 with MPS, optional torch.compile)
-fugue run --exp E01 --exec mp --compile
-fugue run --exp E01 --exec mp --compile --compile-mode default   # mode: reduce-overhead unless told
+# Run a single experiment (example: demo-ensemble with MPS, optional torch.compile)
+fugue run --exp demo-ensemble --exec mp --compile
+fugue run --exp demo-ensemble --exec mp --compile --compile-mode reduce-overhead   # mode: default unless told
 
 # Run an HPO experiment with a Ray Tune scheduler
-fugue run --exp E12 --exec ray --scheduler asha
+fugue run --exp demo-hpo --exec ray --scheduler asha
 
 # A matrix of runs: the product of the selectors, one subprocess per cell
-fugue run --exp E01:E15 --exec seq                    # sequential baseline, all of them
-fugue run --exp E01:E15 --exec mp ray                 # MPS and Ray
-fugue run --exp E12:E15 --exec ray --scheduler fifo asha --compile both
+fugue run --exp all --exec seq                        # sequential baseline, all of them
+fugue run --exp demo-ensemble:demo-cv --exec mp ray   # MPS and Ray
+fugue run --exp demo-hpo --exec ray --scheduler fifo asha --compile both
 fugue run --exp all --exec unified_model --features vf:0,s:0,fl:0 vf:1,s:0,fl:0 vf:1,s:1,fl:0 vf:1,s:1,fl:1 --passes 3 --resume
 fugue run --exp all --exec unified_model --compile --features vf:1,s:0,fl:0 vf:1,s:0,fl:1 --passes 3 --resume   # the compiled ablation branch
 
-# Selection: ids (E01 E03), inclusive ranges (E08:E10, E08:, :E05), lists (1,4,5), all.
+# Selection: ids as `fugue list` shows them, inclusive ranges in that order (a:b, a:, :b),
+# comma lists, all. The thesis's E01–E17 come from its plugin (thesis repo, fugue_thesis).
 # --resume skips cells already in master_groups.csv (--since ignores older campaigns),
 # --retries re-runs a failing cell, and a watchdog kills one that stops using CPU *and* GPU.
 
@@ -131,7 +132,7 @@ second slower. The implementations live next door — `src/fugue/helpers/task_ke
 Key files, relative to `src/fugue/` — except `registry/`, which is a data
 directory at the repo root:
 ```
-helpers/experiments.py       # The built-in catalogue: E01–E17 (E16–E17 = UnifiedNN paper workloads)
+helpers/experiments.py       # The built-in catalogue: demo-ensemble, demo-cv, demo-hpo (E01–E17 live in the thesis plugin)
 registry/                    # Yours, not the tool's: experiments.json you write, ram_profiles.json `fugue profile` measures. Neither is versioned now; created on first write
 
 core/commands.py             # `fugue` dispatcher: the sub-command table, the only entry point
@@ -381,14 +382,14 @@ optional `samples/` dir for GPU time series — the one artifact with more than 
 per job. The old `<exp>/<timestamp>/<job>/` tree is gone; every field it carried is a
 column now. Root overridable with `$FUGUE_RUNS_DIR`.
 
-**master_groups.csv** (35): `group_id, exp_id, executor, compile, compile_mode, drop_last, seed, split_seed, config_id, mode, size, K, max_parallel, num_workers, scheduler, head_overhead_mb, features, T_group, total_samples, throughput_group, energy_group, gpu_util_mean, gpu_util_max, vram_peak_mb, vram_steady_mb, timestamp, gpu_name, torch_version, cuda_version, nv_driver_version, gpu_compute_mode, gpu_vram_total_mb, cpu_model, cpu_cores, determinism`
+**master_groups.csv** (34): `group_id, exp_id, executor, compile, compile_mode, drop_last, seed, split_seed, config_id, mode, K, max_parallel, num_workers, scheduler, head_overhead_mb, features, T_group, total_samples, throughput_group, energy_group, gpu_util_mean, gpu_util_max, vram_peak_mb, vram_steady_mb, timestamp, gpu_name, torch_version, cuda_version, nv_driver_version, gpu_compute_mode, gpu_vram_total_mb, cpu_model, cpu_cores, determinism`
 
 **master_individual.csv** (32): `group_id, job_id, exp_id, dataset, model, executor, compile, compile_mode, drop_last, num_workers, split_id, train_frac, total_time_s, total_samples, throughput_sps, gpu_util_mean, gpu_util_max, vram_peak_mb, vram_steady_mb, energy_j, early_stopped, epochs_run, gpu_name, final_train_loss, final_train_acc, final_val_loss, final_val_acc, seed, batch_size, epochs, lr, amp`
 
 > `gpu_util_mean` is NaN in master_groups for `seq` — use per-job individual rows instead.
 >
-> `compile_mode` is the `torch.compile` mode (`--compile-mode`, `reduce-overhead` by
-> default, the same for every executor), blank when nothing compiled. Rows from before
+> `compile_mode` is the `torch.compile` mode (`--compile-mode`, torch's `default` unless
+> told, the same for every executor), blank when nothing compiled. Rows from before
 > the column are blank too: that campaign compiled the unified model with
 > `reduce-overhead` and seq/MPS/Ray with `default`. Resume never counts a blank row for a
 > compiled cell.

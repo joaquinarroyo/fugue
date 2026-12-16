@@ -32,14 +32,14 @@ def _args(*argv: str):
 
 def test_ensemble_definition_has_the_registry_shape(scratch_runs) -> None:
     exp = define_adhoc_experiment(
-        _args("--model", "mlp", "--dataset", "cal_housing", "--k", "4", "--epochs", "2")
+        _args("--model", "mlp", "--dataset", "mnist", "--k", "4", "--epochs", "2")
     )
     cfg = Registries.RUNS[exp]
     assert exp == "adhoc"
     assert cfg == {
         "type": "ensemble",
         "model": "mlp",
-        "dataset": "cal_housing",
+        "dataset": "mnist",
         "batch_size": 128,
         "epochs": 2,
         "lr": 0.01,
@@ -53,14 +53,14 @@ def test_the_task_reaches_the_definition(scratch_runs) -> None:
     """Without this the loss is picked by default: a regression run trained
     against cross-entropy, which fails on the target dtype if you are lucky."""
     exp = define_adhoc_experiment(
-        _args("--model", "mlp", "--dataset", "cal_housing", "--task", "regression")
+        _args("--model", "mlp", "--dataset", "mnist", "--task", "regression")
     )
     assert Registries.RUNS[exp]["task"] == "regression"
 
 
 def test_cv_uses_folds(scratch_runs) -> None:
     exp = define_adhoc_experiment(
-        _args("--model", "mlp", "--dataset", "cal_housing", "--type", "cv", "--k", "5")
+        _args("--model", "mlp", "--dataset", "mnist", "--type", "cv", "--k", "5")
     )
     assert Registries.RUNS[exp]["folds"] == 5
 
@@ -68,7 +68,7 @@ def test_cv_uses_folds(scratch_runs) -> None:
 def test_hpo_needs_a_search_space(scratch_runs) -> None:
     with pytest.raises(SystemExit, match="--search-space"):
         define_adhoc_experiment(
-            _args("--model", "mlp", "--dataset", "cal_housing", "--type", "hpo")
+            _args("--model", "mlp", "--dataset", "mnist", "--type", "hpo")
         )
 
 
@@ -78,7 +78,7 @@ def test_hpo_space_is_parsed_and_typed(scratch_runs) -> None:
             "--model",
             "mlp",
             "--dataset",
-            "cal_housing",
+            "mnist",
             "--type",
             "hpo",
             "--search-space",
@@ -106,13 +106,13 @@ def test_multi_model_pairs_models_with_datasets(scratch_runs) -> None:
             "mlp",
             "simplecnn",
             "--dataset",
-            "cal_housing",
+            "mnist",
             "cifar10",
         )
     )
     entries = Registries.RUNS[exp]["models"]
     assert [(e["name"], e["dataset"]) for e in entries] == [
-        ("mlp", "cal_housing"),
+        ("mlp", "mnist"),
         ("simplecnn", "cifar10"),
     ]
 
@@ -127,14 +127,14 @@ def test_multi_model_refuses_a_mismatched_pairing(scratch_runs) -> None:
 def test_single_model_types_refuse_a_list(scratch_runs) -> None:
     with pytest.raises(SystemExit, match="takes one --model"):
         define_adhoc_experiment(
-            _args("--model", "mlp", "simplecnn", "--dataset", "cal_housing")
+            _args("--model", "mlp", "simplecnn", "--dataset", "mnist")
         )
 
 
 def test_a_name_already_in_the_registry_is_refused(scratch_runs) -> None:
     with pytest.raises(SystemExit, match="already defined"):
         define_adhoc_experiment(
-            _args("--model", "mlp", "--dataset", "cal_housing", "--name", "E01")
+            _args("--model", "mlp", "--dataset", "mnist", "--name", "E01")
         )
 
 
@@ -146,7 +146,7 @@ def test_the_definition_survives_the_trip_to_a_child_process(scratch_runs) -> No
         "--model",
         "mlp",
         "--dataset",
-        "cal_housing",
+        "mnist",
         "--type",
         "hpo",
         "--search-space",

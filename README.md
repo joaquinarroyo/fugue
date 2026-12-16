@@ -206,17 +206,17 @@ fugue list                         # what experiments exist
 fugue validate                     # that models, datasets and profiles resolve
 fugue profile                      # optional: profile the GPU (~30-60 min, once)
 
-fugue run --exp E01 --exec seq     # baseline
-fugue run --exp E01 --exec mp      # MPS
-fugue run --exp E01 --exec ray --scheduler asha
-fugue run --exp E01 --exec unified_model --compile
+fugue run --exp demo-ensemble --exec seq     # baseline
+fugue run --exp demo-ensemble --exec mp      # MPS
+fugue run --exp demo-hpo --exec ray --scheduler asha
+fugue run --exp demo-ensemble --exec unified_model --compile
 ```
 
 Main `fugue run` flags:
 
 | Flag | Default | What it does |
 |------|---------|--------------|
-| `--exp E01` | required | Experiments: ids, ranges (`E08:E10`), lists (`1,4,5`) or `all` |
+| `--exp demo-ensemble` | required | Experiments: ids, ranges in `fugue list` order (`demo-ensemble:demo-cv`), comma lists or `all` |
 | `--task` | `classification` | What the model learns: decides the loss and what "accuracy" measures (ad-hoc only) |
 | `--exec` | `seq` | Strategies: `seq`, `mp`, `ray`, `unified_model` (accepts several) |
 | `--compile` | off | `off`, `on` or `both` (runs each cell with and without `torch.compile`) |
@@ -240,8 +240,8 @@ possible without having measured first. That is where `--max-parallel` comes in,
 fixing the group size by hand so you can lower it until it fits:
 
 ```bash
-fugue run --exp E02 --exec mp                    # all 7 at once, no safety net
-fugue run --exp E02 --exec mp --max-parallel 3   # three at a time
+fugue run --exp demo-ensemble --exec mp                    # all 4 at once, no safety net
+fugue run --exp demo-ensemble --exec mp --max-parallel 2   # two at a time
 ```
 
 `fugue profile` is still what turns that trial and error into an estimate: once
@@ -254,16 +254,16 @@ becomes unnecessary.
 product of what you pass is the run matrix.
 
 ```bash
-fugue run --exp E01:E15 --exec seq                   # full baseline
-fugue run --exp E08:E10 --exec mp --compile          # only E08–E10, compiled
+fugue run --exp all --exec seq                                # full baseline
+fugue run --exp demo-ensemble:demo-cv --exec mp --compile     # only those two, compiled
 fugue run --exp 1,4,5 --exec seq mp ray              # three executors, three experiments
-fugue run --exp E12:E15 --exec ray --scheduler fifo asha --compile both
+fugue run --exp demo-hpo --exec ray --scheduler fifo asha --compile both
 fugue run --exp all --exec unified_model --features vf:0,s:0,fl:0 vf:1,s:0,fl:0 vf:1,s:1,fl:0 vf:1,s:1,fl:1 --passes 3 --resume
 fugue run --exp all --exec unified_model --compile --features vf:1,s:0,fl:0 vf:1,s:0,fl:1 --passes 3 --resume
 ```
 
-- Experiment selection takes ids (`E01 E03`), inclusive ranges (`E08:E10`,
-  `E08:`, `:E05`), lists (`1,4,5`) or `all`.
+- Experiment selection takes ids, spelled as `fugue list` shows them, inclusive
+  ranges in that order (`a:b`, `a:`, `:b`), comma lists or `all`.
 - `--compile both` runs each cell with and without `torch.compile`;
   `--scheduler` only expands for Ray, so sweeping it does not duplicate runs of
   the others.
@@ -294,7 +294,7 @@ original machine without touching code.
 | `FUGUE_PLUGINS` | unset | Modules or `.py` files that register extra models/datasets |
 
 ```bash
-FUGUE_DATA_DIR=/mnt/datasets FUGUE_OFFLINE=1 fugue run --exp E01 --exec mp
+FUGUE_DATA_DIR=/mnt/datasets FUGUE_OFFLINE=1 fugue run --exp demo-ensemble --exec mp
 ```
 
 ## What it produces
@@ -315,35 +315,33 @@ The full schema of both CSVs is in [AGENTS.md](AGENTS.md).
 Speedup is not stored: it is derived when analysing, as `seq`'s `T_group` over
 that of the compared strategy.
 
-**The CSVs that come with the repo are the thesis's own measurements** — 540
-groups over 17 experiments, on a T4 and an L4, between August and November
-2026 — not reference numbers for your hardware. They are versioned so the document's figures can be
-redrawn without re-running a campaign that takes days. See [`runs/README.md`](runs/README.md)
-for what was measured and how to read it. They are not part of the installed
-package: a fresh install writes its runs to the working directory instead.
+The repository versions no results: `runs/` is where a checkout writes its own,
+and a fresh install writes to the working directory. The thesis's measurements
+(540 groups over 17 experiments, on a T4 and an L4) are versioned in the
+[thesis repository](https://github.com/joaquinarroyo/thesis), under `data/`, with
+the account of what was measured and how to read it.
 
 ### Figures and tables
 
 fugue measures and writes the CSVs; it does not draw. The thesis's figures and
 tables are generated in [its own repository](https://github.com/joaquinarroyo/thesis)
-from these files and `registry/ram_profiles.json`, because every choice in them — page width, palette, language,
+from its copy of the results, because every choice in them — page width, palette, language,
 which comparisons — belongs to that document and not to the tool.
 
 ## Experiments
 
-17 experiments ship with the tool (`src/fugue/helpers/experiments.py`), in four families:
+Three small demos ship with the tool (`src/fugue/helpers/experiments.py`), one per
+workload the built-in models and datasets can run:
 
-| Family | IDs | What it parallelises | K |
-|--------|-----|----------------------|---|
-| `ensemble` | E01–E06 | Committee members: same model, different seeds | 3–15 |
-| `cv` | E07–E11 | Cross-validation folds | 3–5 |
-| `hpo` | E12–E15 | Hyperparameter configurations | 6–9 |
-| `multi_model` | E16–E17 | Heterogeneous models, datasets and epochs at once | 3 |
+| ID | Family | What it parallelises | K |
+|----|--------|----------------------|---|
+| `demo-ensemble` | `ensemble` | Four ResNet18 on CIFAR-10, different seeds | 4 |
+| `demo-cv` | `cv` | 3-fold cross-validation of a small CNN on MNIST | 3 |
+| `demo-hpo` | `hpo` | A 2×2 grid over learning rate and batch size | 4 |
 
-They range from minimal workloads — an MLP over CalHousing, where scheduling
-overhead dominates — to workloads that saturate the card: E16 and E17 replicate
-the UnifiedNN paper's groups, and E17 needs ≥ 24 GB of VRAM (it does not fit on a
-T4).
+The thesis's campaign (E01–E17, with its own models and datasets) is not part of
+the tool: it lives in the [thesis repository](https://github.com/joaquinarroyo/thesis)
+as a plugin (`fugue_thesis`), registered the way any plugin registers its own.
 
 `fugue list` prints them with their hyperparameters.
 

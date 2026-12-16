@@ -6,12 +6,11 @@ must not pay for importing torch to print them.
 
 from __future__ import annotations
 
-#: The mode every executor uses unless told otherwise. One value for all four,
-#: because a strategy compared against another compiled differently measures
-#: the mode as much as the strategy: the 2026 campaign compiled the unified
-#: model with ``reduce-overhead`` and seq/MPS/Ray with ``default``, and nothing
-#: in the standard training loop required the difference.
-DEFAULT_COMPILE_MODE = "reduce-overhead"
+#: The mode every strategy uses unless told otherwise: torch's own default. One
+#: value for all of them, because a strategy compared against another compiled
+#: differently measures the mode as much as the strategy. ``--compile-mode``
+#: picks another, and the ``compile_mode`` column records which one ran.
+DEFAULT_COMPILE_MODE = "default"
 
 #: What ``--compile-mode`` accepts: the modes ``torch.compile`` documents.
 COMPILE_MODES = (

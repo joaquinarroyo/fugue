@@ -112,7 +112,6 @@ _SHARED_GROUP_COLUMNS = [
     "split_seed",
     "config_id",
     "mode",
-    "size",
     "K",
     "max_parallel",
     "num_workers",
@@ -146,15 +145,18 @@ def _individual_columns() -> list[str]:
     return INDIVIDUAL_COLUMNS[:cut] + declared + INDIVIDUAL_COLUMNS[cut:]
 
 
-def _group_columns() -> list[str]:
-    """The group schema: the shared columns, with each executor's own after
-    the layout it chose and before the measurements it produced."""
+def _group_columns(experiment: tuple[str, ...] = ()) -> list[str]:
+    """The group schema: the shared columns, with the fields the experiment
+    asks to record after its identity (see ``helpers.experiments.
+    recorded_fields``), and each strategy's own after the layout it chose and
+    before the measurements it produced."""
     from fugue.strategies import recorded_columns
 
-    cut = _SHARED_GROUP_COLUMNS.index("T_group")
-    return (
-        _SHARED_GROUP_COLUMNS[:cut] + recorded_columns() + _SHARED_GROUP_COLUMNS[cut:]
-    )
+    shared = list(_SHARED_GROUP_COLUMNS)
+    at = shared.index("mode") + 1
+    shared[at:at] = [c for c in experiment if c not in shared]
+    cut = shared.index("T_group")
+    return shared[:cut] + recorded_columns() + shared[cut:]
 
 
 #: The schema as it stands at import. Writers call ``_group_columns()``
@@ -162,16 +164,6 @@ def _group_columns() -> list[str]:
 #: before it registers its executor would otherwise freeze the schema without
 #: its column — and the value would be dropped on the way out, silently.
 GROUP_COLUMNS = _group_columns()
-
-
-#: Columns that changed name, old to new. A file written before a rename keeps
-#: the old header, which is not a subset of the current schema — so without
-#: this the "unknown columns, respect the file" branch wins and every new row
-#: loses the renamed value twice over: written under a name the file does not
-#: have, dropped on the way out, and blank in the column every reader reads.
-#: The campaign in this repo was migrated by hand; this is for every other runs
-#: directory, on a VM or in somebody else's work.
-_RENAMED_COLUMNS = {"unn_features": "features"}
 
 
 def _sync_header(path: Path, columns: list[str]) -> list[str]:
@@ -188,9 +180,8 @@ def _sync_header(path: Path, columns: list[str]) -> list[str]:
 
     - No file yet: the caller writes the current schema.
     - Header has every current column (any order): reuse the file's own order.
-    - Header lacks one, or carries one that was since renamed: back the file
-      up and rewrite it with the current columns, blank for the rows that
-      predate them, then append normally.
+    - Header lacks one: back the file up and rewrite it with the current
+      columns, blank for the rows that predate them, then append normally.
 
     Columns this code does not know about (a plugin's that is not loaded now)
     are kept, after the known ones, so an extended CSV is never truncated.
@@ -204,12 +195,11 @@ def _sync_header(path: Path, columns: list[str]) -> list[str]:
     if not existing:
         return list(columns)
 
-    renamed = {old: new for old, new in _RENAMED_COLUMNS.items() if old in existing}
-    if not renamed and set(columns) <= set(existing):
+    if set(columns) <= set(existing):
         return existing
 
     target = list(columns)
-    target += [c for c in (renamed.get(c, c) for c in existing) if c not in target]
+    target += [c for c in existing if c not in target]
     # Dated, so a second upgrade does not overwrite the first one's backup.
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     backup = path.with_suffix(f"{path.suffix}.pre-schema-upgrade-{stamp}.bak")
@@ -223,15 +213,11 @@ def _sync_header(path: Path, columns: list[str]) -> list[str]:
         writer = csv.DictWriter(fh, fieldnames=target)
         writer.writeheader()
         for row in rows:
-            carried = {renamed.get(k, k): v for k, v in row.items()}
-            writer.writerow({col: carried.get(col, "") for col in target})
+            writer.writerow({col: row.get(col, "") for col in target})
     os.replace(partial, path)
-    note = (
-        f" ({', '.join(f'{o} -> {n}' for o, n in renamed.items())})" if renamed else ""
-    )
     print(
         f"[artifacts] {path.name}: schema upgraded "
-        f"({len(existing)} -> {len(target)} columns){note}. Backup: {backup.name}"
+        f"({len(existing)} -> {len(target)} columns). Backup: {backup.name}"
     )
     return target
 
@@ -314,7 +300,9 @@ class RunRecord:
     jobs: list[dict[str, Any]] = field(default_factory=list)
     exp_id: str | None = None
     mode: str | None = None
-    size: str | None = None
+    #: Fields the experiment asks to be copied to its group row, column to
+    #: value (``helpers.experiments.recorded_fields``).
+    record: dict[str, Any] = field(default_factory=dict)
     seed: int | None = None
     split_seed: int | None = None
     config_id: str | None = None
@@ -329,7 +317,6 @@ class RunRecord:
         context = {
             "exp_id": self.exp_id,
             "mode": self.mode,
-            "size": self.size,
             "seed": self.seed,
             "split_seed": self.split_seed,
             "config_id": self.config_id,
@@ -340,7 +327,7 @@ class RunRecord:
     def group_row(self) -> dict[str, Any]:
         """The ``master_groups.csv`` row. The environment comes from the first
         job's ``env``: the GPU name and the CUDA stack live there."""
-        row = {**_GROUP_DEFAULTS, **self.group, **self._context()}
+        row = {**_GROUP_DEFAULTS, **self.group, **self.record, **self._context()}
         env = self.jobs[0].get("env", {}) if self.jobs else {}
         for column in ENV_COLUMNS:
             row[column] = env.get(column, "")
@@ -384,5 +371,7 @@ class RunRecord:
 
     def write_group(self) -> None:
         _append_row(
-            paths.runs_dir() / "master_groups.csv", _group_columns(), self.group_row()
+            paths.runs_dir() / "master_groups.csv",
+            _group_columns(tuple(self.record)),
+            self.group_row(),
         )

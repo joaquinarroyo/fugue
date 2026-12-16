@@ -47,13 +47,13 @@ def _registry() -> dict:
         "X02": {
             "type": "hpo",
             "model": "mlp",
-            "dataset": "cal_housing",
+            "dataset": "mnist",
             "search_space": {"lr": [0.1, 0.01], "batch_size": [32, 64, 128]},
         },
         "X03": {
             "type": "multi_model",
             "models": [
-                {"name": "lenet", "dataset": "mnist"},
+                {"name": "simplecnn", "dataset": "mnist"},
                 {"name": "resnet18", "dataset": "cifar10"},
             ],
         },
@@ -66,7 +66,7 @@ def _registry() -> dict:
 def test_the_plan_comes_from_the_registry_and_the_workloads() -> None:
     plan = dict((exp, (key, k)) for exp, key, k in sim.experiment_plan(_registry()))
     assert plan["X01"] == ("resnet18__cifar10", 5)  # committee_size, lowercased key
-    assert plan["X02"] == ("mlp__cal_housing", 6)  # 2 lrs x 3 batch sizes
+    assert plan["X02"] == ("mlp__mnist", 6)  # 2 lrs x 3 batch sizes
 
 
 def test_an_experiment_with_several_pairs_is_left_out_not_guessed() -> None:

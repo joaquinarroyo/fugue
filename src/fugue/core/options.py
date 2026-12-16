@@ -357,8 +357,9 @@ OPTIONS: dict[str, OptionSpec] = {
             cell_default="",
             resume="exp_id",
             to_argv=lambda o: ["--exp", o.exp],
-            help="Experiments: ids (E01 E03), a comma list (1,4,5), an "
-            "inclusive range (E08:E10, E08:), or all",
+            help="Experiments: ids as `fugue list` shows them (demo-ensemble "
+            "demo-cv), a comma list, an inclusive range in that order "
+            "(demo-ensemble:demo-hpo, demo-cv:), or all",
         ),
         OptionSpec(
             "--exec",

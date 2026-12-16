@@ -13,7 +13,6 @@ from typing import Any, cast
 import torch
 import torch.nn as nn
 
-from fugue.helpers.experiments import BUILTIN
 from fugue.helpers.splitting import SplitSpec
 from fugue.strategies.unified_model import _clip_grads
 from fugue.training.trainer import JobSpec, Unit
@@ -60,23 +59,12 @@ def test_no_clip_leaves_gradients_alone() -> None:
     assert _norm(m) == before
 
 
-def test_only_e17s_transformer_clips() -> None:
-    clips = {
-        (exp, m.get("name")): m.get("grad_clip")
-        for exp, cfg in BUILTIN.items()
-        for m in cfg.get("models", [])
-        if m.get("grad_clip") is not None
-    }
-    assert clips == {("E17", "transformer"): 0.5}
-    assert not any(cfg.get("grad_clip") for cfg in BUILTIN.values())
-
-
 def test_grad_clip_survives_the_trip_through_ray() -> None:
     job = JobSpec(
         job_id="j",
-        exp_id="E17",
-        dataset="wikitext",
-        model="transformer",
+        exp_id="X01",
+        dataset="mnist",
+        model="mlp",
         batch_size=10,
         epochs=1,
         lr=5.0,
@@ -85,22 +73,3 @@ def test_grad_clip_survives_the_trip_through_ray() -> None:
     )
     restored = Unit.from_dict(Unit(job, 0).to_dict()).job
     assert restored.grad_clip == 0.5
-
-
-def test_the_transformer_starts_near_a_uniform_guess() -> None:
-    """Initial loss near ln(V), not the ~160 the N(0, 1) tied embedding gave."""
-    from fugue.helpers.models import TransformerLM
-
-    torch.manual_seed(0)
-    m = TransformerLM(
-        vocab_size=6500,
-        seq_len=16,
-        d_model=64,
-        nhead=4,
-        num_layers=1,
-        dim_feedforward=128,
-    )
-    x = torch.randint(0, 6500, (2, 16))
-    logits = m(x)
-    loss = nn.functional.cross_entropy(logits.reshape(-1, 6500), x.reshape(-1))
-    assert loss.item() < 2 * math.log(6500)

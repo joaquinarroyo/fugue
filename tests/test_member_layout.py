@@ -39,7 +39,6 @@ def _member(name: str, classes: int) -> torch.nn.Module:
     "name, classes, expected",
     [
         ("resnet18", 10, True),
-        ("mobilenet_v3_small", 100, True),
         ("simplecnn", 10, False),
     ],
 )

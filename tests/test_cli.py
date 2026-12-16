@@ -113,7 +113,7 @@ def test_naming_and_describing_an_experiment_at_once_is_refused() -> None:
     from fugue.core.parser import run
 
     with pytest.raises(SystemExit, match="pick one or the other"):
-        run(["--exp", "E01", "--model", "mlp", "--dataset", "cal_housing"])
+        run(["--exp", "E01", "--model", "mlp", "--dataset", "mnist"])
 
 
 def test_a_reversed_range_is_refused_not_crashed() -> None:
@@ -168,7 +168,7 @@ def test_listing_survives_an_experiment_that_sweeps_its_hyperparameters(
         {
             "type": "hpo",
             "model": "mlp",
-            "dataset": "cal_housing",
+            "dataset": "mnist",
             "epochs": 3,
             "search_space": {"lr": [0.1, 0.01], "batch_size": [32, 64]},
         },

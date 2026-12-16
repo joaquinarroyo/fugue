@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -75,43 +76,99 @@ def register_model(name: str) -> Callable[[ModelBuilder], ModelBuilder]:
     return MODELS.decorator(name)
 
 
-def register_dataset(name: str) -> Callable[[DatasetLoader], DatasetLoader]:
+def register_dataset(
+    name: str, *, downloads: tuple[Download, ...] = ()
+) -> Callable[[DatasetLoader], DatasetLoader]:
     """Register a dataset factory under ``name`` (case-insensitive).
 
     The factory receives ``(root, download)`` and returns a
     :class:`DatasetBundle`. When ``download`` is False the loader must not hit
     the network, and must raise naming the path it expected to find.
+
+    ``downloads`` names files ``fugue prefetch`` fetches into the data
+    directory before the loader runs (see :class:`Download`): for a source the
+    loader's own library downloads slowly or unreliably. Most datasets need
+    none.
     """
-    return DATASETS.decorator(name)
+    wrap = DATASETS.decorator(name)
+
+    def register(loader: DatasetLoader) -> DatasetLoader:
+        registered = wrap(loader)
+        if downloads:
+            declare_downloads(name, *downloads)
+        return registered
+
+    return register
+
+
+@dataclass(frozen=True)
+class Download:
+    """A file a dataset needs on disk, where to get it and how to check it.
+
+    ``urls`` are tried in order, so a fast mirror goes first and the official
+    source last; the file is only kept if its MD5 matches, so a mirror can be
+    slow or gone but never wrong. ``filename`` is relative to the data
+    directory, where the loader looks for it.
+    """
+
+    filename: str
+    md5: str
+    urls: tuple[str, ...]
+
+
+#: Dataset name -> the files ``fugue prefetch`` fetches for it. Data, so
+#: reading it costs no import of the loaders.
+DOWNLOADS: dict[str, tuple[Download, ...]] = {}
+
+
+def declare_downloads(name: str, *files: Download) -> None:
+    """Say which files ``fugue prefetch`` fetches for dataset ``name``.
+
+    For a dataset registered by import path, which has no decorator to pass
+    them to. Declaring twice for one name raises, as registering it does.
+    """
+    key = DATASETS.key(name)
+    if key in DOWNLOADS:
+        raise ValueError(f"downloads for dataset {name!r} are already declared")
+    DOWNLOADS[key] = tuple(files)
 
 
 # ── Built-ins ────────────────────────────────────────────────────────────────
 # By import path: listing them must not import torch or torchvision.
 
-for _name in (
-    "mlp",
-    "simplecnn",
-    "lenet",
-    "resnet18",
-    "resnet50",
-    "mobilenet_v3_small",
-    "transformer",
-    "xlm_roberta",
-    "vgg16_cbam",
-):
+for _name in ("mlp", "simplecnn", "resnet18", "resnet50"):
     MODELS.register(_name, f"fugue.helpers.models:build_{_name}")
 
-for _name in (
-    "mnist",
-    "cifar10",
-    "cifar100",
-    "flowers102",
-    "cal_housing",
-    "wikitext",
-    "sst2",
-    "imagenette",
-):
+for _name in ("mnist", "cifar10", "cifar100"):
     DATASETS.register(_name, f"fugue.helpers.datasets:load_{_name}")
+
+# cs.toronto.edu, the official source and the one torchvision uses, serves the
+# CIFAR tarballs at ~110 kB/s per connection and drops transfers halfway
+# (seen: stalled at 108 of 170 MB). HuggingFace hosts byte-identical copies
+# (same size, same MD5) that arrive in seconds; torchvision, finding the
+# tarball on disk with the right MD5, does not download it again.
+declare_downloads(
+    "cifar10",
+    Download(
+        "cifar-10-python.tar.gz",
+        "c58f30108f718f92721af3b95e74349a",
+        (
+            "https://huggingface.co/datasets/MIT-OL-AI-D/cifar-10-python/resolve/main/cifar-10-python.tar.gz",
+            "https://www.cs.toronto.edu/~kriz/cifar-10-python.tar.gz",
+        ),
+    ),
+)
+declare_downloads(
+    "cifar100",
+    Download(
+        "cifar-100-python.tar.gz",
+        "eb9058c3a382ffc7106e4002c42a8d85",
+        (
+            "https://huggingface.co/datasets/xingslong/cifar-100-python/resolve/main/cifar-100-python.tar.gz",
+            "https://www.cs.toronto.edu/~kriz/cifar-100-python.tar.gz",
+        ),
+    ),
+)
 
 
 #: Reserved key inside a GPU bucket of ``ram_profiles.json`` for what is

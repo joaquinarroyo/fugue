@@ -669,9 +669,9 @@ class UnifiedModelTrainer(Trainer):
     * One vectorised loss kernel and one fused optimizer step per training
       iteration, regardless of K (the task's ``fused_loss`` and
       ``build_bucket_optimizer``).
-    * When ``ref.compile`` is on: ``torch.compile(mode=ref.compile_mode)``,
-      ``reduce-overhead`` by default, captures the per-step kernel sequence
-      into a CUDA Graph, replacing per-launch CPU dispatch with graph replay.
+    * When ``ref.compile`` is on: ``torch.compile(mode=ref.compile_mode)``.
+      Under ``reduce-overhead`` it captures the per-step kernel sequence into
+      a CUDA Graph, replacing per-launch CPU dispatch with graph replay.
       Per-sub-model side streams are dropped (incompatible with cudagraphs
       capture; see ``MultiModel`` docstring) — kernel parallelism comes from
       graph replay throughput, not stream interleaving.

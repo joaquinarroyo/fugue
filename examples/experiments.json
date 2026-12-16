@@ -7,7 +7,7 @@
     "batch_size": 64,
     "epochs": 1,
     "lr": 0.01,
-    "size": "small",
+    "record": {"size": "small"},
     "notes": "Learning curve on a synthetic dataset. Companion to examples/plugin.py: it exists to exercise the extension points on CPU, not to measure anything."
   }
 }

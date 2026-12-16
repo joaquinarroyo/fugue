@@ -198,12 +198,22 @@ def test_rows_without_a_seed_count_for_the_default_one(tmp_path: Path) -> None:
 def test_the_config_id_follows_what_is_trained() -> None:
     from fugue.helpers.experiments import config_id
 
-    cfg = {"model": "mlp", "epochs": 5, "models": [{"lr": 0.1, "priority": 1}]}
+    cfg = {"model": "mlp", "epochs": 5, "models": [{"lr": 0.1}]}
     assert config_id(cfg) == config_id(
-        {**cfg, "notes": "x", "models": [{"lr": 0.1, "priority": 2}]}
+        {**cfg, "notes": "x", "record": {"size": "small"}}
     )
     assert config_id(cfg) != config_id({**cfg, "epochs": 6})
     assert config_id(cfg) != config_id({**cfg, "models": [{"lr": 0.2}]})
     # A hyperparameter that shares the name of a description is still one.
     sizes = [config_id({"search_space": {"size": [n]}}) for n in (64, 128)]
     assert sizes[0] != sizes[1]
+
+
+def test_record_fields_leave_the_config_id_as_a_top_level_size_left_it() -> None:
+    """The thesis's experiments moved ``size`` into ``record``; a run recorded
+    before has the same config_id, so ``--resume`` still counts it."""
+    from fugue.helpers.experiments import config_id
+
+    trained = {"model": "resnet18", "dataset": "cifar10", "epochs": 10}
+    before = {k: v for k, v in {**trained, "size": "medium"}.items() if k != "size"}
+    assert config_id({**trained, "record": {"size": "medium"}}) == config_id(before)

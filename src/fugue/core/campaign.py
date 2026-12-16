@@ -19,7 +19,6 @@ from __future__ import annotations
 import contextlib
 import csv
 import os
-import re
 import signal
 import subprocess
 import sys
@@ -42,16 +41,15 @@ RETRY_PAUSE_S = 20.0
 #: may take about 30 s.
 TERMINATE_GRACE_S = 60.0
 
-_EXP_ID = re.compile(r"^E?(\d+)$")
-
 
 def parse_selection(tokens: list[str], known: list[str]) -> list[str]:
     """Resolve experiment selectors against the registry, preserving its order.
 
-    Accepts ids (``E01``), bare numbers (``1``), inclusive ranges (``E08:E10``,
-    ``8:``) and ``all``. Ranges are resolved against the registry rather than by
-    formatting numbers, so a registry that skips an id does not produce one that
-    does not exist.
+    Accepts ids, spelled exactly (``demo-ensemble``), comma lists, inclusive
+    ranges over the registry's order (``a:b``, ``a:``, ``:b``) and ``all``.
+    Ranges are resolved against the registry rather than by formatting
+    numbers, so they work with any id and never produce one that does not
+    exist.
     """
     if not tokens or tokens == ["all"]:
         return list(known)
@@ -59,19 +57,11 @@ def parse_selection(tokens: list[str], known: list[str]) -> list[str]:
     index = {e: i for i, e in enumerate(known)}
 
     def _resolve(token: str) -> str:
-        raw = token.strip()
-        # An id the registry has, spelled exactly: ids are not required to look
-        # like E07 — a plugin registry, or an ad-hoc run named on the command
-        # line, can call them whatever it likes.
-        for candidate in (raw, raw.upper()):
-            if candidate in index:
-                return candidate
-        m = _EXP_ID.match(raw.upper())
-        if not m:
-            raise SystemExit(f"fugue run: cannot read experiment {token!r}")
-        exp = f"E{int(m.group(1)):02d}"
+        exp = token.strip()
         if exp not in index:
-            raise SystemExit(f"fugue run: unknown experiment {exp} (see `fugue list`)")
+            raise SystemExit(
+                f"fugue run: unknown experiment {exp!r} (see `fugue list`)"
+            )
         return exp
 
     selected: list[str] = []

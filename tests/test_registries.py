@@ -1,6 +1,6 @@
 """Tests for helpers.registries — JSON loading + model construction.
 
-Only models that don't trigger network downloads (mlp, simplecnn, lenet) are
+Only models that don't trigger network downloads (mlp, simplecnn) are
 exercised; the rest require torchvision pretrained weights or HuggingFace.
 """
 

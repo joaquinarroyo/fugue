@@ -122,7 +122,7 @@ class WorkloadStrategy(ABC):
         Generate a list of jobs for the given experiment.
 
         Args:
-            exp_id: Experiment ID (e.g., "E01")
+            exp_id: Experiment ID (e.g., "demo-ensemble")
             **kwargs: Strategy-specific parameters
 
         Returns:
@@ -188,7 +188,7 @@ class WorkloadStrategy(ABC):
         Create a JobSpec from experiment config with optional overrides.
 
         Args:
-            exp_id: Experiment ID (e.g., "E01")
+            exp_id: Experiment ID (e.g., "demo-ensemble")
             job_id: Unique job identifier
             split: SplitSpec defining data split strategy
             overrides: What this job sets differently from the experiment:
@@ -267,7 +267,7 @@ class EnsembleWorkload(WorkloadStrategy):
         Generate jobs for ensemble committee. Each member uses the same fixed split (full training set).
 
         Args:
-            exp_id: Experiment ID (e.g., "E01")
+            exp_id: Experiment ID (e.g., "demo-ensemble")
 
         Returns:
             List of JobSpec instances for each committee member
@@ -312,7 +312,7 @@ class CVWorkload(WorkloadStrategy):
         Generate jobs for K-fold cross validation. Each fold trains on K-1 folds and validates on 1 fold.
 
         Args:
-            exp_id: Experiment ID (e.g., "E10")
+            exp_id: Experiment ID (e.g., "demo-cv")
             **kwargs: Optional 'split_seed' (int, default=0)
 
         Returns:
@@ -387,12 +387,20 @@ class MultiModelWorkload(WorkloadStrategy):
         entries = cfg.get("models") or []
         if not entries:
             return [f"{exp_id}: type 'multi_model' but no 'models' list"]
-        return [
+        problems = [
             f"{exp_id}: models[{i}] missing {key!r}"
             for i, entry in enumerate(entries)
             for key in cls._ENTRY_KEYS
             if key not in entry
         ]
+        # Accepted and ignored until 2026-12: nothing schedules by it, and a
+        # field that is read nowhere only looks like it does something.
+        problems += [
+            f"{exp_id}: models[{i}] sets 'priority', which nothing reads"
+            for i, entry in enumerate(entries)
+            if "priority" in entry
+        ]
+        return problems
 
     def generate_jobs(self, exp_id: str, **kwargs) -> list[JobSpec]:
         """
@@ -400,8 +408,6 @@ class MultiModelWorkload(WorkloadStrategy):
 
         Each model dict can override the standard hyperparameters
         (batch_size, epochs, lr, optimizer, optimizer_kwargs, task, amp).
-        ``priority`` is accepted but ignored at this layer — present in the
-        registry for downstream priority schedulers.
         """
         from fugue.helpers.registries import Registries
         from fugue.helpers.splitting import SplitSpec
@@ -495,7 +501,7 @@ class HPOWorkload(WorkloadStrategy):
         Generate jobs for hyperparameter optimization.
 
         Args:
-            exp_id: Experiment ID (e.g., "E05")
+            exp_id: Experiment ID (e.g., "demo-hpo")
             **kwargs: Optional 'split_seed' (int, default=0)
 
         Returns:

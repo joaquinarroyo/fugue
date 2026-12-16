@@ -78,10 +78,9 @@ def build_profile_configs() -> list[dict[str, Any]]:
     Multi-model experiments (``type == "multi_model"``) expose a list of
     per-job dicts under ``cfg["models"]`` instead of scalar
     ``model`` / ``dataset`` / ``batch_size`` keys; each entry is treated as
-    its own config so the profiler iterates over (lenet/MNIST,
-    ResNet18/CIFAR-10, ...).  Existing (model, dataset) pairs reuse their
-    larger batch size, so re-profiling is unnecessary when E16 reuses
-    profiles already populated by E01–E15.
+    its own config so the profiler iterates over each of them.  A pair that
+    several experiments use is measured once, at the largest batch size any
+    of them asks for.
 
     Returns:
         List of configuration dictionaries with model, dataset, batch_size, lr,
@@ -685,7 +684,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         default=None,
         metavar="MODEL__DATASET",
-        help="Only profile this key, e.g. mobilenet_v3_small__cifar100",
+        help="Only profile this key, e.g. resnet18__cifar10",
     )
     # A pair you can run is a pair you can profile. The configs above are read
     # off the experiment catalogue, so a model and dataset used only in an

@@ -24,7 +24,7 @@ setup_process_env()
 from fugue.core.workloads import build_workload, workload_class
 from fugue.helpers import paths
 from fugue.helpers.artifacts import RunRecord
-from fugue.helpers.experiments import config_id
+from fugue.helpers.experiments import config_id, recorded_fields
 from fugue.helpers.registries import Registries
 from fugue.strategies import get_strategy
 
@@ -96,7 +96,7 @@ class ExperimentRunner:
         Configure the experiment by loading its configuration.
 
         Args:
-            exp_id: Experiment ID (e.g., "E01")
+            exp_id: Experiment ID (e.g., "demo-ensemble")
 
         Raises:
             KeyError: If experiment ID not found in registry
@@ -258,7 +258,7 @@ class ExperimentRunner:
             results,
             exp_id=exp_id,
             mode=self._mode,
-            size=self._exp_config.get("size"),
+            record=recorded_fields(self._exp_config),
             seed=opts.seed,
             split_seed=opts.split_seed,
             config_id=config_id(self._exp_config),
@@ -499,7 +499,7 @@ def execute(args: argparse.Namespace) -> int:
     if not cells:
         raise SystemExit(
             f"fugue run: --exp {' '.join(args.exp)} selected no experiments "
-            f"(a range runs low to high, e.g. E02:E05)"
+            f"(a range follows `fugue list` order, low to high, e.g. demo-ensemble:demo-hpo)"
         )
 
     # A matrix whenever there is more than one cell, or anything the in-process

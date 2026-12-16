@@ -68,8 +68,8 @@ def _pairs(value: Iterable) -> tuple:
 class JobSpec:
     """Specification for a single training job."""
 
-    job_id: str  # e.g., "E03_fold2" or "E05_trial5"
-    exp_id: str  # e.g., "E03"
+    job_id: str  # e.g., "demo-cv_fold2" or "demo-hpo_trial3"
+    exp_id: str  # e.g., "demo-cv"
     dataset: str
     model: str
     batch_size: int

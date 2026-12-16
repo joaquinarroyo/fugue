@@ -123,7 +123,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         hint = difflib.get_close_matches(name, _COMMANDS, n=1)
         suggestion = f" Did you mean `fugue {hint[0]}`?" if hint else ""
         if name.startswith("-"):
-            suggestion = " fugue takes a command first, e.g. `fugue run --exp E01`."
+            suggestion = (
+                " fugue takes a command first, e.g. `fugue run --exp demo-ensemble`."
+            )
         print(f"fugue: unknown command {name!r}.{suggestion}", file=sys.stderr)
         print(f"\n{_usage()}", file=sys.stderr)
         return 2

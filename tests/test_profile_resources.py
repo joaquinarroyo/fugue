@@ -37,7 +37,7 @@ def test_every_experiment_pair_is_covered(monkeypatch: pytest.MonkeyPatch) -> No
             "E02": {
                 "type": "cv",
                 "model": "mlp",
-                "dataset": "cal_housing",
+                "dataset": "mnist",
                 "batch_size": 64,
                 "lr": 0.001,
                 "amp": False,
@@ -46,7 +46,7 @@ def test_every_experiment_pair_is_covered(monkeypatch: pytest.MonkeyPatch) -> No
     )
     configs = build_profile_configs()
     pairs = {(c["model"], c["dataset"]) for c in configs}
-    assert pairs == {("resnet18", "cifar10"), ("mlp", "cal_housing")}
+    assert pairs == {("resnet18", "cifar10"), ("mlp", "mnist")}
 
 
 def test_a_repeated_pair_is_profiled_once(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -121,7 +121,7 @@ def test_multi_model_experiments_expand_to_one_config_per_member(
                 "amp": True,
                 "models": [
                     {
-                        "name": "lenet",
+                        "name": "simplecnn",
                         "dataset": "mnist",
                         "batch_size": 256,
                         "lr": 0.01,
@@ -137,7 +137,7 @@ def test_multi_model_experiments_expand_to_one_config_per_member(
         },
     )
     pairs = {(c["model"], c["dataset"]) for c in build_profile_configs()}
-    assert pairs == {("lenet", "mnist"), ("resnet18", "cifar10")}
+    assert pairs == {("simplecnn", "mnist"), ("resnet18", "cifar10")}
 
 
 def test_configs_carry_what_the_profiler_needs_to_train(
@@ -166,7 +166,7 @@ def test_the_shipped_registry_produces_the_profiled_pairs() -> None:
     must be discoverable, or `--filter <pair>` would have nothing to match."""
     pairs = {f"{c['model']}__{c['dataset']}" for c in build_profile_configs()}
     assert "resnet18__cifar10" in pairs
-    assert "vgg16_cbam__imagenette" in pairs
+    assert "resnet50__cifar100" in pairs
 
 
 # ── Cold vs warm memory accounting ───────────────────────────────────────────

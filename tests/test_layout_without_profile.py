@@ -116,9 +116,7 @@ def test_get_model_without_a_profile_still_builds_the_model(monkeypatch) -> None
     monkeypatch.setattr(Registries, "_profiles", {}, raising=False)
     Registries._unprofiled_warned.clear()
 
-    model = Registries.get_model(
-        "mlp", n_classes=1, in_shape=(8,), dataset="cal_housing"
-    )
+    model = Registries.get_model("mlp", n_classes=1, in_shape=(8,), dataset="mnist")
 
     # The bare module: no wrapper, so parameter names carry no prefix.
     assert isinstance(model, MLP)
@@ -131,7 +129,7 @@ def test_unprofiled_warning_is_printed_once(
     Registries._unprofiled_warned.clear()
 
     for _ in range(3):
-        Registries.get_model("mlp", n_classes=1, in_shape=(8,), dataset="cal_housing")
+        Registries.get_model("mlp", n_classes=1, in_shape=(8,), dataset="mnist")
 
     assert capsys.readouterr().out.count("No RAM/VRAM profile for") == 1
 

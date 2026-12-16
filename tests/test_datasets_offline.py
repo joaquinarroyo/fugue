@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from fugue.helpers import paths
-from fugue.helpers.datasets import _hf_offline, _missing
+from fugue.helpers.datasets import dataset_missing
 from fugue.helpers.registries import Registries
 
 
@@ -24,7 +24,7 @@ def offline_empty_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-@pytest.mark.parametrize("name", ["mnist", "cifar10", "cifar100", "imagenette"])
+@pytest.mark.parametrize("name", ["mnist", "cifar10", "cifar100"])
 def test_offline_with_no_data_fails_with_a_useful_message(
     name: str, offline_empty_root: Path
 ) -> None:
@@ -55,32 +55,8 @@ def test_download_flag_argument_overrides_the_environment(
 
 
 def test_missing_error_names_the_path_and_the_knobs() -> None:
-    err = _missing("somedata", Path("/data/root"), "Expected /data/root/x.")
+    err = dataset_missing("somedata", Path("/data/root"), "Expected /data/root/x.")
     text = str(err)
     assert "/data/root" in text
     assert "somedata" in text
     assert "Expected /data/root/x." in text
-
-
-def test_hf_offline_sets_and_restores_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HF_HUB_OFFLINE", "sentinel")
-    monkeypatch.delenv("HF_DATASETS_OFFLINE", raising=False)
-
-    with _hf_offline(True):
-        import os
-
-        assert os.environ["HF_HUB_OFFLINE"] == "1"
-        assert os.environ["HF_DATASETS_OFFLINE"] == "1"
-
-    import os
-
-    assert os.environ["HF_HUB_OFFLINE"] == "sentinel"
-    assert "HF_DATASETS_OFFLINE" not in os.environ
-
-
-def test_hf_offline_is_a_noop_when_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
-    with _hf_offline(False):
-        import os
-
-        assert "HF_HUB_OFFLINE" not in os.environ

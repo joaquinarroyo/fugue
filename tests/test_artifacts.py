@@ -62,7 +62,6 @@ def _group_metrics(group_id: str = "g1") -> dict:
         "executor": "seq",
         "compile": False,
         "mode": "ensemble",
-        "size": "small",
         "K": 3,
         "max_parallel": 1,
         "num_workers": 2,
@@ -158,6 +157,23 @@ def test_a_group_row_creates_with_header(runs_tmp: Path) -> None:
         rows = list(reader)
     assert len(rows) == 1
     assert rows[0]["group_id"] == "g1"
+
+
+def test_an_experiment_records_its_own_fields_after_its_identity(
+    runs_tmp: Path,
+) -> None:
+    """``size`` is no column of the tool's: an experiment that wants a label
+    in its rows declares it under ``record``, and it lands after ``mode``,
+    where the thesis's results have it."""
+    RunRecord(_group_metrics("g1"), record={"size": "small"}).write_group()
+    RunRecord(_group_metrics("g2")).write_group()
+    with (runs_tmp / "master_groups.csv").open() as f:
+        reader = csv.DictReader(f)
+        header = list(reader.fieldnames or [])
+        rows = list(reader)
+    assert header[header.index("mode") + 1] == "size"
+    assert "size" not in GROUP_COLUMNS
+    assert [r["size"] for r in rows] == ["small", ""]
 
 
 def test_a_group_row_default_features_blank(runs_tmp: Path) -> None:

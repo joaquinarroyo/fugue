@@ -12,7 +12,7 @@ So the entry point lives here, and reaches for the runner only once there is
 something to run:
 
     fugue run --help    ->  parse, print, exit          (no torch)
-    fugue run --exp E01 ->  parse, then import cli      (torch, as it must)
+    fugue run --exp demo-ensemble ->  parse, then import cli      (torch, as it must)
 
 ``core/commands.py`` dispatches ``run`` to this module for that reason. The
 flags themselves are declared in :mod:`core.options`.

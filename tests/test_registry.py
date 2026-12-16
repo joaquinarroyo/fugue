@@ -89,7 +89,17 @@ def test_case_sensitive_names_can_opt_out_of_lower_casing() -> None:
 
 def test_builtin_models_and_datasets_are_registered() -> None:
     assert {"resnet18", "simplecnn", "mlp"} <= set(available_models())
-    assert {"cifar10", "mnist", "wikitext"} <= set(available_datasets())
+    assert set(available_models()) == {"mlp", "simplecnn", "resnet18", "resnet50"}
+    assert {"cifar10", "cifar100", "mnist"} <= set(available_datasets())
+
+
+def test_the_core_ships_only_the_standard_set() -> None:
+    """The thesis's own models and datasets register from its plugin; a plain
+    install has the standard ones and nothing named after one study."""
+    from fugue.helpers.registries import DATASETS, MODELS
+
+    assert MODELS.names() == ["mlp", "simplecnn", "resnet18", "resnet50"]
+    assert DATASETS.names()[:3] == ["mnist", "cifar10", "cifar100"]
 
 
 def test_register_and_build_a_model(isolated_registry: None) -> None:

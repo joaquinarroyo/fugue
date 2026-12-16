@@ -146,7 +146,7 @@ def test_compile_is_skipped_when_not_requested(
 
 
 def test_compile_uses_the_mode_the_job_carries(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every executor compiles in the job's mode, reduce-overhead unless the run
+    """Every strategy compiles in the job's mode, torch's default unless the run
     asked for another. The 2026 campaign compiled seq/MPS/Ray with default and
     the unified model with reduce-overhead, so the comparison measured both."""
     seen: dict[str, Any] = {}
@@ -158,10 +158,12 @@ def test_compile_uses_the_mode_the_job_carries(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(torch, "compile", spy)
     cuda = torch.device("cuda")
     maybe_compile(nn.Linear(2, 2), _job(compile=True), cuda)
-    assert seen["mode"] == "reduce-overhead"
-
-    maybe_compile(nn.Linear(2, 2), _job(compile=True, compile_mode="default"), cuda)
     assert seen["mode"] == "default"
+
+    maybe_compile(
+        nn.Linear(2, 2), _job(compile=True, compile_mode="reduce-overhead"), cuda
+    )
+    assert seen["mode"] == "reduce-overhead"
 
 
 def test_the_recorded_mode_is_blank_when_nothing_compiled() -> None:

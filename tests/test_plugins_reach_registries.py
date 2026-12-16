@@ -38,7 +38,7 @@ PLUGIN_SOURCE = "\n".join(
         'register_optimizer(OptimizerSpec(slug="probe_optim",',
         "                                 build=lambda p, lr, **k: None))",
         'register_experiment("Z99", {"type": "ensemble", "model": "mlp",',
-        '                            "dataset": "cal_housing", "committee_size": 2})',
+        '                            "dataset": "mnist", "committee_size": 2})',
         "",
         "",
         '@register_workload("probe_workload")',
@@ -58,7 +58,7 @@ def plugin(tmp_path) -> Path:
     return path
 
 
-def _fugue(*argv: str, plugin: Path | None = None) -> str:
+def _fugue(*argv: str, plugin: Path | str | None = None) -> str:
     """Run a real ``fugue`` command, optionally with a plugin configured."""
     env = {"PATH": "/usr/bin:/bin", "HOME": str(Path.home())}
     if plugin is not None:
@@ -82,12 +82,13 @@ def test_the_parser_offers_what_a_plugin_registered(plugin, registered) -> None:
 def test_a_plugin_optimizer_is_reachable(plugin) -> None:
     """--optimizer takes a free name rather than a choice list, so what
     matters is that the lookup resolves rather than that help lists it."""
+    # The smoke plugin's synthetic data: a built-in dataset would download.
     out = _fugue(
         "run",
         "--model",
-        "mlp",
+        "smoke_net",
         "--dataset",
-        "cal_housing",
+        "smoke_clf",
         "--optimizer",
         "probe_optim",
         "--k",
@@ -95,7 +96,7 @@ def test_a_plugin_optimizer_is_reachable(plugin) -> None:
         "--epochs",
         "1",
         "--no-save-results",
-        plugin=plugin,
+        plugin=f"{plugin},{REPO / 'tests' / 'smoke_plugin.py'}",
     )
     assert "unknown optimizer" not in out
 

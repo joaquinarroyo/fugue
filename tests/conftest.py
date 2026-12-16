@@ -17,3 +17,12 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
+
+# The test catalogue (see fixture_catalogue.py), registered the way a plugin
+# registers its experiments. At import, so it is in place before any test reads
+# the registry, and in `_REGISTERED` rather than in a cache a test can reset.
+from fugue.helpers.experiments import register_experiment  # noqa: E402
+from tests.fixture_catalogue import EXPERIMENTS  # noqa: E402
+
+for _exp_id, _config in EXPERIMENTS.items():
+    register_experiment(_exp_id, _config)

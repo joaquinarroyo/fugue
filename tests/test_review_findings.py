@@ -23,48 +23,6 @@ from fugue.strategies import catalog as reg
 REPO = Path(__file__).resolve().parent.parent
 
 
-# ── A runs directory written before the rename ───────────────────────────────
-
-
-def test_a_csv_with_the_old_column_name_is_upgraded_not_ignored(
-    tmp_path, monkeypatch, capsys
-) -> None:
-    """The old header is not a subset of the new schema, so the "unknown
-    columns — respect the file" branch used to win: the new row was written
-    under a name the file does not have, dropped on the way out, and blank in
-    the column every reader reads. Every ablation run on a VM or in somebody
-    else's runs directory would have lost its signature, and ``--resume``
-    would have matched nothing.
-    """
-    monkeypatch.setenv(paths.RUNS_DIR_ENV, str(tmp_path))
-    old = tmp_path / "master_groups.csv"
-    with old.open("w", newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=["group_id", "executor", "unn_features"])
-        writer.writeheader()
-        writer.writerow(
-            {
-                "group_id": "unn_abc",
-                "executor": "unified_model",
-                "unn_features": "vf:1,s:1,fl:0",
-            }
-        )
-
-    RunRecord(
-        {
-            "group_id": "unified_model_def",
-            "executor": "unified_model",
-            "features": "vf:0,s:0,fl:0",
-        },
-        [],
-    ).write_group()
-
-    rows = list(csv.DictReader(old.open(newline="")))
-    assert [r["features"] for r in rows] == ["vf:1,s:1,fl:0", "vf:0,s:0,fl:0"]
-    assert "unn_features" not in rows[0]
-    assert list(tmp_path.glob("*.bak")), "upgrading must leave a backup"
-    assert "unn_features -> features" in capsys.readouterr().out
-
-
 # ── Plugins loaded from a file ───────────────────────────────────────────────
 
 

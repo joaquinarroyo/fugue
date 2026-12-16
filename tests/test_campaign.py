@@ -37,29 +37,35 @@ def _cell(
     )
 
 
-KNOWN = ["E01", "E02", "E03", "E04", "E05"]
+KNOWN = ["demo-ensemble", "E01", "E02", "lab/run-3", "E05"]
 
 
-def test_selection_accepts_ids_numbers_ranges_and_all() -> None:
+def test_selection_accepts_ids_lists_ranges_and_all() -> None:
     assert parse_selection(["E01"], KNOWN) == ["E01"]
-    assert parse_selection(["3"], KNOWN) == ["E03"]
-    assert parse_selection(["E02:E04"], KNOWN) == ["E02", "E03", "E04"]
-    assert parse_selection(["3:"], KNOWN) == ["E03", "E04", "E05"]
-    assert parse_selection([":2"], KNOWN) == ["E01", "E02"]
-    assert parse_selection(["1,4,5"], KNOWN) == ["E01", "E04", "E05"]
+    assert parse_selection(["lab/run-3"], KNOWN) == ["lab/run-3"]
+    assert parse_selection(["E01:lab/run-3"], KNOWN) == ["E01", "E02", "lab/run-3"]
+    assert parse_selection(["E02:"], KNOWN) == ["E02", "lab/run-3", "E05"]
+    assert parse_selection([":E01"], KNOWN) == ["demo-ensemble", "E01"]
+    assert parse_selection(["E01,E05"], KNOWN) == ["E01", "E05"]
     assert parse_selection(["all"], KNOWN) == KNOWN
     assert parse_selection([], KNOWN) == KNOWN
 
 
 def test_selection_deduplicates_but_keeps_order() -> None:
-    assert parse_selection(["E03", "E01:E03"], KNOWN) == ["E03", "E01", "E02"]
+    assert parse_selection(["E02", "E01:E02"], KNOWN) == ["E02", "E01"]
+
+
+def test_selection_takes_ids_exactly() -> None:
+    """No shortcut turns a number into ``E`` + two digits, and case counts: an
+    id is whatever string the experiment was registered under."""
+    for token in ("1", "e01", "Demo-Ensemble"):
+        with pytest.raises(SystemExit, match="unknown experiment"):
+            parse_selection([token], KNOWN)
 
 
 def test_selection_rejects_what_the_registry_does_not_have() -> None:
-    with pytest.raises(SystemExit, match="unknown experiment E99"):
+    with pytest.raises(SystemExit, match="unknown experiment 'E99'"):
         parse_selection(["E99"], KNOWN)
-    with pytest.raises(SystemExit, match="cannot read experiment"):
-        parse_selection(["ensemble"], KNOWN)
 
 
 def test_expand_is_the_product_of_the_selectors(monkeypatch) -> None:
@@ -256,7 +262,7 @@ def test_done_count_respects_the_cutoff(tmp_path) -> None:
                 "exp_id": "E01",
                 "executor": "mp",
                 "compile": "True",
-                "compile_mode": "reduce-overhead",
+                "compile_mode": "default",
                 "scheduler": "",
                 "timestamp": "20260101_000000",
                 "features": "",
@@ -358,7 +364,7 @@ def test_resume_counts_a_compiled_unified_model_row(tmp_path) -> None:
                 "exp_id": "E10",
                 "executor": "unified_model",
                 "compile": "True",
-                "compile_mode": "reduce-overhead",
+                "compile_mode": "default",
                 "scheduler": "",
                 "timestamp": "20261130_120000",
                 "features": "vf:1,s:0,fl:1",

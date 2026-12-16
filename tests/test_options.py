@@ -233,7 +233,7 @@ def test_a_scheduler_needs_a_strategy_that_takes_one() -> None:
 
 def test_an_unknown_experiment_is_reported() -> None:
     (problem,) = validate_inputs(_ns(exp=["E99"]))
-    assert "unknown experiment E99" in problem
+    assert "unknown experiment 'E99'" in problem
 
 
 def test_an_adhoc_run_names_its_own_experiment() -> None:
