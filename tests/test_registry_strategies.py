@@ -53,7 +53,7 @@ def test_capabilities_are_declared_not_guessed() -> None:
 
 
 def test_unknown_slug_lists_what_is_registered() -> None:
-    with pytest.raises(ValueError, match="unknown executor 'nope'"):
+    with pytest.raises(ValueError, match="unknown strategy 'nope'"):
         reg.get_strategy("nope")
 
 

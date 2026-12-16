@@ -1,4 +1,4 @@
-"""The strategy catalog: what each execution strategy declares about itself.
+"""The strategy catalog: what each concurrency strategy declares about itself.
 
 Four slugs used to be spelled out in several places — the ``--exec`` choices, a
 ``match`` in the runner, the campaign's "does this one take a scheduler".
@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 
 
 class Strategy:
-    """One execution strategy, declared by class attributes. Never instantiated.
+    """One concurrency strategy, declared by class attributes. Never instantiated.
 
     A subclass sets ``slug``, ``label``, ``dispatcher`` and ``trainer`` and
     overrides only the defaults that differ; :func:`register_strategy` checks
@@ -186,7 +186,7 @@ def check_reasons(trainer: type[Trainer]) -> None:
 #: the ``--exec`` choices.
 #: Matched exactly, not lower-cased: a slug is the ``executor`` column and
 #: ``--resume`` compares it as written.
-STRATEGIES: Registry[type[Strategy]] = Registry("executor", normalize=str)
+STRATEGIES: Registry[type[Strategy]] = Registry("strategy", normalize=str)
 
 
 def register_strategy[S: type[Strategy]](cls: S) -> S:

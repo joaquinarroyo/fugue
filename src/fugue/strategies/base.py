@@ -300,7 +300,7 @@ class Dispatcher(ABC):
         workload: WorkloadStrategy | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """
-        Execute a list of jobs using a specific execution strategy.
+        Train a group's jobs the way this strategy spreads them.
 
         Args:
             jobs: List of JobSpec instances to execute

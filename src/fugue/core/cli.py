@@ -49,14 +49,8 @@ warnings.filterwarnings(
 
 
 class ExperimentRunner:
-    """
-    Context class for running experiments using Strategy pattern.
-
-    This class coordinates workload generation and execution strategies,
-    following the Strategy pattern where:
-    - Context: ExperimentRunner
-    - Strategies: WorkloadStrategy and Dispatcher
-    """
+    """Runs one cell: the workload generates the jobs, the strategy's
+    dispatcher trains them, and the rows are written here."""
 
     def __init__(self):
         """Initialize the experiment runner with no strategies set."""
@@ -76,12 +70,7 @@ class ExperimentRunner:
         self._workload_strategy = strategy
 
     def set_dispatcher(self, strategy: Dispatcher):
-        """
-        Set the execution strategy.
-
-        Args:
-            strategy: Instance of Dispatcher (SequentialDispatcher, MPSDispatcher, etc.)
-        """
+        """Set the dispatcher of the strategy the cell runs under."""
         self._dispatcher = strategy
 
     def configure_experiment(self, exp_id: str):
@@ -129,7 +118,7 @@ class ExperimentRunner:
         seed: int,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """
-        Execute jobs using the configured execution strategy.
+        Execute jobs with the configured strategy's dispatcher.
 
         Args:
             jobs: List of JobSpec instances
@@ -140,7 +129,7 @@ class ExperimentRunner:
             Tuple of (results list, group_metrics dict)
 
         Raises:
-            RuntimeError: If executor strategy not configured
+            RuntimeError: If no dispatcher is set
         """
         if self._dispatcher is None:
             raise RuntimeError("Dispatcher not set. Call set_dispatcher() first.")

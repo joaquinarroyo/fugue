@@ -306,20 +306,22 @@ class RayDispatcher(Dispatcher):
         """
         from ray.tune import schedulers
 
-        judged = {"metric": "val_loss", "mode": "min"}
+        # Every pruning scheduler judges a trial by its validation loss.
+        metric, mode = "val_loss", "min"
         makers: dict[str, Callable[[], Any]] = {
             "fifo": lambda: schedulers.FIFOScheduler(),
             "asha": lambda: schedulers.ASHAScheduler(
                 max_t=max_epochs,
                 grace_period=grace_period,
                 reduction_factor=2,
-                **judged,
+                metric=metric,
+                mode=mode,
             ),
             "median": lambda: schedulers.MedianStoppingRule(
-                grace_period=grace_period, **judged
+                grace_period=grace_period, metric=metric, mode=mode
             ),
             "hyperband": lambda: schedulers.HyperBandScheduler(
-                max_t=max_epochs, **judged
+                max_t=max_epochs, metric=metric, mode=mode
             ),
         }
         maker = makers.get(name.lower())
@@ -722,9 +724,8 @@ def profile_concurrent(
 
     Per-actor cost = (baseline − min_MemAvailable) / n
 
-    This replaces the sequential profile_ray_actor_n for compiled jobs where
-    simultaneous execution produces higher memory pressure than sequential
-    profiling can capture.
+    For compiled jobs, simultaneous execution produces higher memory pressure
+    than profiling one actor at a time can capture.
 
     Returns:
         Dict with ram_per_actor_mb, vram_peak_mb, epoch_s, n_actors.
