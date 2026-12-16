@@ -184,14 +184,14 @@ def _trainer():
 @pytest.mark.parametrize("lockstep_path", [False, True])
 def test_the_bucket_builder_assembles_a_whole_bucket(smoke, lockstep_path) -> None:
     from fugue.strategies.unified_model import BucketBuilder
+    from fugue.training.trainer import Unit
 
     trainer = _trainer()
-    jobs = _smoke_jobs()
+    unit = Unit(tuple(_smoke_jobs()), (0, 1, 2))
     state = BucketBuilder(
         trainer,
-        jobs,
-        [0, 1, 2],
-        trainer.load_data(jobs[0]),
+        unit,
+        trainer.load_data(unit),
         lockstep_path=lockstep_path,
     ).build()
 
@@ -203,6 +203,7 @@ def test_the_bucket_builder_assembles_a_whole_bucket(smoke, lockstep_path) -> No
     assert state.max_epochs == [1, 1, 1] and state.active_count == K
     assert state.can_run_lockstep
     assert state.opt_fused.param_groups and state.scaler is None  # no AMP on CPU
+    assert state.unit == unit
     if lockstep_path:
         assert state.epoch_mask.numel() == 0 and state.epochs_done == []
     else:
@@ -210,8 +211,9 @@ def test_the_bucket_builder_assembles_a_whole_bucket(smoke, lockstep_path) -> No
         assert state.epochs_done == [0] * K
 
 
-def test_setup_builds_every_bucket_through_the_builder(smoke, monkeypatch) -> None:
+def test_setup_builds_the_bucket_through_the_builder(smoke, monkeypatch) -> None:
     from fugue.strategies import unified_model as um
+    from fugue.training.trainer import Unit
 
     built: list[int] = []
     original = um.BucketBuilder.build
@@ -221,6 +223,29 @@ def test_setup_builds_every_bucket_through_the_builder(smoke, monkeypatch) -> No
         return original(self)
 
     monkeypatch.setattr(um.BucketBuilder, "build", counting)
-    states = _trainer().setup(_smoke_jobs(), [0, 1, 2])
-    assert built == [K] and len(states) == 1
-    assert states[0].single_bucket and states[0].lockstep_run
+    state = _trainer().setup(Unit(tuple(_smoke_jobs()), (0, 1, 2)))
+    assert built == [K]
+    assert state.single_bucket and state.lockstep_run
+
+
+def test_a_bucket_trained_beside_others_takes_the_bucket_dispatcher(smoke) -> None:
+    """The lockstep fast path is for a bucket alone in its process: one that
+    shares the process round-robins with the others through the dispatcher."""
+    from fugue.training.trainer import Unit
+
+    state = _trainer().setup(Unit(tuple(_smoke_jobs()), (0, 1, 2)), alone=False)
+    assert not state.single_bucket and not state.lockstep_run
+    assert state.epochs_done == [0] * K
+
+
+def test_the_unified_trainer_runs_a_unit_like_any_trainer(smoke) -> None:
+    """``run(unit)`` trains one bucket and returns one row per member: the
+    same contract as the base trainer's, for a unit of K."""
+    from fugue.training.trainer import Unit
+
+    jobs = _smoke_jobs()
+    rows = _trainer().run(Unit(tuple(jobs), (0, 1, 2)))
+    assert [r["job_id"] for r in rows] == [j.job_id for j in jobs]
+    assert [r["seed"] for r in rows] == [0, 1, 2]
+    assert all(r["final_val_acc"] is not None for r in rows)
+    assert all(r["total_time_s"] > 0 for r in rows)

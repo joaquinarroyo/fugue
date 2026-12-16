@@ -7,12 +7,10 @@ strategy's own pieces (none).
 
 from __future__ import annotations
 
-import time
 from typing import TYPE_CHECKING, Any
 
-from fugue.helpers.hardware import GPUMonitor
 from fugue.helpers.layout import Budget, Layout, workers_for_concurrency
-from fugue.strategies.base import Dispatcher
+from fugue.strategies.base import Dispatcher, GroupClock
 from fugue.training.trainer import JobSpec, Trainer, Unit, UnitOptions
 from fugue.training.worker import run_unit
 
@@ -70,9 +68,8 @@ class SequentialDispatcher(Dispatcher):
         # continuous window over their own `T_group`, so the baseline reporting
         # a sum of shorter ones made the concurrent strategies' saving read as
         # slightly smaller than it is. Same window for everybody now.
-        group_mon = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)
-        group_mon.start()
-        t0 = time.perf_counter()
+        group = GroupClock(gpu_index)
+        group.start()
         # Each job's own GPU window, too: they run one at a time, so the
         # device during one is that job's.
         opts = UnitOptions(
@@ -80,12 +77,12 @@ class SequentialDispatcher(Dispatcher):
         )
         try:
             results = [
-                run_unit(self.slug, Unit(job, seed + i), opts)
+                row
                 for i, job in enumerate(jobs)
+                for row in run_unit(self.slug, Unit.of(job, seed + i), opts)
             ]
         finally:
-            T_group = time.perf_counter() - t0
-            group_mon.stop()
+            group.stop()
 
         # The per-job GPU metrics stay per job, and the executor keeps
         # declaring so: its jobs run one at a time, so each one's utilisation
@@ -94,9 +91,9 @@ class SequentialDispatcher(Dispatcher):
         return results, self.finish(
             jobs,
             results,
-            T_group=T_group,
+            T_group=group.T_group,
             workers=effective_nw,
-            gpu_group=group_mon.summary(),
+            gpu_group=group.summary(),
         )
 
 

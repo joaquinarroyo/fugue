@@ -71,5 +71,5 @@ def test_grad_clip_survives_the_trip_through_ray() -> None:
         split=SplitSpec(kind="fixed"),
         grad_clip=0.5,
     )
-    restored = Unit.from_dict(Unit(job, 0).to_dict()).job
+    restored = Unit.from_dict(Unit.of(job, 0).to_dict()).job
     assert restored.grad_clip == 0.5

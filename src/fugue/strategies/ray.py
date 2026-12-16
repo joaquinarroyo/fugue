@@ -22,12 +22,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fugue.helpers.compiling import DEFAULT_COMPILE_MODE
-from fugue.helpers.hardware import GPUMonitor, HardwareInfo, gpu_compute_mode
+from fugue.helpers.hardware import HardwareInfo, gpu_compute_mode
 from fugue.helpers.layout import get_available_ram_mb
 from fugue.helpers.registries import HOST_KEY, Registries
 from fugue.helpers.runtime_env import scratch_dir
 from fugue.helpers.safety import DEFAULT_SAFETY
-from fugue.strategies.base import Dispatcher
+from fugue.strategies.base import Dispatcher, GroupClock
 from fugue.training.callbacks import Callback
 from fugue.training.trainer import (
     CachingTrainer,
@@ -36,6 +36,7 @@ from fugue.training.trainer import (
     Trainer,
     Unit,
     UnitOptions,
+    UnitState,
     job_result,
 )
 
@@ -109,12 +110,14 @@ class TuneReport(Callback):
     def on_epoch_end(
         self,
         trainer: Trainer,
-        state: JobState,
+        state: UnitState,
         epoch: int,
         elapsed_s: float,
         steady_mb: float | None,
     ) -> None:
-        val = trainer.evaluate(state, state.val_loader)
+        # A trial is one job: its unit, set up, is a JobState.
+        assert isinstance(state, JobState)
+        [val] = trainer.evaluate(state, state.val_loader)
         report_to_tune(
             epoch,
             elapsed_s,
@@ -253,7 +256,7 @@ class RayDispatcher(Dispatcher):
         import ray
         from ray.util import ActorPool
 
-        units = [Unit(job, seed + i) for i, job in enumerate(jobs)]
+        units = [Unit.of(job, seed + i) for i, job in enumerate(jobs)]
         # The actor is the strategy's trainer itself, looked up by slug so a
         # variant registered on this dispatcher trains with its own.
         from fugue.strategies.catalog import get_strategy
@@ -279,12 +282,12 @@ class RayDispatcher(Dispatcher):
                 pool.submit(lambda a, u: a.run.remote(u), unit)
                 in_flight += 1
             for unit in pending:
-                results.append(pool.get_next_unordered())
+                results.extend(pool.get_next_unordered())
                 in_flight -= 1
                 pool.submit(lambda a, u: a.run.remote(u), unit)
                 in_flight += 1
             while in_flight > 0:
-                results.append(pool.get_next_unordered())
+                results.extend(pool.get_next_unordered())
                 in_flight -= 1
             return results
         finally:
@@ -351,7 +354,7 @@ class RayDispatcher(Dispatcher):
         # came only from the registry, where every sweep trains for at least
         # five — `--epochs 1` on the command line is what made it possible.
         grace_period = min(max_epochs, max(2, max_epochs // 2))
-        units = [Unit(job, seed + i).to_dict() for i, job in enumerate(jobs)]
+        units = [Unit.of(job, seed + i).to_dict() for i, job in enumerate(jobs)]
         opts = UnitOptions(gpu_index=gpu_index, num_workers=effective_nw)
 
         tune_scheduler = self._make_tune_scheduler(scheduler, max_epochs, grace_period)
@@ -407,7 +410,7 @@ class RayDispatcher(Dispatcher):
         error = getattr(tune_result, "error", None)
         if error is not None:
             unit = (tune_result.config or {}).get("unit", {})
-            job_id = unit.get("job", {}).get("job_id", "?")
+            job_id = (unit.get("jobs") or [{}])[0].get("job_id", "?")
             raise RuntimeError(f"Ray Tune trial {job_id} failed: {error}")
         metrics = tune_result.metrics or {}
         # The seed the trial ran with, and its split_id, which is the trial id.
@@ -416,7 +419,6 @@ class RayDispatcher(Dispatcher):
             unit.job,
             seed=unit.seed,
             pid=metrics.get("pid"),
-            total_time_s=float(metrics.get("total_time_s", 0.0)),
             total_samples=int(metrics.get("total_samples", 0)),
             # Only FIFO trials evaluate the train side; a pruning scheduler's
             # trials report validation only, every epoch.
@@ -428,7 +430,10 @@ class RayDispatcher(Dispatcher):
                 "loss": metrics.get("val_loss"),
                 "acc": metrics.get("val_acc"),
             },
-            vram_steady_mb=metrics.get("vram_steady_mb"),
+            measured={
+                "total_time_s": float(metrics.get("total_time_s", 0.0)),
+                "vram_steady_mb": metrics.get("vram_steady_mb"),
+            },
             # The card this ran on, not device 0: hardcoded, every HPO row of a
             # `--gpu 1` run recorded the name, driver and VRAM of a card it
             # never touched.
@@ -490,14 +495,13 @@ class RayDispatcher(Dispatcher):
         # Its own session directory, so removing it below cannot take another
         # Ray session's.
         ray_tmp = ray_session_dir()
-        group_mon = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)
+        group = GroupClock(gpu_index)
         ray.init(**ray_init_kwargs(log_to_driver=True, temp_dir=ray_tmp))
         try:
             if eff_parallel < K:
                 print(f"  [INFO] {K} jobs, max_parallel={eff_parallel}")
 
-            group_mon.start()
-            t0 = time.perf_counter()
+            group.start()
 
             scheduled = workload is not None and workload.uses_trial_scheduler
             if scheduled:
@@ -510,9 +514,8 @@ class RayDispatcher(Dispatcher):
                     jobs, gpu_index, seed, effective_nw, eff_parallel
                 )
 
-            T_group = time.perf_counter() - t0
-            group_mon.stop()
-            gpu_group = group_mon.summary()
+            T_group = group.stop()
+            gpu_group = group.summary()
 
             return results, self.finish(
                 jobs,
@@ -531,7 +534,7 @@ class RayDispatcher(Dispatcher):
                 head_overhead_mb=head_overhead_mb,
             )
         finally:
-            group_mon.stop()
+            group.stop()
             ray.shutdown()
             for leftover in (ray_tmp, scratch_dir() / "ray_tune"):
                 shutil.rmtree(leftover, ignore_errors=True)
@@ -581,11 +584,10 @@ class RayTuneTrainer(Trainer):
         """Train the trial and report it to Ray Tune."""
         if any(cb.per_epoch for cb in self.callbacks):
             state = self.setup(unit)
-            for cb in self.callbacks:
-                cb.on_train_begin(self, state)
+            self.fire("on_train_begin", state)
             self.train_epochs(state)
             return
-        row = self.run(unit)
+        [row] = self.run(unit)
         report_to_tune(
             unit.job.epochs - 1,
             row["total_time_s"],

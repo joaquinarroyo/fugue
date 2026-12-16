@@ -20,8 +20,8 @@ from collections.abc import Iterator, Sequence
 from multiprocessing.process import BaseProcess
 from typing import TYPE_CHECKING, Any
 
-from fugue.helpers.hardware import GPUMonitor, gpu_compute_mode
-from fugue.strategies.base import Dispatcher
+from fugue.helpers.hardware import gpu_compute_mode
+from fugue.strategies.base import Dispatcher, GroupClock
 from fugue.training.trainer import JobSpec, Trainer, Unit, UnitOptions
 from fugue.training.worker import run_unit
 
@@ -88,7 +88,7 @@ class MPSDispatcher(Dispatcher):
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Body of :meth:`dispatch`, with the compute mode already arranged."""
         # Built before MPS starts, so the server it brings is the group's.
-        group_mon = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)
+        group = GroupClock(gpu_index)
         MPSManager.refuse_a_shared_daemon()
         all_procs: list[mp.context.SpawnProcess] = []
         try:
@@ -109,11 +109,8 @@ class MPSDispatcher(Dispatcher):
             ctx = mp.get_context("spawn")
             q: mp.Queue = ctx.Queue()
 
-            # Group-level GPU monitor (device-wide metrics for the whole group)
-            group_mon.start()
-
-            # Measure wall-clock time for entire parallel group
-            t0 = time.perf_counter()
+            # The group's wall clock and device-wide metrics, from here.
+            group.start()
 
             results: list[dict[str, Any]] = []
 
@@ -131,7 +128,7 @@ class MPSDispatcher(Dispatcher):
                     target=_spawn_target,
                     args=(
                         self.slug,
-                        Unit(job, seed + i),
+                        Unit.of(job, seed + i),
                         UnitOptions(gpu_index=gpu_index, num_workers=effective_nw),
                         eff_parallel,
                         q,
@@ -157,8 +154,12 @@ class MPSDispatcher(Dispatcher):
             # `--resume` counted the cell as done.
             failures: list[dict[str, Any]] = []
 
-            def _record(tag: str, payload: dict[str, Any]) -> None:
-                (results if tag == "ok" else failures).append(payload)
+            def _record(tag: str, payload: Any) -> None:
+                # A client reports its unit's rows, one per job, or one failure.
+                if tag == "ok":
+                    results.extend(payload)
+                else:
+                    failures.append(payload)
 
             while len(results) + len(failures) < K:
                 try:
@@ -186,9 +187,8 @@ class MPSDispatcher(Dispatcher):
 
             gc.collect()
 
-            T_group = time.perf_counter() - t0
-            group_mon.stop()
-            gpu_group = group_mon.summary()
+            T_group = group.stop()
+            gpu_group = group.summary()
 
             # A group that did not finish does not get a group row. Everything
             # derived from one — throughput, energy per sample, the resume
@@ -222,7 +222,7 @@ class MPSDispatcher(Dispatcher):
                 K=K,
             )
         finally:
-            group_mon.stop()
+            group.stop()
             # Before the server they are clients of, and before this process
             # exits, which waits for them without a limit.
             _stop_workers(all_procs)

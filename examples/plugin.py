@@ -194,7 +194,8 @@ class ThreadsDispatcher(Dispatcher):
             # it were one job's. Concurrent strategies monitor once, below.
             opts = UnitOptions(gpu_index=gpu_index, num_workers=workers)
             with torch.cuda.stream(stream) if stream else nullcontext():
-                result = ThreadsTrainer(opts).run(Unit(job, seed + slot))
+                # A unit of one job; the trainer returns one row per job.
+                [result] = ThreadsTrainer(opts).run(Unit.of(job, seed + slot))
             # A per-job column of this strategy's own: which slot ran it.
             result["thread_slot"] = slot
             return result

@@ -30,7 +30,7 @@ def _full_job() -> JobSpec:
 
 def test_round_trip_preserves_all_fields() -> None:
     job = _full_job()
-    d = Unit(job, 42).to_dict()
+    d = Unit.of(job, 42).to_dict()
     unit = Unit.from_dict(d)
     assert unit.job == job
     assert unit.seed == 42
@@ -38,7 +38,7 @@ def test_round_trip_preserves_all_fields() -> None:
 
 def test_round_trip_preserves_split_subfields() -> None:
     job = _full_job()
-    d = Unit(job, 0).to_dict()
+    d = Unit.of(job, 0).to_dict()
     restored = Unit.from_dict(d).job
     assert restored.split.kind == "holdout"
     assert restored.split.split_id == 3
@@ -49,7 +49,7 @@ def test_round_trip_preserves_split_subfields() -> None:
 
 def test_optimizer_kwargs_remain_hashable_tuple() -> None:
     job = _full_job()
-    d = Unit(job, 0).to_dict()
+    d = Unit.of(job, 0).to_dict()
     restored = Unit.from_dict(d).job
     assert isinstance(restored.optimizer_kwargs, tuple)
     # All inner pairs are tuples too — required for hashability
@@ -71,7 +71,7 @@ def test_default_optional_fields_survive_round_trip() -> None:
         lr=0.01,
         split=SplitSpec(kind="fixed"),
     )
-    d = Unit(job, 1).to_dict()
+    d = Unit.of(job, 1).to_dict()
     restored = Unit.from_dict(d).job
     assert restored == job
     assert restored.amp is True  # default
@@ -86,8 +86,38 @@ def test_dict_is_json_serializable() -> None:
     import json
 
     job = _full_job()
-    d = Unit(job, 0).to_dict()
+    d = Unit.of(job, 0).to_dict()
     encoded = json.dumps(d)
     decoded = json.loads(encoded)
     restored = Unit.from_dict(decoded).job
     assert restored == job
+
+
+# ── Units of K ───────────────────────────────────────────────────────────────
+
+
+def test_a_bucket_of_jobs_round_trips_in_order() -> None:
+    """A unit of the unified model is K jobs; each keeps its own seed."""
+    import dataclasses
+
+    import pytest
+
+    jobs = tuple(dataclasses.replace(_full_job(), job_id=f"t{i}") for i in range(3))
+    unit = Unit.from_dict(Unit(jobs, (5, 6, 7)).to_dict())
+    assert unit.jobs == jobs and unit.seeds == (5, 6, 7) and len(unit) == 3
+    with pytest.raises(ValueError, match="units of one"):
+        _ = unit.job
+
+
+def test_a_unit_refuses_what_no_trainer_could_train() -> None:
+    import dataclasses
+
+    import pytest
+
+    job = _full_job()
+    with pytest.raises(ValueError, match="one seed per job"):
+        Unit((job, job), (0,))
+    with pytest.raises(ValueError, match="at least one job"):
+        Unit((), ())
+    with pytest.raises(ValueError, match="one dataset"):
+        Unit((job, dataclasses.replace(job, dataset="mnist")), (0, 1))

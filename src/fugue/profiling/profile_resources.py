@@ -62,8 +62,11 @@ from fugue.strategies import STRATEGIES
 from fugue.training.trainer import (
     JobSpec,
     JobState,
+    Loaders,
     Trainer,
+    Unit,
     UnitOptions,
+    make_dataloaders,
     trained_samples,
 )
 
@@ -266,30 +269,40 @@ def profile_one(
     # Measuring the pair is what this is for: no "unprofiled" warning.
     Registries._unprofiled_warned.add(Registries.pair_key(job.model, job.dataset))
 
-    data = trainer.load_data(job)
+    unit = Unit.of(job, 0)
+    data = trainer.load_data(unit)
     # build_module, not the trainer's build_models: that one goes through
     # get_model, which reads the profiles this run exists to produce and warns,
     # in every subprocess, that the card has none yet.
     model = trainer.compile(
-        job,
+        unit,
         Registries.build_module(job.model, data.n_classes, data.in_shape).to(
             trainer.device
         ),
+        data,
     )
-    loader, _ = trainer.build_loaders(job, data.train, data.test, seed=0)
+    # The whole training set, unsplit: what one epoch of the pair holds.
+    loader, val_loader = make_dataloaders(
+        data.train,
+        data.test,
+        job.batch_size,
+        trainer.num_workers,
+        trainer.device,
+        0,
+        drop_last=job.drop_last,
+    )
     state = JobState(
-        job=job,
-        seed=0,
+        unit=unit,
         data=data,
         model=model,
-        train_subset=data.train,
-        val_subset=data.test,
-        train_eval=None,
-        train_loader=loader,
-        val_loader=None,
-        train_size=trained_samples(loader, len(data.train)),
+        loaders=Loaders(
+            train=[loader],
+            val=[val_loader],
+            train_eval=[None],
+            sizes=[trained_samples(loader, len(data.train))],
+        ),
     )
-    state.opt, state.scaler, state.crit = trainer.build_optimizer(job, model)
+    state.opt, state.scaler, state.crit = trainer.build_optimizer(unit, model)
 
     t0 = time.perf_counter()
     trainer.train_epoch(state)
@@ -306,7 +319,7 @@ def profile_one(
         hold_queue.put(("ready", None))
         hold_queue.get()  # wait for "done" from parent
 
-    del model, loader, data
+    del model, loader, val_loader, data
     trainer.release(state)
     gc.collect()
     torch.cuda.empty_cache()

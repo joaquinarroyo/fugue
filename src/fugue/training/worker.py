@@ -48,11 +48,12 @@ def bootstrap(opts: UnitOptions) -> tuple[torch.device, str]:
     return device, device_type
 
 
-def run_unit(slug: str, unit: Unit, opts: UnitOptions) -> dict[str, Any]:
+def run_unit(slug: str, unit: Unit, opts: UnitOptions) -> list[dict[str, Any]]:
     """Train ``unit`` with the trainer of the strategy registered as ``slug``.
 
     Builds the trainer here, in the process that trains — which is what sets
-    the process up (see :func:`bootstrap`) — and returns the unit's row.
+    the process up (see :func:`bootstrap`) — and returns the unit's rows, one
+    per job.
     """
     from fugue.strategies.catalog import get_strategy
 

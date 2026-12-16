@@ -92,25 +92,39 @@ launching process and spreads a group's jobs; the **Trainer** trains them and
 inherits every step of the common path (`load_data`, `build_models`, `compile`,
 `build_loaders`, `build_optimizer`, `train_epoch`, `evaluate`).
 
+A trainer trains a `Unit`: the jobs one step loop trains together, with their
+seeds. Built-in strategies hand it units of one job (`Unit.of(job, seed)`),
+except `unified_model`, whose units are buckets of K stacked models. Every step
+takes the unit, or the state `setup` built for it, and `run(unit)` returns one
+row per job.
+
 ```python
 import time
-from fugue.api import Dispatcher, Flag, Strategy, Trainer, Unit, UnitOptions, register_strategy
+from fugue.api import (Dispatcher, Flag, RunOptions, Strategy, Trainer, Unit,
+                       UnitOptions, register_strategy)
 
 class MyTrainer(Trainer):
-    reasons = {"build_loaders": "one loader shared by every job"}   # required per override
+    reasons = {"evaluate": "prints what it scores"}   # required per override
 
-    def build_loaders(self, job, train_subset, val_subset, seed):
-        ...
+    def evaluate(self, state, loader):                 # same signature as the base step
+        metrics = super().evaluate(state, loader)      # one entry per job of the unit
+        print(metrics)
+        return metrics
 
 class MyDispatcher(Dispatcher):
+    def __init__(self, *, features=None, **kw):        # declared features arrive here
+        super().__init__(**kw)
+        self.features = features or Mine.effective(RunOptions())
+
     def dispatch(self, jobs, gpu_index, seed, *, workload=None):
         layout = self.plan(jobs, self.budget(gpu_index))   # honours --max-parallel/--num-workers
+        opts = UnitOptions(gpu_index=gpu_index, num_workers=layout.workers)
         t0 = time.perf_counter()
-        results = [MyTrainer(UnitOptions(gpu_index, layout.workers)).run(Unit(job, seed + i))
-                   for i, job in enumerate(jobs)]
+        results = [row for i, job in enumerate(jobs)
+                   for row in MyTrainer(opts).run(Unit.of(job, seed + i))]
         return results, self.finish(jobs, results, T_group=time.perf_counter() - t0,
                                     units=layout.units, workers=layout.workers,
-                                    my_column="what only this strategy measured")
+                                    features=self.features.csv())
 
 @register_strategy
 class Mine(Strategy):
@@ -118,19 +132,22 @@ class Mine(Strategy):
     label = "Mine"
     dispatcher = MyDispatcher      # or "my_lab.mine:MyDispatcher", resolved on use
     trainer = MyTrainer
-    records = ("my_column",)       # group columns; records_job adds per-job ones
+    records = ("features",)        # group columns; records_job adds per-job ones
     features = (Flag("fast", "fast path", help="what --features fast:1 turns on"),)
 ```
 
 - A trainer that overrides a step without a reason in `reasons` (or explains a
   step it does not override) is refused when loaded.
 - A strategy that declares `features` gets the run's switches as the
-  dispatcher's `features=` constructor argument; read one with
-  `features.enabled("fast")`. `--features` with an undeclared key is rejected
+  dispatcher's `features=` keyword argument; read one with
+  `self.features.enabled("fast")`, and pass `features.csv()` to `finish` to
+  fill the `features` column. `--features` with an undeclared key is rejected
   before anything runs. `examples/plugin.py` shows the whole path.
 - `process_per_job`, `teardown` (release the GPU after a killed cell) and
   `measure` (profile what the strategy costs beyond its jobs) are optional.
-- Where the clock starts is yours to decide: it is a measurement boundary.
+- Where the group's clock starts is yours to decide: it is a measurement
+  boundary. The training clock inside each unit is the trainer's, the same for
+  every strategy.
 
 ## Workload types, splits, tasks, optimizers
 

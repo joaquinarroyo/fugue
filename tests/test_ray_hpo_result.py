@@ -29,7 +29,7 @@ def _result(metrics: dict) -> SimpleNamespace:
         lr=0.01,
         split=SplitSpec(kind="holdout", split_id=0),
     )
-    config = {"unit": Unit(job, 0).to_dict()}
+    config = {"unit": Unit.of(job, 0).to_dict()}
     return SimpleNamespace(error=None, metrics=metrics, config=config)
 
 

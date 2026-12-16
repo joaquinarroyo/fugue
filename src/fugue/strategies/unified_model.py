@@ -52,12 +52,15 @@ from fugue.helpers.splitting import Splitter
 from fugue.helpers.stacked_optim import _SlicedStacked, build_bucket_optimizer
 from fugue.helpers.tasks import get_task
 from fugue.helpers.utils import Utils
-from fugue.strategies.base import Dispatcher
-from fugue.training.callbacks import clock, mark_warmup_done, steady_vram_mb
+from fugue.strategies.base import Dispatcher, GroupClock
+from fugue.training.callbacks import ClockCallback
 from fugue.training.trainer import (
     CachingTrainer,
     JobSpec,
+    Loaders,
+    Unit,
     UnitOptions,
+    UnitState,
     eval_context,
     evaluate_model,
     job_result,
@@ -310,52 +313,6 @@ class UnifiedModelDispatcher(Dispatcher):
 
         return self._execute_subgrouped(jobs, gpu_index, seed, plan)
 
-    @staticmethod
-    def _train_part(
-        trainer: UnifiedModelTrainer, jobs: list[JobSpec], seeds: list[int]
-    ) -> list[dict[str, Any]]:
-        """Train one part of the plan in this process: build its buckets with
-        ``trainer``, drive their epochs, evaluate them.
-
-        The epochs are this dispatcher's to schedule. With more than one
-        bucket, the paper's per-epoch round-robin: bucket 1 runs one epoch,
-        bucket 2 runs one epoch, …, then loop until every bucket has consumed
-        its epoch budget. Within a bucket all K sub-models advance together
-        (the unit of homogeneity-fusion is the bucket).
-        """
-        states = trainer.setup(jobs, seeds)
-        device = trainer.device
-        if states[0].lockstep_run:
-            t0 = clock(device)
-            for epoch in range(states[0].jobs[0].epochs):
-                trainer.train_epoch(states[0], epoch)
-                if epoch == 0:
-                    mark_warmup_done(device)
-            T_group = clock(device) - t0
-            return trainer.evaluate(states, T_group, _steady_after(states, device))
-
-        t0 = clock(device)
-        helpers: dict[int, subprocess.Popen[bytes]] = {}
-        try:
-            _launch_precompiles(states, helpers)
-            warm = False
-            while any(not s.fully_done() for s in states):
-                for i, s in enumerate(states):
-                    if s.fully_done():
-                        continue
-                    _await_precompile(helpers, i)
-                    trainer.train_epoch(s, t0=t0)
-                # Every bucket past its first epoch: the steady window opens.
-                if not warm:
-                    warm = True
-                    mark_warmup_done(device)
-        finally:
-            _stop_precompiles(helpers)
-        # All bucket ambient streams may still hold pending kernels; the clock
-        # synchronises them, which eval also needs before it reads weights.
-        T_group = clock(device) - t0
-        return trainer.evaluate(states, T_group, _steady_after(states, device))
-
     def _execute_subgrouped(
         self,
         all_jobs: list[JobSpec],
@@ -370,14 +327,11 @@ class UnifiedModelDispatcher(Dispatcher):
         Buckets share the single GPUMonitor and the single CUDA context — only
         the model/loader/optimizer state is reset between buckets.
         """
-        from fugue.helpers.hardware import GPUMonitor
-
         group_id = self.new_group_id()
         K_total = len(all_jobs)
 
-        group_mon = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)
-        group_mon.start()
-        t0 = time.perf_counter()
+        group = GroupClock(gpu_index)
+        group.start()
 
         # Bucketing reorders jobs, so a sequential seed_offset would assign
         # job j_2 a seed of seed+0 inside its bucket instead of seed+2 like
@@ -392,18 +346,24 @@ class UnifiedModelDispatcher(Dispatcher):
 
         results: list[dict[str, Any]] = []
         try:
-            for bucket, nw, trainer_cls in plan:
-                seeds = [seed + original_idx[id(j)] for j in bucket]
+            for part, nw, trainer_cls in plan:
+                seed_of = {id(j): seed + original_idx[id(j)] for j in part}
+                # The part's units: one per bucket of homogeneous jobs.
+                units = [
+                    Unit(tuple(b), tuple(seed_of[id(j)] for j in b))
+                    for b in group_by_homogeneity(part)
+                ]
                 trainer = trainer_cls(
                     UnitOptions(gpu_index=gpu_index, num_workers=nw),
                     features=features,
                 )
-                results.extend(self._train_part(trainer, bucket, seeds))
+                results.extend(
+                    train_together(trainer, units, first_seed=seed_of[id(part[0])])
+                )
                 gc.collect()
         finally:
-            T_group = time.perf_counter() - t0
-            group_mon.stop()
-        gpu_group = group_mon.summary()
+            T_group = group.stop()
+        gpu_group = group.summary()
 
         # Group-level metrics report the largest bucket as max_parallel
         # (peak co-resident sub-models) and the workers used for it.
@@ -430,6 +390,79 @@ class UnifiedModelDispatcher(Dispatcher):
         )
 
 
+def train_together(
+    trainer: UnifiedModelTrainer, units: list[Unit], *, first_seed: int
+) -> list[dict[str, Any]]:
+    """Train ``units`` in this process, under one clock: set each up, drive
+    their epochs, evaluate them. Returns their rows, one per job.
+
+    The epochs are the dispatcher's to schedule, through the trainer's
+    :meth:`~UnifiedModelTrainer.setup` and
+    :meth:`~UnifiedModelTrainer.train_epoch`. With more than one unit, the
+    paper's per-epoch round-robin: bucket 1 runs one epoch, bucket 2 runs one
+    epoch, …, then loop until every bucket has consumed its epoch budget.
+    Within a unit all K sub-models advance together (the unit of
+    homogeneity-fusion is the bucket).
+
+    ``first_seed`` is the seed of the part's first job: the global RNG is left
+    on it once every unit is built, as training a single bucket leaves it.
+    """
+    # Every dataset first, each once (the trainer keeps them), then the units.
+    for unit in units:
+        trainer.load_data(unit)
+    alone = len(units) == 1
+    states = [_bucket(trainer.setup(unit, alone=alone)) for unit in units]
+    Utils.set_seed(first_seed)
+    _drive(trainer, states)
+    return trainer.finish(states)
+
+
+def _drive(trainer: UnifiedModelTrainer, states: list[_BucketState]) -> None:
+    """Every epoch of ``states``, the trainer's measurements running.
+
+    The units share one clock and one memory window, fired through the same
+    hooks as :meth:`Trainer.train_epochs` fires them for one job (see
+    ``training.callbacks``). The hooks get the first unit's state: the
+    unified model's trainer carries only the two measurements, which read
+    the device, not the state.
+    """
+    first = states[0]
+    trainer.fire("on_train_begin", first)
+    for s in states:
+        s.clock = trainer.clock
+    if first.lockstep_run:
+        epochs = first.jobs[0].epochs
+        trainer.fire_clock_start(first)
+        for epoch in range(epochs):
+            trainer.train_epoch(first)
+            if epoch == 0:
+                trainer.fire("on_warm", first)
+        trainer.fire_clock_stop(first, epochs - 1)
+        return
+
+    trainer.fire_clock_start(first)
+    helpers: dict[int, subprocess.Popen[bytes]] = {}
+    try:
+        _launch_precompiles(states, helpers)
+        warm = False
+        while any(not s.fully_done() for s in states):
+            for i, s in enumerate(states):
+                if s.fully_done():
+                    continue
+                _await_precompile(helpers, i)
+                trainer.train_epoch(s)
+            # Every bucket past its first epoch: the steady window opens.
+            if not warm:
+                warm = True
+                trainer.fire("on_warm", first)
+    finally:
+        _stop_precompiles(helpers)
+    # All bucket ambient streams may still hold pending kernels; the clock
+    # synchronises them, which eval also needs before it reads weights. The
+    # window is blank when any member trained a single epoch.
+    trainer.fire_clock_stop(first, min(j.epochs for s in states for j in s.jobs) - 1)
+
+
 # ── 2. Trainer ───────────────────────────────────────────────────────────────
 
 
@@ -447,8 +480,8 @@ def _all_on() -> Features:
     return _as_run(None, compiled=False)
 
 
-class _BucketState:
-    """Per-bucket runtime state for the homogeneous trainer.
+class _BucketState(UnitState):
+    """A unit set up: one bucket's runtime state.
 
     Each bucket owns its own ``MultiModel`` (because batch shapes differ
     across buckets — that is precisely why they got split).  Iteration,
@@ -459,11 +492,15 @@ class _BucketState:
     it, one named step at a time.
     """
 
-    #: Set by ``UnifiedModelTrainer.setup`` once every bucket is built:
-    #: whether this is the run's only bucket, and whether it takes the
-    #: lockstep fast path.
+    #: Set by ``UnifiedModelTrainer.setup``: whether this is the only bucket
+    #: its process trains, and whether it takes the lockstep fast path.
     single_bucket: bool = True
     lockstep_run: bool = False
+    #: Epochs the lockstep path has run, for its progress line.
+    lockstep_epoch: int = 0
+    #: The trainer's clock, which a member that finishes early reads its
+    #: finish time from. Set when the epochs start (see ``_drive``).
+    clock: ClockCallback
 
     features: Features
     fused_loss: bool
@@ -524,19 +561,18 @@ class BucketBuilder:
     def __init__(
         self,
         trainer: UnifiedModelTrainer,
-        jobs: list[JobSpec],
-        seeds: list[int],
+        unit: Unit,
         data: DatasetBundle,
         *,
         lockstep_path: bool = False,
     ) -> None:
         self.trainer = trainer
-        self.jobs = jobs
-        self.seeds = seeds
+        self.unit = unit
+        self.jobs = list(unit.jobs)
+        self.seeds = list(unit.seeds)
         self.data = data
         self.lockstep_path = lockstep_path
         self.state = _BucketState()
-        self._sub_models: list[nn.Module] = []
 
     def build(self) -> _BucketState:
         self.prepare()
@@ -571,9 +607,9 @@ class BucketBuilder:
         # mints a distinct split_id per job as an identifier, so K HPO trials
         # over one partition carry K unequal specs and `==` said they differed.
         s.shared_loader = loader_count(self.jobs) == 1
-        s.loaders, s.val_loaders, s.train_evals, s.sizes = self.trainer.build_loaders(
-            self.jobs, self.seeds, self.data, shared=s.shared_loader
-        )
+        loaders = self.trainer.build_loaders(self.unit, self.data)
+        s.loaders, s.val_loaders = loaders.train, loaders.val
+        s.train_evals, s.sizes = loaders.train_eval, loaders.sizes
         # The training samples through the test-time transforms, per job, for
         # the training metrics (see Splitter.resolve); and what their loaders
         # are built with, the same as the training ones.
@@ -581,9 +617,7 @@ class BucketBuilder:
 
     def models(self) -> None:
         s, ref = self.state, self.jobs[0]
-        s.multi, self._sub_models = self.trainer.build_models(
-            self.jobs, self.seeds, self.data
-        )
+        s.multi = _multi(self.trainer.build_models(self.unit, self.data))
         print(
             f"  [unified_model/bucket] {ref.exp_id} K={len(self.jobs)} "
             f"compile={ref.compile} device={self.trainer.device.type} "
@@ -593,24 +627,29 @@ class BucketBuilder:
 
     def optimizer(self) -> None:
         s = self.state
-        # Bucket-wide fused optimizer.  Collapse policy:
-        #   - vmap path (K > 1): stacked params, always 1 param_group
-        #   - eager + lockstep (1 shared loader, all sub-models same epochs):
-        #     collapse=True → 1 param_group → 1 fused kernel per step
-        #     (matches the b0b222d baseline's single param_group behaviour)
-        #   - eager + async finish (CV folds / HPO with varied epochs):
-        #     collapse=False → K param_groups → freeze-on-finish via lr=0
-        lockstep_capable = s.shared_loader and len({j.epochs for j in self.jobs}) == 1
-        s.opt_fused, s.scaler = self.trainer.build_optimizer(
-            self.jobs, s.multi, collapse=lockstep_capable
-        )
+        s.opt_fused, s.scaler, _ = self.trainer.build_optimizer(self.unit, s.multi)
 
     def compile(self) -> None:
         # After the optimizer is wired: parameters stay valid because
         # ``torch.compile`` only rewrites the dispatch path, not the params.
-        s = self.state
-        s.precompile_spec = self.trainer.compile(
-            s, self.jobs, s.multi, self._sub_models, self.data
+        s, ref, data = self.state, self.jobs[0], self.data
+        s.multi = _multi(self.trainer.compile(self.unit, s.multi, data))
+        # What a helper process needs to compile the same forward ahead of
+        # this bucket's turn (see _launch_precompiles).
+        s.precompile_spec = (
+            _precompile_spec(
+                s.multi,
+                ref,
+                s.multi._compiled_target,
+                s.multi._force_layout,
+                data.n_classes,
+                data.in_shape,
+                len(self.jobs),
+                self.trainer.device,
+                data.train,
+            )
+            if s.multi._compiled
+            else None
         )
 
     def template(self) -> None:
@@ -676,6 +715,7 @@ class BucketBuilder:
             jobs = [dataclasses.replace(j, drop_last=True) for j in jobs]
         s.jobs = jobs
         s.seeds = self.seeds
+        s.unit = Unit(tuple(jobs), tuple(self.seeds))
         s.device_type = self.trainer.device_type
         clips = {j.grad_clip for j in jobs}
         if len(clips) > 1:
@@ -732,20 +772,14 @@ class UnifiedModelTrainer(CachingTrainer):
     * When ``ref.compile`` is off: per-sub-model side streams inside
       ``MultiModel`` keep the eager kernel-overlap path active.
 
-    Every step is overridden, and all but ``load_data`` with the bucket's
-    signature rather than the base one (hence ``type: ignore[override]``):
-    the base steps take one
-    job, and a bucket is K jobs that only make sense together -- one
-    ``MultiModel`` over all of them, one optimizer over its stacked
-    parameters, loaders shared when the members cut the data the same way.
-    Taking a job at a time would mean building K of each and stacking them
-    afterwards, which is the cost the strategy exists to avoid. Nothing calls
-    these steps through the base class: :class:`UnifiedModelDispatcher` drives
-    them, through :meth:`setup` and :meth:`train_epoch`.
+    Every step is overridden, with the base signatures: a unit here is a
+    bucket of K jobs that only make sense together -- one ``MultiModel`` over
+    all of them, one optimizer over its stacked parameters, loaders shared
+    when the members cut the data the same way -- and each step answers for
+    the whole bucket. A unit of one job is a bucket of one, so the trainer
+    takes every unit the base one takes.
     """
 
-    #: The reasons also cover the signatures: every step but ``load_data``
-    #: takes the bucket (its K jobs, seeds, shared state), not one job.
     reasons = {
         "load_data": (
             "each dataset is loaded once and shared by every bucket that "
@@ -779,25 +813,19 @@ class UnifiedModelTrainer(CachingTrainer):
 
     # ── Steps ────────────────────────────────────────────────────────────────
 
-    def build_loaders(  # type: ignore[override]
-        self,
-        jobs: list[JobSpec],
-        seeds: list[int],
-        data: DatasetBundle,
-        *,
-        shared: bool,
-    ) -> tuple[list[DataLoader], list[DataLoader], list[Any], list[int]]:
-        """``(train loaders, val loaders, train-eval sets, samples per epoch)``,
-        one entry per member.
+    def build_loaders(self, unit: Unit, data: DatasetBundle) -> Loaders:
+        """One entry per member: shared when the members cut the data the
+        same way (:func:`loader_count`), one each otherwise.
 
         Workers per loader, whichever kind: the layout was planned for
         ``loader_count(jobs)`` loaders (see UnifiedModelDispatcher), so each
         one gets the per-loader count it was planned with — the same unit as
         an MPS or Ray job, which feeds one loader of its own.
         """
+        jobs, seeds = unit.jobs, unit.seeds
         ref, n = jobs[0], len(jobs)
         device, workers = self.device, self.num_workers
-        if shared:
+        if loader_count(list(jobs)) == 1:
             Utils.set_seed(seeds[0])
             tr, va, tr_eval = Splitter.resolve(data.train, data.test, ref.split)
             tl, vl = make_dataloaders(
@@ -809,16 +837,18 @@ class UnifiedModelTrainer(CachingTrainer):
                 seeds[0],
                 drop_last=ref.drop_last,
             )
-            return [tl] * n, [vl] * n, [tr_eval] * n, [trained_samples(tl, len(tr))] * n
+            return Loaders(
+                train=[tl] * n,
+                val=[vl] * n,
+                train_eval=[tr_eval] * n,
+                sizes=[trained_samples(tl, len(tr))] * n,
+            )
         # K separate DataLoaders — splits differ (CV folds, varied data splits).
-        loaders: list[DataLoader] = []
-        val_loaders: list[DataLoader] = []
-        train_evals: list[Any] = []
-        sizes: list[int] = []
-        for i, job in enumerate(jobs):
-            Utils.set_seed(seeds[i])
+        out = Loaders(train=[], val=[], train_eval=[], sizes=[])
+        for job, seed in zip(jobs, seeds, strict=True):
+            Utils.set_seed(seed)
             tr, va, tr_eval = Splitter.resolve(data.train, data.test, job.split)
-            train_evals.append(tr_eval)
+            out.train_eval.append(tr_eval)
             # Always dropped here: members holding their own partitions are
             # stacked into one (K, B, ...) batch per step, and folds whose
             # tails differ in size cannot be stacked. A need of this path,
@@ -829,24 +859,22 @@ class UnifiedModelTrainer(CachingTrainer):
                 job.batch_size,
                 workers,
                 device,
-                seeds[i],
+                seed,
                 drop_last=True,
             )
-            loaders.append(tl)
-            val_loaders.append(vl)
-            sizes.append(trained_samples(tl, len(tr)))
-        return loaders, val_loaders, train_evals, sizes
+            out.train.append(tl)
+            out.val.append(vl)
+            out.sizes.append(trained_samples(tl, len(tr)))
+        return out
 
-    def build_models(  # type: ignore[override]
-        self, jobs: list[JobSpec], seeds: list[int], data: DatasetBundle
-    ) -> tuple[MultiModel, list[nn.Module]]:
-        """The bucket's ``MultiModel`` on the device, and its members.
+    def build_models(self, unit: Unit, data: DatasetBundle) -> nn.Module:
+        """The bucket's ``MultiModel`` on the device.
 
         Each member is built right after its own seed, as it would be alone.
         """
         sub_models: list[nn.Module] = []
-        for i, job in enumerate(jobs):
-            Utils.set_seed(seeds[i])
+        for job, seed in zip(unit.jobs, unit.seeds, strict=True):
+            Utils.set_seed(seed)
             sub_models.append(
                 Registries.get_model(
                     job.model,
@@ -855,40 +883,46 @@ class UnifiedModelTrainer(CachingTrainer):
                     dataset=job.dataset,
                 )
             )
-        ref = jobs[0]
+        ref = unit.jobs[0]
         # Off when the run compiles (the dispatcher normalised the features
         # against --compile) or when the streams ablation flag is off.
-        multi = build_bucket_model(
+        return build_bucket_model(
             sub_models,
             ref.task,
             self.device,
             use_streams=self.features.enabled("s"),
             use_vmap=self.features.enabled("vf"),
         )
-        return multi, sub_models
 
-    def build_optimizer(  # type: ignore[override]
-        self, jobs: list[JobSpec], multi: MultiModel, *, collapse: bool
-    ) -> tuple[Any, torch.amp.GradScaler | None]:
-        """The bucket's fused optimizer and its AMP scaler (or None).
+    def build_optimizer(
+        self, unit: Unit, model: nn.Module
+    ) -> tuple[Any, torch.amp.GradScaler | None, nn.Module | None]:
+        """The bucket's fused optimizer, its AMP scaler (or None), and no
+        loss module: the task's batched kernels compute the loss.
 
         Every path, lockstep included, builds its optimizer like every other
         strategy does: the implementation is not a unified-model choice.
-        """
-        scaler = make_scaler(jobs[0], self.device)
-        return build_bucket_optimizer(jobs, multi, collapse=collapse), scaler
 
-    def compile(  # type: ignore[override]
-        self,
-        s: _BucketState,
-        jobs: list[JobSpec],
-        multi: MultiModel,
-        sub_models: list[nn.Module],
-        data: DatasetBundle,
-    ) -> dict[str, Any] | None:
-        """Compile the forward this bucket will run; what a helper process
-        needs to compile it ahead of time (see _launch_precompiles), or None
-        when there is nothing to do.
+        Collapse policy:
+          - vmap path (K > 1): stacked params, always 1 param_group
+          - eager + lockstep (1 shared loader, all sub-models same epochs):
+            collapse=True → 1 param_group → 1 fused kernel per step
+            (matches the b0b222d baseline's single param_group behaviour)
+          - eager + async finish (CV folds / HPO with varied epochs):
+            collapse=False → K param_groups → freeze-on-finish via lr=0
+        """
+        jobs = list(unit.jobs)
+        collapse = loader_count(jobs) == 1 and len({j.epochs for j in jobs}) == 1
+        scaler = make_scaler(jobs[0], self.device)
+        return (
+            build_bucket_optimizer(jobs, _multi(model), collapse=collapse),
+            scaler,
+            None,
+        )
+
+    def compile(self, unit: Unit, model: nn.Module, data: DatasetBundle) -> nn.Module:
+        """The bucket's ``MultiModel`` with the forward it runs compiled, or
+        as it was.
 
         The target is asked of the bucket rather than fixed. ``MultiModel``
         has two forwards, with incompatible input shapes ((B, …) vs
@@ -902,12 +936,16 @@ class UnifiedModelTrainer(CachingTrainer):
         its row, and silently: ``torch.compile`` is lazy, so a method that is
         never called is never compiled and not even the warm-up shows up to
         give it away.
+
+        Records what it compiled on the model (``_compiled_target``,
+        ``_force_layout``), which the precompile helper reproduces.
         """
-        ref = jobs[0]
+        multi = _multi(model)
+        ref = unit.jobs[0]
         device = self.device
         if not (ref.compile and device.type == "cuda"):
-            return None
-        target = "forward" if s.shared_loader else "forward_per_sub"
+            return multi
+        target = "forward" if loader_count(list(unit.jobs)) == 1 else "forward_per_sub"
         print(
             f"  [compile] torch.compile({ref.model}.{target}, "
             f"mode={ref.compile_mode}) [bucket]",
@@ -921,9 +959,11 @@ class UnifiedModelTrainer(CachingTrainer):
         # campaign's shapes): ResNet-18 -10..-14 %, ResNet-50 -5..-7 %,
         # MobileNetV3 -20..-34 % per step, while SimpleCNN, which the
         # heuristic keeps NCHW on its own, got 35 % slower when forced.
+        # On the vmap path the template is the first member, as built (its
+        # norms swapped for the vmap-safe ones, whose shapes are the same).
         in_shape = data.in_shape
         force_layout = multi._use_vmap and _member_wants_channels_last(
-            sub_models[0], tuple(in_shape), ref.batch_size
+            multi._base, tuple(in_shape), ref.batch_size
         )
         if force_layout:
             print(
@@ -938,98 +978,110 @@ class UnifiedModelTrainer(CachingTrainer):
             _compile_forward(multi, target, ref.compile_mode, force_layout),
         )
         multi._compiled = True
+        multi._compiled_target = target
+        multi._force_layout = bool(force_layout)
         print(f"  [compile] ok ({ref.model}.{target})", flush=True)
-        return _precompile_spec(
-            multi,
-            ref,
-            target,
-            force_layout,
-            data.n_classes,
-            in_shape,
-            len(jobs),
-            device,
-            data.train,
-        )
+        return multi
 
-    def train_epoch(  # type: ignore[override]
-        self, s: _BucketState, epoch: int = 0, t0: float = 0.0
-    ) -> None:
+    def train_epoch(self, state: UnitState) -> None:
         """One epoch of the bucket: every member, one stacked step at a time.
 
         The lockstep fast path (one shared loader, one epoch budget) runs a
         plain loop; every other bucket goes through the bucket dispatcher,
-        which can freeze members that finish early. ``t0`` is the group's
-        clock start, against which a member's finish time is recorded.
+        which can freeze members that finish early and reads their finish
+        time from the trainer's clock.
         """
+        s = _bucket(state)
         if s.lockstep_run:
-            _lockstep_epoch(s, self.device, epoch)
+            _lockstep_epoch(s, self.device, s.lockstep_epoch)
+            s.lockstep_epoch += 1
             return
         epoch_target = min(s.epochs_done) + 1
         while min(s.epochs_done) < epoch_target and not s.fully_done():
-            _step_bucket(s, self.device, t0, s.single_bucket)
+            _step_bucket(s, self.device, s.single_bucket)
 
-    def evaluate(  # type: ignore[override]
-        self,
-        states: list[_BucketState],
-        T_group: float,
-        steady: float | None,
-    ) -> list[dict[str, Any]]:
-        """Evaluate every member and build the rows (see ``_finalize``)."""
-        results, _ = _finalize(
-            states, self.opts.gpu_index, T_group, self.device, steady
+    def evaluate(self, state: UnitState, loader: DataLoader) -> list[dict[str, float]]:
+        """Every member over ``loader``, in one pass: ``{"loss", "acc"}`` per
+        member. Eager, as every strategy evaluates (see ``evaluate_model``):
+        a compiled forward is dropped first."""
+        s = _bucket(state)
+        if getattr(s.multi, "_compiled", False):
+            # torch.compile was set on the instance; dropping it restores
+            # the class's eager forward.
+            for target in ("forward", "forward_per_sub"):
+                s.multi.__dict__.pop(target, None)
+            s.multi._compiled = False
+        ref = s.jobs[0]
+        return _evaluate_per_model(
+            s.multi, loader, self.device, task=ref.task, amp=ref.amp
         )
-        return results
 
     # ── Phases ───────────────────────────────────────────────────────────────
 
-    def setup(  # type: ignore[override]
-        self, jobs: list[JobSpec], seeds: list[int]
-    ) -> list[_BucketState]:
-        """Bucket ``jobs`` and build every bucket, in this process.
+    def setup(self, unit: Unit, *, alone: bool = True) -> UnitState:
+        """Build the bucket, in this process.
 
-        Datasets are loaded once per unique name and shared across all
-        buckets that reference the same dataset.
+        ``alone`` says whether it is the only bucket this process trains:
+        only then can it take the lockstep fast path (a shared split and one
+        epoch budget), which skips the bucket dispatcher's per-step Python
+        overhead (closures, epoch_mask, try/except iterator reset) and the
+        state it would allocate.
         """
-        if not jobs:
-            raise ValueError("No jobs to execute")
-        if len(seeds) != len(jobs):
-            raise ValueError(f"seeds ({len(seeds)}) != jobs ({len(jobs)})")
-        buckets = group_by_homogeneity(jobs)
-        seed_for: dict[int, int] = {id(j): seeds[i] for i, j in enumerate(jobs)}
-        for b in buckets:
-            self.load_data(b[0])
-        # Decide ahead of state construction whether the (single) bucket will
-        # take the lockstep fast path: shared split + uniform epoch budget.
-        # The flag is passed into _BucketState so it can skip allocating
-        # bucket-dispatcher state (epoch_mask, iters, ambient_stream, …).
-        single_bucket = len(buckets) == 1
+        jobs = unit.jobs
         lockstep_path = (
-            single_bucket
-            and all(j.split == buckets[0][0].split for j in buckets[0])
-            and len({j.epochs for j in buckets[0]}) == 1
+            alone
+            and all(j.split == jobs[0].split for j in jobs)
+            and len({j.epochs for j in jobs}) == 1
         )
-        states = [
-            BucketBuilder(
-                self,
-                b,
-                [seed_for[id(j)] for j in b],
-                self.load_data(b[0]),
-                lockstep_path=lockstep_path,
-            ).build()
-            for b in buckets
-        ]
+        s = BucketBuilder(
+            self, unit, self.load_data(unit), lockstep_path=lockstep_path
+        ).build()
+        s.single_bucket = alone
+        # Covers ensemble and same-split HPO whenever they collapse to one
+        # bucket.
+        if alone and s.can_run_lockstep:
+            s.lockstep_run = True
+        return s
+
+    def train_epochs(self, state: UnitState) -> None:
+        """Every epoch of one bucket, the measurements running."""
+        _drive(self, [_bucket(state)])
+
+    def finish(self, states: list[_BucketState]) -> list[dict[str, Any]]:
+        """Evaluate every member of ``states`` and build their rows (see
+        ``_finalize``), then free the buckets."""
+        rows = _finalize(self, states, self.measured())
         for s in states:
-            s.single_bucket = single_bucket
-        # Fast path: single bucket + shared loader + lockstep epochs. Skips the
-        # bucket-dispatcher's per-step Python overhead (closures, epoch_mask,
-        # try/except iterator reset) by running a plain for-epoch/for-batch
-        # loop on the existing _BucketState (MultiModel + optimizer + loader).
-        # Covers ensemble (E01-E06) and same-split HPO whenever they collapse
-        # to one bucket.
-        if single_bucket and states[0].can_run_lockstep:
-            states[0].lockstep_run = True
-        Utils.set_seed(seeds[0])
-        return states
+            self.release(s)
+        if self.device.type == "cuda":
+            torch.cuda.empty_cache()
+        return rows
+
+    def release(self, state: UnitState) -> None:
+        """Free the bucket's model, loaders and optimizer."""
+        s = _bucket(state)
+        for name in ("multi", "loaders", "val_loaders", "opt_fused"):
+            s.__dict__.pop(name, None)
+
+    def run(self, unit: Unit) -> list[dict[str, Any]]:
+        """Train one bucket alone and return its rows, one per member."""
+        return train_together(self, [unit], first_seed=unit.seeds[0])
+
+
+def _bucket(state: UnitState) -> _BucketState:
+    """``state`` as this trainer's steps read it: a bucket."""
+    if not isinstance(state, _BucketState):
+        raise TypeError(
+            f"the unified model's steps take a bucket; got {type(state).__name__}"
+        )
+    return state
+
+
+def _multi(model: nn.Module) -> MultiModel:
+    """``model`` as a bucket's steps read it: its ``MultiModel``."""
+    if not isinstance(model, MultiModel):
+        raise TypeError(f"a bucket's model is a MultiModel; got {type(model).__name__}")
+    return model
 
 
 # ── 3. Transport ─────────────────────────────────────────────────────────────
@@ -1780,8 +1832,11 @@ class MultiModel(nn.Module):
             self._use_vmap = True
 
         # Set by the bucket when it wraps one of the forwards. The one-pass
-        # evaluation reads it to drop the compiled forward and score eager.
+        # evaluation reads it to drop the compiled forward and score eager;
+        # the precompile helper reads which forward and with which layout.
         self._compiled = False
+        self._compiled_target = "forward"
+        self._force_layout = False
 
     # ------------------------------------------------------------------
     # K == 1 helpers (original stream-based path)
@@ -2405,9 +2460,7 @@ def _hand_off_to_stream(
         t.record_stream(st)
 
 
-def _step_bucket(
-    s: _BucketState, device: torch.device, t0: float, single_bucket: bool
-) -> None:
+def _step_bucket(s: _BucketState, device: torch.device, single_bucket: bool) -> None:
     """Advance ``s`` by one batch over all K sub-models (fixed shape).
 
     All K sub-models always iterate so the dispatched forward shape stays
@@ -2429,7 +2482,7 @@ def _step_bucket(
         )
 
     def _finish_sub(i: int) -> None:
-        s.finish_times[i] = clock(device) - t0
+        s.finish_times[i] = s.clock.since_start()
         s.epoch_mask[i] = 0.0
         # Normalisation statistics are the case neither the mask nor the lr
         # covers: BatchNorm writes its buffers from the forward, and the
@@ -2580,13 +2633,6 @@ def _step_bucket(
 # the rows built.
 
 
-def _steady_after(states: list[_BucketState], device: torch.device) -> float | None:
-    """The run's steady-state peak, blank when a bucket trained one epoch."""
-    if any(j.epochs < 2 for s in states for j in s.jobs):
-        return None
-    return steady_vram_mb(device)
-
-
 def _evaluate_per_model(
     multi: MultiModel,
     loader: DataLoader,
@@ -2607,27 +2653,27 @@ def _evaluate_per_model(
 
 
 def _finalize(
+    trainer: UnifiedModelTrainer,
     states: list[_BucketState],
-    gpu_index: int,
-    T_group: float,
-    device: torch.device,
-    steady_vram_mb: float | None = None,
-) -> tuple[list[dict[str, Any]], float]:
-    """Evaluate each sub-model, build per-job results, free GPU state.
+    measured: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Evaluate each sub-model and build the per-job rows.
 
-    ``steady_vram_mb`` is the process's steady-state peak, read by the caller
-    when training ended: one process trains the whole run, so every job in it
-    records the same value.
+    ``measured`` is what the trainer's callbacks measured over the run (see
+    :meth:`Trainer.measured`): one process trains the whole run, so every job
+    in it records the same steady-state memory, and its time is the run's
+    unless it finished early (its own finish time then).
 
     When the bucket shares a single loader across its K jobs (ENS, same-split
-    HPO), ``_evaluate_per_model`` scores all K sub-models in one pass via
-    MultiModel.forward, saving K-1 redundant loader passes -- on the vmap path
-    too: a bucket that reads its data once per step to train K models has no
-    reason to read it K times to score them, and the evaluation runs inside
-    the group's clock. Evaluated eager, as every executor evaluates (see
-    ``evaluate_model``): a compiled forward is dropped first.
+    HPO), :meth:`UnifiedModelTrainer.evaluate` scores all K sub-models in one
+    pass via MultiModel.forward, saving K-1 redundant loader passes -- on the
+    vmap path too: a bucket that reads its data once per step to train K
+    models has no reason to read it K times to score them, and the evaluation
+    runs inside the group's clock. Evaluated eager, as every executor
+    evaluates (see ``evaluate_model``): a compiled forward is dropped first.
     """
-    env_info = HardwareInfo.get_env_info(gpu_index=gpu_index)
+    device = trainer.device
+    env_info = HardwareInfo.get_env_info(gpu_index=trainer.opts.gpu_index)
     results: list[dict[str, Any]] = []
     for s in states:
         K = len(s.jobs)
@@ -2635,110 +2681,75 @@ def _finalize(
         shared_va = K > 1 and all(
             s.val_loaders[i] is s.val_loaders[0] for i in range(K)
         )
-        use_fast = shared_tr and shared_va
-        if use_fast:
-            if getattr(s.multi, "_compiled", False):
-                # torch.compile was set on the instance; dropping it restores
-                # the class's eager forward.
-                for target in ("forward", "forward_per_sub"):
-                    s.multi.__dict__.pop(target, None)
-                s.multi._compiled = False
-            train_metrics_list = _evaluate_per_model(
-                s.multi,
-                _train_eval_loader(s, 0, device),
-                device,
-                task=s.jobs[0].task,
-                amp=s.jobs[0].amp,
-            )
-            val_metrics_list = _evaluate_per_model(
-                s.multi,
-                s.val_loaders[0],
-                device,
-                task=s.jobs[0].task,
-                amp=s.jobs[0].amp,
-            )
-            for i, job in enumerate(s.jobs):
-                _ft = s.finish_times[i]
-                t_done = _ft if _ft is not None else T_group
-                results.append(
-                    job_result(
-                        job,
-                        pid=os.getpid(),
-                        train_metrics=train_metrics_list[i],
-                        val_metrics=val_metrics_list[i],
-                        total_time_s=t_done,
-                        total_samples=s.sizes[i] * job.epochs,
-                        env=env_info,
-                        seed=s.seeds[i],
-                        vram_steady_mb=steady_vram_mb,
-                    )
-                )
+        if shared_tr and shared_va:
+            train_metrics = trainer.evaluate(s, _train_eval_loader(s, 0, device))
+            val_metrics = trainer.evaluate(s, s.val_loaders[0])
         elif (masked := _evaluate_partitions(s, device)) is not None:
-            train_metrics_list, val_metrics_list = masked
-            for i, job in enumerate(s.jobs):
-                _ft = s.finish_times[i]
-                t_done = _ft if _ft is not None else T_group
-                results.append(
-                    job_result(
-                        job,
-                        pid=os.getpid(),
-                        train_metrics=train_metrics_list[i],
-                        val_metrics=val_metrics_list[i],
-                        total_time_s=t_done,
-                        total_samples=s.sizes[i] * job.epochs,
-                        env=env_info,
-                        seed=s.seeds[i],
-                        vram_steady_mb=steady_vram_mb,
-                    )
-                )
+            train_metrics, val_metrics = masked
         else:
-            # One dense model per bucket, reloaded per member: building it for
-            # each member initialised K sets of weights only to overwrite them.
-            eval_model: nn.Module | None = None
-            if s.multi._use_vmap:
-                eval_model = Registries.get_model(
-                    s.jobs[0].model,
-                    n_classes=s.n_classes,
-                    in_shape=s.in_shape,
-                    dataset=s.jobs[0].dataset,
-                ).to(device)
-            for i, job in enumerate(s.jobs):
-                _ft = s.finish_times[i]
-                t_done = _ft if _ft is not None else T_group
-                if eval_model is not None:
-                    eval_model.load_state_dict(s.multi.get_sub_model_state(i))
-                    eval_model.eval()
-                    sub_for_eval: nn.Module = eval_model
-                else:
-                    sub_for_eval = s.multi.models[i]
-                train_m = evaluate_model(
-                    sub_for_eval,
-                    _train_eval_loader(s, i, device),
-                    device,
-                    task=job.task,
-                    amp=job.amp,
+            train_metrics, val_metrics = _evaluate_one_by_one(s, device)
+        for i, job in enumerate(s.jobs):
+            finished = s.finish_times[i]
+            results.append(
+                job_result(
+                    job,
+                    pid=os.getpid(),
+                    train_metrics=train_metrics[i],
+                    val_metrics=val_metrics[i],
+                    total_samples=s.sizes[i] * job.epochs,
+                    env=env_info,
+                    seed=s.seeds[i],
+                    measured=(
+                        measured
+                        if finished is None
+                        else {**measured, "total_time_s": finished}
+                    ),
                 )
-                val_m = evaluate_model(
-                    sub_for_eval, s.val_loaders[i], device, task=job.task, amp=job.amp
-                )
-                results.append(
-                    job_result(
-                        job,
-                        pid=os.getpid(),
-                        train_metrics=train_m,
-                        val_metrics=val_m,
-                        total_time_s=t_done,
-                        total_samples=s.sizes[i] * job.epochs,
-                        env=env_info,
-                        seed=s.seeds[i],
-                        vram_steady_mb=steady_vram_mb,
-                    )
-                )
-    for s in states:
-        del s.multi, s.loaders, s.val_loaders, s.opt_fused
-    if device.type == "cuda":
-        torch.cuda.empty_cache()
-    return results, T_group
+            )
+    return results
+
+
+def _evaluate_one_by_one(
+    s: _BucketState, device: torch.device
+) -> tuple[list[dict[str, float]], list[dict[str, float]]]:
+    """``(train, val)`` metrics per member, one member at a time: the bucket
+    neither shares its loaders nor reads one dataset's partitions.
+
+    One dense model per bucket, reloaded per member: building it for each
+    member initialised K sets of weights only to overwrite them.
+    """
+    eval_model: nn.Module | None = None
+    if s.multi._use_vmap:
+        eval_model = Registries.get_model(
+            s.jobs[0].model,
+            n_classes=s.n_classes,
+            in_shape=s.in_shape,
+            dataset=s.jobs[0].dataset,
+        ).to(device)
+    train_metrics: list[dict[str, float]] = []
+    val_metrics: list[dict[str, float]] = []
+    for i, job in enumerate(s.jobs):
+        if eval_model is not None:
+            eval_model.load_state_dict(s.multi.get_sub_model_state(i))
+            eval_model.eval()
+            sub_for_eval: nn.Module = eval_model
+        else:
+            sub_for_eval = s.multi.models[i]
+        train_metrics.append(
+            evaluate_model(
+                sub_for_eval,
+                _train_eval_loader(s, i, device),
+                device,
+                task=job.task,
+                amp=job.amp,
+            )
+        )
+        val_metrics.append(
+            evaluate_model(
+                sub_for_eval, s.val_loaders[i], device, task=job.task, amp=job.amp
+            )
+        )
+    return train_metrics, val_metrics
 
 
 def _same_view(a: Any, b: Any) -> bool:

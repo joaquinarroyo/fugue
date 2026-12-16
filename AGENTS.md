@@ -72,13 +72,25 @@ strategy lives in one file with the same layout — 1. Dispatcher, 2. Trainer,
 
 **The Trainer is the common path** (`src/fugue/training/trainer.py`, Template Method):
 `load_data`, `build_models`, `compile`, `build_loaders`, `build_optimizer`,
-`train_epoch`, `evaluate`. A trainer overrides a step only with its reason in
-`reasons`; `Strategy.load_trainer()` refuses one that does not (or explains a
-step it does not override). seq and MPS override nothing, Ray only
-`load_data`, the unified model its stacked steps. Measurement runs in
-callbacks outside the clock (`src/fugue/training/callbacks.py`). Every training process
-starts through `src/fugue/training/worker.py`: `bootstrap()` then `run_unit(slug, unit,
-opts)` — a child gets the slug, not the class.
+`train_epoch`, `evaluate`. A trainer trains a `Unit`: the jobs one step loop
+trains together, with their seeds — one job for seq, MPS and Ray, a bucket of
+K for the unified model. Processes are the dispatcher's business, not the
+unit's. Every trainer's steps have the same signatures (the unit, or the state
+`setup` built for it); `evaluate` returns one metrics dict per job and
+`run(unit)` one row per job. A trainer overrides a step only with its reason
+in `reasons`; `Strategy.load_trainer()` refuses one that does not (or explains
+a step it does not override). seq and MPS override nothing, Ray only
+`load_data`, the unified model its stacked steps.
+
+**Measurement is callbacks** (`src/fugue/training/callbacks.py`):
+`ClockCallback` (training time), `VramWindowCallback` (steady VRAM after the
+first epoch) and, when sampling, `GPUMonitorCallback`. Each puts its own
+columns in the row through `fields()`; the clock's hooks run inside every
+other callback's, so an observer's work stays out of the time. The unified
+model's loops fire the same hooks. A group's `T_group` is `GroupClock`
+(`src/fugue/strategies/base.py`), shared by the four dispatchers. Every
+training process starts through `src/fugue/training/worker.py`: `bootstrap()`
+then `run_unit(slug, unit, opts)` — a child gets the slug, not the class.
 
 **Options are declared once** (`src/fugue/core/options.py`): each `OptionSpec` yields
 its parser flag, its place in a cell's argv, and whether `--resume` compares
@@ -123,7 +135,7 @@ strategies/mps.py             # MPS clients (+ MPSManager, the daemon and its te
 strategies/ray.py             # Ray actors and Tune trials (+ the head-node measure hook, Ray-only helpers)
 strategies/unified_model.py   # K models stacked: BucketBuilder, build_bucket_model, TEMPLATE_RULES, vmap kernels
 training/trainer.py           # JobSpec, Unit, UnitOptions, Trainer
-training/callbacks.py         # Measurement window (clock, steady VRAM) + GPU monitor
+training/callbacks.py         # Callback hooks: ClockCallback, VramWindowCallback, GPUMonitorCallback
 training/worker.py            # bootstrap() + run_unit()
 helpers/registry.py           # Registry[T], resolve(), plugin loading ($FUGUE_PLUGINS, fugue.plugins entry points)
 helpers/registries.py         # MODELS / DATASETS (+ Download) and Registries: experiments, profiles. Torch-free

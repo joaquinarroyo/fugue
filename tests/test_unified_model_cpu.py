@@ -266,10 +266,9 @@ def test_job_result_matches_the_schema_the_csv_expects() -> None:
     result = job_result(
         _job(),
         pid=1,
-        vram_steady_mb=None,
         train_metrics={"loss": 0.5, "acc": 0.9},
         val_metrics={"loss": 0.6, "acc": 0.8},
-        total_time_s=12.0,
+        measured={"total_time_s": 12.0},
         total_samples=1000,
         env={"gpu_name": "NVIDIA L4"},
         seed=42,
@@ -287,10 +286,9 @@ def test_job_result_reports_no_per_job_gpu_stats() -> None:
     result = job_result(
         _job(),
         pid=1,
-        vram_steady_mb=None,
         train_metrics={"loss": 0.1, "acc": 1.0},
         val_metrics={"loss": 0.1, "acc": 1.0},
-        total_time_s=1.0,
+        measured={"total_time_s": 1.0},
         total_samples=1,
         env={},
         seed=0,

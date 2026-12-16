@@ -25,7 +25,7 @@ def _declaration(trainer: type[Trainer]) -> type[catalog.Strategy]:
 
 def test_an_override_without_a_reason_is_refused() -> None:
     class Quiet(Trainer):
-        def evaluate(self, state, loader):  # type: ignore[override]
+        def evaluate(self, state, loader):
             return super().evaluate(state, loader)
 
     with pytest.raises(TypeError, match=r"overrides \['evaluate'\] without a reason"):
@@ -36,7 +36,7 @@ def test_an_override_with_its_reason_loads() -> None:
     class Explained(Trainer):
         reasons = {"evaluate": "scores every member in one pass"}
 
-        def evaluate(self, state, loader):  # type: ignore[override]
+        def evaluate(self, state, loader):
             return super().evaluate(state, loader)
 
     assert _declaration(Explained).load_trainer() is Explained

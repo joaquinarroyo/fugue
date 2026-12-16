@@ -22,11 +22,12 @@ import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
 
 from fugue.helpers.splitting import SplitSpec
-from fugue.training import trainer
+from fugue.training import callbacks
 from fugue.training.callbacks import Callback, clock
 from fugue.training.trainer import (
     JobSpec,
     JobState,
+    Loaders,
     Trainer,
     Unit,
     job_record_fields,
@@ -176,7 +177,7 @@ def test_the_recorded_mode_is_blank_when_nothing_compiled() -> None:
 
 def test_the_mode_survives_the_trip_through_ray() -> None:
     job = _job(compile=True, compile_mode="max-autotune")
-    d = Unit(job, 0).to_dict()
+    d = Unit.of(job, 0).to_dict()
     restored = Unit.from_dict(d).job
     assert restored.compile_mode == "max-autotune"
 
@@ -254,7 +255,7 @@ def test_a_job_survives_the_ray_round_trip() -> None:
     job = _job(
         lr=0.007, batch_size=32, optimizer="sgd", optimizer_kwargs=(("momentum", 0.9),)
     )
-    unit = Unit.from_dict(Unit(job, 7).to_dict())
+    unit = Unit.from_dict(Unit.of(job, 7).to_dict())
     assert unit.job == job
     assert unit.seed == 7
 
@@ -263,7 +264,7 @@ def test_the_round_trip_keeps_optimizer_kwargs_hashable() -> None:
     """JobSpec is a frozen dataclass; a dict here would make it unhashable and
     break the bucketing that groups identical jobs."""
     job = _job(optimizer_kwargs=(("momentum", 0.9),))
-    restored = Unit.from_dict(Unit(job, 0).to_dict()).job
+    restored = Unit.from_dict(Unit.of(job, 0).to_dict()).job
     assert isinstance(restored.optimizer_kwargs, tuple)
     assert hash(restored) == hash(job)
 
@@ -278,7 +279,7 @@ def test_keep_last_batch_keeps_the_tail() -> None:
 def test_the_round_trip_keeps_keep_last_batch() -> None:
     """A Ray trial that lost it would drop the tail the run asked to keep."""
     job = dataclasses.replace(_job(), drop_last=False)
-    restored = Unit.from_dict(Unit(job, 0).to_dict()).job
+    restored = Unit.from_dict(Unit.of(job, 0).to_dict()).job
     assert restored.drop_last is False
     assert job_record_fields(job)["drop_last"] is False
 
@@ -287,16 +288,10 @@ def _state(epochs: int) -> JobState:
     job = dataclasses.replace(_job(), epochs=epochs)
     loader = DataLoader(_dataset(1))
     return JobState(
-        job=job,
-        seed=0,
+        unit=Unit.of(job, 0),
         data=None,  # type: ignore[arg-type]
         model=torch.nn.Linear(2, 2),
-        train_subset=None,
-        val_subset=None,
-        train_eval=None,
-        train_loader=loader,
-        val_loader=None,
-        train_size=1,
+        loaders=Loaders(train=[loader], val=[loader], train_eval=[None], sizes=[1]),
     )
 
 
@@ -312,11 +307,11 @@ def test_an_epoch_hook_stays_out_of_the_clock(
     def epoch(self: Trainer, state: JobState) -> None:
         now[0] += 10
 
-    monkeypatch.setattr(trainer, "clock", lambda device: now[0])
+    monkeypatch.setattr(callbacks, "clock", lambda device: now[0])
     monkeypatch.setattr(Trainer, "train_epoch", epoch)
-    monkeypatch.setattr(trainer, "steady_vram_mb", lambda device: next(steady))
+    monkeypatch.setattr(callbacks, "steady_vram_mb", lambda device: next(steady))
     monkeypatch.setattr(
-        trainer, "mark_warmup_done", lambda device: windows.append(now[0])
+        callbacks, "mark_warmup_done", lambda device: windows.append(now[0])
     )
     seen: list[tuple] = []
 
@@ -327,21 +322,68 @@ def test_an_epoch_hook_stays_out_of_the_clock(
             seen.append((epoch, elapsed_s, steady_mb))
             now[0] += 5
 
-    result = Trainer(callbacks=[Validate()]).train_epochs(_state(3))
+    t = Trainer(callbacks=[Validate()])
+    t.train_epochs(_state(3))
     assert seen == [(0, 10.0, None), (1, 20.0, 100.0), (2, 30.0, 100.0)]
     assert windows == [15.0, 30.0, 45.0]
-    assert result == (30.0, 100.0)
+    assert (t.clock.elapsed, t.vram.steady) == (30.0, 100.0)
 
 
 def test_without_a_hook_the_window_opens_once(monkeypatch: pytest.MonkeyPatch) -> None:
     windows: list[int] = []
     monkeypatch.setattr(Trainer, "train_epoch", lambda self, state: None)
-    monkeypatch.setattr(trainer, "steady_vram_mb", lambda device: 70.0)
-    monkeypatch.setattr(trainer, "mark_warmup_done", lambda device: windows.append(1))
+    monkeypatch.setattr(callbacks, "steady_vram_mb", lambda device: 70.0)
+    monkeypatch.setattr(callbacks, "mark_warmup_done", lambda device: windows.append(1))
     for epochs, steady in ((3, 70.0), (1, None)):
         windows.clear()
-        _, got = Trainer().train_epochs(_state(epochs))
-        assert (got, windows) == (steady, [1])
+        t = Trainer()
+        t.train_epochs(_state(epochs))
+        assert (t.vram.steady, windows) == (steady, [1])
+
+
+def test_the_measurements_bracket_every_other_callback() -> None:
+    """The clock starts after, and stops before, every other callback: an
+    observer's clock hooks run outside the time they would otherwise inflate."""
+    order: list[str] = []
+
+    class Spy(Callback):
+        def on_clock_start(self, trainer, state):
+            order.append("spy start")
+
+        def on_clock_stop(self, trainer, state, epoch):
+            order.append("spy stop")
+
+    t = Trainer(callbacks=[Spy()])
+    t.clock.on_clock_start = lambda trainer, state: order.append("clock start")  # type: ignore[method-assign]
+    t.clock.on_clock_stop = lambda trainer, state, epoch: order.append("clock stop")  # type: ignore[method-assign]
+    t.fire_clock_start(_state(1))
+    t.fire_clock_stop(_state(1), 0)
+    assert order == ["spy start", "clock start", "clock stop", "spy stop"]
+
+
+def test_the_row_is_what_the_callbacks_measured() -> None:
+    """Each callback adds its own columns: a new one needs no change to the
+    trainer to reach the row."""
+
+    class Energy(Callback):
+        def fields(self):
+            return {"energy_j": 5.0}
+
+    t = Trainer(callbacks=[Energy()])
+    t.clock.elapsed = 2.0
+    row = t.record(_state(1), {"loss": 0.1, "acc": 1.0}, {"loss": 0.2, "acc": 0.5})
+    assert row["energy_j"] == 5.0
+    assert row["total_time_s"] == 2.0
+    assert row["vram_steady_mb"] is None
+    assert row["throughput_sps"] == 0.5
+
+
+def test_the_default_steps_take_units_of_one_job() -> None:
+    """A trainer that trains one job at a time says so, instead of training the
+    first job of a bucket and dropping the rest."""
+    jobs = (_job(job_id="a"), _job(job_id="b"))
+    with pytest.raises(ValueError, match="units of one"):
+        Trainer().build_models(Unit(jobs, (0, 1)), None)  # type: ignore[arg-type]
 
 
 def test_the_base_trainer_overrides_nothing() -> None:

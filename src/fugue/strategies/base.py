@@ -1,13 +1,16 @@
-"""Abstract base class and shared helpers for execution strategies."""
+"""The dispatcher — a strategy's role in the launching process — and what
+every dispatcher shares: the group's clock, its aggregation, its profiles."""
 
 from __future__ import annotations
 
+import time
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from fugue.helpers.compiling import recorded_compile_mode
+from fugue.helpers.hardware import GPUMonitor
 from fugue.helpers.layout import (
     Budget,
     Layout,
@@ -113,8 +116,45 @@ def _group_energy(
     return float(sum(e for e in per_job if e is not None))
 
 
+class GroupClock:
+    """The group's wall clock and its device monitor, the window every
+    dispatcher measures a group over.
+
+    Built where the dispatcher wants the monitor's view of the device to
+    begin (MPS builds it before its server starts, so the server is the
+    group's), started just before the first job, stopped once the last one is
+    back. :meth:`stop` may be called again (from a ``finally``) and changes
+    nothing the second time.
+    """
+
+    def __init__(self, gpu_index: int) -> None:
+        self.monitor = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)
+        self.T_group = 0.0
+        self._t0: float | None = None
+
+    def start(self) -> None:
+        """Start sampling the device, then the clock."""
+        self.monitor.start()
+        self._t0 = time.perf_counter()
+
+    def stop(self) -> float:
+        """Stop the clock, then the sampling; returns ``T_group``."""
+        if self._t0 is not None:
+            self.T_group = time.perf_counter() - self._t0
+            self._t0 = None
+        self.monitor.stop()
+        return self.T_group
+
+    def summary(self) -> dict[str, Any]:
+        """The device over the group (see ``GPUMonitor.summary``)."""
+        return self.monitor.summary()
+
+
 class Dispatcher(ABC):
-    """Abstract base class for execution strategies."""
+    """A strategy's role in the launching process: how a group's jobs are
+    spread (:meth:`plan`), launched (:meth:`dispatch`) and summed up
+    (:meth:`finish`). The other role, training, is the strategy's
+    :class:`~fugue.training.trainer.Trainer`."""
 
     def __init__(
         self,

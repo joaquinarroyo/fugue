@@ -4,11 +4,21 @@ A strategy has two roles (see ``strategies/base.py``): a *dispatcher*, in the
 launching process, that decides how jobs are spread; and a *trainer*, in
 whichever process trains, that trains them. Every trainer is a
 :class:`Trainer`. The class is a template: :meth:`Trainer.run` fixes the order
-of the phases — set the job up, train it epoch by epoch, evaluate, record —
+of the phases — set the unit up, train it epoch by epoch, evaluate, record —
 and each phase calls *steps* that have a default here:
 
     load_data · build_models · compile · build_loaders · build_optimizer
     train_epoch · evaluate
+
+What a trainer trains is a :class:`Unit`: the jobs one step loop trains
+together. seq, MPS and Ray train units of one job; the unified model trains a
+bucket of K, stacked into one model. Every step takes the unit (or the state
+:meth:`Trainer.setup` built for it) with the same signature in every trainer,
+and answers per job where it answers about jobs — :meth:`Trainer.evaluate`
+returns one entry per job, :meth:`Trainer.run` one row per job. The defaults
+here train units of one job; a trainer that trains K overrides them, and
+accepts everything the defaults accept. How many processes train, and which
+units go to which, is the dispatcher's business, not the unit's.
 
 A strategy inherits the defaults and overrides a step only when its design
 needs to, saying why in ``reasons`` (``SequentialTrainer`` and ``MPSTrainer``
@@ -28,7 +38,7 @@ import contextlib
 import os
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import Any, ClassVar, cast
 
 import torch
 import torch.nn as nn
@@ -44,16 +54,11 @@ from fugue.helpers.tasks import get_task
 from fugue.helpers.utils import Utils
 from fugue.training.callbacks import (
     Callback,
+    ClockCallback,
     GPUMonitorCallback,
-    clock,
-    mark_warmup_done,
-    steady_vram_mb,
+    VramWindowCallback,
 )
 from fugue.training.worker import bootstrap
-
-if TYPE_CHECKING:
-    pass
-
 
 # ── What travels to the process that trains ──────────────────────────────────
 
@@ -115,22 +120,82 @@ class JobSpec:
 
 @dataclass(frozen=True)
 class Unit:
-    """What one trainer trains in one go: a job and the seed it runs with.
+    """What one trainer trains with one step loop: its jobs and their seeds.
 
-    The seed is the run's base seed plus the job's index in the group, the
+    One job for seq, MPS and Ray; a bucket of K for the unified model, whose
+    members share one stacked model, one optimizer and one data stream. A
+    unit reads one dataset. Where it trains — the launching process, an MPS
+    client, a Ray actor — is the dispatcher's decision, not the unit's.
+
+    Each seed is the run's base seed plus the job's index in the group, the
     same for every strategy, so a job sees the same initial weights and batch
     order whoever trains it.
     """
 
-    job: JobSpec
-    seed: int
+    jobs: tuple[JobSpec, ...]
+    seeds: tuple[int, ...]
+
+    def __post_init__(self) -> None:
+        # Lists coming back from JSON (or a caller) become tuples: a unit is
+        # frozen and travels to spawned processes.
+        object.__setattr__(self, "jobs", tuple(self.jobs))
+        object.__setattr__(self, "seeds", tuple(int(x) for x in self.seeds))
+        if not self.jobs:
+            raise ValueError("a unit needs at least one job")
+        if len(self.seeds) != len(self.jobs):
+            raise ValueError(
+                f"a unit needs one seed per job: {len(self.seeds)} seeds "
+                f"for {len(self.jobs)} jobs"
+            )
+        if len({j.dataset for j in self.jobs}) > 1:
+            raise ValueError(
+                "a unit reads one dataset, got "
+                f"{sorted({j.dataset for j in self.jobs})}"
+            )
+
+    @classmethod
+    def of(cls, job: JobSpec, seed: int) -> Unit:
+        """A unit of one job."""
+        return cls((job,), (seed,))
+
+    def __len__(self) -> int:
+        return len(self.jobs)
+
+    @property
+    def dataset(self) -> str:
+        """The dataset every job of the unit reads."""
+        return self.jobs[0].dataset
+
+    @property
+    def job(self) -> JobSpec:
+        """The job of a unit of one job; an error for a larger one."""
+        return self.jobs[self._only()]
+
+    @property
+    def seed(self) -> int:
+        """The seed of a unit of one job; an error for a larger one."""
+        return self.seeds[self._only()]
+
+    def _only(self) -> int:
+        if len(self.jobs) != 1:
+            raise ValueError(
+                f"this unit has {len(self.jobs)} jobs; a trainer that trains "
+                "one job at a time takes units of one (Unit.of(job, seed))"
+            )
+        return 0
 
     def to_dict(self) -> dict[str, Any]:
-        return {"job": self.job.to_dict(), "seed": self.seed}
+        return {
+            "jobs": [j.to_dict() for j in self.jobs],
+            "seeds": list(self.seeds),
+        }
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> Unit:
-        return cls(job=JobSpec.from_dict(d["job"]), seed=int(d["seed"]))
+        return cls(
+            jobs=tuple(JobSpec.from_dict(j) for j in d["jobs"]),
+            seeds=tuple(int(x) for x in d["seeds"]),
+        )
 
 
 @dataclass(frozen=True)
@@ -165,28 +230,79 @@ class UnitOptions:
 
 
 @dataclass
-class JobState:
-    """One job, set up: what :meth:`Trainer.setup` built and the later phases
-    read. Mutable, since training adds the optimizer and evaluation the
-    loader it evaluates the training samples with."""
+class Loaders:
+    """A unit's data, one entry per job, in the unit's job order.
 
-    job: JobSpec
-    seed: int
-    data: DatasetBundle
-    model: Any
-    train_subset: Any
-    val_subset: Any
+    Jobs that cut the data the same way may share one loader: the same object
+    then appears at each of their positions.
+    """
+
+    train: list[DataLoader]
+    val: list[DataLoader]
     #: The training samples through the test-time transforms (see
     #: ``Splitter.resolve``), for the training metrics.
-    train_eval: Any
-    train_loader: Any
-    val_loader: Any
+    train_eval: list[Any]
     #: Samples one epoch trains on (see :func:`trained_samples`).
-    train_size: int
+    sizes: list[int]
+
+
+class UnitState:
+    """What :meth:`Trainer.setup` built for a unit and the later phases read.
+
+    The base of every trainer's state: :class:`JobState` for a unit of one
+    job, the unified model's bucket state for K. Every step that runs after
+    setup takes one.
+    """
+
+    unit: Unit
+
+
+@dataclass
+class JobState(UnitState):
+    """A unit of one job, set up. Mutable, since training adds the optimizer
+    and evaluation the loader it evaluates the training samples with."""
+
+    unit: Unit
+    data: DatasetBundle
+    model: Any
+    loaders: Loaders
     train_eval_loader: Any = None
     opt: Any = None
     scaler: Any = None
     crit: Any = None
+
+    @property
+    def job(self) -> JobSpec:
+        return self.unit.job
+
+    @property
+    def seed(self) -> int:
+        return self.unit.seed
+
+    @property
+    def train_loader(self) -> DataLoader:
+        return self.loaders.train[0]
+
+    @property
+    def val_loader(self) -> DataLoader:
+        return self.loaders.val[0]
+
+    @property
+    def train_eval(self) -> Any:
+        return self.loaders.train_eval[0]
+
+    @property
+    def train_size(self) -> int:
+        return self.loaders.sizes[0]
+
+
+def _job_state(state: UnitState) -> JobState:
+    """``state`` as the default steps read it: a unit of one job."""
+    if not isinstance(state, JobState):
+        raise TypeError(
+            f"the default steps train units of one job; got {type(state).__name__}"
+        )
+    return state
 
 
 # ── The template ─────────────────────────────────────────────────────────────
@@ -195,13 +311,19 @@ class JobState:
 class Trainer:
     """Trains units: the common path, with a default for every step.
 
+    The defaults train units of one job (:meth:`Unit.of`); a trainer that
+    trains K at once overrides the steps with the same signatures.
+
     Constructing one sets the process up to train (:func:`bootstrap`), so a
     trainer lives in the process that trains — once per job for seq, once per
-    MPS client and Tune trial, once per Ray actor for all the jobs it is
-    handed.
+    MPS client and Tune trial, once per Ray actor for all the units it is
+    handed, once per part of the plan for the unified model.
+
+    Every trainer carries the two measurements, :attr:`clock` and
+    :attr:`vram`, ahead of any other callback (see ``training.callbacks``).
     """
 
-    #: The overridable steps, in the order a job goes through them.
+    #: The overridable steps, in the order a unit goes through them.
     STEPS: ClassVar[tuple[str, ...]] = (
         "load_data",
         "build_models",
@@ -228,7 +350,11 @@ class Trainer:
             if self.opts.num_workers is not None
             else os.cpu_count() or 0
         )
-        self.callbacks: list[Callback] = list(callbacks)
+        self.clock = ClockCallback()
+        self.vram = VramWindowCallback()
+        # The measurements first: the clock stops before, and starts after,
+        # every other callback (see fire_clock_start / fire_clock_stop).
+        self.callbacks: list[Callback] = [self.clock, self.vram, *callbacks]
         if self.opts.monitor_gpu:
             self.callbacks.append(GPUMonitorCallback(self.opts.gpu_index))
 
@@ -243,12 +369,13 @@ class Trainer:
 
     # ── Steps ────────────────────────────────────────────────────────────────
 
-    def load_data(self, job: JobSpec) -> DatasetBundle:
-        """The job's dataset: ``(train, test, n_classes, in_shape)``."""
-        return Registries.get_dataset(job.dataset)
+    def load_data(self, unit: Unit) -> DatasetBundle:
+        """The unit's dataset: ``(train, test, n_classes, in_shape)``."""
+        return Registries.get_dataset(unit.dataset)
 
-    def build_models(self, job: JobSpec, data: DatasetBundle) -> nn.Module:
-        """The job's model, on the device."""
+    def build_models(self, unit: Unit, data: DatasetBundle) -> nn.Module:
+        """The unit's model, on the device."""
+        job = unit.job
         return Registries.get_model(
             job.model,
             n_classes=data.n_classes,
@@ -256,15 +383,19 @@ class Trainer:
             dataset=job.dataset,
         ).to(self.device)
 
-    def compile(self, job: JobSpec, model: nn.Module) -> nn.Module:
-        """The model compiled in ``job.compile_mode``, or as it was."""
-        return maybe_compile(model, job, self.device)
+    def compile(self, unit: Unit, model: nn.Module, data: DatasetBundle) -> nn.Module:
+        """The model compiled in the job's ``compile_mode``, or as it was."""
+        return maybe_compile(model, unit.job, self.device)
 
-    def build_loaders(
-        self, job: JobSpec, train_subset: Any, val_subset: Any, seed: int
-    ) -> tuple[DataLoader, DataLoader]:
-        """``(train, val)`` loaders, built per job (see :func:`make_dataloaders`)."""
-        return make_dataloaders(
+    def build_loaders(self, unit: Unit, data: DatasetBundle) -> Loaders:
+        """The job's split and its loaders, built per job (see
+        :func:`make_dataloaders`). Under "fixed", the dataset's own test
+        split validates."""
+        job, seed = unit.job, unit.seed
+        train_subset, val_subset, train_eval = Splitter.resolve(
+            data.train, data.test, job.split
+        )
+        train_loader, val_loader = make_dataloaders(
             train_subset,
             val_subset,
             job.batch_size,
@@ -273,29 +404,30 @@ class Trainer:
             seed,
             drop_last=job.drop_last,
         )
+        return Loaders(
+            train=[train_loader],
+            val=[val_loader],
+            train_eval=[train_eval],
+            sizes=[trained_samples(train_loader, len(train_subset))],
+        )
 
     def build_optimizer(
-        self, job: JobSpec, model: nn.Module
-    ) -> tuple[optim.Optimizer, torch.amp.GradScaler | None, nn.Module]:
-        """``(optimizer, AMP scaler or None, loss)`` for the job."""
-        return make_optimizer(job, model, self.device)
+        self, unit: Unit, model: nn.Module
+    ) -> tuple[optim.Optimizer, torch.amp.GradScaler | None, nn.Module | None]:
+        """``(optimizer, AMP scaler or None, loss or None)`` for the unit."""
+        return make_optimizer(unit.job, model, self.device)
 
-    def train_epoch(self, state: JobState) -> None:
+    def train_epoch(self, state: UnitState) -> None:
         """One pass over the training loader: forward, backward, step."""
-        job, model, opt, scaler, crit = (
-            state.job,
-            state.model,
-            state.opt,
-            state.scaler,
-            state.crit,
-        )
+        s = _job_state(state)
+        job, model, opt, scaler, crit = s.job, s.model, s.opt, s.scaler, s.crit
         device, device_type = self.device, self.device_type
         model.train()
         # How the output has to be shaped before the loss is a property of the
         # task, not of this loop: regression squeezes the last dim, language
         # modelling flattens (B, S, V) into tokens, classification does nothing.
         prepare = get_task(job.task).prepare
-        for x, y in state.train_loader:
+        for x, y in s.train_loader:
             x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
             opt.zero_grad(set_to_none=True)
             if scaler is not None:
@@ -314,42 +446,52 @@ class Trainer:
                     torch.nn.utils.clip_grad_norm_(model.parameters(), job.grad_clip)
                 opt.step()
 
-    def evaluate(self, state: JobState, loader: DataLoader) -> dict[str, float]:
-        """``{"loss", "acc"}`` of the job's model over ``loader``."""
-        return evaluate_model(
-            state.model, loader, self.device, task=state.job.task, amp=state.job.amp
-        )
+    def evaluate(self, state: UnitState, loader: DataLoader) -> list[dict[str, float]]:
+        """``{"loss", "acc"}`` over ``loader``, one entry per job of the unit."""
+        s = _job_state(state)
+        return [
+            evaluate_model(s.model, loader, self.device, task=s.job.task, amp=s.job.amp)
+        ]
+
+    # ── Callbacks ────────────────────────────────────────────────────────────
+
+    def fire(self, hook: str, state: UnitState, *args: Any) -> None:
+        """Call ``hook`` on every callback, measurements first."""
+        for cb in self.callbacks:
+            getattr(cb, hook)(self, state, *args)
+
+    def fire_clock_start(self, state: UnitState) -> None:
+        """Start the clock last, so nothing else runs inside it."""
+        for cb in reversed(self.callbacks):
+            cb.on_clock_start(self, state)
+
+    def fire_clock_stop(self, state: UnitState, epoch: int) -> None:
+        """Stop the clock first, so nothing else runs inside it."""
+        self.fire("on_clock_stop", state, epoch)
+
+    def measured(self) -> dict[str, Any]:
+        """What the callbacks add to a job's row: time, memory, device."""
+        out: dict[str, Any] = {}
+        for cb in self.callbacks:
+            out.update(cb.fields())
+        return out
 
     # ── Phases ───────────────────────────────────────────────────────────────
 
-    def setup(self, unit: Unit) -> JobState:
-        """Everything before training: data, split, model, loaders."""
-        job, seed = unit.job, unit.seed
-        Utils.set_seed(seed)
-        data = self.load_data(job)
-        # Under "fixed", the dataset's own test split validates.
-        train_subset, val_subset, train_eval = Splitter.resolve(
-            data.train, data.test, job.split
-        )
-        model = self.compile(job, self.build_models(job, data))
-        train_loader, val_loader = self.build_loaders(
-            job, train_subset, val_subset, seed
-        )
-        return JobState(
-            job=job,
-            seed=seed,
-            data=data,
-            model=model,
-            train_subset=train_subset,
-            val_subset=val_subset,
-            train_eval=train_eval,
-            train_loader=train_loader,
-            val_loader=val_loader,
-            train_size=trained_samples(train_loader, len(train_subset)),
-        )
+    def setup(self, unit: Unit) -> UnitState:
+        """Everything before training: data, split and loaders, model."""
+        Utils.set_seed(unit.seed)
+        data = self.load_data(unit)
+        # The loaders before the model, as the unified model builds a bucket:
+        # neither the split nor building a loader draws from the global RNG
+        # the model's initial weights come from.
+        loaders = self.build_loaders(unit, data)
+        model = self.compile(unit, self.build_models(unit, data), data)
+        return JobState(unit=unit, data=data, model=model, loaders=loaders)
 
-    def train_epochs(self, state: JobState) -> tuple[float, float | None]:
-        """Train every epoch: ``(total_time_s, steady_vram_mb)``.
+    def train_epochs(self, state: UnitState) -> None:
+        """Train every epoch, the measurements running (see
+        ``training.callbacks``).
 
         The one loop of the strategies that train a job at a time. The
         optimizer is built before the clock starts.
@@ -357,97 +499,85 @@ class Trainer:
         When a callback asks for every epoch (``per_epoch``), its hooks run
         after each one with the figures so far, outside both measurements: the
         clock stops before them and restarts after them, and so does the
-        memory window (see :func:`mark_warmup_done`), which is therefore read
-        once per epoch. Otherwise the clock runs through and the window opens
-        once, after the first epoch.
+        memory window, which is therefore read once per epoch. Otherwise the
+        clock runs through and the window opens once, after the first epoch.
         """
-        job, device = state.job, self.device
-        state.opt, state.scaler, state.crit = self.build_optimizer(job, state.model)
+        s = _job_state(state)
+        job = s.job
+        s.opt, s.scaler, s.crit = self.build_optimizer(s.unit, s.model)
         per_epoch = any(cb.per_epoch for cb in self.callbacks)
-        elapsed = 0.0
-        steady: float | None = None
-        t0 = clock(device)
+        self.fire_clock_start(state)
         for epoch in range(job.epochs):
             self.train_epoch(state)
             last = epoch == job.epochs - 1
             if per_epoch or last:
-                elapsed += clock(device) - t0
-                # One epoch has no steady state to measure: blank, as for
-                # every strategy.
-                now = steady_vram_mb(device) if epoch > 0 else None
-                if now is not None:
-                    steady = now if steady is None else max(steady, now)
+                self.fire_clock_stop(state, epoch)
             print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
             if per_epoch:
-                for cb in self.callbacks:
-                    cb.on_epoch_end(self, state, epoch, elapsed, steady)
-                mark_warmup_done(device)
-                t0 = clock(device)
+                self.fire(
+                    "on_epoch_end", state, epoch, self.clock.elapsed, self.vram.steady
+                )
+                self.fire("on_warm", state)
+                self.fire_clock_start(state)
             elif epoch == 0:
-                mark_warmup_done(device)
-        return elapsed, steady
+                self.fire("on_warm", state)
 
     def record(
         self,
-        state: JobState,
-        total_time_s: float,
+        state: UnitState,
         train_metrics: Mapping[str, float | None],
         val_metrics: Mapping[str, float | None],
-        steady: float | None,
     ) -> dict[str, Any]:
-        """The job's row (see :func:`job_result`)."""
-        monitor = next(
-            (cb for cb in self.callbacks if isinstance(cb, GPUMonitorCallback)), None
-        )
+        """The job's row (see :func:`job_result`), with what the callbacks
+        measured."""
+        s = _job_state(state)
         return job_result(
-            state.job,
-            seed=state.seed,
+            s.job,
+            seed=s.seed,
             pid=os.getpid(),
-            total_time_s=total_time_s,
-            total_samples=state.train_size * state.job.epochs,
+            total_samples=s.train_size * s.job.epochs,
             train_metrics=train_metrics,
             val_metrics=val_metrics,
-            vram_steady_mb=steady,
             env=HardwareInfo.get_env_info(gpu_index=self.opts.gpu_index),
-            gpu=monitor.summary() if monitor is not None else None,
-            gpu_samples=monitor.samples if monitor is not None else None,
+            measured=self.measured(),
         )
 
-    def release(self, state: JobState) -> None:
-        """Free the job's model and loaders, and the allocator's cache.
+    def release(self, state: UnitState) -> None:
+        """Free the unit's model and loaders, and the allocator's cache.
 
-        The next job in this process — seq trains them one after another, a
+        The next unit in this process — seq trains them one after another, a
         Ray actor is handed several — starts from the same empty allocator.
         """
-        state.model = state.opt = state.scaler = state.crit = None
-        state.train_loader = state.val_loader = state.train_eval_loader = None
+        s = _job_state(state)
+        s.model = s.opt = s.scaler = s.crit = None
+        s.loaders = Loaders(train=[], val=[], train_eval=[], sizes=[])
+        s.train_eval_loader = None
         if self.device.type == "cuda":
             torch.cuda.empty_cache()
 
-    def run(self, unit: Unit) -> dict[str, Any]:
-        """Train one unit and return its row: the template every strategy that
-        trains a job at a time goes through."""
+    def run(self, unit: Unit) -> list[dict[str, Any]]:
+        """Train one unit and return its rows, one per job: the template every
+        strategy that trains a job at a time goes through."""
         state = self.setup(unit)
-        for cb in self.callbacks:
-            cb.on_train_begin(self, state)
-        state.train_eval_loader = make_eval_loader(
-            state.train_eval,
-            state.job.batch_size,
+        s = _job_state(state)
+        self.fire("on_train_begin", state)
+        s.train_eval_loader = make_eval_loader(
+            s.train_eval,
+            s.job.batch_size,
             self.num_workers,
             self.device,
-            state.seed,
+            s.seed,
         )
-        total_time_s, steady = self.train_epochs(state)
-        for cb in self.callbacks:
-            cb.on_train_end(self, state)
+        self.train_epochs(state)
+        self.fire("on_train_end", state)
         # Training metrics over the training samples through the test-time
         # transforms, not over the shuffled, augmented loader the model
         # trained from.
-        train_metrics = self.evaluate(state, state.train_eval_loader)
-        val_metrics = self.evaluate(state, state.val_loader)
-        row = self.record(state, total_time_s, train_metrics, val_metrics, steady)
+        [train_metrics] = self.evaluate(state, s.train_eval_loader)
+        [val_metrics] = self.evaluate(state, s.val_loader)
+        row = self.record(state, train_metrics, val_metrics)
         self.release(state)
-        return row
+        return [row]
 
 
 # ── Shared pieces, used by every trainer ─────────────────────────────────────
@@ -517,10 +647,10 @@ class CachingTrainer(Trainer):
         super().__init__(opts, callbacks)
         self._datasets: dict[str, DatasetBundle] = {}
 
-    def load_data(self, job: JobSpec) -> DatasetBundle:
-        if job.dataset not in self._datasets:
-            self._datasets[job.dataset] = Registries.get_dataset(job.dataset)
-        return self._datasets[job.dataset]
+    def load_data(self, unit: Unit) -> DatasetBundle:
+        if unit.dataset not in self._datasets:
+            self._datasets[unit.dataset] = Registries.get_dataset(unit.dataset)
+        return self._datasets[unit.dataset]
 
 
 def make_scaler(job: JobSpec, device: torch.device) -> torch.amp.GradScaler | None:
@@ -669,15 +799,12 @@ def job_result(
     *,
     seed: int,
     pid: int | None,
-    total_time_s: float,
     total_samples: int,
     train_metrics: Mapping[str, float | None],
     val_metrics: Mapping[str, float | None],
-    vram_steady_mb: float | None,
     env: dict[str, Any],
+    measured: Mapping[str, Any],
     epochs_run: int | None = None,
-    gpu: Mapping[str, Any] | None = None,
-    gpu_samples: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """One job's result, the dict ``RunRecord`` writes as its row.
 
@@ -686,13 +813,16 @@ def job_result(
 
     Args:
         pid: the process that trained the job.
-        epochs_run: epochs trained, when a scheduler may have stopped it.
-        gpu: this job's own GPU metrics. Left out by a strategy that samples
-            the device for the whole group, where they are None rather than a
+        measured: what the trainer's callbacks measured (see
+            :meth:`Trainer.measured`): ``total_time_s`` always, and
+            ``vram_steady_mb`` and the device's figures when there are any.
+            A strategy that samples the device for the whole group leaves the
+            device's figures out, and they are None rather than a
             plausible-looking zero.
+        epochs_run: epochs trained, when a scheduler may have stopped it.
     """
-    gpu = gpu or {}
     epochs_run = job.epochs if epochs_run is None else epochs_run
+    total_time_s = float(measured["total_time_s"])
     return {
         "job_id": job.job_id,
         "exp_id": job.exp_id,
@@ -708,11 +838,11 @@ def job_result(
         "total_time_s": total_time_s,
         "total_samples": total_samples,
         "throughput_sps": total_samples / total_time_s if total_time_s > 0 else 0.0,
-        "gpu_util_mean": gpu.get("gpu_util_mean"),
-        "gpu_util_max": gpu.get("gpu_util_max"),
-        "vram_peak_mb": gpu.get("vram_peak_mb"),
-        "vram_steady_mb": vram_steady_mb,
-        "energy_j": gpu.get("energy_j"),
+        "gpu_util_mean": measured.get("gpu_util_mean"),
+        "gpu_util_max": measured.get("gpu_util_max"),
+        "vram_peak_mb": measured.get("vram_peak_mb"),
+        "vram_steady_mb": measured.get("vram_steady_mb"),
+        "energy_j": measured.get("energy_j"),
         "compile": job.compile,
         "early_stopped": epochs_run < job.epochs,
         "epochs_run": epochs_run,
@@ -720,7 +850,7 @@ def job_result(
         "final_train_acc": train_metrics.get("acc"),
         "final_val_loss": val_metrics.get("loss"),
         "final_val_acc": val_metrics.get("acc"),
-        "gpu_samples": gpu_samples or [],
+        "gpu_samples": measured.get("gpu_samples") or [],
         "env": env,
         "seed": seed,
         **job_record_fields(job),

@@ -40,16 +40,18 @@ def mocked_train_one(monkeypatch):
     def fake_run_unit(slug, unit, opts):
         job, seed, gpu_index = unit.job, unit.seed, opts.gpu_index
         calls.append({"job_id": job.job_id, "seed": seed, "gpu_index": gpu_index})
-        return {
-            "job_id": job.job_id,
-            "exp_id": job.exp_id,
-            "config": {"dataset": job.dataset, "model": job.model},
-            "total_samples": 1000,
-            "total_time_s": 0.5,
-            "throughput_sps": 2000.0,
-            "energy_j": 50.0,
-            "compile": job.compile,
-        }
+        return [
+            {
+                "job_id": job.job_id,
+                "exp_id": job.exp_id,
+                "config": {"dataset": job.dataset, "model": job.model},
+                "total_samples": 1000,
+                "total_time_s": 0.5,
+                "throughput_sps": 2000.0,
+                "energy_j": 50.0,
+                "compile": job.compile,
+            }
+        ]
 
     monkeypatch.setattr(seq_mod, "run_unit", fake_run_unit)
     return calls
@@ -167,10 +169,12 @@ def test_group_energy_is_measured_over_the_group_when_the_device_reports_it(
         "gpu_util_max": 88.0,
         "vram_peak_mb": 1234.0,
     }
-    monkeypatch.setattr(seq_mod.GPUMonitor, "start", lambda self: None, raising=True)
-    monkeypatch.setattr(seq_mod.GPUMonitor, "stop", lambda self: None, raising=True)
+    from fugue.helpers.hardware import GPUMonitor
+
+    monkeypatch.setattr(GPUMonitor, "start", lambda self: None, raising=True)
+    monkeypatch.setattr(GPUMonitor, "stop", lambda self: None, raising=True)
     monkeypatch.setattr(
-        seq_mod.GPUMonitor, "summary", lambda self: dict(measured), raising=True
+        GPUMonitor, "summary", lambda self: dict(measured), raising=True
     )
 
     _, group_metrics = SequentialDispatcher().dispatch(
@@ -204,11 +208,13 @@ def test_energy_is_blank_when_no_job_measured_it(monkeypatch) -> None:
     """
 
     def fake_run_unit(slug, unit, opts):
-        return {
-            "job_id": unit.job.job_id,
-            "total_samples": 100,
-            "energy_j": None,
-        }
+        return [
+            {
+                "job_id": unit.job.job_id,
+                "total_samples": 100,
+                "energy_j": None,
+            }
+        ]
 
     monkeypatch.setattr(seq_mod, "run_unit", fake_run_unit)
     _, gm = SequentialDispatcher().dispatch(_make_jobs(2), gpu_index=0, seed=0)
