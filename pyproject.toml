@@ -35,7 +35,8 @@ classifiers = [
 # 2.58.0 does publish cp314 — lifting the ceiling is a version bump away, and
 # a deliberate one, since this pin is what the measurements were taken with.
 requires-python = ">=3.13,<3.14"
-# Single dependency list — research project, no runtime/dev split.
+# What the tool needs to run. Development tools are the `dev` extra below, so
+# `pip install fugue-bench` does not install a linter and a test runner.
 # torch+torchvision: CUDA variant chosen at install time by setup.sh.
 # setup.sh detects the driver CUDA version and selects the right wheel URL.
 # Manual: pip install --extra-index-url https://download.pytorch.org/whl/cuXXX -e .
@@ -52,18 +53,24 @@ dependencies = [
     "ray[tune]==2.53.0",
     "pyarrow==23.0.0",
     "tensorboardX==2.6.4",
+]
+
+[project.optional-dependencies]
+# `pip install -e ".[dev]"`: the quality gates CI runs (setup.sh installs it).
+dev = [
     # Pinned on purpose: CI installed these unpinned, so a new release could
     # turn a green PR red without anyone touching the code — which is exactly
     # what ruff 0.16 did by starting to format Python blocks inside Markdown.
-    # A formatter's output has to be reproducible to be a gate at all.
+    # A formatter's output has to be reproducible to be a gate at all. CI
+    # reads these two pins out of this file.
     "ruff==0.16.3",
     "mypy==1.19.1",
     "pre-commit",
     "pytest",
     "pytest-cov",
-    # The suite is 696 tests and a quarter of its time is spent waiting on the
-    # subprocesses the isolation tests spawn, which is time a second worker can
-    # use. `pytest-timeout` is the other half of the same problem: a test that
+    # A quarter of the suite's time is spent waiting on the subprocesses the
+    # isolation tests spawn, which is time a second worker can use.
+    # `pytest-timeout` is the other half of the same problem: a test that
     # hangs has to cost a test, not the job's whole time budget.
     "pytest-xdist",
     "pytest-timeout",
@@ -220,7 +227,6 @@ module = [
     "pandas", "pandas.*",
     "numpy", "numpy.*",
     "pynvml", "pynvml.*",
-    "tensorboardX", "tensorboardX.*",
     "nvidia_ml_py", "nvidia_ml_py.*",
 ]
 ignore_missing_imports = true

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install system + Python dependencies for the Tesina benchmark project.
+# Install system + Python dependencies for fugue.
 #
 # Works on Debian/Ubuntu (the GCP benchmark VMs), on other Linux distributions,
 # and on macOS for development. It used to assume all three at once: it invoked
@@ -180,9 +180,9 @@ echo "📦 Installing Python packages from pyproject.toml ..."
 if [ -n "$TORCH_INDEX" ]; then
     # The extra index URL cannot be expressed in PEP 621 metadata, which is the
     # only reason this script is needed for a plain `pip install -e .`.
-    "$VENV_DIR/bin/pip" install --extra-index-url "$TORCH_INDEX" -e "$REPO_DIR"
+    "$VENV_DIR/bin/pip" install --extra-index-url "$TORCH_INDEX" -e "$REPO_DIR[dev]"
 else
-    "$VENV_DIR/bin/pip" install -e "$REPO_DIR"
+    "$VENV_DIR/bin/pip" install -e "$REPO_DIR[dev]"
 fi
 echo "✅ Python dependencies installed"
 echo ""

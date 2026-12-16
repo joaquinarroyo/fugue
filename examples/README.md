@@ -6,6 +6,9 @@ strategy (`threads`: N threads of one process, with a `--features ts` switch),
 all registered from outside the package through `fugue.api`.
 `experiments.json` defines `X01`, an experiment that uses all four.
 
+These files are not in the `fugue-bench` package: clone the repository and run
+the commands below from its root.
+
 ```bash
 export FUGUE_PLUGINS=examples/plugin.py
 export FUGUE_EXPERIMENTS_DIR=examples     # where X01 is defined

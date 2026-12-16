@@ -226,14 +226,7 @@ data/
 **/.DS_Store
 .DS_Store
 
-# BibTeX logs (regenerated on every compile)
-*.blg
-
 # Results a checkout writes. The thesis's campaign is versioned in the thesis
 # repository (data/), not here.
 runs/
 
-# Figure renders from when `fugue plots` lived here. The figures are generated
-# in the thesis repository now; old local renders stay out of the index.
-figs/20*/
-figs/tables/

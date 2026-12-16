@@ -30,10 +30,16 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
+#: The installable skills, read from ``skills/`` only: ``.claude/skills`` holds
+#: symlinks to the same files, and reading both would report each drift twice.
+SKILLS = REPO / "skills"
+#: Where the CSV headers are written down, once. AGENTS.md links to it.
+COLUMNS = SKILLS / "fugue-results" / "references" / "columns.md"
 DOCS = [
     REPO / "README.md",
     REPO / "AGENTS.md",
-    *sorted((REPO / ".claude" / "skills").rglob("SKILL.md")),
+    REPO / "examples" / "README.md",
+    *sorted(SKILLS.rglob("*.md")),
 ]
 
 #: Paths under here are what a *user* creates — an experiments.json of their
@@ -163,8 +169,9 @@ def test_every_flag_the_examples_use_is_accepted() -> None:
                 continue  # the sub-command test owns that failure
             help_text = _help(command)
             for flag in re.findall(r"(--[a-z][\w-]*)", rest):
-                # Substring would accept `--enable`, which argparse rejects as
-                # ambiguous against --enable-vectorized-fwd and its siblings.
+                # Whole flag, not a substring: a prefix such as `--max` is in
+                # the help text of `--max-parallel` but argparse may reject it
+                # as ambiguous.
                 if not re.search(rf"{re.escape(flag)}\b", help_text):
                     unknown.append(f"{doc.relative_to(REPO)} → fugue {command} {flag}")
     assert not unknown, "flags shown that the parser rejects:\n" + "\n".join(unknown)
@@ -175,8 +182,42 @@ def test_the_documented_csv_header_is_the_one_written(name: str) -> None:
     from fugue.helpers.artifacts import GROUP_COLUMNS, INDIVIDUAL_COLUMNS
 
     columns = GROUP_COLUMNS if "groups" in name else INDIVIDUAL_COLUMNS
-    agents = (REPO / "AGENTS.md").read_text()
-    m = re.search(rf"\*\*{re.escape(name)}\*\* \((\d+)\): `([^`]+)`", agents)
-    assert m, f"AGENTS.md does not document {name}'s header"
+    doc = COLUMNS.read_text()
+    m = re.search(rf"\*\*{re.escape(name)}\*\* \((\d+)\): `([^`]+)`", doc)
+    assert m, f"{COLUMNS.relative_to(REPO)} does not document {name}'s header"
     assert [c.strip() for c in m.group(2).split(",")] == list(columns)
     assert int(m.group(1)) == len(columns)
+
+
+_FRONTMATTER = re.compile(r"\A---\n(.*?)\n---\n", re.S)
+
+
+@pytest.mark.parametrize(
+    "skill", sorted(p.parent.name for p in SKILLS.glob("*/SKILL.md"))
+)
+def test_every_skill_follows_the_agent_skills_spec(skill: str) -> None:
+    """What `npx skills add` and the agents that load a skill rely on: a
+    name equal to its directory, a description short enough to be indexed,
+    and a body short enough to be read whole."""
+    text = (SKILLS / skill / "SKILL.md").read_text()
+    m = _FRONTMATTER.match(text)
+    assert m, f"{skill}: no YAML frontmatter"
+    fields = dict(
+        line.split(": ", 1) for line in m.group(1).splitlines() if ": " in line
+    )
+    assert fields.get("name") == skill
+    assert re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", skill) and len(skill) <= 64
+    assert 0 < len(fields.get("description", "")) <= 1024
+    assert len(text.splitlines()) < 500
+
+
+def test_the_dev_skills_are_the_installable_ones() -> None:
+    """``.claude/skills`` links to ``skills/`` and holds nothing of its own,
+    so the agent working on the repo reads what a user installs."""
+    linked = REPO / ".claude" / "skills"
+    for entry in linked.iterdir():
+        assert entry.is_symlink(), f"{entry.name} is a copy, not a link"
+        assert entry.resolve() == (SKILLS / entry.name).resolve()
+    assert {e.name for e in linked.iterdir()} == {
+        p.parent.name for p in SKILLS.glob("*/SKILL.md")
+    }

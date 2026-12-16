@@ -1,16 +1,9 @@
 # Pre-commit hooks: ruff (lint+format) + mypy.
-# Install with: pip install pre-commit && pre-commit install
+# Install with: pip install -e ".[dev]" && pre-commit install
 # Run on all files: pre-commit run --all-files
 
-# Skip user-authored content and experiment/render outputs (not project code).
-# Use a single multi-line regex so all paths are excluded by every hook.
-exclude: |
-  (?x)^(
-    \.claude/.*|
-    runs/.*|
-    docs/.*\.pdf|
-    docs/papers/.*
-  )$
+# Skip agent settings and run outputs (not project code).
+exclude: ^(\.claude/|runs/)
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
