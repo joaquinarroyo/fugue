@@ -59,13 +59,13 @@ def test_fugue_list_costs_no_torch() -> None:
     assert not loaded
 
 
-def test_resolving_an_executors_features_costs_no_torch() -> None:
-    """``fugue run`` builds its parser from these and the campaign expands
-    sweeps with them — neither of which should pay for the executor's
-    implementation."""
+def test_resolving_a_strategys_switches_costs_no_torch() -> None:
+    """``fugue run`` validates ``--features`` against these and the campaign
+    computes each cell's signature with them — neither of which should pay
+    for the strategy's implementation."""
     loaded, _ = _torch_free(
-        "from fugue.strategies import get_strategy, sweep_names\n"
-        "sweep_names(); get_strategy('unified_model').features()"
+        "from fugue.core.options import RunOptions\n"
+        "RunOptions(executor='unified_model', compile=True).features_csv"
     )
     assert not loaded
 

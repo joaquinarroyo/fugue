@@ -152,42 +152,47 @@ def _groups_csv(tmp_path: Path, **row: str) -> Path:
 
 
 def test_resume_does_not_count_another_cards_rows(tmp_path: Path) -> None:
-    from fugue.core.campaign import Cell, done_count
+    from fugue.core.campaign import done_count
+    from fugue.core.options import RunOptions
 
     path = _groups_csv(tmp_path)
-    cell = Cell(exp="E01", executor="mp", compile=False)
+    cell = RunOptions(exp="E01", executor="mp", num_workers=8)
     assert done_count(cell, "2026", path, gpu_name="Tesla T4") == 1
     assert done_count(cell, "2026", path, gpu_name="NVIDIA L4") == 0
 
 
 def test_resume_compares_the_pinned_layout_as_numbers(tmp_path: Path) -> None:
-    from fugue.core.campaign import Cell, done_count
+    from fugue.core.campaign import done_count
+    from fugue.core.options import RunOptions
 
     path = _groups_csv(tmp_path)
-    cell = Cell(exp="E01", executor="mp", compile=False)
-    assert done_count(cell, "2026", path, num_workers="8") == 1
-    assert done_count(cell, "2026", path, num_workers="5") == 0
+    cell = RunOptions(exp="E01", executor="mp")
+    assert done_count(cell.replace(num_workers=8), "2026", path) == 1
+    assert done_count(cell.replace(num_workers=5), "2026", path) == 0
+    # Not pinned: whatever the estimate chose counts.
+    assert done_count(cell, "2026", path) == 1
 
 
 def test_resume_does_not_count_another_seed_or_definition(tmp_path: Path) -> None:
-    from fugue.core.campaign import Cell, done_count
+    from fugue.core.campaign import done_count
+    from fugue.core.options import RunOptions
 
     path = _groups_csv(tmp_path, seed="7", split_seed="1", config_id="abc")
-    cell = Cell(exp="E01", executor="mp", compile=False)
-    same = {"seed": "7", "split_seed": "1", "config": "abc"}
-    assert done_count(cell, "2026", path, **same) == 1
-    for other in ({"seed": "42"}, {"split_seed": "0"}, {"config": "def"}):
-        assert done_count(cell, "2026", path, **{**same, **other}) == 0
+    cell = RunOptions(exp="E01", executor="mp", seed=7, split_seed=1)
+    assert done_count(cell, "2026", path, config="abc") == 1
+    assert done_count(cell.replace(seed=42), "2026", path, config="abc") == 0
+    assert done_count(cell.replace(split_seed=0), "2026", path, config="abc") == 0
+    assert done_count(cell, "2026", path, config="def") == 0
 
 
 def test_rows_without_a_seed_count_for_the_default_one(tmp_path: Path) -> None:
-    from fugue.core.campaign import Cell, done_count
+    from fugue.core.campaign import done_count
+    from fugue.core.options import RunOptions
 
     path = _groups_csv(tmp_path)
-    cell = Cell(exp="E01", executor="mp", compile=False)
-    default = {"seed": "42", "split_seed": "0", "config": "abc"}
-    assert done_count(cell, "2026", path, **default) == 1
-    assert done_count(cell, "2026", path, **{**default, "seed": "7"}) == 0
+    cell = RunOptions(exp="E01", executor="mp")
+    assert done_count(cell, "2026", path, config="abc") == 1
+    assert done_count(cell.replace(seed=7), "2026", path, config="abc") == 0
 
 
 def test_the_config_id_follows_what_is_trained() -> None:

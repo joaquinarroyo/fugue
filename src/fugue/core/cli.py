@@ -24,17 +24,12 @@ setup_process_env()
 from fugue.core.workloads import build_workload, workload_class
 from fugue.helpers import paths
 from fugue.helpers.artifacts import RunRecord
-from fugue.helpers.compiling import DEFAULT_COMPILE_MODE
 from fugue.helpers.experiments import config_id
 from fugue.helpers.registries import Registries
-from fugue.helpers.safety import DEFAULT_SAFETY
-from fugue.strategies import (
-    default_scheduler,
-    feature_strategies,
-    get_strategy,
-)
+from fugue.strategies import get_strategy
 
 if TYPE_CHECKING:
+    from fugue.core.options import RunOptions
     from fugue.core.workloads import WorkloadStrategy
     from fugue.strategies import Dispatcher
 
@@ -201,52 +196,21 @@ class ExperimentRunner:
 
         return record.group_id, runs_dir
 
-    def run(
-        self,
-        exp_id: str,
-        executor_name: str,
-        gpu_index: int = 0,
-        seed: int = 42,
-        split_seed: int = 0,
-        save_results: bool = True,
-        compile: bool = False,
-        compile_mode: str = DEFAULT_COMPILE_MODE,
-        keep_last_batch: bool = False,
-        scheduler: str = "fifo",
-        features=None,
-        max_parallel: int | None = None,
-        num_workers: int | None = None,
-        vram_safety: float = DEFAULT_SAFETY,
-        ram_safety: float = DEFAULT_SAFETY,
-    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    def run(self, opts: RunOptions) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """
-        Run a complete experiment: configure, generate jobs, and execute.
+        Run one cell: configure, generate jobs, and execute.
 
         Args:
-            exp_id: Experiment ID (e.g., "E01")
-            executor_name: Name of executor ("seq", "mp", "ray", "unified_model")
-            gpu_index: CUDA device index
-            seed: Random seed for reproducibility
-            split_seed: Seed for data splitting
-            save_results: Whether to save results to disk
-            compile: Whether to torch.compile each job's model
-            compile_mode: The torch.compile mode, applied to every job whatever
-                the executor
-            keep_last_batch: Keep the short last training batch, for every
-                executor (the default drops it; see make_dataloaders)
-            scheduler: Ray Tune trial scheduler for HPO+ray runs (fifo, asha, median, hyperband)
-            features: The executor's own feature object, when it declares one
-            max_parallel: Cap on concurrent units, overriding the estimate
-            num_workers: DataLoader workers per unit, overriding the estimate
-            vram_safety: Fraction of the free VRAM the estimate may fill
-            ram_safety: Fraction of the available RAM the estimate may fill
+            opts: The cell's options — experiment, strategy, compile and its
+                mode, seeds, layout overrides, the strategy's switches.
 
         Returns:
             Tuple of (results list, group_metrics dict)
         """
         from fugue.strategies import build_dispatcher
 
-        Registries.use_gpu(gpu_index)
+        exp_id, executor_name = opts.exp, opts.executor
+        Registries.use_gpu(opts.gpu)
 
         # Configure experiment
         self.configure_experiment(exp_id)
@@ -254,17 +218,7 @@ class ExperimentRunner:
         # Both strategies come from their registry: which workload types and
         # which executors exist is not knowledge this function should carry.
         self.set_workload_strategy(build_workload(self._mode))
-        self.set_dispatcher(
-            build_dispatcher(
-                executor_name,
-                scheduler=scheduler,
-                features=features,
-                max_parallel=max_parallel,
-                num_workers=num_workers,
-                vram_safety=vram_safety,
-                ram_safety=ram_safety,
-            )
-        )
+        self.set_dispatcher(build_dispatcher(executor_name, opts))
 
         # Cold TorchInductor cache per invocation. Each benchmark run measures
         # torch.compile warmup from scratch, so repeated runs are comparable and
@@ -273,17 +227,17 @@ class ExperimentRunner:
         # fugue's own directory (see runtime_env), never one the user exported.
         # The cache still warms WITHIN a run (shared across the group's jobs /
         # actors); only cross-invocation reuse is eliminated.
-        if compile:
+        if opts.compile:
             shutil.rmtree(inductor_cache_dir(), ignore_errors=True)
 
         # Generate jobs
-        jobs = self.generate_jobs(split_seed=split_seed, compile=compile)
+        jobs = self.generate_jobs(split_seed=opts.split_seed, compile=opts.compile)
         # Set here, once, rather than by each workload: the mode is a property
         # of the run, and a workload that forgot to pass it on would compile in
         # the default mode while the command line said otherwise.
         jobs = [
             dataclasses.replace(
-                job, compile_mode=compile_mode, drop_last=not keep_last_batch
+                job, compile_mode=opts.compile_mode, drop_last=opts.drop_last
             )
             for job in jobs
         ]
@@ -295,8 +249,8 @@ class ExperimentRunner:
         # Execute jobs
         results, group_metrics = self.execute_jobs(
             jobs=jobs,
-            gpu_index=gpu_index,
-            seed=seed,
+            gpu_index=opts.gpu,
+            seed=opts.seed,
         )
 
         record = RunRecord(
@@ -305,12 +259,12 @@ class ExperimentRunner:
             exp_id=exp_id,
             mode=self._mode,
             size=self._exp_config.get("size"),
-            seed=seed,
-            split_seed=split_seed,
+            seed=opts.seed,
+            split_seed=opts.split_seed,
             config_id=config_id(self._exp_config),
             timestamp=datetime.now().strftime("%Y%m%d_%H%M%S"),
         )
-        self.save_metrics(record, save_results=save_results)
+        self.save_metrics(record, save_results=not opts.no_save_results)
         # The caller reads the group row with the run's context in it.
         group_metrics = record.group_row()
 
@@ -483,38 +437,6 @@ def define_adhoc_experiment(args) -> str:
     return args.name
 
 
-def _adhoc_argv(args) -> list[str]:
-    """The ad-hoc flags, so a child process rebuilds the same definition."""
-    argv = ["--name", args.name, "--type", args.workload, "--task", args.task]
-    argv += ["--model", *args.model, "--dataset", *args.dataset]
-    argv += ["--epochs", str(args.epochs), "--batch-size", str(args.batch_size)]
-    argv += ["--lr", str(args.lr), "--optimizer", args.optimizer, "--k", str(args.k)]
-    if args.search_space:
-        argv += ["--search-space", *args.search_space]
-    return argv
-
-
-def _features_for(executor: str, args):
-    """The feature object ``executor`` should be built with, or None.
-
-    Every executor answers for its own flags: which exist, what each defaults
-    to, and how a baseline switch overrides them. This function only knows
-    that some executors have such a thing.
-    """
-    fs = get_strategy(executor).features()
-    return fs.build(fs.values(args)) if fs is not None else None
-
-
-def _feature_argv(args) -> list[str]:
-    """Executor feature flags as typed, so a child cell runs what was asked."""
-    argv: list[str] = []
-    for spec in feature_strategies():
-        fs = spec.features()
-        if fs is not None:
-            argv += fs.argv_as_passed(args)
-    return argv
-
-
 def _exit_on_sigterm() -> None:
     """Turn SIGTERM into SystemExit, so a stopped run still cleans up.
 
@@ -545,7 +467,7 @@ def execute(args: argparse.Namespace) -> int:
     module costs torch, so the two are on either side of the split.
 
     One cell runs here, in this process. More than one — several experiments,
-    executors, compile modes, ablation configs, or repeated passes — goes to
+    strategies, compile modes, feature settings, or repeated passes — goes to
     ``core.campaign``, which spawns a fresh process per cell for the same
     reason the shell scripts did: every measurement in this project assumes a
     cold TorchInductor cache and a clean CUDA context.
@@ -584,33 +506,8 @@ def execute(args: argparse.Namespace) -> int:
     # path cannot provide: repeated passes, resume, and retries/watchdog — all
     # three need a child process per cell to be able to kill and re-run one.
     if len(cells) > 1 or args.passes > 1 or args.resume or args.retries > 1:
-        shared = ["--seed", str(args.seed), "--gpu", str(args.gpu)]
-        if getattr(args, "deterministic", False):
-            shared.append("--deterministic")
-        shared += ["--split-seed", str(args.split_seed)]
-        shared += ["--compile-mode", args.compile_mode]
-        if getattr(args, "keep_last_batch", False):
-            shared.append("--keep-last-batch")
-        if adhoc:
-            shared += _adhoc_argv(args)
-        if args.no_save_results:
-            shared.append("--no-save-results")
-        if args.max_parallel is not None:
-            shared += ["--max-parallel", str(args.max_parallel)]
-        if args.num_workers is not None:
-            shared += ["--num-workers", str(args.num_workers)]
-        # Only when changed, so a default run's child argv is what it was.
-        vram_safety = getattr(args, "vram_safety", DEFAULT_SAFETY)
-        ram_safety = getattr(args, "ram_safety", DEFAULT_SAFETY)
-        if vram_safety != DEFAULT_SAFETY:
-            shared += ["--vram-safety", repr(vram_safety)]
-        if ram_safety != DEFAULT_SAFETY:
-            shared += ["--ram-safety", repr(ram_safety)]
-        # Feature flags travel too, except when a sweep is walking them:
-        # there each cell carries its own. Without this a matrix run of
-        # --unified-model-baseline silently ran with every extension ON.
-        if not args.sweep:
-            shared += _feature_argv(args)
+        # Each cell carries every option it needs: RunOptions.argv rebuilds
+        # its command line from the declarations, ad-hoc definition included.
         return campaign.run_matrix(
             campaign.Matrix(
                 cells=cells,
@@ -618,7 +515,6 @@ def execute(args: argparse.Namespace) -> int:
                 retries=args.retries,
                 resume=args.resume,
                 since=args.since,
-                shared=shared,
             )
         )
 
@@ -626,43 +522,21 @@ def execute(args: argparse.Namespace) -> int:
     cell = cells[0]
     # Once, here, before anything builds a model: the backend mode is a
     # property of the process, and `Utils.set_seed` runs per job inside the
-    # executors where nothing knows what the run was asked for.
+    # strategies where nothing knows what the run was asked for. It reaches
+    # MPS clients, Ray workers and the unified model's helper process through
+    # the environment (see `Utils.set_determinism`), because those are
+    # processes, not cells: none of them parses a command line.
     from fugue.helpers.utils import Utils
 
-    Utils.set_determinism(bool(getattr(args, "deterministic", False)))
+    Utils.set_determinism(bool(cell.deterministic))
     # Torch's default intra-op thread count in a fresh process, which is what
     # every MPS child gets. Ray overrides it from num_cpus in its workers, and
-    # they set it back from here (see ray._worker_process_setup).
+    # they set it back from here (see training.worker.bootstrap).
     import torch
 
     os.environ.setdefault("FUGUE_INTRAOP_THREADS", str(torch.get_num_threads()))
-    features = _features_for(cell.executor, args)
-    if features is not None:
-        # The signature comes from the declaration, not from the built object:
-        # an executor declaring features does not owe the format a method.
-        declared = get_strategy(cell.executor).features()
-        assert declared is not None
-        print(f"  [{cell.executor}/features] {declared.csv_str(features)}")
+    if get_strategy(cell.executor).has_features:
+        print(f"  [{cell.executor}/features] {cell.features_csv}")
 
-    # Create runner and execute experiment
-    runner = ExperimentRunner()
-    runner.run(
-        exp_id=cell.exp,
-        executor_name=cell.executor,
-        gpu_index=args.gpu,
-        seed=args.seed,
-        split_seed=args.split_seed,
-        save_results=not args.no_save_results,
-        compile=cell.compile,
-        compile_mode=args.compile_mode,
-        keep_last_batch=bool(getattr(args, "keep_last_batch", False)),
-        # A cell carries no scheduler when its jobs are not trials; the
-        # executor still gets its default, which it does not use there.
-        scheduler=cell.scheduler or default_scheduler(cell.executor),
-        features=features,
-        max_parallel=args.max_parallel,
-        num_workers=args.num_workers,
-        vram_safety=getattr(args, "vram_safety", DEFAULT_SAFETY),
-        ram_safety=getattr(args, "ram_safety", DEFAULT_SAFETY),
-    )
+    ExperimentRunner().run(cell)
     return 0

@@ -121,7 +121,12 @@ def test_build_passes_only_what_the_executor_declares(scratch_registry) -> None:
         dispatcher = ToyDispatcher
         trainer = "fugue.strategies.sequential:SequentialTrainer"
 
-    reg.build_dispatcher("toy", scheduler="asha", features=object(), max_parallel=2)
+    from fugue.core.options import RunOptions
+
+    reg.build_dispatcher(
+        "toy",
+        RunOptions(scheduler="asha", features={"vf": False}, max_parallel=2),
+    )
     assert "scheduler" not in seen
     assert "features" not in seen
     assert seen["max_parallel"] == 2

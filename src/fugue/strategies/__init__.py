@@ -14,7 +14,6 @@ from fugue.strategies.catalog import (
     Strategy,
     baseline_slug,
     build_dispatcher,
-    declared_sweeps,
     default_scheduler,
     feature_strategies,
     get_strategy,
@@ -25,7 +24,6 @@ from fugue.strategies.catalog import (
     scheduler_choices,
     slug_for,
     strategy_slugs,
-    sweep_names,
 )
 
 _LAZY = {
@@ -66,7 +64,6 @@ __all__ = [
     "UnifiedModelTrainer",
     "baseline_slug",
     "build_dispatcher",
-    "declared_sweeps",
     "default_scheduler",
     "feature_strategies",
     "get_strategy",
@@ -77,5 +74,4 @@ __all__ = [
     "scheduler_choices",
     "slug_for",
     "strategy_slugs",
-    "sweep_names",
 ]

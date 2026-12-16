@@ -30,7 +30,6 @@ from __future__ import annotations
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +37,7 @@ import torch
 import torch.nn as nn
 from torch.utils.data import TensorDataset
 
+from fugue.core.options import Features, Flag, RunOptions
 from fugue.core.workloads import WorkloadStrategy, register_workload
 from fugue.helpers.hardware import GPUMonitor
 from fugue.helpers.registries import DatasetBundle, register_dataset, register_model
@@ -45,7 +45,6 @@ from fugue.helpers.safety import DEFAULT_SAFETY
 from fugue.helpers.splitting import SplitSpec
 from fugue.strategies.base import Dispatcher
 from fugue.strategies.catalog import Strategy, register_strategy
-from fugue.strategies.features import Feature, FeatureSet, Rung, Sweep
 from fugue.training.trainer import JobSpec, Trainer, Unit, UnitOptions
 
 # ── A model and a dataset ────────────────────────────────────────────────────
@@ -128,42 +127,6 @@ class LearningCurveWorkload(WorkloadStrategy):
         ]
 
 
-# ── What the executor lets you turn on ───────────────────────────────────────
-# Declared once. `fugue run` builds the flags from it, the campaign reproduces
-# them in a child process, and the recorded signature comes from the same
-# declaration, so a --resume cannot match a row the run would not write.
-
-
-@dataclass(frozen=True)
-class ThreadFeatures:
-    streams: bool = True
-
-
-FEATURES = FeatureSet(
-    features=(
-        Feature(
-            name="streams",
-            flag="--enable-thread-streams",
-            key="ts",
-            help="give each thread its own CUDA stream (default: on)",
-        ),
-    ),
-    baseline_flag="--threads-baseline",
-    baseline_help="one shared stream: the naive threading baseline",
-    sweeps=(
-        Sweep(
-            name="thread_ladder",
-            help="the two threading configs, one run each",
-            rungs=(
-                Rung("A: shared stream", False, ()),
-                Rung("B: per-thread streams", False, ("streams",)),
-            ),
-        ),
-    ),
-    build_target=ThreadFeatures,
-)
-
-
 # ── The strategy: a dispatcher and a trainer ─────────────────────────────────
 # The dispatcher decides how a group's jobs are spread — here, over threads of
 # this process. The trainer trains each one; it inherits every step of the
@@ -180,7 +143,7 @@ class ThreadsDispatcher(Dispatcher):
     def __init__(
         self,
         *,
-        features: ThreadFeatures | None = None,
+        features: Features | None = None,
         max_parallel: int | None = None,
         num_workers: int | None = None,
         vram_safety: float = DEFAULT_SAFETY,
@@ -192,7 +155,9 @@ class ThreadsDispatcher(Dispatcher):
             vram_safety=vram_safety,
             ram_safety=ram_safety,
         )
-        self.features = features or ThreadFeatures()
+        # The run's switches as the catalog settled them (see `Threads`
+        # below): declared defaults filled in, read with `enabled`.
+        self.features = features or Threads.effective(RunOptions())
 
     def dispatch(
         self,
@@ -208,7 +173,7 @@ class ThreadsDispatcher(Dispatcher):
         def run(slot: int, job: JobSpec) -> dict[str, Any]:
             stream = (
                 torch.cuda.Stream()
-                if self.features.streams and torch.cuda.is_available()
+                if self.features.enabled("ts") and torch.cuda.is_available()
                 else None
             )
             # No per-job monitor (monitor_gpu stays off), because these jobs
@@ -248,7 +213,7 @@ class ThreadsDispatcher(Dispatcher):
             units=units,
             workers=workers,
             gpu_group=monitor.summary(),
-            features=FEATURES.csv_str(self.features),
+            features=self.features.csv(),
         )
 
 
@@ -264,4 +229,8 @@ class Threads(Strategy):
     trainer = ThreadsTrainer
     records = ("features",)
     records_job = ("thread_slot",)
-    features_target = FEATURES
+    # Its own switch, asked for as `--features ts:0`. The parser, the child
+    # argv, the recorded signature and the resume check all read this.
+    features = (
+        Flag("ts", "thread streams", help="give each thread its own CUDA stream"),
+    )

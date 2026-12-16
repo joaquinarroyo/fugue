@@ -36,7 +36,7 @@ _COMMANDS: dict[str, tuple[str, str]] = {
     "list": ("fugue.core.commands:_list", "List available experiments"),
     "validate": (
         "fugue.core.commands:_validate",
-        "Check every experiment resolves: models, datasets, profiles",
+        "Check a command line and every experiment, before a run",
     ),
     "profile": (
         "fugue.profiling.profile_resources:main",
@@ -87,7 +87,18 @@ def _list(argv: Sequence[str]) -> None:
 
 
 def _validate(argv: Sequence[str]) -> int:
-    _no_arguments("validate", argv)
+    """Check a command line and every experiment, running nothing.
+
+    Takes the flags of ``fugue run``: parsing them runs the same
+    :func:`~core.options.validate_inputs` a run does, so a command line can be
+    checked before it is sent to a GPU host.
+    """
+    from fugue.core.parser import build_parser
+
+    parser = build_parser()
+    parser.prog = "fugue validate"
+    parser.description = "Check a command line and every experiment, running nothing"
+    parser.parse_args(argv)
     from fugue.core.cli import ExperimentRunner
 
     return ExperimentRunner.validate_experiments()

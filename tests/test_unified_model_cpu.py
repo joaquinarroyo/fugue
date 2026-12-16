@@ -23,7 +23,6 @@ from fugue.strategies.unified_model import (
     Float32BatchNorm1d,
     Float32BatchNorm2d,
     Float32LayerNorm,
-    UnifiedModelFeatures,
     _homogeneity_key,
     _make_vmap_safe_norms,
     _multi_loss,
@@ -48,42 +47,48 @@ def _job(**over) -> JobSpec:
     return JobSpec(**base)  # type: ignore[arg-type]
 
 
-# ── Ablation flags ───────────────────────────────────────────────────────────
+# ── Switches ─────────────────────────────────────────────────────────────────
 
 
-def test_full_enables_every_extension() -> None:
-    f = UnifiedModelFeatures.full()
-    assert (f.vectorized_fwd, f.streams, f.fused_loss) == (True, True, True)
+def _effective(compile: bool = False, **features: bool) -> str:
+    from fugue.core.options import RunOptions
+
+    return RunOptions(
+        executor="unified_model", compile=compile, features=features
+    ).features_csv
 
 
-def test_baseline_is_the_paper_equivalent_with_nothing_on() -> None:
-    f = UnifiedModelFeatures.baseline()
-    assert (f.vectorized_fwd, f.streams, f.fused_loss) == (False, False, False)
+def test_every_extension_is_on_by_default() -> None:
+    assert _effective() == "vf:1,s:1,fl:1"
+
+
+def test_the_paper_equivalent_baseline_has_nothing_on() -> None:
+    assert _effective(vf=False, s=False, fl=False) == "vf:0,s:0,fl:0"
 
 
 def test_csv_string_is_the_key_the_ablation_matches_on() -> None:
-    """The thesis's ablation figure selects each rung of the ladder by this
-    exact string; changing the format silently empties the figure."""
-    assert UnifiedModelFeatures.baseline().to_csv_str() == "vf:0,s:0,fl:0"
-    assert UnifiedModelFeatures.full().to_csv_str() == "vf:1,s:1,fl:1"
+    """The thesis's ablation figure selects each configuration by this exact
+    string; changing the format or the order silently empties the figure."""
+    assert _effective(vf=True, s=True, fl=False) == "vf:1,s:1,fl:0"
+    assert _effective(vf=True, s=False, fl=False) == "vf:1,s:0,fl:0"
 
 
-def test_csv_string_round_trips_through_the_ladder_definition() -> None:
-    from fugue.strategies import get_strategy
+def test_a_compiled_run_records_streams_off() -> None:
+    """Streams and CUDA Graph capture are exclusive; the signature says what
+    ran, which is the string --resume looks for."""
+    assert _effective(compile=True) == "vf:1,s:0,fl:1"
+    assert _effective(compile=True, fl=False) == "vf:1,s:0,fl:0"
 
-    emitted = {
-        UnifiedModelFeatures(vectorized_fwd=vf, streams=s, fused_loss=fl).to_csv_str()
-        for vf in (False, True)
-        for s in (False, True)
-        for fl in (False, True)
-    }
-    declared = get_strategy("unified_model").features()
-    assert declared is not None
-    ladder = declared.sweep("ablation")
-    assert ladder is not None
-    for rung in ladder.rungs:
-        features = declared.signature(declared.values_for(rung.enabled))
-        assert features in emitted, f"{features} is not something the code emits"
+
+def test_the_trainer_reads_the_switches_by_key() -> None:
+    from fugue.core.options import RunOptions
+
+    opts = RunOptions(executor="unified_model", features={"fl": False})
+    assert opts.enabled("vf", "s")
+    assert not opts.enabled("fl")
+    assert opts.any_enabled("fl", "vf")
+    with pytest.raises(ValueError, match="unknown feature 'bogus'"):
+        opts.enabled("bogus")
 
 
 # ── Bucketing ────────────────────────────────────────────────────────────────

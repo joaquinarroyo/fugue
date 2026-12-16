@@ -39,7 +39,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from fugue.core.parser import add_safety_arguments
+from fugue.core.options import add_safety_arguments
 from fugue.core.workloads import workload_class
 from fugue.helpers.safety import DEFAULT_SAFETY
 from fugue.strategies import baseline_slug, get_strategy, parallel_slugs

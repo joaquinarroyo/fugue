@@ -81,8 +81,8 @@ def test_the_example_executor_and_workload_run_and_record(tmp_path: Path) -> Non
     row = groups[0]
     assert row["executor"] == "threads"
     assert row["K"] == "4"
-    # The column the plugin's FeatureSet declares, with the signature computed
-    # from that declaration rather than written out by the executor.
+    # The column the plugin's switches declare, with the signature computed
+    # from that declaration rather than written out by the strategy.
     assert row["features"] == "ts:1"
 
     jobs = list(csv.DictReader((tmp_path / "master_individual.csv").open()))
@@ -97,11 +97,12 @@ def test_the_example_executor_and_workload_run_and_record(tmp_path: Path) -> Non
     assert sorted(j["train_frac"] for j in jobs) == ["0.25", "0.5", "0.75", "1.0"]
 
 
-def test_a_sweep_declared_by_the_plugin_expands_into_cells(tmp_path: Path) -> None:
-    """The campaign walks a ladder it knows nothing about.
+def test_a_switch_declared_by_the_plugin_expands_into_cells(tmp_path: Path) -> None:
+    """The campaign expands a switch it knows nothing about.
 
-    Two rungs, two rows, two signatures — and the flags that reproduce each one
-    are built from the declaration, so a child process gets what the rung says.
+    Two values, two rows, two signatures — and the flag that reproduces each
+    one is built from the declaration, so a child process gets what its cell
+    says.
     """
     pytest.importorskip("torch")
     done = _fugue(
@@ -110,8 +111,9 @@ def test_a_sweep_declared_by_the_plugin_expands_into_cells(tmp_path: Path) -> No
         "X01",
         "--exec",
         "threads",
-        "--sweep",
-        "thread_ladder",
+        "--features",
+        "ts:0",
+        "ts:1",
         *NO_FORKED_LOADERS,
         runs=tmp_path,
     )

@@ -81,7 +81,8 @@ fugue run --exp E12 --exec ray --scheduler asha
 fugue run --exp E01:E15 --exec seq                    # sequential baseline, all of them
 fugue run --exp E01:E15 --exec mp ray                 # MPS and Ray
 fugue run --exp E12:E15 --exec ray --scheduler fifo asha --compile both
-fugue run --exp all --exec unified_model --sweep ablation --passes 3 --resume
+fugue run --exp all --exec unified_model --features vf:0,s:0,fl:0 vf:1,s:0,fl:0 vf:1,s:1,fl:0 vf:1,s:1,fl:1 --passes 3 --resume
+fugue run --exp all --exec unified_model --compile --features vf:1,s:0,fl:0 vf:1,s:0,fl:1 --passes 3 --resume   # the compiled ablation branch
 
 # Selection: ids (E01 E03), inclusive ranges (E08:E10, E08:, :E05), lists (1,4,5), all.
 # --resume skips cells already in master_groups.csv (--since ignores older campaigns),
@@ -152,11 +153,10 @@ helpers/stacked_optim.py     # StackedSGD/StackedAdam: optimizers over stacked p
 helpers/hardware.py          # GPUMonitor, estimate_max_parallel(), optimize_cluster_layout(), gpu_compute_mode()
 helpers/prefetch.py          # Downloads the datasets ahead of a run, so a campaign does not stall on the network
 
-strategies/catalog.py    # Strategy declarations + STRATEGIES, torch-free
+strategies/catalog.py    # Strategy declarations + STRATEGIES, torch-free; each strategy's --features switches (Flag)
+core/options.py          # OPTIONS: every `fugue run` option declared once (parser, cell argv, resume identity); RunOptions; validate_inputs()
 strategies/base.py       # Dispatcher ABC. resolve_layout(): profile -> layout. finish(): what an executor returns, given only what it alone knows
 examples/plugin.py           # A whole plugin — model, dataset, workload, executor — registered from outside. tests/test_example_plugin.py runs it on CPU
-strategies/features.py   # FeatureSet: how an executor publishes its own CLI flags and ablation ladder
-strategies/unified_features.py # The unified model's three extensions and the six ablation rungs
 helpers/artifacts.py         # ArtifactManager: CSV/JSON persistence (+ CSV schema migration)
 helpers/registry.py          # Registry[T]: the generic name → object table, plus external plugin loading
 helpers/registries.py        # MODELS / DATASETS + Registries (experiments, profiles, lookups); torch-free

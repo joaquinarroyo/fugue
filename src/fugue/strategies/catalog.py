@@ -31,11 +31,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from fugue.core.options import Features, Flag
 from fugue.helpers.registry import Registry, resolve
-from fugue.helpers.safety import DEFAULT_SAFETY
-from fugue.strategies.features import FeatureSet, Sweep
 
 if TYPE_CHECKING:
+    from fugue.core.options import RunOptions
     from fugue.strategies.base import Dispatcher
     from fugue.training.trainer import Trainer
 
@@ -82,11 +82,10 @@ class Strategy:
     #: The choices themselves live in ``options["scheduler"]`` — slug to display
     #: name — so the CLI, the tables and the legend all read one list.
     supports_scheduler: ClassVar[bool] = False
-    #: This strategy's :class:`~strategies.features.FeatureSet`, or its
-    #: ``"module:attr"``: the flags it accepts, the signature they record, and
-    #: the sweeps over them. Empty when it has no optional behaviour.
-    features_target: ClassVar[str | FeatureSet] = ""
-    #: Whether it declares any toggleable behaviour. Derived; costs no import.
+    #: The switches this strategy exposes through ``--features``, in the
+    #: order its signature lists them. Empty when it has no optional behaviour.
+    features: ClassVar[tuple[Flag, ...]] = ()
+    #: Whether it declares any switch. Derived.
     has_features: ClassVar[bool] = False
     #: Columns this strategy writes into ``master_groups.csv`` beyond the ones
     #: every run has. The schema is the union of what is registered — a column
@@ -102,16 +101,29 @@ class Strategy:
         super().__init_subclass__(**kwargs)
         if "parallel" not in cls.__dict__:
             cls.parallel = not cls.baseline
-        cls.has_features = bool(cls.features_target)
+        cls.has_features = bool(cls.features)
 
     @classmethod
-    def features(cls) -> FeatureSet | None:
-        """This strategy's command-line surface, imported on first use."""
-        if not cls.features_target:
-            return None
-        loaded = resolve(cls.features_target)
-        assert isinstance(loaded, FeatureSet)
-        return loaded
+    def effective(cls, opts: RunOptions) -> Features:
+        """This strategy's switches as a run with ``opts`` uses them.
+
+        The one normalisation: what was asked for (``opts.features``), the
+        declared default for every key left out, then :meth:`normalise`. The
+        signature the run records and the one ``--resume`` looks for are both
+        read off this, so they cannot disagree.
+        """
+        values = {
+            flag.key: bool(opts.features.get(flag.key, flag.default))
+            for flag in cls.features
+        }
+        values = cls.normalise(values, opts)
+        return Features(tuple((flag.key, values[flag.key]) for flag in cls.features))
+
+    @classmethod
+    def normalise(cls, values: dict[str, bool], opts: RunOptions) -> dict[str, bool]:
+        """Settle switches that depend on each other or on the run (e.g. one
+        that cannot be combined with compiling). Identity by default."""
+        return values
 
     @classmethod
     def load(cls) -> type[Dispatcher]:
@@ -215,7 +227,7 @@ def default_scheduler(slug: str) -> str:
     """The scheduler this strategy uses when nobody names one.
 
     Its own first choice, not a literal: ``"fifo"`` was the default in the
-    campaign, in the CLI and in every Cell, so a strategy registering
+    campaign, in the CLI and in every cell, so a strategy registering
     ``{"greedy", "priority"}`` was handed a scheduler it never declared — and
     wrote it into the CSV.
     """
@@ -251,54 +263,23 @@ def feature_strategies() -> list[type[Strategy]]:
     return STRATEGIES.where(has_features=True)
 
 
-def declared_sweeps(
-    strategies: list[type[Strategy]] | None = None,
-) -> list[tuple[type[Strategy], Sweep]]:
-    """Every sweep the registered strategies declare, with the one that owns it.
+def build_dispatcher(slug: str, opts: RunOptions | None = None) -> Dispatcher:
+    """Instantiate a strategy's dispatcher for a run with ``opts``, passing
+    only what the strategy declares it takes."""
+    from fugue.core.options import RunOptions
 
-    The owner is half the answer: resolving a ``--sweep`` name back to its
-    declaration has to name the strategy the ladder belongs to.
-    """
-    declared = []
-    for strategy in feature_strategies() if strategies is None else strategies:
-        features = strategy.features()
-        declared += [
-            (strategy, sweep) for sweep in (features.sweeps if features else ())
-        ]
-    return declared
-
-
-def sweep_names() -> list[str]:
-    """Every sweep any registered strategy declares, deduplicated in order."""
-    names: list[str] = []
-    for _, sweep in declared_sweeps():
-        if sweep.name not in names:
-            names.append(sweep.name)
-    return names
-
-
-def build_dispatcher(
-    slug: str,
-    *,
-    scheduler: str | None = None,
-    features: Any = None,
-    max_parallel: int | None = None,
-    num_workers: int | None = None,
-    vram_safety: float = DEFAULT_SAFETY,
-    ram_safety: float = DEFAULT_SAFETY,
-) -> Dispatcher:
-    """Instantiate a strategy's dispatcher, passing only what it declares it takes."""
     strategy = get_strategy(slug)
+    opts = opts or RunOptions(executor=slug)
     kwargs: dict[str, Any] = {
-        "max_parallel": max_parallel,
-        "num_workers": num_workers,
-        "vram_safety": vram_safety,
-        "ram_safety": ram_safety,
+        "max_parallel": opts.max_parallel,
+        "num_workers": opts.num_workers,
+        "vram_safety": opts.vram_safety,
+        "ram_safety": opts.ram_safety,
     }
-    if strategy.supports_scheduler and scheduler is not None:
-        kwargs["scheduler"] = scheduler
-    if strategy.has_features and features is not None:
-        kwargs["features"] = features
+    if strategy.supports_scheduler:
+        kwargs["scheduler"] = opts.scheduler or default_scheduler(slug)
+    if strategy.has_features:
+        kwargs["features"] = opts.replace(executor=slug).effective_features
     dispatcher = strategy.load()(**kwargs)
     # The slug that was asked for, which is not always the one the class
     # resolves to: two declarations may share a dispatcher — a preconfigured
@@ -357,5 +338,35 @@ class UnifiedModel(Strategy):
     label = "Unified Model"
     dispatcher = "fugue.strategies.unified_model:UnifiedModelDispatcher"
     trainer = "fugue.strategies.unified_model:UnifiedModelTrainer"
-    features_target = "fugue.strategies.unified_features:FEATURES"
     records = ("features",)
+    #: Each switch toggles one extension over the paper-equivalent baseline
+    #: (Taki et al. 2024); all on is the default, all off the baseline.
+    #: Inter-bucket scheduling is fixed to per-epoch round-robin, and dataset
+    #: sharing across sub-models is core to the approach: neither toggles.
+    features = (
+        Flag(
+            "vf",
+            "vectorized forward",
+            help="torch.vmap + functional_call: one batched kernel for K>1 "
+            "homogeneous sub-models instead of K sequential calls",
+        ),
+        Flag(
+            "s",
+            "streams",
+            help="one ambient CUDA stream per bucket, so different buckets "
+            "overlap on the GPU (off whenever the run compiles)",
+        ),
+        Flag(
+            "fl",
+            "fused loss",
+            help="one fused CE/MSE kernel over (K*B, C) instead of K separate losses",
+        ),
+    )
+
+    @classmethod
+    def normalise(cls, values: dict[str, bool], opts: RunOptions) -> dict[str, bool]:
+        # Streams and CUDA Graph capture are mutually exclusive, so a compiled
+        # run trains without streams — and records s:0, the signature of what
+        # ran. Recording the s:1 that was asked for gave one behaviour two
+        # signatures, and --resume looks for the string.
+        return {**values, "s": values["s"] and not opts.compile}

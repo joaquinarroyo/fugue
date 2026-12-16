@@ -104,25 +104,23 @@ there is nothing to prune and only the coordinator's overhead remains.
 `--exec unified_model` trains every job inside a single PyTorch process, sharing
 the CUDA context and one copy of each dataset. It is an in-house implementation
 inspired by the UnifiedNN paper (Taki et al. 2024), with three extensions that
-can be switched off one at a time for ablation studies:
+can be switched off one at a time for ablation studies, with `--features`:
 
-| Flag | What it does |
-|------|--------------|
-| `--enable-vectorized-fwd` | `torch.vmap` + `functional_call`: a single batched kernel for K homogeneous sub-models |
-| `--enable-streams` | One CUDA stream per bucket, to overlap different buckets (disables itself under `--compile`) |
-| `--enable-fused-loss` | One loss over `(K·B, C)` instead of K separate ones |
+| Key | What it does |
+|-----|--------------|
+| `vf` | `torch.vmap` + `functional_call`: a single batched kernel for K homogeneous sub-models |
+| `s` | One CUDA stream per bucket, to overlap different buckets (off whenever the run compiles) |
+| `fl` | One loss over `(K·B, C)` instead of K separate ones |
 
-All three are on by default. `--unified-model-baseline` turns them off — the
-paper-equivalent configuration — and then they are switched back on one at a
-time. The effective combination is persisted in the `features` column (e.g.
-`vf:1,s:1,fl:0`).
+All three are on by default. `--features vf:0,s:0,fl:0` is the paper-equivalent
+configuration; keys left out keep their default. The effective combination is
+persisted in the `features` column in the same format (e.g. `vf:1,s:1,fl:0`).
 
-To measure them one by one, `--sweep ablation` runs the six canonical
-configurations (baseline → vmap → two terminal branches, streams and compile,
-each with and without fused loss) instead of a single one. The flags and the
-ladder are declared by the executor, not the CLI: a new executor with its own
-knobs publishes them in its `FeatureSet` and they show up on their own in
-`fugue run --help`.
+Several values run one cell each, so the six canonical configurations
+(baseline → vmap → two terminal branches, streams and compile, each with and
+without fused loss) are two commands — see the matrix examples below. The keys
+are declared by the strategy (`Flag` in its catalog entry), not by the CLI: a
+new strategy with its own switches gets them through the same `--features`.
 
 ## Installation
 
@@ -260,7 +258,8 @@ fugue run --exp E01:E15 --exec seq                   # full baseline
 fugue run --exp E08:E10 --exec mp --compile          # only E08–E10, compiled
 fugue run --exp 1,4,5 --exec seq mp ray              # three executors, three experiments
 fugue run --exp E12:E15 --exec ray --scheduler fifo asha --compile both
-fugue run --exp all --exec unified_model --sweep ablation --passes 3 --resume
+fugue run --exp all --exec unified_model --features vf:0,s:0,fl:0 vf:1,s:0,fl:0 vf:1,s:1,fl:0 vf:1,s:1,fl:1 --passes 3 --resume
+fugue run --exp all --exec unified_model --compile --features vf:1,s:0,fl:0 vf:1,s:0,fl:1 --passes 3 --resume
 ```
 
 - Experiment selection takes ids (`E01 E03`), inclusive ranges (`E08:E10`,
@@ -485,11 +484,10 @@ def _temporal(dataset, spec):
     return Split(Subset(dataset, range(cut)), Subset(dataset, range(cut, len(dataset))))
 ```
 
-An executor's declarative flags (`baseline`, `group_gpu_metrics`,
-`supports_scheduler`, `features_target`, `records`, `options`) are what avoid the
-`if executor == "ray"` scattered through the code. Ablation ladders are not a
-separate flag: they come from the `sweeps` of the `FeatureSet` that
-`features_target` declares.
+A strategy's declarative attributes (`baseline`, `group_gpu_metrics`,
+`supports_scheduler`, `features`, `records`, `options`) are what avoid the
+`if executor == "ray"` scattered through the code. Its `features` are `Flag`
+declarations: the keys `--features` accepts and the `features` column records.
 
 ### Tasks and optimizers
 

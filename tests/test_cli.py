@@ -32,14 +32,14 @@ def test_selectors_take_several_values() -> None:
             "E03:E05",
             "--exec",
             "seq",
-            "mp",
+            "ray",
             "--scheduler",
             "fifo",
             "asha",
         ]
     )
     assert args.exp == ["E01", "E03:E05"]
-    assert args.executor == ["seq", "mp"]
+    assert args.executor == ["seq", "ray"]
     assert args.scheduler == ["fifo", "asha"]
 
 
@@ -76,31 +76,15 @@ def test_compile_is_off_on_or_both() -> None:
         parse(["--exp", "E01", "--compile", "maybe"])
 
 
-def test_unified_model_baseline_flag() -> None:
-    args = build_parser().parse_args(["--exp", "E12", "--unified-model-baseline"])
-    assert args.unified_model_baseline is True
-
-
-def test_enable_flags_default_to_none_so_master_switch_can_resolve() -> None:
-    args = build_parser().parse_args(["--exp", "E12"])
-    # All enable-* flags default to None (sentinel for "user did not pass it")
-    assert args.enable_streams is None
-    assert args.enable_fused_loss is None
-    assert args.enable_vectorized_fwd is None
-
-
-def test_enable_flag_explicit_overrides() -> None:
+def test_features_take_the_csv_format() -> None:
     args = build_parser().parse_args(
-        [
-            "--exp",
-            "E12",
-            "--unified-model-baseline",
-            "--enable-streams",
-            "--no-enable-fused-loss",
-        ]
+        ["--exp", "E12", "--exec", "unified_model", "--features", "vf:0,s:0,fl:0"]
     )
-    assert args.enable_streams is True
-    assert args.enable_fused_loss is False
+    assert args.features == ["vf:0,s:0,fl:0"]
+
+
+def test_features_default_to_nothing_asked() -> None:
+    assert build_parser().parse_args(["--exp", "E12"]).features is None
 
 
 def test_no_save_results_is_a_flag() -> None:
@@ -147,25 +131,19 @@ def test_since_without_resume_is_refused() -> None:
         run(["--exp", "E01", "--since", "20260812_120000"])
 
 
-def test_feature_flags_travel_to_the_child_cells() -> None:
-    """A matrix spawns a process per cell; without forwarding these, a run of
-    --unified-model-baseline silently trains with every extension on."""
-    from fugue.core.cli import _feature_argv
+def test_feature_switches_travel_to_the_child_cells(monkeypatch) -> None:
+    """A matrix spawns a process per cell; a switch that is not forwarded
+    silently trains with the default."""
+    from fugue.core import campaign
 
+    monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["E01"])
     args = build_parser().parse_args(
-        [
-            "--exp",
-            "E01",
-            "--unified-model-baseline",
-            "--enable-streams",
-            "--no-enable-fused-loss",
-        ]
+        ["--exp", "E01", "--exec", "unified_model", "--features", "s:1,fl:0"]
     )
-    assert _feature_argv(args) == [
-        "--unified-model-baseline",
-        "--enable-streams",
-        "--no-enable-fused-loss",
-    ]
+    (cell,) = campaign.expand(args)
+    argv = cell.argv()
+    assert argv[argv.index("--features") + 1] == "s:1,fl:0"
+    assert cell.features_csv == "vf:1,s:1,fl:0"
 
 
 def test_counts_must_be_positive() -> None:

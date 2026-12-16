@@ -39,6 +39,7 @@ from torch.func import (  # type: ignore[attr-defined]
 )
 from torch.utils.data import DataLoader
 
+from fugue.core.options import Features, RunOptions
 from fugue.helpers.hardware import (
     HardwareBudget,
     HardwareInfo,
@@ -57,7 +58,6 @@ from fugue.helpers.stacked_optim import (
 from fugue.helpers.tasks import get_task
 from fugue.helpers.utils import Utils
 from fugue.strategies.base import Dispatcher, ProfileBudget, _plan_units
-from fugue.strategies.unified_features import UnifiedModelFeatures
 from fugue.training.callbacks import clock, mark_warmup_done, steady_vram_mb
 from fugue.training.trainer import (
     JobSpec,
@@ -71,6 +71,21 @@ from fugue.training.trainer import (
     trained_samples,
 )
 from fugue.training.worker import bootstrap
+
+
+def _as_run(features: Features | None, compiled: bool) -> Features:
+    """``features`` as a run that does or does not compile uses them: the
+    catalog's one normalisation, so what is recorded is what ran."""
+    from fugue.strategies.catalog import UnifiedModel
+
+    requested = features.as_dict() if features is not None else {}
+    return UnifiedModel.effective(RunOptions(compile=compiled, features=requested))
+
+
+def _all_on() -> Features:
+    """Every extension on: the default when nobody chose."""
+    return _as_run(None, compiled=False)
+
 
 # ---------------------------------------------------------------------------
 # vmap-safe norm replacements
@@ -972,7 +987,7 @@ def _unfused_loss(
 ) -> torch.Tensor:
     """Paper-equivalent unfused loss: K independent loss calls, summed.
 
-    Used when ``UnifiedModelFeatures.fused_loss=False``. The per-task formula
+    Used when the ``fl`` switch is off. The per-task formula
     lives in ``helpers.tasks``; what differs between tasks is
     the shape of ``Y`` as much as the loss.
     """
@@ -1138,7 +1153,7 @@ class _BucketState:
         print(
             f"  [unified_model/bucket] {ref.exp_id} K={K} compile={ref.compile} "
             f"device={device.type} use_streams={multi.use_streams} "
-            f"features={features.to_csv_str()}",
+            f"features={features.csv()}",
             flush=True,
         )
         # Bucket-wide fused optimizer.  Collapse policy:
@@ -1208,7 +1223,7 @@ class _BucketState:
             # capture conflicts).  Also gated by the streams ablation flag.
             self.ambient_stream = (
                 torch.cuda.Stream(device=device)
-                if (device.type == "cuda" and not ref.compile and features.streams)
+                if (device.type == "cuda" and not ref.compile and features.enabled("s"))
                 else None
             )
             # Created on the first step, inside the training clock, as the
@@ -1340,10 +1355,10 @@ class UnifiedModelTrainer(Trainer):
     def __init__(
         self,
         opts: UnitOptions,
-        features: UnifiedModelFeatures = UnifiedModelFeatures.full(),
+        features: Features | None = None,
     ) -> None:
         super().__init__(opts)
-        self.features = features
+        self.features = features or _all_on()
         self._datasets: dict[str, DatasetBundle] = {}
 
     # ── Steps ────────────────────────────────────────────────────────────────
@@ -1432,12 +1447,12 @@ class UnifiedModelTrainer(Trainer):
         ref = jobs[0]
         # Streams are dropped when compile is on; see MultiModel docstring.
         # Also dropped when the streams ablation flag is off (paper baseline).
-        use_streams = self.features.streams and not ref.compile
+        use_streams = self.features.enabled("s") and not ref.compile
         multi = MultiModel(
             sub_models,
             task=ref.task,
             use_streams=use_streams,
-            use_vmap=self.features.vectorized_fwd,
+            use_vmap=self.features.enabled("vf"),
         ).to(self.device)
         multi.train()
         return multi, sub_models
@@ -2443,7 +2458,7 @@ def _step_bucket(
             # rank and either repeat for CE or broadcast for MSE — no
             # K-replicated copy materialised in Python.
             mask = None if s.active_count == K else s.epoch_mask
-            if s.features.fused_loss:
+            if s.features.enabled("fl"):
                 return s.ops.fused_loss(yp, y, mask)
             return s.ops.unfused_loss(yp, y, mask)
 
@@ -2499,7 +2514,7 @@ def _step_bucket(
 
         def _loss_fn(yp: torch.Tensor) -> torch.Tensor:
             mask = None if s.active_count == K else s.epoch_mask
-            if s.features.fused_loss:
+            if s.features.enabled("fl"):
                 return s.ops.fused_loss(yp, Y, mask)
             return s.ops.unfused_loss(yp, Y, mask)
 
@@ -2568,9 +2583,9 @@ class UnifiedModelDispatcher(Dispatcher):
         ram_safety: float = DEFAULT_SAFETY,
     ):
         """Args:
-        features: Ablation flags (``UnifiedModelFeatures``) controlling which
-                  unified-model extensions are enabled.  Defaults to ``full()``
-                  i.e. every extension on (current production behaviour).
+        features: The run's switches (``vf``, ``s``, ``fl``, see the catalog
+            entry), as :meth:`Strategy.effective` settled them. Defaults to
+            every extension on.
         max_parallel: Sub-models trained together; the rest wait their turn.
         num_workers: DataLoader workers per loader (the unit MPS and Ray
             count per job); overrides the estimate.
@@ -2583,9 +2598,7 @@ class UnifiedModelDispatcher(Dispatcher):
             vram_safety=vram_safety,
             ram_safety=ram_safety,
         )
-        self._features = (
-            features if features is not None else UnifiedModelFeatures.full()
-        )
+        self._features: Features = features or _all_on()
 
     @classmethod
     def plan_layout(
@@ -2907,5 +2920,5 @@ class UnifiedModelDispatcher(Dispatcher):
             # Normalised against --compile first: the bucket forces streams off
             # when compiling, and the column has to say what ran, not what was
             # asked for.
-            features=self._features.for_compile(bool(all_jobs[0].compile)).to_csv_str(),
+            features=_as_run(self._features, bool(all_jobs[0].compile)).csv(),
         )

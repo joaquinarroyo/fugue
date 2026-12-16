@@ -14,7 +14,8 @@ import argparse
 import pytest
 
 from fugue.core import campaign
-from fugue.core.campaign import Cell, parse_selection
+from fugue.core.campaign import parse_selection
+from fugue.core.options import RunOptions
 
 
 def _args(**kwargs) -> argparse.Namespace:
@@ -23,9 +24,17 @@ def _args(**kwargs) -> argparse.Namespace:
         "executor": ["seq"],
         "compile": "off",
         "scheduler": ["fifo"],
-        "sweep": "",
+        "features": None,
     }
     return argparse.Namespace(**{**base, **kwargs})
+
+
+def _cell(
+    exp: str, executor: str, compile: bool = False, scheduler: str = "", **kw
+) -> RunOptions:
+    return RunOptions(
+        exp=exp, executor=executor, compile=compile, scheduler=scheduler, **kw
+    )
 
 
 KNOWN = ["E01", "E02", "E03", "E04", "E05"]
@@ -90,7 +99,7 @@ def test_ray_gets_no_scheduler_where_there_are_no_trials(monkeypatch) -> None:
         ("E12", "fifo"),
         ("E12", "asha"),
     ]
-    assert "--scheduler" not in cells[0].argv([])
+    assert "--scheduler" not in cells[0].argv()
 
 
 def test_resume_counts_ray_rows_of_experiments_without_trials(tmp_path) -> None:
@@ -107,45 +116,73 @@ def test_resume_counts_ray_rows_of_experiments_without_trials(tmp_path) -> None:
             }
         ],
     )
-    assert campaign.done_count(Cell("E01", "ray", False, ""), "", path) == 1
+    assert campaign.done_count(_cell("E01", "ray", False, ""), "", path) == 1
 
 
-def test_ablation_expands_the_six_configs(monkeypatch) -> None:
+def test_the_six_ablation_configs_are_explicit_feature_values(monkeypatch) -> None:
+    """The ladder is no longer a named sweep: it is the values one asks for.
+    Uncompiled and compiled are the compile axis, and a compiled cell whose
+    streams setting only differs from another's runs once (streams are off
+    whenever a run compiles)."""
     monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["E16"])
-    cells = campaign.expand(_args(executor=["unified_model"], sweep="ablation"))
-    assert len(cells) == 6
-    assert [c.features_csv for c in cells] == [
-        "vf:0,s:0,fl:0",
-        "vf:1,s:0,fl:0",
-        "vf:1,s:1,fl:0",
-        "vf:1,s:1,fl:1",
-        "vf:1,s:0,fl:0",
-        "vf:1,s:0,fl:1",
+    plain = campaign.expand(
+        _args(
+            executor=["unified_model"],
+            features=[
+                "vf:0,s:0,fl:0",
+                "vf:1,s:0,fl:0",
+                "vf:1,s:1,fl:0",
+                "vf:1,s:1,fl:1",
+            ],
+        )
+    )
+    compiled = campaign.expand(
+        _args(
+            executor=["unified_model"],
+            compile="on",
+            features=["vf:1,s:0,fl:0", "vf:1,s:1,fl:0", "vf:1,s:0,fl:1"],
+        )
+    )
+    assert [(c.compile, c.features_csv) for c in plain + compiled] == [
+        (False, "vf:0,s:0,fl:0"),
+        (False, "vf:1,s:0,fl:0"),
+        (False, "vf:1,s:1,fl:0"),
+        (False, "vf:1,s:1,fl:1"),
+        (True, "vf:1,s:0,fl:0"),
+        (True, "vf:1,s:0,fl:1"),
     ]
-    assert [c.compile for c in cells] == [False, False, False, False, True, True]
 
 
-def test_ablation_is_ignored_by_other_executors(monkeypatch) -> None:
+def test_features_do_not_multiply_a_strategy_without_them(monkeypatch) -> None:
     monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["E16"])
-    cells = campaign.expand(_args(executor=["mp"], sweep="ablation"))
-    assert len(cells) == 1
-    assert cells[0].features is None
+    cells = campaign.expand(
+        _args(executor=["mp", "unified_model"], features=["fl:0", "fl:1"])
+    )
+    assert [(c.executor, c.features_csv) for c in cells] == [
+        ("mp", ""),
+        ("unified_model", "vf:1,s:1,fl:0"),
+        ("unified_model", "vf:1,s:1,fl:1"),
+    ]
 
 
 def test_cell_argv_carries_its_configuration() -> None:
-    cell = Cell("E16", "unified_model", True, "fifo", ("vectorized_fwd", "fused_loss"))
-    argv = cell.argv(["--seed", "42"])
-    assert argv[:6] == ["--exp", "E16", "--exec", "unified_model", "--seed", "42"]
+    cell = _cell(
+        "E16", "unified_model", True, features={"vf": True, "fl": True}, seed=7
+    )
+    argv = cell.argv()
+    assert argv[:4] == ["--exp", "E16", "--exec", "unified_model"]
     assert "--compile" in argv
-    assert "--unified-model-baseline" in argv
-    assert "--enable-vectorized-fwd" in argv
-    assert "--enable-fused-loss" in argv
-    assert "--enable-streams" not in argv
+    assert argv[argv.index("--features") + 1] == "vf:1,fl:1"
+    assert argv[argv.index("--seed") + 1] == "7"
+
+
+def test_cell_argv_leaves_defaults_to_the_child() -> None:
+    assert _cell("E01", "seq").argv() == ["--exp", "E01", "--exec", "seq"]
 
 
 def test_ray_cells_pass_their_scheduler_and_others_do_not() -> None:
-    assert "--scheduler" in Cell("E12", "ray", False, "asha").argv([])
-    assert "--scheduler" not in Cell("E12", "mp", False, "asha").argv([])
+    assert "--scheduler" in _cell("E12", "ray", False, "asha").argv()
+    assert "--scheduler" not in _cell("E12", "mp", False, "asha").argv()
 
 
 def _write_groups(tmp_path, rows: list[dict[str, str]]):
@@ -184,9 +221,10 @@ def test_done_count_separates_the_last_batch_rule(tmp_path) -> None:
         tmp_path,
         [{**row, "drop_last": ""}, {**row, "drop_last": "False"}],
     )
-    assert campaign.done_count(Cell("E01", "seq", False), "", path) == 0
+    assert campaign.done_count(_cell("E01", "seq", False), "", path) == 0
     assert (
-        campaign.done_count(Cell("E01", "seq", False, drop_last=False), "", path) == 1
+        campaign.done_count(_cell("E01", "seq", False, keep_last_batch=True), "", path)
+        == 1
     )
 
 
@@ -206,7 +244,7 @@ def test_done_count_reads_quoted_feature_signatures(tmp_path) -> None:
             }
         ],
     )
-    cell = Cell("E16", "unified_model", False, "fifo", ("vectorized_fwd", "streams"))
+    cell = _cell("E16", "unified_model", False, "fifo", features={"fl": False})
     assert campaign.done_count(cell, "", path) == 1
 
 
@@ -225,7 +263,7 @@ def test_done_count_respects_the_cutoff(tmp_path) -> None:
             }
         ],
     )
-    cell = Cell("E01", "mp", True)
+    cell = _cell("E01", "mp", True)
     assert campaign.done_count(cell, "", path) == 1
     assert campaign.done_count(cell, "20260812_120000", path) == 0
 
@@ -244,8 +282,8 @@ def test_done_count_separates_ray_schedulers(tmp_path) -> None:
             }
         ],
     )
-    assert campaign.done_count(Cell("E12", "ray", False, "asha"), "", path) == 1
-    assert campaign.done_count(Cell("E12", "ray", False, "fifo"), "", path) == 0
+    assert campaign.done_count(_cell("E12", "ray", False, "asha"), "", path) == 1
+    assert campaign.done_count(_cell("E12", "ray", False, "fifo"), "", path) == 0
 
 
 def test_done_count_separates_compile_modes(tmp_path) -> None:
@@ -269,9 +307,9 @@ def test_done_count_separates_compile_modes(tmp_path) -> None:
             {**row, "compile_mode": "reduce-overhead"},
         ],
     )
-    assert campaign.done_count(Cell("E06", "mp", True), "", path) == 1
+    assert campaign.done_count(_cell("E06", "mp", True), "", path) == 1
     assert (
-        campaign.done_count(Cell("E06", "mp", True, compile_mode="default"), "", path)
+        campaign.done_count(_cell("E06", "mp", True, compile_mode="default"), "", path)
         == 1
     )
 
@@ -292,7 +330,7 @@ def test_uncompiled_cells_still_count_rows_from_before_the_column(tmp_path) -> N
             }
         ],
     )
-    assert campaign.done_count(Cell("E01", "seq", False), "", path) == 1
+    assert campaign.done_count(_cell("E01", "seq", False), "", path) == 1
 
 
 def test_expand_gives_every_cell_the_requested_compile_mode() -> None:
@@ -332,7 +370,7 @@ def test_resume_counts_a_compiled_unified_model_row(tmp_path) -> None:
 
 def test_done_count_survives_a_missing_csv(tmp_path) -> None:
     assert (
-        campaign.done_count(Cell("E01", "seq", False), "", tmp_path / "nope.csv") == 0
+        campaign.done_count(_cell("E01", "seq", False), "", tmp_path / "nope.csv") == 0
     )
 
 
@@ -353,21 +391,21 @@ def test_resume_matches_the_signature_a_plain_run_will_write(tmp_path) -> None:
             }
         ],
     )
-    plain = Cell("E01", "unified_model", False, signature="vf:1,s:1,fl:1")
+    plain = _cell("E01", "unified_model", False)
     assert campaign.done_count(plain, "", path) == 1
 
-    baseline = Cell("E01", "unified_model", False, signature="vf:0,s:0,fl:0")
+    baseline = _cell(
+        "E01", "unified_model", False, features={"vf": False, "s": False, "fl": False}
+    )
     assert campaign.done_count(baseline, "", path) == 0
 
 
 def test_expand_stamps_the_signature_only_where_it_is_recorded(monkeypatch) -> None:
     monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["E01"])
-    cells = campaign.expand(
-        _args(executor=["seq", "unified_model"], enable_streams=False)
-    )
-    # Derived from the flags rather than handed in: seq records nothing, and
+    cells = campaign.expand(_args(executor=["seq", "unified_model"], features=["s:0"]))
+    # Derived from the switches rather than handed in: seq records nothing, and
     # the unified model records what this invocation actually asks for.
-    assert [c.signature for c in cells] == ["", "vf:1,s:0,fl:1"]
+    assert [c.features_csv for c in cells] == ["", "vf:1,s:0,fl:1"]
 
 
 def test_resume_stops_when_the_card_cannot_be_read(
@@ -377,7 +415,7 @@ def test_resume_stops_when_the_card_cannot_be_read(
     from fugue.core import campaign
 
     monkeypatch.setattr(campaign, "_current_gpu_name", lambda gpu_index: None)
-    cell = campaign.Cell(exp="E01", executor="seq", compile=False)
+    cell = RunOptions(exp="E01", executor="seq")
     matrix = campaign.Matrix(cells=[cell], resume=True)
     assert campaign.run_matrix(matrix) == 2
     assert "--resume" in capsys.readouterr().err

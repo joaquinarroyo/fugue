@@ -100,10 +100,11 @@ def test_simulate_validates_the_same_flags() -> None:
 
 
 def test_every_executor_is_built_with_them() -> None:
+    from fugue.core.options import RunOptions
     from fugue.strategies import build_dispatcher, strategy_slugs
 
     for slug in strategy_slugs():
-        executor = build_dispatcher(slug, vram_safety=0.7, ram_safety=0.6)
+        executor = build_dispatcher(slug, RunOptions(vram_safety=0.7, ram_safety=0.6))
         assert (executor._vram_safety, executor._ram_safety) == (0.7, 0.6), slug
 
 

@@ -57,7 +57,7 @@ CUDA context — the same reason the bash scripts looped over process launches).
 | MPS over a range | `fugue run --exp E08:E10 --exec mp` |
 | Every executor at once | `fugue run --exp E01 --exec seq mp ray unified_model` |
 | HPO scheduler sweep | `fugue run --exp E12:E15 --exec ray --scheduler fifo asha --compile both` |
-| Unified-model ablation | `fugue run --exp all --exec unified_model --sweep ablation --passes 3 --resume` |
+| Unified-model ablation | `fugue run --exp all --exec unified_model --features vf:0,s:0,fl:0 vf:1,s:0,fl:0 vf:1,s:1,fl:0 vf:1,s:1,fl:1 --passes 3 --resume` and, compiled, `fugue run --exp all --exec unified_model --compile --features vf:1,s:0,fl:0 vf:1,s:0,fl:1 --passes 3 --resume` |
 
 Selection accepts ids (`E01 E03`), inclusive ranges (`E08:E10`, `E08:`, `:E05`),
 lists (`1,4,5`) and `all`.
@@ -68,7 +68,7 @@ lists (`1,4,5`) and `all`.
 | `--resume` | Skip cells already recorded in `master_groups.csv` (counted per pass) |
 | `--since TS` | With `--resume`, only rows at or after `TS` count as done |
 | `--retries N` | Attempts per cell before moving on |
-| `--sweep ablation` | Walk the six unified-model extension configs, one run per rung. Declared by the executor, so `fugue run --help` lists whatever sweeps the registered executors offer |
+| `--features K:0\|1,...` | A strategy's own switches (e.g. the unified model's `vf`, `s`, `fl`), in the format of the `features` column; several values run one cell each |
 
 ## What Gets Generated
 

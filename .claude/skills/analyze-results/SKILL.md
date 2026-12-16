@@ -63,7 +63,7 @@ writes the results.
 ## Ablation Config Reference
 
 The 6 unified-model ablation configurations (identified by `features` + `compile`),
-declared as the `ABLATION` ladder in `src/fugue/strategies/unified_features.py`.
+run as explicit `--features` values (the switches are declared in `src/fugue/strategies/catalog.py`).
 Layout is a tree: A → B, then two mutually exclusive branches.
 Streams and compile are mutually exclusive (compile auto-disables streams).
 C vs C+FL and D vs D+FL each isolate the contribution of fused_loss within their branch.

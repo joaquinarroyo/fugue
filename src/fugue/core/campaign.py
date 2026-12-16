@@ -1,7 +1,7 @@
 """Running a matrix of experiments from one ``fugue run``.
 
 This is what the six ``scripts/run_*.sh`` used to be: a loop over experiments,
-executors, compile modes and ablation configs, with resume, retries and a
+strategies, compile modes and feature settings, with resume, retries and a
 watchdog. They were bash because the CLI took one experiment at a time.
 
 WHY A SUBPROCESS PER CELL. Every measurement in this project was taken by a
@@ -24,14 +24,23 @@ import signal
 import subprocess
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
-from fugue.core.parser import DEFAULT_SEED, DEFAULT_SPLIT_SEED
+from fugue.core.options import RunOptions, parse_features
 from fugue.helpers import paths
-from fugue.helpers.compiling import DEFAULT_COMPILE_MODE, recorded_compile_mode
 from fugue.helpers.experiments import config_id
 from fugue.strategies import default_scheduler, get_strategy
+
+#: How often the watchdog looks at a running cell, and how many looks in a row
+#: without CPU *and* GPU activity make it hung.
+WATCHDOG_INTERVAL_S = 120.0
+WATCHDOG_STRIKES = 3
+#: The pause before a failed cell's next attempt.
+RETRY_PAUSE_S = 20.0
+#: How long a cell gets to clean up after SIGTERM. Stopping the MPS daemon alone
+#: may take about 30 s.
+TERMINATE_GRACE_S = 60.0
 
 _EXP_ID = re.compile(r"^E?(\d+)$")
 
@@ -87,176 +96,78 @@ def parse_selection(tokens: list[str], known: list[str]) -> list[str]:
     return unique
 
 
-@dataclass(frozen=True)
-class Cell:
-    """One run: an experiment under one executor, in one configuration."""
-
-    exp: str
-    executor: str
-    compile: bool
-    #: Empty for an executor that does not schedule. Resolved from the
-    #: executor at expansion, never defaulted to one scheduler's name.
-    scheduler: str = ""
-    features: tuple[str, ...] | None = None  # the features a sweep rung turns on
-    label: str = ""
-    #: What this cell will write to ``features``. Empty for executors that
-    #: do not record one. Resume compares against it, so it has to be what the
-    #: run *will* record and not what an ablation rung happens to look like:
-    #: every unified-model run writes a signature, not just the ablation ones.
-    signature: str = ""
-    #: The torch.compile mode the run will use when ``compile`` is on.
-    compile_mode: str = DEFAULT_COMPILE_MODE
-    #: Whether the run drops the short last training batch.
-    drop_last: bool = True
-
-    @property
-    def compile_mode_csv(self) -> str:
-        """The ``compile_mode`` this cell will write, for resume. Blank when it
-        does not compile, and blank in every row from before the column, so a
-        compiled cell never counts a run whose mode nobody recorded."""
-        return recorded_compile_mode(self.compile, self.compile_mode)
-
-    @property
-    def features_csv(self) -> str:
-        """The ``features`` signature this cell will write, for resume.
-
-        Asked of the executor rather than assembled here: the tokens and their
-        order are its business, and a second copy of them is a copy that can
-        disagree with what the run actually records.
-        """
-        if self.features is None:
-            return self.signature
-        fs = get_strategy(self.executor).features()
-        if fs is None:
-            return ""
-        return fs.signature(fs.values_for(self.features), compiled=self.compile)
-
-    def describe(self) -> str:
-        bits = [self.exp, self.executor]
-        if self.compile:
-            bits.append(f"compile:{self.compile_mode}")
-        if self.scheduler and get_strategy(self.executor).supports_scheduler:
-            bits.append(self.scheduler)
-        if self.label:
-            bits.append(self.label)
-        return "  ".join(bits)
-
-    def argv(self, shared: list[str]) -> list[str]:
-        """Command line for the child process running exactly this cell."""
-        argv = ["--exp", self.exp, "--exec", self.executor, *shared]
-        if self.compile:
-            argv.append("--compile")
-        if self.scheduler and get_strategy(self.executor).supports_scheduler:
-            argv += ["--scheduler", self.scheduler]
-        fs = get_strategy(self.executor).features()
-        if self.features is not None and fs is not None:
-            argv += fs.argv(fs.values_for(self.features))
-        return argv
-
-
 @dataclass
 class Matrix:
     """The cells to run and how to run them."""
 
-    cells: list[Cell]
+    cells: list[RunOptions]
     passes: int = 1
     retries: int = 1
     resume: bool = False
     since: str = ""
-    shared: list[str] = field(default_factory=list)
-    watchdog_interval: float = 120.0
-    watchdog_strikes: int = 3
-
-    def pinned(self, flag: str) -> str | None:
-        """The value ``flag`` carries in the shared flags, if it is there."""
-        for name, value in zip(self.shared, self.shared[1:]):
-            if name == flag:
-                return value
-        return None
+    watchdog_interval: float = WATCHDOG_INTERVAL_S
+    watchdog_strikes: int = WATCHDOG_STRIKES
 
     @property
     def gpu_index(self) -> int:
-        """The card the cells run on, read back out of the flags they carry.
-
-        The watchdog has to watch the same one: it queried device 0 whatever
-        `--gpu` said, so on any other card it saw an idle GPU throughout and
-        the "hung" verdict rested on the CPU check alone — which fires during
-        a torch.compile, the exact case the two-signal rule exists to survive.
-        """
-        for flag, value in zip(self.shared, self.shared[1:]):
-            if flag == "--gpu":
-                with contextlib.suppress(ValueError):
-                    return int(value)
-        return 0
+        """The card the cells run on. The watchdog has to watch the same one:
+        it queried device 0 whatever `--gpu` said, so on any other card it saw
+        an idle GPU throughout and the "hung" verdict rested on the CPU check
+        alone — which fires during a torch.compile, the exact case the
+        two-signal rule exists to survive."""
+        return self.cells[0].gpu if self.cells else 0
 
 
-def expand(args) -> list[Cell]:
-    """Cartesian product of the selectors, in registry order.
+def expand(args) -> list[RunOptions]:
+    """Cartesian product of the axes, in registry order: one
+    :class:`~core.options.RunOptions` per cell.
 
-    Each cell of an executor with features carries the signature that run will
-    record, so ``--resume`` compares a cell against what it is actually going
-    to write rather than against a rung it never asked for.
-
-    ``--sweep`` expands only for the executor that declares that sweep: an
-    executor with no such ladder runs its ordinary compile modes instead of
-    silently repeating one configuration under six labels.
+    Schedulers expand only for a strategy that schedules, and only for an
+    experiment whose jobs are trials. ``--features`` values expand only for a
+    strategy that declares those switches, each projected onto its own keys:
+    a strategy with none runs once, not once per value under one signature.
+    Cells that would record the same run — a compiled cell turns streams off,
+    so ``s:0`` and ``s:1`` coincide there — are kept once.
     """
     from fugue.helpers.registries import Registries
 
     exps = parse_selection(args.exp, list(Registries.RUNS))
     compile_modes = {"off": [False], "on": [True], "both": [False, True]}[args.compile]
-    compile_mode = getattr(args, "compile_mode", DEFAULT_COMPILE_MODE)
-    drop_last = not getattr(args, "keep_last_batch", False)
+    requested = [parse_features(t) for t in getattr(args, "features", None) or [""]]
 
-    cells: list[Cell] = []
+    cells: list[RunOptions] = []
+    seen: set[tuple[str, ...]] = set()
     for exp in exps:
         for executor in args.executor:
-            # Schedulers only mean something for an executor that schedules,
-            # and a sweep only for the executor that declares it: expanding
-            # either elsewhere produces duplicate runs of one configuration.
-            spec = get_strategy(executor)
+            strategy = get_strategy(executor)
             schedulers = (
                 args.scheduler or [default_scheduler(executor)]
-                if spec.supports_scheduler and _schedules_trials(exp)
+                if strategy.supports_scheduler and _schedules_trials(exp)
                 else [""]
             )
-            fs = spec.features()
-            sweep = fs.sweep(args.sweep) if (fs and args.sweep) else None
-
-            # Per compile mode: a compiled run records its features as the
-            # executor normalises them for compiling (streams off).
-            signatures = {
-                c: fs.signature(fs.values(args), c) if fs is not None else ""
-                for c in (False, True)
-            }
+            keys = {flag.key for flag in strategy.features}
+            projected = [{k: v for k, v in r.items() if k in keys} for r in requested]
             for scheduler in schedulers:
-                if sweep is not None:
-                    for rung in sweep.rungs:
-                        cells.append(
-                            Cell(
-                                exp,
-                                executor,
-                                rung.compile,
-                                scheduler,
-                                rung.enabled,
-                                rung.label,
-                                compile_mode=compile_mode,
-                                drop_last=drop_last,
-                            )
-                        )
-                    continue
                 for compiled in compile_modes:
-                    cells.append(
-                        Cell(
+                    for features in projected:
+                        cell = RunOptions.from_args(
+                            args,
+                            exp=exp,
+                            executor=executor,
+                            compile=compiled,
+                            scheduler=scheduler,
+                            features=features,
+                        )
+                        key = (
                             exp,
                             executor,
-                            compiled,
+                            str(compiled),
                             scheduler,
-                            signature=signatures[compiled],
-                            compile_mode=compile_mode,
-                            drop_last=drop_last,
+                            cell.features_csv,
                         )
-                    )
+                        if key not in seen:
+                            seen.add(key)
+                            cells.append(cell)
     return cells
 
 
@@ -277,34 +188,20 @@ def _schedules_trials(exp: str) -> bool:
         return False
 
 
-def _same_number(recorded: str | None, wanted: str | None) -> bool:
-    """CSV numbers come back as "8" or "8.0": compare them as numbers."""
-    if wanted is None:
-        return True
-    try:
-        return float(recorded or "nan") == float(wanted)
-    except ValueError:
-        return False
-
-
-def _same_seed(recorded: str | None, wanted: str | None, default: int) -> bool:
-    """Whether a row ran with this seed. Blank is a row from before the column,
-    which counts only for a run that did not ask for another seed."""
-    return _same_number(recorded or str(default), wanted)
-
-
 def done_count(
-    cell: Cell,
+    cell: RunOptions,
     since: str,
     groups_csv: Path | None = None,
     *,
     gpu_name: str | None = None,
-    num_workers: str | None = None,
-    seed: str | None = None,
-    split_seed: str | None = None,
     config: str | None = None,
 ) -> int:
     """How many runs of this cell are already recorded.
+
+    What identifies a run is declared with its options (``OptionSpec.resume``):
+    the cell's axes, its seeds, the compile mode and the last-batch rule, the
+    workers if pinned. Besides those, the card it ran on, the definition behind
+    the id, and the ``--since`` cutoff.
 
     Parsed with :mod:`csv`, not by splitting on commas: ``features`` is a
     quoted field that contains commas (``"vf:1,s:0,fl:0"``), so an awk-style
@@ -313,42 +210,22 @@ def done_count(
     in the direction nobody notices — running too much, never too little.
     """
     path = groups_csv or (paths.runs_dir() / "master_groups.csv")
-    # Both are the same for every row, and the signature is not free: it
-    # resolves the executor's declaration and rebuilds the string.
-    expected = cell.features_csv
-    scheduled = get_strategy(cell.executor).supports_scheduler
     n = 0
     try:
         with open(path, newline="") as fh:
             for row in csv.DictReader(fh):
                 if (
-                    row["exp_id"] == cell.exp
-                    and row["executor"] == cell.executor
-                    and row["compile"] == str(cell.compile)
-                    and row.get("compile_mode", "") == cell.compile_mode_csv
-                    # Blank in rows from before the column, which ran under
-                    # another rule: never counted as this cell.
-                    and row.get("drop_last", "") == str(cell.drop_last)
+                    cell.matches(row)
                     and row.get("timestamp", "") >= since
-                    and row.get("features", "") == expected
-                    and (not scheduled or row.get("scheduler") == cell.scheduler)
-                    # A row from another card, or with other workers pinned, is
-                    # not this cell having run: it used to count as done.
-                    # (--max-parallel is not compared: seq records none and
-                    # the unified model records the chunk it ran, not the flag.)
+                    # A row from another card is not this cell having run.
                     and (gpu_name is None or row.get("gpu_name") == gpu_name)
-                    and _same_number(row.get("num_workers"), num_workers)
-                    and _same_seed(row.get("seed"), seed, DEFAULT_SEED)
-                    and _same_seed(
-                        row.get("split_seed"), split_seed, DEFAULT_SPLIT_SEED
-                    )
                     # The definition behind the id, ad-hoc flags included.
                     # Blank in rows from before the column: the id is all they
                     # have, and all that was ever compared.
                     and (config is None or row.get("config_id") in (None, "", config))
                 ):
                     n += 1
-    except (FileNotFoundError, KeyError):
+    except FileNotFoundError:
         pass
     return n
 
@@ -413,16 +290,11 @@ def _cpu_time(pid: int) -> str | None:
         return None
 
 
-#: How long a cell gets to clean up after SIGTERM. Stopping the MPS daemon alone
-#: may take about 30 s.
-_TERMINATE_GRACE_S = 60.0
-
-
 def _terminate(
     proc: subprocess.Popen,
     gpu_index: int,
     mode_before: str | None,
-    grace: float = _TERMINATE_GRACE_S,
+    grace: float = TERMINATE_GRACE_S,
 ) -> int:
     """Stop a cell and leave the GPU as it was before it.
 
@@ -524,17 +396,6 @@ def run_matrix(matrix: Matrix) -> int:
         )
         return 2
 
-    if matrix.resume and not matrix.since and any(c.features for c in matrix.cells):
-        # A sweep rung records the same signature a plain run of the same
-        # configuration does, so resume cannot tell them apart by looking at a
-        # row. The campaign scripts carried a cutoff for exactly this.
-        print(
-            "  [WARN] --resume without --since: earlier runs that happen to share "
-            "a rung's feature signature will count as done. Pass --since "
-            "<timestamp> to only count this campaign's rows.",
-            file=sys.stderr,
-        )
-
     total = len(matrix.cells) * matrix.passes
     print(
         f"\n{'=' * 70}\n"
@@ -562,9 +423,6 @@ def run_matrix(matrix: Matrix) -> int:
                     cell,
                     matrix.since,
                     gpu_name=card,
-                    num_workers=matrix.pinned("--num-workers"),
-                    seed=matrix.pinned("--seed"),
-                    split_seed=matrix.pinned("--split-seed"),
                     config=config_id(Registries.RUNS[cell.exp]),
                 )
                 >= pass_no
@@ -581,7 +439,7 @@ def run_matrix(matrix: Matrix) -> int:
                 "-m",
                 "fugue.core.commands",
                 "run",
-                *cell.argv(matrix.shared),
+                *cell.argv(),
             ]
             for attempt in range(1, matrix.retries + 1):
                 # Own session so the watchdog can kill the cell and everything
@@ -609,7 +467,7 @@ def run_matrix(matrix: Matrix) -> int:
                     file=sys.stderr,
                 )
                 if attempt < matrix.retries:
-                    time.sleep(20)
+                    time.sleep(RETRY_PAUSE_S)
             else:
                 failed.append(cell.describe())
 

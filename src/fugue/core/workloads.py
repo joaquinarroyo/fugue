@@ -442,7 +442,18 @@ class HPOWorkload(WorkloadStrategy):
     """Generate jobs for hyperparameter optimization."""
 
     required_keys = ("search_space",)
+    #: The fraction of the training set each trial validates on, unless the
+    #: experiment sets ``holdout``.
+    DEFAULT_HOLDOUT = 0.2
     uses_trial_scheduler = True
+
+    @classmethod
+    def validate(cls, exp_id: str, cfg: dict[str, Any]) -> list[str]:
+        problems = super().validate(exp_id, cfg)
+        holdout = cfg.get("holdout", cls.DEFAULT_HOLDOUT)
+        if not isinstance(holdout, int | float) or not 0 < holdout < 1:
+            problems.append(f"{exp_id}: holdout must be in (0, 1), got {holdout!r}")
+        return problems
 
     @classmethod
     def adhoc_config(cls, common: dict[str, Any], args: Any) -> dict[str, Any]:
@@ -500,13 +511,14 @@ class HPOWorkload(WorkloadStrategy):
 
         split_seed = kwargs.get("split_seed", 0)
         compile: bool = kwargs.get("compile", False)
+        holdout = float(cfg.get("holdout", self.DEFAULT_HOLDOUT))
         trials = self._search_space(space)
         return [
             self._make_job(
                 exp_id=exp_id,
                 job_id=f"{exp_id}_t{tid}",
                 split=SplitSpec(
-                    kind="holdout", split_id=tid, seed=split_seed, holdout=0.2
+                    kind="holdout", split_id=tid, seed=split_seed, holdout=holdout
                 ),
                 overrides=trial,
                 compile=compile,

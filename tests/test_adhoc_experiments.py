@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import pytest
 
-from fugue.core.cli import _adhoc_argv, define_adhoc_experiment
+from fugue.core.cli import define_adhoc_experiment
+from fugue.core.options import RunOptions
 from fugue.core.parser import build_parser
 from fugue.core.workloads import parse_search_space
 from fugue.helpers.registries import Registries
@@ -159,7 +160,7 @@ def test_the_definition_survives_the_trip_to_a_child_process(scratch_runs) -> No
     original = dict(Registries.RUNS["sweep"])
 
     del Registries.RUNS["sweep"]
-    child = _args(*_adhoc_argv(parent))
+    child = _args(*RunOptions.from_args(parent, exp="sweep", executor="seq").argv())
     define_adhoc_experiment(child)
 
     assert Registries.RUNS["sweep"] == original
