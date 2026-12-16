@@ -238,3 +238,20 @@ def test_a_file_with_every_column_is_appended_to_as_it_is(runs_tmp: Path) -> Non
     with path.open() as f:
         assert csv.DictReader(f).fieldnames == header
     assert not list(runs_tmp.glob("*.bak"))
+
+
+def test_the_run_environment_reaches_the_group_row(runs_tmp: Path) -> None:
+    """Every field of ``ENV_COLUMNS`` is a column and is filled from the jobs'
+    ``env``. ``determinism`` was captured and dropped: the schema and the
+    writer each had their own list, and neither named it."""
+    from fugue.helpers.artifacts import ENV_COLUMNS
+
+    assert set(ENV_COLUMNS) <= set(GROUP_COLUMNS)
+    env = {"determinism": "deterministic", "gpu_name": "Tesla T4", "cpu_cores": 8}
+    RunRecord(_group_metrics(), [{**_individual_result(), "env": env}]).write_group()
+    with (runs_tmp / "master_groups.csv").open() as f:
+        row = next(csv.DictReader(f))
+    assert row["determinism"] == "deterministic"
+    assert row["gpu_name"] == "Tesla T4"
+    assert row["cpu_cores"] == "8"
+    assert row["cuda_version"] == ""

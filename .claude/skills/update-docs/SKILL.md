@@ -102,10 +102,10 @@ Diff shows a new function `cache_hardware_reads()` in `src/fugue/helpers/hardwar
 → AGENTS.md: no change, unless it appears in the architecture overview or changes a documented behaviour.
 → README: no change.
 
-### Example: new experiment E18 added to `src/fugue/helpers/experiments.py`
+### Example: new demo experiment added to `src/fugue/helpers/experiments.py`
 
-→ AGENTS.md: update the `E01–E17` ranges (intro, execution environment, the `Key files:` block) to `E01–E18`.
-→ README: add it to the `Experimentos` table if it changes a family's ID range or K.
+→ AGENTS.md: update the demo list in the `Key files:` block.
+→ README: add it to the `Experiments` table.
 
 ### Example: new CLI flag `--compile` added
 

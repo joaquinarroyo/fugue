@@ -80,14 +80,19 @@ def estimate_max_parallel(
 
 | Module | Owns |
 |--------|------|
-| `src/fugue/core/cli.py` | CLI parsing, `ExperimentRunner` orchestration |
-| `src/fugue/strategies/` | `SequentialDispatcher`, `MPSDispatcher` (+`MPSManager`), `RayDispatcher`, `UnifiedModelDispatcher` |
+| `src/fugue/core/cli.py` | `ExperimentRunner` orchestration |
+| `src/fugue/core/options.py` | `OPTIONS`, `RunOptions`, `Flag`/`Features`, `validate_inputs()` |
+| `src/fugue/strategies/catalog.py` | `Strategy` declarations + `STRATEGIES` (torch-free) |
+| `src/fugue/strategies/` | One file per strategy, Dispatcher + Trainer: `sequential.py`, `mps.py` (+`MPSManager`), `ray.py`, `unified_model.py` |
 | `src/fugue/core/workloads.py` | `EnsembleWorkload`, `CVWorkload`, `HPOWorkload`, `MultiModelWorkload` |
-| `src/fugue/strategies/unified_model.py` | `MultiModel` + the unified trainer |
+| `src/fugue/strategies/unified_model.py` | `MultiModel`, bucketing, `build_bucket_model`, `TEMPLATE_RULES`, `UnifiedModelTrainer` |
 | `src/fugue/helpers/stacked_optim.py` | Optimizers over stacked params, per-sub-model hyperparameters |
-| `src/fugue/training/trainer.py` | `JobSpec`, `Trainer` — the common training path |
-| `src/fugue/helpers/artifacts.py` | CSV persistence (`ArtifactManager`) |
-| `src/fugue/helpers/hardware.py` | `GPUMonitor`, `estimate_max_parallel()` |
+| `src/fugue/training/trainer.py` | `JobSpec`, `Unit`, `Trainer` — the common training path, steps overridable with a reason |
+| `src/fugue/training/callbacks.py` | Measurement window + GPU monitor / Tune callbacks |
+| `src/fugue/training/worker.py` | `bootstrap()`, `run_unit()` |
+| `src/fugue/helpers/artifacts.py` | CSV schema + `RunRecord` |
+| `src/fugue/helpers/hardware.py` | NVML, `HardwareInfo`, `GPUMonitor` |
+| `src/fugue/helpers/layout.py` | `Budget`, `Layout`, the concurrency estimator (torch-free) |
 | `src/fugue/helpers/registry.py` | `Registry[T]`, external plugin loading |
 | `src/fugue/helpers/registries.py` | `MODELS` / `DATASETS`, `@register_model` / `@register_dataset`, `Registries` (experiments, profiles, lookups) |
 | `src/fugue/helpers/models.py` | Architectures and their registrations |
@@ -95,9 +100,10 @@ def estimate_max_parallel(
 | `src/fugue/helpers/paths.py` | data/runs/registry dirs, all env-overridable |
 | `src/fugue/helpers/splitting.py` | `SplitSpec`, `make_split()` |
 | `src/fugue/helpers/utils.py` | Seeds, timestamps, `mkdir`, misc |
-| `src/fugue/helpers/experiments.py` | The built-in experiment catalogue (E01–E17) |
+| `src/fugue/helpers/experiments.py` | The demo experiments + `register_experiment` |
+| `src/fugue/api.py` | What a plugin imports |
 
-**Rule of thumb**: if logic touches GPU hardware → `src/fugue/helpers/hardware.py`; if it transforms training data splits → `src/fugue/helpers/splitting.py`; if it defines what to train → `registry/` or `workloads.py`.
+**Rule of thumb**: if logic touches GPU hardware → `src/fugue/helpers/hardware.py`; if it sizes a group → `src/fugue/helpers/layout.py`; if it transforms training data splits → `src/fugue/helpers/splitting.py`; if it defines what to train → `registry/` or `workloads.py`.
 
 ## Formatting
 

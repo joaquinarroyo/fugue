@@ -265,3 +265,12 @@ jobs:
         # script importing: an entry point naming a module path that moved
         # installs fine and fails on first use.
         run: /tmp/probe/bin/fugue --help
+
+      # Installed with --no-deps, so no torch: what must stay torch-free —
+      # listing, the run parser, and the module every plugin imports — is
+      # checked against the wheel itself, not only against the source tree.
+      - name: The torch-free surface needs no dependency at all
+        run: |
+          /tmp/probe/bin/fugue list
+          /tmp/probe/bin/fugue run --help > /dev/null
+          /tmp/probe/bin/python -c "import fugue.api"

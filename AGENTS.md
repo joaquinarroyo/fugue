@@ -6,32 +6,23 @@ sync.
 ## What this project does
 
 Benchmarks GPU concurrency strategies for neural network training on a single NVIDIA GPU.
-Executors (sequential, MPS multiprocessing, Ray, unified model) run the same workloads (ensemble, CV, HPO, multi_model). The tool ships three demo experiments; the thesis's 17 (E01–E17) come from its plugin, `fugue_thesis`, in the thesis repo.
+Strategies (sequential, MPS multiprocessing, Ray, unified model) run the same workloads (ensemble, CV, HPO, multi_model). The tool ships three demo experiments; the thesis's 17 (E01–E17) come from its plugin, `fugue_thesis`, in the thesis repo.
 Results accumulate in `runs/master_groups.csv` and `runs/master_individual.csv` (not versioned; the thesis's campaign is in the thesis repo's `data/`).
 
-## Current stage (as of 2026-08): results analysis + thesis writing
+## Where the thesis work lives
 
-The benchmark campaigns are essentially complete. The active work is **analysing the
-accumulated results and writing the thesis document**, not launching new experiments.
-The document lives in a separate repo (`../thesis`); this one holds only the tool.
-Orient help accordingly:
+This repo is the tool. The thesis that uses it — the document, its figures and
+tables (`gen/`), the campaign's CSVs (`data/`), and the plugin that registers
+E01–E17 with their models and datasets (`fugue_thesis/`) — is the separate
+`../thesis` repo, with its own `AGENTS.md`. The dependency runs one way:
+thesis → fugue. Nothing here names the thesis's experiments, models or datasets.
 
-- **Reach for** the ★ skill in the *Available skills* table below: `analyze-results`.
-  The figures and tables the document includes are generated in the `thesis` repo
-  (`gen/`), which reads the campaign's CSVs (versioned there, in `data/`) and does
-  not import fugue; the skills that work on the document (`research`, `pdf-annotations`, `latex-tables`) live there too. The generic
-  scientific-writing toolkit (`scientific-writing`, `peer-review`, `statistical-*`,
-  `uncertainty-and-units`, `scientific-visualization`, `experimental-design`) lives at
-  user level, not in this repo — it is reusable anywhere and carries no project content.
-- **Experiments are paused and GPU-only** — they run on the GCP VM (T4/L4), never on this
-  macOS box (see below). Treat `run-experiment` / `edit-experiment` / `profile-ram` as
-  secondary.
-- **Open threads live in auto-memory** (theoretical-limit analysis, version-confound
-  rerun, conclusions chapter, D vs D+FL ablation). Check `MEMORY.md` before asking.
+Experiments are GPU-only and run on the GCP VM (T4/L4), never on this macOS box
+(see below).
 
 ## Execution environment
 
-**All experiments and pytest runs happen on a remote GCP VM with a real GPU** — typically a **T4 (16 GB)** for E01–E16, or an **L4 (24 GB)** when reproducing the UnifiedNN paper workloads (E16–E17). The L4 shares the Ada Lovelace architecture and 24 GB VRAM with the RTX 4090 used in Taki et al. 2024, making it the closest reproduction target available on GCP.
+**All experiments and pytest runs happen on a remote GCP VM with a real GPU** — the thesis used a **T4 (16 GB)** and an **L4 (24 GB)**; or in CI, on Linux with CPU torch wheels.
 
 **If you are running on a machine without an NVIDIA GPU (e.g. local macOS dev box):**
 - ❌ **Do NOT run experiments** (`fugue run ...`) — they require CUDA and will fail or fall back to CPU producing meaningless wall-clock data.
@@ -56,10 +47,6 @@ mypy                             # type check (paths from pyproject.toml)
 pytest tests/                    # unit tests
 pytest tests/ -n auto            # in parallel: much of the suite waits on subprocesses
 pytest tests/ --cov              # + coverage (floor: 40%, see pyproject)
-
-# Compile the thesis (separate repo; tectonic is at /opt/homebrew/bin/tectonic).
-# Its figures and tables are generated there, from runs/ here: see its AGENTS.md.
-cd ../thesis/paper && tectonic main.tex            # -> ../thesis/paper/main.pdf
 
 # `fugue` is the only entry point (after `pip install -e .`); every runnable
 # piece is a sub-command of it, listed by `fugue --help`. See src/fugue/core/commands.py.
@@ -89,7 +76,7 @@ fugue run --exp all --exec unified_model --compile --features vf:1,s:0,fl:0 vf:1
 # --resume skips cells already in master_groups.csv (--since ignores older campaigns),
 # --retries re-runs a failing cell, and a watchdog kills one that stops using CPU *and* GPU.
 
-# Smoke-test every executor without downloading anything (synthetic plugin)
+# Smoke-test every strategy without downloading anything (synthetic plugin)
 FUGUE_PLUGINS=tests/smoke_plugin.py fugue run \
     --model smoke_net --dataset smoke_clf --k 4 --epochs 1 \
     --exec seq mp ray unified_model --no-save-results
@@ -97,79 +84,108 @@ FUGUE_PLUGINS=tests/smoke_plugin.py fugue run \
 
 ## Architecture
 
-Strategy pattern throughout `src/fugue/core/`:
-
 ```
-ExperimentRunner (cli.py)
-  ├── WorkloadStrategy    → EnsembleWorkload | CVWorkload | HPOWorkload | MultiModelWorkload
-  └── Dispatcher   → SequentialDispatcher | MPSDispatcher | RayDispatcher | UnifiedModelDispatcher
+fugue run ─► core/parser.py   OPTIONS → argparse; validate_inputs() reports every error at once
+          ─► core/campaign.py one subprocess per cell (RunOptions); resume, retries, watchdog
+          ─► core/cli.py      ExperimentRunner: workload → jobs, strategy → Dispatcher
+                 ├── WorkloadStrategy  ensemble | cv | hpo | multi_model   (core/workloads.py)
+                 └── Strategy (strategies/catalog.py)
+                        ├── Dispatcher  parent process: plan() a Layout, dispatch(), aggregate()
+                        └── Trainer     training process: the common steps, overridden per strategy
 ```
 
-Both strategies come from a registry keyed by slug, not from a `match` in the
-runner: a `Strategy` declaration under `@register_strategy` and `@register_workload("type")`
-are all a plugin needs, and `--exec` / experiment `type` values are read back
-out of those registries. An executor's slug is also its value in the `executor`
-column of the results, so renaming one orphans the runs recorded under it.
+**A strategy is a declaration plus two roles.** `src/fugue/strategies/catalog.py` holds one
+`Strategy` subclass per strategy, registered with `@register_strategy` in
+`STRATEGIES`: its `slug` (the `executor` column and `--exec` value — a data key,
+renaming one orphans its rows), `label`, `baseline`, `process_per_job`,
+`features` (its `--features` switches, as `Flag`s), `records` (its own CSV
+columns), `teardown` / `measure` hooks, and its `dispatcher` and `trainer` by
+import path. The catalog is torch-free. Each strategy then lives in one file
+with the same layout — 1. Dispatcher, 2. Trainer, 3. transport to another
+process, 4. its own pieces in step order: `sequential.py`, `mps.py`, `ray.py`,
+`unified_model.py`.
 
-Same shape for the smaller domains: `src/fugue/helpers/tasks.py` (loss + output shaping +
-metric, with a `vectorised` flag the unified model checks before batching) and
-`src/fugue/helpers/optimizers.py` (per-job builder plus the stacked one, registered
-together so an optimizer cannot exist for three executors and be missing in the
-fourth). A workload declares the config keys it needs (`required_keys`) and how
-to validate its own shape, which is what `fugue validate` asks.
+**The Trainer is the common path** (`src/fugue/training/trainer.py`, Template Method):
+`load_data`, `build_models`, `compile`, `build_loaders`, `build_optimizer`,
+`train_epoch`, `evaluate`, each with the default every strategy shares. A
+trainer overrides a step only with its reason in `reasons`;
+`Strategy.load_trainer()` refuses one that does not (or that explains a step it
+does not override). seq and MPS override nothing, Ray only `load_data`, the
+unified model its stacked steps. Measurement runs in callbacks outside the
+clock (`src/fugue/training/callbacks.py`), and every training process starts through
+`src/fugue/training/worker.py`: `bootstrap()` then `run_unit(slug, unit, opts)` — a child
+gets the slug, not the class, and finds the trainer in the catalog.
 
-**A registry is a table of names, and reading it must not import torch.** Every
-one of them — executors, workloads, tasks, optimizers — names its built-ins by
-import path and resolves one when somebody asks for it, so `--exec`, `--type`
-and `--task` can print their choices for the price of a dict. That is what
-makes `fugue run --help` answer in 0.04 s instead of 1.5 s (measured on the
-macOS dev box; the runner is slower and the ratio holds), and it is guarded by
-`tests/test_torch_free_paths.py`: adding a `import torch` at the top of a
-registry turns the suite red rather than quietly making every CLI invocation a
-second slower. The implementations live next door — `src/fugue/helpers/task_kernels.py`,
-`src/fugue/helpers/optimizer_builders.py` — where torch is already paid for.
+**Options are declared once** (`src/fugue/core/options.py`): each `OptionSpec` yields its
+parser flag, its place in a cell's argv, and whether `--resume` compares it.
+`--features vf:1,s:0,fl:1` is generic, in the CSV column's own format, and
+multi-valued as a matrix axis; code reads `opts.enabled("vf")`, which raises on
+a key no strategy declares. `validate_inputs()` checks every input against the
+catalog and `OPTIONS` (slugs, features per strategy, scheduler, ids, ranges) and
+reports all errors together; `fugue validate` runs the same function.
+
+**Layouts are planned, not guessed** (`src/fugue/helpers/layout.py`, torch-free):
+`Dispatcher.plan(jobs, budget) -> Layout`, where `Budget` is the hardware plus
+the profiles. The budget is a parameter, so `fugue simulate` asks every
+`STRATEGIES.where(parallel=True)` about another card or profile file without
+naming any of them.
+
+**Every registry is a `Registry[T]`** (`src/fugue/helpers/registry.py`): strategies,
+workloads, tasks, optimizers, splits, models, datasets, template rules. Names
+are lower-cased, a name registered twice raises (built-ins included), built-ins
+are named by import path and resolved on first use, and plugins are loaded
+inside the first lookup. **Reading a registry must not import torch**: that is
+what makes `fugue run --help` answer in 0.04 s instead of 1.5 s (macOS dev box),
+and `tests/test_torch_free_paths.py` guards it.
+
+**Rows are built from what ran** (`src/fugue/helpers/artifacts.py`): `RunRecord` turns the
+jobs' results and the dispatcher's `aggregate()` into the two CSV rows; the
+schema is the shared columns plus what the registered strategies and workloads
+declare.
 
 Key files, relative to `src/fugue/` — except `registry/`, which is a data
 directory at the repo root:
 ```
-helpers/experiments.py       # The built-in catalogue: demo-ensemble, demo-cv, demo-hpo (E01–E17 live in the thesis plugin)
-registry/                    # Yours, not the tool's: experiments.json you write, ram_profiles.json `fugue profile` measures. Neither is versioned now; created on first write
+api.py                       # What a plugin imports: every register_* and the classes to subclass. Torch-free to import
+registry/                    # Yours, not the tool's: experiments.json you write, ram_profiles.json `fugue profile` measures. Neither is versioned; created on first write
 
 core/commands.py             # `fugue` dispatcher: the sub-command table, the only entry point
-core/parser.py               # `fugue run`'s command line, and its entry point. Torch-free: `--help` costs nothing
+core/parser.py               # `fugue run`'s command line. Torch-free: `--help` costs nothing
+core/options.py              # OPTIONS, RunOptions, Flag/Features, validate_inputs()
 core/cli.py                  # ExperimentRunner + what `fugue run` does once the argv is accepted
-core/campaign.py             # Matrix behind a multi-cell `fugue run`: expand, resume, retries, watchdog
-strategies/catalog.py   # Executor specs by slug: class, label, colour, capabilities
-strategies/              # One file per strategy, each a Dispatcher + a Trainer: sequential.py, mps.py (+MPSManager), ray.py (+RayTuneTrainer), unified_model.py (MultiModel + UnifiedModelTrainer)
+core/campaign.py             # The matrix behind `fugue run`: expand, resume, retries, watchdog
 core/workloads.py            # Workload registry + EnsembleWorkload, CVWorkload, HPOWorkload, MultiModelWorkload
 
-training/trainer.py          # JobSpec + Trainer: the common training path, its steps overridable per strategy
-training/callbacks.py        # The measurement window (clock, VRAM) + callbacks: GPU monitor, Tune reporting
-training/worker.py           # bootstrap() + run_unit(): where a dispatcher hands a job to its strategy's trainer
-helpers/tasks.py             # Task registry: three names by import path, resolved on use. Torch-free
-helpers/task_kernels.py      # What those names resolve to: loss, output shaping, "acc", and the K-sub-model kernels
-helpers/optimizers.py        # Optimizer registry, same shape and same reason. Torch-free
-helpers/optimizer_builders.py # Per-job build + the stacked build the unified model needs
-helpers/stacked_optim.py     # StackedSGD/StackedAdam: optimizers over stacked params, per-sub-model hyperparameters
-helpers/hardware.py          # GPUMonitor, estimate_max_parallel(), optimize_cluster_layout(), gpu_compute_mode()
-helpers/prefetch.py          # Downloads the datasets ahead of a run, so a campaign does not stall on the network
+strategies/catalog.py        # Strategy declarations + STRATEGIES; load_trainer(), build_dispatcher(), release_gpu(). Torch-free
+strategies/base.py           # Dispatcher: budget(), plan(), dispatch(), finish() → aggregate()
+strategies/sequential.py     # The baseline: one job after another, in this process
+strategies/mps.py            # MPS clients, one process per job (+ MPSManager, the daemon and its teardown)
+strategies/ray.py            # Ray actors and Ray Tune trials (+ the head-node measure hook)
+strategies/unified_model.py  # K models stacked into one: bucketing, build_bucket_model, TEMPLATE_RULES, vmap kernels
 
-strategies/catalog.py    # Strategy declarations + STRATEGIES, torch-free; each strategy's --features switches (Flag)
-core/options.py          # OPTIONS: every `fugue run` option declared once (parser, cell argv, resume identity); RunOptions; validate_inputs()
-strategies/base.py       # Dispatcher ABC. resolve_layout(): profile -> layout. finish(): what an executor returns, given only what it alone knows
-examples/plugin.py           # A whole plugin — model, dataset, workload, executor — registered from outside. tests/test_example_plugin.py runs it on CPU
-helpers/artifacts.py         # ArtifactManager: CSV/JSON persistence (+ CSV schema migration)
-helpers/registry.py          # Registry[T]: the generic name → object table, plus external plugin loading
-helpers/registries.py        # MODELS / DATASETS + Registries (experiments, profiles, lookups); torch-free
-helpers/models.py            # Architectures + their registrations
-helpers/datasets.py          # Dataset loaders + their registrations (offline-aware)
-helpers/paths.py             # data/runs dirs + offline flag, all env-overridable
+training/trainer.py          # JobSpec, Unit, Trainer: the common path, its steps overridable per strategy
+training/callbacks.py        # The measurement window (clock, steady VRAM) + GPU monitor, Tune reporting
+training/worker.py           # bootstrap() + run_unit(): the one way into a training process
+
+helpers/registry.py          # Registry[T], resolve(), plugin loading ($FUGUE_PLUGINS, fugue.plugins entry points)
+helpers/registries.py        # MODELS / DATASETS (+ Download declarations) and Registries: experiments, profiles. Torch-free
+helpers/experiments.py       # The demo experiments (demo-ensemble, demo-cv, demo-hpo) + register_experiment
+helpers/models.py            # The standard models: mlp, simplecnn, resnet18, resnet50
+helpers/datasets.py          # The standard datasets: mnist, cifar10, cifar100 (offline-aware, mirrors + MD5)
+helpers/layout.py            # HardwareBudget, ProfileBudget, Budget, Layout + the concurrency estimator. Torch-free
+helpers/hardware.py          # NVML: free VRAM, compute mode, HardwareInfo (env), GPUMonitor
+helpers/artifacts.py         # CSV schema (+ ENV_COLUMNS) + RunRecord
+helpers/tasks.py             # Task registry (torch-free) → task_kernels.py: loss, output shaping, metric, K-sub-model kernels
+helpers/optimizers.py        # Optimizer registry (torch-free) → optimizer_builders.py: per-job and stacked builds
+helpers/stacked_optim.py     # StackedSGD/StackedAdam + the bucket optimizer assembly
+helpers/splitting.py         # SplitSpec + the split registry
+helpers/prefetch.py          # `fugue prefetch`: each dataset's declared downloads, verified by MD5
+helpers/paths.py             # data/runs/registry dirs + offline flag, all env-overridable
 helpers/gpu.py               # gpu_key_from_name(): the slug that namespaces ram_profiles.json, torch-free
-helpers/splitting.py         # SplitSpec + make_split()
-helpers/utils.py             # Shared utilities
 
-profiling/profile_resources.py # Empirical VRAM/RAM profiler — writes ram_profiles.json
-profiling/sim_layouts.py       # `fugue simulate`: runs the real estimator over two profile sets and diffs the layouts
+profiling/profile_resources.py # `fugue profile`: VRAM/RAM per pair through the Trainer's steps; strategies' measure hooks
+profiling/sim_layouts.py       # `fugue simulate`: each parallel strategy's plan() over two profile sets, diffed
+examples/plugin.py             # A whole plugin — model, dataset, workload, strategy — through fugue.api. tests/test_example_plugin.py runs it on CPU
 ```
 
 ## Configuration (environment)
@@ -185,36 +201,43 @@ runs somewhere other than the original GCP VM without editing code.
 | `FUGUE_EXPERIMENTS_DIR` | `$FUGUE_REGISTRY_DIR` | Just `experiments.json`. Set it to define experiments of your own without giving up the measured profiles |
 | `FUGUE_PROFILES_DIR` | `$FUGUE_REGISTRY_DIR` | Just `ram_profiles.json`. The other half of the split: measurements belong to a card, experiments to you |
 | `FUGUE_OFFLINE` | unset | Truthy: never download; loaders fail naming the path expected |
-| `FUGUE_PLUGINS` | unset | Comma-separated modules or `.py` files registering extra models/datasets |
+| `FUGUE_PLUGINS` | unset | Comma-separated modules or `.py` files that register models, datasets, experiments, workloads or strategies (relative paths are made absolute on first load) |
 
-## Extending: models and datasets
+## Extending: plugins
 
-Both are name → factory tables (`MODELS` / `DATASETS` in `src/fugue/helpers/registries.py`,
-built on `Registry[T]`). Built-ins live in `src/fugue/helpers/models.py` and
-`src/fugue/helpers/datasets.py` and are named by import path; external code uses the decorators
-and never imports the core. A name already registered, built-in included, raises.
+A plugin is a module fugue imports before it reads any registry — named in
+`$FUGUE_PLUGINS` or declared by an installed package under the `fugue.plugins`
+entry point. It imports only `fugue.api`, which re-exports every `register_*`
+and the classes to subclass (`Strategy`, `Dispatcher`, `Trainer`,
+`WorkloadStrategy`, …). A name already registered, built-in included, raises.
 
 ```python
 # my_lab/extras.py
-from fugue.helpers.registries import DatasetBundle, register_model, register_dataset
+from fugue.api import DatasetBundle, register_dataset, register_experiment, register_model
 
 @register_model("my_net")
 def build(n_classes, in_shape): ...          # -> nn.Module
 
 @register_dataset("my_data")
 def load(root, download): ...                 # -> DatasetBundle(train, test, n_classes, in_shape)
+
+register_experiment("my-ensemble", {"type": "ensemble", "model": "my_net",
+                                    "dataset": "my_data", "committee_size": 4,
+                                    "batch_size": 128, "epochs": 5, "lr": 0.01})
 ```
 
 ```bash
 FUGUE_PLUGINS=my_lab.extras fugue validate
 ```
 
-Installed packages can declare a `fugue.plugins` entry point instead.
-A new (model, dataset) pair needs a profile before it can be scheduled:
-`fugue profile --filter my_net__my_data`.
+A strategy is a `Strategy` declaration plus a `Dispatcher` and a `Trainer`;
+`examples/plugin.py` is a complete one. A new (model, dataset) pair needs a
+profile before the estimator can size it: `fugue profile --filter
+my_net__my_data`. Until then a parallel run launches every unit at once.
 
-Always run `fugue validate` after adding an experiment, in `src/fugue/helpers/experiments.py` or your own `registry/experiments.json`: it
-checks every experiment's model, dataset and profile without touching the GPU.
+Always run `fugue validate` after adding an experiment — in a plugin or in your
+own `registry/experiments.json`: it checks every experiment's model, dataset and
+profile without touching the GPU.
 
 ## Code conventions
 
@@ -223,7 +246,8 @@ checks every experiment's model, dataset and profile without touching the GPU.
 - **Type checker**: `mypy` over `src/fugue/helpers/`, `src/fugue/core/`, `src/fugue/profiling/`, `tests/`. Heavy ML deps ignored via overrides.
 - **Type hints**: required on all new functions; use `from __future__ import annotations`
 - **Dataclasses**: `@dataclass(frozen=True)` for value objects (`JobSpec`, `SplitSpec`)
-- **New executors/workloads**: implement the ABC and declare it with a `Strategy` subclass under `@register_strategy` / `@register_workload("slug")`. The runner reads them back out of the registry; nothing is edited in `cli.py`.
+- **New strategies/workloads**: declare a `Strategy` under `@register_strategy` (with its `Dispatcher` and `Trainer`) or a `WorkloadStrategy` under `@register_workload("slug")`. The runner reads them back out of the registry; nothing is edited in `cli.py`.
+- **Overriding a Trainer step**: write the reason in `reasons`, or `load_trainer()` refuses the trainer.
 - **No over-engineering**: avoid helpers or abstractions used in only one place
 
 ## Dependencies
@@ -337,7 +361,7 @@ traceback.
 The estimator measures no job cost at run time. Concurrency is decided, in order:
 
 1. what the user declares (`--max-parallel`, `--num-workers`), which always wins;
-2. the estimate from the measured profile, when it is complete for the executor;
+2. the estimate from the measured profile, when it is complete for the strategy;
 3. otherwise every unit at once, with a warning that names the missing fields.
 
 At run time it reads only the machine's budget (free VRAM, available RAM, CPU count),
@@ -346,13 +370,14 @@ default `DEFAULT_SAFETY = 0.95` in `src/fugue/helpers/safety.py`, the one place 
 is set). They are not recorded in the CSV and resume does not compare them, like
 `--max-parallel`.
 
-`optimize_cluster_layout()` in `src/fugue/helpers/hardware.py` jointly optimises `(jobs, num_workers)`:
+`Dispatcher.plan(jobs, budget)` returns the `Layout`. The default goes through
+`optimize_cluster_layout()` in `src/fugue/helpers/layout.py`, which jointly optimises `(jobs, num_workers)`:
 it iterates over all feasible DataLoader worker counts, calls `estimate_max_parallel()` at each,
 and selects the config that maximises parallel jobs, then DataLoader workers. Each unit
 costs its tensors (`vram_mb`) plus its process's VRAM outside the allocator, both from
 the profile; DataLoader workers cost `_host.ram_worker_mb` each.
 
-What applies is the executor's to declare (`src/fugue/strategies/base.py`):
+What applies is the strategy's to declare (`src/fugue/strategies/base.py`):
 `process_vram_field` / `process_vram_field_compiled`, `required_pair_fields()`,
 `required_host_fields()`, `group_ram_mb()` / `group_vram_mb()` (what the group pays
 once), and `missing_profile_fields()`, the single completeness check. The hooks are
@@ -361,7 +386,7 @@ the extension point: a strategy whose processes do not follow the generic assump
 reads the compiled process field (Triton/Inductor modules live outside the allocator)
 and needs only that one.
 
-| Executor | Process VRAM per unit | Paid once per group |
+| Strategy | Process VRAM per unit | Paid once per group |
 |---|---|---|
 | `mp` | `vram_process[_compiled]_mb` per client, as if it had its own context: an overestimate, the server's VRAM left to the safety margin | — |
 | `ray` | `vram_process[_compiled]_mb` per actor; RAM per actor is `ram_mb_ray*`, its runtime included | RAM: `_host.ram_ray_head_mb` (the head node) |
@@ -369,8 +394,8 @@ and needs only that one.
 | `seq` | does not consult the estimator | — |
 
 Profiles from before these fields existed were incomplete, so they were removed:
-**the repository ships no `ram_profiles.json` until the pairs are re-profiled on the
-T4 and the L4**. Until then every parallel run takes path 3. `fugue profile` creates
+**the repository ships no `ram_profiles.json`**; `fugue profile` writes one for the
+card it runs on. Until then every parallel run takes path 3. `fugue profile` creates
 the file (and `registry/`) when it is missing; every reader treats a missing file as
 no profiles. An unprofiled GPU keeps its own key and resolves to an
 empty profile dict; it never borrows another card's numbers.
@@ -413,21 +438,11 @@ column now. Root overridable with `$FUGUE_RUNS_DIR`.
 > the unified model), so compare strategies on both columns. In master_individual a
 > unified-model row carries its whole process (all K models). Blank for one-epoch jobs.
 >
-> Adding a column is safe: `ArtifactManager` migrates an older header before appending
+> An experiment can add columns of its own with a `record` mapping (the thesis plugin
+> records `size`); they land after `mode` and stay out of `config_id`.
+>
+> Adding a column is safe: the writer migrates an older header before appending
 > (with a `.bak`), because `DictWriter` would otherwise shift every trailing value.
-
-## Experiment size classification
-
-| Size | Models |
-|------|--------|
-| `small` | MLP, SimpleCNN, MobileNetV3Small |
-| `medium` | ResNet18 |
-| `large` | ResNet50 |
-
-What each class costs per job is **not** written here: it is measured, in
-`registry/ram_profiles.json` for the card the runs are from. A figure in this
-file would be a second copy to keep in sync — the column that used to be here
-said `~2 GB` for a class the profiles measure at ~208 MB.
 
 ## Commit convention
 
@@ -442,20 +457,18 @@ the change; who typed it is not part of the record.
 
 Use `/skill-name` or describe the task — the agent will invoke the right skill automatically:
 
-> ★ = most relevant to the current stage (results analysis + thesis writing).
-
 Everything listed here lives in `.claude/skills/` because it encodes something about
 *this* repo — its paths, its CSV schema, its conventions. Generic tooling was moved to
 user level so it is not vendored per project.
 
 | Skill | Triggers on |
 |-------|-------------|
-| `analyze-results` ★ | Reading the master CSVs, computing metrics |
+| `analyze-results` | Reading the master CSVs, computing metrics |
 | `git-commit` | Committing changes (Conventional Commits) |
 | `update-docs` | Auto-updating AGENTS.md and README before a commit |
 | `python-refactor` | Restructuring code, applying patterns |
 | `pytorch-patterns` | PyTorch practices for training pipelines, plus this project's benchmark-reproducibility controls |
 | `run-experiment` | Running/monitoring/debugging experiments (GPU-only — on the VM) |
-| `edit-experiment` | Adding or modifying experiments/registry |
+| `edit-experiment` | Adding or modifying experiments, models, datasets, workloads or strategies (plugins) |
 | `profile-ram` | Re-profiling `ram_profiles.json`, simulating layout with `fugue simulate` |
 | `vm-bootstrap` | Bringing the GCP GPU VM up from scratch, and operating it during a campaign |

@@ -68,3 +68,18 @@ def test_ray_tune_trainer_overrides_no_step() -> None:
 
     catalog.check_reasons(RayTuneTrainer)
     assert RayTuneTrainer.overridden() == []
+
+
+def test_ray_builds_each_jobs_loaders_like_every_other_strategy() -> None:
+    """The actor keeps the dataset (``load_data``) and nothing else. Its loader
+    cache keyed on the subsets' ids matched every job of a fixed split, so each
+    one inherited the first job's shuffling generator and worker processes."""
+    from fugue.strategies.ray import RayTrainer
+
+    assert RayTrainer.overridden() == ["load_data"]
+    assert RayTrainer.build_loaders is Trainer.build_loaders
+
+
+@pytest.mark.parametrize("slug", ["seq", "mp"])
+def test_the_baseline_and_mps_train_on_the_common_path(slug: str) -> None:
+    assert catalog.get_strategy(slug).load_trainer().overridden() == []

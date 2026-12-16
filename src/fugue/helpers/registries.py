@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from fugue.helpers import paths
-from fugue.helpers.registry import PLUGINS_ENV, Registry
+from fugue.helpers.registry import PLUGINS_ENV, Registry, load_plugins
 
 if TYPE_CHECKING:
     import torch.nn as nn
@@ -229,6 +229,11 @@ class _RegistriesMeta(type):
         if cls._runs is None:
             from fugue.helpers.experiments import catalogue, registered, stored
 
+            # Plugins first: an experiment a plugin registers is part of the
+            # catalogue, and a library caller reading RUNS before anything else
+            # looked a name up would otherwise freeze it without them.
+            load_plugins()
+
             for exp_id in sorted(set(stored()) & set(registered())):
                 print(
                     f"  [WARN] {exp_id} redefined by your experiments.json, "
@@ -290,6 +295,10 @@ class _RegistriesMeta(type):
         cls._gpu_key = None
         cls._profiles = None
         cls._host_profile = None
+
+    def _resolved_runs(cls) -> dict[str, dict[str, Any]] | None:
+        """The experiments, if ``RUNS`` has been resolved; None otherwise."""
+        return cls._runs
 
     def reset_runs_cache(cls) -> None:
         """Forget the resolved experiments. Used by tests that swap the file."""

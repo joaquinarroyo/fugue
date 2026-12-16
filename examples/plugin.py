@@ -1,8 +1,8 @@
 """A complete plugin: a model, a dataset, a workload and a strategy.
 
 Nothing here edits fugue. Everything is registered from outside, the way code
-in your own repository would do it, and every name imported below is part of
-the documented extension surface.
+in your own repository would do it, and every name it imports comes from
+``fugue.api``, the documented extension surface.
 
 The case: a lab wants to measure a concurrency strategy fugue does not ship —
 N threads in one process, each job on its own CUDA stream — over a workload it
@@ -37,15 +37,26 @@ import torch
 import torch.nn as nn
 from torch.utils.data import TensorDataset
 
-from fugue.core.options import Features, Flag, RunOptions
-from fugue.core.workloads import WorkloadStrategy, register_workload
-from fugue.helpers.hardware import GPUMonitor
-from fugue.helpers.registries import DatasetBundle, register_dataset, register_model
-from fugue.helpers.safety import DEFAULT_SAFETY
-from fugue.helpers.splitting import SplitSpec
-from fugue.strategies.base import Dispatcher
-from fugue.strategies.catalog import Strategy, register_strategy
-from fugue.training.trainer import JobSpec, Trainer, Unit, UnitOptions
+from fugue.api import (
+    DEFAULT_SAFETY,
+    DatasetBundle,
+    Dispatcher,
+    Features,
+    Flag,
+    GPUMonitor,
+    JobSpec,
+    RunOptions,
+    SplitSpec,
+    Strategy,
+    Trainer,
+    Unit,
+    UnitOptions,
+    WorkloadStrategy,
+    register_dataset,
+    register_model,
+    register_strategy,
+    register_workload,
+)
 
 # ── A model and a dataset ────────────────────────────────────────────────────
 # Both are name -> factory. The model gets the shape of the data and returns a
@@ -111,9 +122,7 @@ class LearningCurveWorkload(WorkloadStrategy):
         return {**common, "fractions": [0.25, 0.5, 0.75, 1.0][: args.k]}
 
     def generate_jobs(self, exp_id: str, **kwargs) -> list[JobSpec]:
-        from fugue.helpers.registries import Registries
-
-        cfg = Registries.RUNS[exp_id]
+        cfg = self.config(exp_id)
         compile_mode: bool = kwargs.get("compile", False)
         return [
             self._make_job(

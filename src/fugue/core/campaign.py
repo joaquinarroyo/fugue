@@ -456,5 +456,6 @@ def run_matrix(matrix: Matrix) -> int:
     print(f"{done - skipped - len(failed)} ok, {skipped} skipped, {len(failed)} failed")
     for name in failed:
         print(f"  ❌ {name}")
-    print(f"Results in {paths.runs_dir() / 'master_groups.csv'}")
+    if any(not cell.no_save_results for cell in matrix.cells):
+        print(f"Results in {paths.runs_dir() / 'master_groups.csv'}")
     return 1 if failed else 0

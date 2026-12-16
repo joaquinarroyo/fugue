@@ -130,6 +130,14 @@ class WorkloadStrategy(ABC):
         """
         ...
 
+    @staticmethod
+    def config(exp_id: str) -> dict[str, Any]:
+        """The definition of ``exp_id``, as the registry resolved it (catalogue,
+        plugins and the user's ``experiments.json`` merged)."""
+        from fugue.helpers.registries import Registries
+
+        return Registries.RUNS[exp_id]
+
     @classmethod
     def model_dataset_pairs(cls, cfg: dict[str, Any]) -> list[tuple[Any, Any]]:
         """The (model, dataset) pairs this experiment will train."""
@@ -198,11 +206,10 @@ class WorkloadStrategy(ABC):
         Returns:
             JobSpec instance with complete training configuration
         """
-        from fugue.helpers.registries import Registries
         from fugue.helpers.tasks import get_task
         from fugue.training.trainer import JobSpec
 
-        cfg = Registries.RUNS[exp_id]
+        cfg = WorkloadStrategy.config(exp_id)
         overrides = overrides or {}
         batch_size = overrides.get("batch_size", cfg.get("batch_size"))
         epochs = overrides.get("epochs", cfg.get("epochs"))
@@ -272,10 +279,9 @@ class EnsembleWorkload(WorkloadStrategy):
         Returns:
             List of JobSpec instances for each committee member
         """
-        from fugue.helpers.registries import Registries
         from fugue.helpers.splitting import SplitSpec
 
-        cfg = Registries.RUNS[exp_id]
+        cfg = self.config(exp_id)
         committee_size = cfg.get("committee_size")
         if not committee_size:
             raise ValueError(
@@ -318,10 +324,9 @@ class CVWorkload(WorkloadStrategy):
         Returns:
             List of JobSpec instances for each fold
         """
-        from fugue.helpers.registries import Registries
         from fugue.helpers.splitting import SplitSpec
 
-        cfg = Registries.RUNS[exp_id]
+        cfg = self.config(exp_id)
         k = cfg.get("folds")
         if not k:
             raise ValueError(
@@ -409,10 +414,9 @@ class MultiModelWorkload(WorkloadStrategy):
         Each model dict can override the standard hyperparameters
         (batch_size, epochs, lr, optimizer, optimizer_kwargs, task, amp).
         """
-        from fugue.helpers.registries import Registries
         from fugue.helpers.splitting import SplitSpec
 
-        cfg = Registries.RUNS[exp_id]
+        cfg = self.config(exp_id)
         models = cfg.get("models")
         if not models:
             raise ValueError(
@@ -507,10 +511,9 @@ class HPOWorkload(WorkloadStrategy):
         Returns:
             List of JobSpec instances for each hyperparameter trial
         """
-        from fugue.helpers.registries import Registries
         from fugue.helpers.splitting import SplitSpec
 
-        cfg = Registries.RUNS[exp_id]
+        cfg = self.config(exp_id)
         space = cfg.get("search_space")
         if not space:
             raise ValueError(f"No HPO search space defined for experiment {exp_id}")

@@ -56,7 +56,7 @@ environment, same data and same seeds for every strategy. The execution
 environment (torch, CUDA, driver and CPU versions) is stored in every result
 row, next to the numbers it qualifies.
 
-## Built-in executors
+## Built-in strategies
 
 Each executor is a different way of dividing the GPU among the jobs of a
 workload. They run the same workload and write the same metrics, so comparing
@@ -124,7 +124,7 @@ new strategy with its own switches gets them through the same `--features`.
 
 ## Installation
 
-Python 3.12 or 3.13, and ~30 GB of disk. Two supported scenarios, and only two:
+Python 3.13, and disk for the datasets you run. Two supported scenarios, and only two:
 
 | | What for | What you need |
 | --- | --- | --- |
@@ -150,7 +150,8 @@ dependencies are pinned to exact versions — `torch==2.11.0`, `ray==2.53.0` —
 and that is the point rather than an oversight: a speedup only means something
 if every strategy was measured against the same stack, so the stack is part of
 the instrument. Those pins will fight anything else you have installed. fugue
-is a measuring tool you run, not a library you build on.
+is a measuring tool you run; what you add to it goes in a plugin (see
+[Extending](#extending)), not the other way round.
 
 ### Without cloning
 
@@ -164,8 +165,8 @@ The distribution is **`fugue-bench`** because `fugue` on PyPI is an unrelated
 distributed-computing project. The import name and the CLI are both `fugue`;
 only the install line differs.
 
-That is the way in if you want to *run* fugue — the CLI, the experiment
-registry, the results already measured. What it does not do is
+That is the way in if you want to *run* fugue — the CLI, the demo experiments,
+your own plugins. What it does not do is
 the thing `setup.sh` exists for: pip takes PyTorch from PyPI, which is the CUDA
 build that wheel happens to target rather than the one matching your driver. On
 a machine where the numbers are meant to mean something, clone and run
@@ -220,7 +221,8 @@ Main `fugue run` flags:
 | `--task` | `classification` | What the model learns: decides the loss and what "accuracy" measures (ad-hoc only) |
 | `--exec` | `seq` | Strategies: `seq`, `mp`, `ray`, `unified_model` (accepts several) |
 | `--compile` | off | `off`, `on` or `both` (runs each cell with and without `torch.compile`) |
-| `--scheduler` | `fifo` | Ray Tune schedulers (accepts several; only applies to `--exec ray`) |
+| `--scheduler` | `fifo` | Ray Tune schedulers (accepts several; an error unless a selected strategy takes one) |
+| `--features` | each switch's default | A strategy's switches, in the `features` column's format: `--features vf:1,s:0,fl:1`. Several values are a matrix axis; a key no selected strategy declares is an error |
 | `--seed` / `--split-seed` | 42 / 0 | Training and split seed |
 | `--gpu` | 0 | GPU index |
 | `--max-parallel` | estimated | How many jobs at once (sub-models under `unified_model`) |
@@ -352,10 +354,10 @@ description directly, builds the definition in memory and runs.
 
 ```bash
 fugue run --model resnet18 --dataset cifar10 --k 5 --epochs 10 --exec mp
-fugue run --model mlp --dataset cal_housing --task regression --type cv --k 5
+fugue run --model mlp --dataset mnist --type cv --k 5
 fugue run --model resnet18 --dataset cifar10 --type hpo \
           --search-space lr=0.1,0.01 batch_size=64,128 --exec ray
-fugue run --type multi_model --model lenet resnet18 --dataset mnist cifar10
+fugue run --type multi_model --model simplecnn resnet18 --dataset mnist cifar10
 ```
 
 The id recorded in the CSVs is `adhoc` unless you pass `--name`. The results are
@@ -366,97 +368,150 @@ built-in catalogue — or pointing `FUGUE_REGISTRY_DIR` at your own copy.
 Before a long run it is worth prefetching the datasets:
 
 ```bash
-fugue prefetch   # the catalogue's seven datasets, including wikitext, sst2 and imagenette
+fugue prefetch         # the datasets the experiments name
+fugue prefetch --all   # every registered dataset, plugins' included
 ```
 
 ## Extending
 
-Everything the tool knows about lives in a registry and is declared with a
-decorator: models, datasets, workload types and executors. External code uses the
-same decorators as the built-ins and never imports the core.
+Everything the tool knows about lives in a registry: models, datasets,
+experiments, workload types, strategies, tasks, optimizers, splits. A plugin
+registers into them from outside and imports one module, `fugue.api`. A name
+already registered — a built-in included — raises instead of replacing it.
 
-`examples/plugin.py` is all four in one file — a model, a dataset, a workload and
-an executor, registered from outside the package. It runs on CPU against a
-synthetic dataset, and `tests/test_example_plugin.py` runs it in CI, so it is the
-copy of this section that cannot go stale:
+A plugin is loaded before any registry is read: name it in `$FUGUE_PLUGINS` (a
+dotted module or a `.py` file, comma-separated) or, from an installed package,
+declare it under the `fugue.plugins` entry point:
+
+```toml
+[project.entry-points."fugue.plugins"]
+my_lab = "my_lab.fugue_plugin"
+```
+
+`examples/plugin.py` is a whole plugin in one file — a model, a dataset, a
+workload and a strategy. It runs on CPU against a synthetic dataset, and
+`tests/test_example_plugin.py` runs it in CI, so it is the copy of this section
+that cannot go stale:
 
 ```bash
 FUGUE_PLUGINS=examples/plugin.py FUGUE_EXPERIMENTS_DIR=examples \
     fugue run --exp X01 --exec threads seq --no-save-results
 ```
 
-### Models and datasets
+### Models, datasets and experiments
 
 ```python
 # my_lab/extras.py
-from fugue.helpers.registries import DatasetBundle, register_model, register_dataset
+from fugue.api import Download, register_dataset, register_experiment, register_model
 
 @register_model("my_net")
 def build(n_classes, in_shape):
     ...                                   # -> nn.Module
 
-@register_dataset("my_data")
+@register_dataset("my_data", downloads=(
+    Download("my_data.tar.gz", md5="...", urls=("https://mirror/a", "https://origin/b")),
+))
 def load(root, download):
     ...                                   # -> DatasetBundle(train, test, n_classes, in_shape)
+
+register_experiment("my-ensemble", {
+    "type": "ensemble", "model": "my_net", "dataset": "my_data",
+    "committee_size": 4, "batch_size": 128, "epochs": 5, "lr": 0.01,
+})
 ```
 
 ```bash
 FUGUE_PLUGINS=my_lab.extras fugue validate
+fugue prefetch --exp my-ensemble         # fetches the declared downloads, verified by MD5
 fugue profile --filter my_net__my_data   # optional: without this concurrency is not estimated
 ```
 
-An installed package can declare a `fugue.plugins` entry point instead of using
-the environment variable.
+`downloads` is optional; a dataset that fetches itself (or ships with its
+loader) leaves it out. An experiment can label its rows with columns of its own
+through a `record` mapping, e.g. `"record": {"size": "medium"}`: they are
+written after `mode` and are not part of the experiment's `config_id`.
 
-### Executors and workload types
+### Strategies
 
-An executor is declared once, with its slug, and everything else asks: the slug
-is what `--exec` accepts and what is stored in the CSV's `executor` column.
+A strategy is a declaration and two roles. The **declaration** is what the rest
+of the tool reads: the slug (what `--exec` accepts and what the CSV's
+`executor` column stores), its switches, its columns. The **dispatcher** runs in
+the launching process and decides how a group's jobs are spread; the
+**trainer** trains them, inheriting every step of the common path.
 
 ```python
-from fugue.strategies import Dispatcher, Strategy, register_strategy
-from fugue.training.trainer import Trainer
+from fugue.api import Dispatcher, Flag, Strategy, Trainer, Unit, UnitOptions, register_strategy
+
+class MyTrainer(Trainer):
+    """Overrides nothing: jobs train exactly as under the baseline."""
 
 class MyDispatcher(Dispatcher):
-    def dispatch(self, jobs, gpu_index, seed):
-        units, workers = self.resolve_layout(jobs, gpu_index)
-        results = [...]                   # however this strategy runs them
+    def dispatch(self, jobs, gpu_index, seed, *, workload=None):
+        layout = self.plan(jobs, self.budget(gpu_index))   # Layout(units, workers)
+        t0 = time.perf_counter()
+        results = [...]                   # however this strategy runs them, e.g.
+                                          # MyTrainer(UnitOptions(gpu_index, layout.workers)).run(Unit(job, seed + i))
         return results, self.finish(
-            jobs, results, T_group=t, units=units, workers=workers,
-            my_column="whatever this executor alone measured",
+            jobs, results, T_group=time.perf_counter() - t0,
+            units=layout.units, workers=layout.workers,
+            my_column="whatever this strategy alone measured",
         )
 
 @register_strategy
 class Mine(Strategy):
     slug = "mine"
     label = "Mine"
-    dispatcher = MyDispatcher
-    trainer = Trainer                     # or a subclass overriding some steps
+    dispatcher = MyDispatcher             # or "my_lab.mine:MyDispatcher", resolved on use
+    trainer = MyTrainer
     records = ("my_column",)
+    features = (Flag("fast", "fast path", help="what --features fast:1 turns on"),)
 ```
 
-`finish()` builds the group row. Pass what only this executor knows — the group's
+`plan()` sizes the group from the measured profile and the machine's budget;
+`--max-parallel` and `--num-workers` always win. `finish()` builds the group
+row through `aggregate()`: pass what only this strategy knows — the group's
 wall-clock, the layout it used, its own declared columns — and the id, the slug,
-K, the compile flag and the totals come from the `jobs` and `results` already
-handed over. *Where* the clock starts is deliberately not decided for you: it is
-a measurement boundary, and each strategy draws it where it means to.
+K, the compile flag and the totals come from `jobs` and `results`. *Where* the
+clock starts is deliberately not decided for you: it is a measurement boundary.
+A strategy whose jobs combine differently (energy, memory) overrides
+`aggregate()`, and nothing else.
+
+A trainer may override any step — `load_data`, `build_models`, `compile`,
+`build_loaders`, `build_optimizer`, `train_epoch`, `evaluate` — but only with
+the reason written down, or the catalog refuses to load it:
+
+```python
+class MyTrainer(Trainer):
+    reasons = {"build_loaders": "one loader shared by every job of the group"}
+
+    def build_loaders(self, job, train_subset, val_subset, seed):
+        ...
+```
 
 A column is yours as soon as you declare it: `records` adds one to
 `master_groups.csv`, `records_job` adds one to `master_individual.csv` (filled
 from each per-job result), and the header is the union of what is registered.
+`features` are read in code with `self.features.enabled("fast")` (or
+`opts.enabled(...)`) and recorded in the `features` column; `--features` with a
+key the selected strategies do not declare is rejected before anything runs.
+`teardown` and `measure` name functions the campaign calls to release the GPU
+after a killed cell, and `fugue profile` calls to measure what the strategy
+costs beyond its jobs.
 
-A workload type — how an experiment expands into jobs — is registered the same
-way, under the value the experiment's `type` field will carry:
+### Workload types and splits
+
+A workload type — how an experiment expands into jobs — is registered under the
+value the experiment's `type` field will carry:
 
 ```python
-from core.workloads import WorkloadStrategy, register_workload
+from fugue.api import WorkloadStrategy, register_workload
 
 @register_workload("my_sweep")
 class MySweep(WorkloadStrategy):
     records = ("my_axis",)                # a per-job column of its own
 
     def generate_jobs(self, exp_id, **kwargs):
-        ...                               # -> [JobSpec, ...]
+        cfg = self.config(exp_id)         # the experiment, as the registry resolved it
         return [self._make_job(..., extra={"my_axis": value}) for value in ...]
 ```
 
@@ -474,7 +529,8 @@ registered like everything else, and gets `train_frac` applied to whatever it
 returns:
 
 ```python
-from helpers.splitting import Split, register_split
+from fugue.api import register_split
+from fugue.helpers.splitting import Split
 
 @register_split("temporal")
 def _temporal(dataset, spec):
@@ -482,18 +538,13 @@ def _temporal(dataset, spec):
     return Split(Subset(dataset, range(cut)), Subset(dataset, range(cut, len(dataset))))
 ```
 
-A strategy's declarative attributes (`baseline`, `group_gpu_metrics`,
-`supports_scheduler`, `features`, `records`, `options`) are what avoid the
-`if executor == "ray"` scattered through the code. Its `features` are `Flag`
-declarations: the keys `--features` accepts and the `features` column records.
-
 ### Tasks and optimizers
 
 A task defines its loss, how the output is shaped before that loss, and what
 number it reports as "accuracy" — a hit rate, an R², a per-token accuracy:
 
 ```python
-from helpers.tasks import TaskSpec, register_task
+from fugue.api import TaskSpec, register_task
 
 register_task(TaskSpec(
     slug="my_task",
@@ -506,10 +557,10 @@ register_task(TaskSpec(
 An optimizer is registered with **both** implementations, because the project
 builds it twice: once per job (plain torch) and once stacked over K sub-models in
 the Unified Model. Registering them together is what prevents it existing for
-three executors and missing from the fourth:
+three strategies and missing from the fourth:
 
 ```python
-from helpers.optimizers import OptimizerSpec, register_optimizer
+from fugue.api import OptimizerSpec, register_optimizer
 
 register_optimizer(OptimizerSpec(
     slug="lion",

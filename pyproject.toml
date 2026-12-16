@@ -46,12 +46,12 @@ dependencies = [
     "torchaudio==2.11.0",
     "nvidia-ml-py==13.590.44",
     "numpy>=2.4.0",
-    "scipy>=1.10.0",
+    # Not imported by fugue: Ray Tune needs them at runtime (its ResultGrid is
+    # a DataFrame over Arrow, and its trial loggers write TensorBoard files).
     "pandas>=2.3.0",
     "ray[tune]==2.53.0",
     "pyarrow==23.0.0",
     "tensorboardX==2.6.4",
-    "pymupdf>=1.28.0",
     # Pinned on purpose: CI installed these unpinned, so a new release could
     # turn a green PR red without anyone touching the code — which is exactly
     # what ruff 0.16 did by starting to format Python blocks inside Markdown.
@@ -67,7 +67,6 @@ dependencies = [
     # hangs has to cost a test, not the job's whole time budget.
     "pytest-xdist",
     "pytest-timeout",
-    "types-PyYAML",
 ]
 
 [project.urls]
@@ -80,10 +79,12 @@ Thesis = "https://github.com/joaquinarroyo/thesis"
 # One command. Everything runnable is a sub-command of it (see fugue/core/commands.py).
 fugue = "fugue.core.commands:main"
 
-# Plugins register extra models/datasets by declaring this entry point group.
-# See fugue/helpers/extensions.py; $FUGUE_PLUGINS does the same without installing.
+# Plugins register models, datasets, experiments and strategies by declaring
+# this entry point group in *their* pyproject; its value is imported the first
+# time a registry is read (see fugue/helpers/registry.py). $FUGUE_PLUGINS does
+# the same without installing. What a plugin imports is `fugue.api`.
 # [project.entry-points."fugue.plugins"]
-# my_models = "my_package.fugue_models"
+# my_lab = "my_lab.fugue_plugin"
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -106,11 +107,9 @@ where = ["src"]
 # rather than as source, and without this it reported 274 "missing library
 # stubs" errors against the project's own modules.
 #
-# No other data ships. The experiment catalogue is code
+# No other data ships. The demo experiments are code
 # (`fugue/helpers/experiments.py`), `registry/` holds only what a user defines
 # or measures, and `runs/` is where results land, not versioned.
-# It used to be a JSON shipped inside the package, which meant adding an
-# experiment was an edit inside an installed distribution.
 fugue = ["py.typed"]
 
 [tool.pytest.ini_options]
@@ -218,16 +217,11 @@ module = [
     "torch", "torch.*",
     "torchvision", "torchvision.*",
     "ray", "ray.*",
-    "sklearn", "sklearn.*",
     "pandas", "pandas.*",
     "numpy", "numpy.*",
-    "scipy", "scipy.*",
     "pynvml", "pynvml.*",
     "tensorboardX", "tensorboardX.*",
-    "transformers", "transformers.*",
-    "datasets", "datasets.*",
     "nvidia_ml_py", "nvidia_ml_py.*",
-    "pymupdf", "pymupdf.*",
 ]
 ignore_missing_imports = true
 

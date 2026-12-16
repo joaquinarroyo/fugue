@@ -1,6 +1,6 @@
 ---
 name: profile-ram
-description: How to profile, read, update, and validate RAM/VRAM profiles in the Tesina project. Use this skill when re-running the profiler, interpreting ram_profiles.json, checking what RAM fields each executor uses, simulating how profile changes affect computed layouts (fugue simulate), or debugging why max_parallel changed after a re-profile. Triggers on "perfilar RAM", "re-profile", "actualizar perfiles", "ram_profiles", "fugue simulate", "simular layouts", "cuánta RAM usa", or questions about executor-specific memory overhead.
+description: How to profile, read, update, and validate RAM/VRAM profiles with fugue. Use this skill when re-running the profiler, interpreting ram_profiles.json, checking what RAM fields each executor uses, simulating how profile changes affect computed layouts (fugue simulate), or debugging why max_parallel changed after a re-profile. Triggers on "perfilar RAM", "re-profile", "actualizar perfiles", "ram_profiles", "fugue simulate", "simular layouts", "cuánta RAM usa", or questions about executor-specific memory overhead.
 ---
 
 # RAM Profiling
@@ -74,7 +74,7 @@ Ray actors are pre-warmed **all at once** by Tune. When `compile=True`, all N ac
 
 ### How the estimator uses these fields (`src/fugue/strategies/base.py`)
 
-`Dispatcher.resolve_layout()` turns a complete profile into `(concurrent_units, num_workers)`; `missing_profile_fields()` is the completeness check, and the per-executor RAM field choice below is made by each executor's `ram_first()` and `ram_marginal()` (Ray overrides both).
+`Dispatcher.plan(jobs, budget)` turns a complete profile into a `Layout(units, workers)` (`src/fugue/helpers/layout.py`); `missing_profile_fields()` is the completeness check, and the per-executor RAM field choice below is made by each executor's `ram_first()` and `ram_marginal()` (Ray overrides both).
 
 | Case | Field used | Model |
 |------|-----------|-------|
@@ -98,13 +98,13 @@ Executors read every field directly from the `Registries.PROFILES` dict (`src/fu
 - `_MemSampler` at 100ms captures triton daemons even if they die before hold_queue pause
 - Returns `ram_first_mb`, `ram_marginal_mb`, `costs_mb`
 
-**`profile_ray_actor_n(cfg, gpu, n, compile_)`** — Ray base, sequential
+**`profile_actor_n(cfg, gpu, n, compile_)`** (`src/fugue/strategies/ray.py`, via its `measure` hook) — Ray base, sequential
 - Drops page cache after `ray.init` (limited effect — head keeps libs in RSS)
 - Launches actors one by one, samples MemAvailable after each
 - Used only for base (non-compiled) Ray profiles
 - Ray-first is unreliable → profiler invariant clamps `ram_mb_ray ≥ ram_mb`
 
-**`profile_ray_concurrent(cfg, gpu, n, compile_)`** — Ray compiled, concurrent
+**`profile_concurrent(cfg, gpu, n, compile_)`** (same file) — Ray compiled, concurrent
 - Launches all N actors simultaneously
 - `_MemSampler` runs during concurrent training (compilation + first epochs)
 - `ram_per_actor = (baseline − min_MemAvailable) / n`
@@ -147,7 +147,7 @@ fugue simulate                            # what today's profiles give on this b
 fugue simulate --against /tmp/new.json    # what a candidate set would change
 ```
 
-Runs the real estimator — the same `optimize_cluster_layout` the executors call
+Runs the real estimator — each parallel strategy's own `plan()`, the one a run calls
 — over both profile sets and prints `Jobs`/`Work` now, `Jobs'`/`Work'` after,
 and `dJ`, per (experiment, executor, compile). A pair missing from the candidate
 file prints `---`, not a zero: a gap in a re-profile is not an unchanged layout.
@@ -174,5 +174,5 @@ estimate is starred: it is the executor's fallback, every job at once.
 |---------|-------|-----|
 | `marginal ≈ first` for MPS | drop_caches failed (no sudo) | Run with `sudo` |
 | `marginal = 0` for all procs | Old bug: "done" sent before next proc started | Fixed in current code |
-| Ray compiled OOM despite estimate | Sequential profiler missed concurrent compile spike | Use `profile_ray_concurrent` with `--n K` |
+| Ray compiled OOM despite estimate | Sequential profiler missed concurrent compile spike | Use `profile_concurrent` (Ray's `measure` hook) with `--n K` |
 | `ram_mb_ray` anomalously low | Ray head keeps libs in RSS → invariant clamps it | Expected behavior, invariant handles it |

@@ -112,6 +112,13 @@ def register_experiment(exp_id: str, config: dict[str, Any]) -> dict[str, Any]:
     if exp_id in BUILTIN or exp_id in _REGISTERED:
         raise ValueError(f"experiment {exp_id!r} is already defined")
     _REGISTERED[exp_id] = config
+    # A catalogue already resolved (Registries.RUNS) gets it too, unless the
+    # user's experiments.json redefines the id, which wins there.
+    from fugue.helpers.registries import Registries
+
+    resolved = Registries._resolved_runs()
+    if resolved is not None:
+        resolved.setdefault(exp_id, config)
     return config
 
 

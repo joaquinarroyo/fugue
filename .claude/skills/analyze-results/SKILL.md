@@ -1,13 +1,15 @@
 ---
 name: analyze-results
-description: How to analyze and interpret experiment results in the Tesina GPU benchmark project. Use this skill when reading master CSVs, computing speedup or energy efficiency, comparing executors, filtering by GPU or experiment type, or understanding what the metrics mean. The thesis's figures and tables are generated in the thesis repository, not here.
+description: How to analyze and interpret fugue's result CSVs (the thesis campaign's included). Use this skill when reading master CSVs, computing speedup or energy efficiency, comparing executors, filtering by GPU or experiment type, or understanding what the metrics mean. The thesis's figures and tables are generated in the thesis repository, not here.
 ---
 
 # Analyzing Results
 
 ## Data Sources
 
-All results accumulate in two master CSV files under `runs/`:
+A run appends to two master CSV files under `runs/` (`$FUGUE_RUNS_DIR`). The
+thesis campaign's copies are versioned in the thesis repo, under `data/`, which
+is where to read them; this repo versions no results.
 
 | File | Granularity | Key use |
 |------|------------|---------|
@@ -27,11 +29,11 @@ optional GPU time series, which is the one artifact with more than one row per j
 | Column | Description |
 |--------|-------------|
 | `group_id` | Unique run ID (executor prefix + hash) |
-| `exp_id` | Experiment (E01–E17) |
-| `executor` | `seq`, `mp`, `ray`, `unified_model` |
+| `exp_id` | Experiment id (the thesis's E01–E17, a demo, or `adhoc`) |
+| `executor` | Strategy slug: `seq`, `mp`, `ray`, `unified_model` |
 | `compile` | Whether `torch.compile` was used (`True`/`False`) |
 | `mode` | Workload type: `ensemble`, `cv`, `hpo`, `multi_model` |
-| `size` | `small`, `medium`, `large`, `mixed` |
+| `size` | Not a tool column: the thesis's experiments record it (`small`, `medium`, `large`, `mixed`) through their `record` field |
 | `K` | Total number of jobs in the group |
 | `max_parallel` | Concurrency actually used |
 | `num_workers` | DataLoader workers per job |
@@ -48,6 +50,7 @@ optional GPU time series, which is the one artifact with more than one row per j
 | `gpu_name` | GPU the group ran on (e.g. `"Tesla T4"`, `"NVIDIA L4"`) |
 | `torch_version`, `cuda_version`, `nv_driver_version` | Stack the run used — the provenance the thesis cites |
 | `gpu_vram_total_mb`, `cpu_model`, `cpu_cores` | Rest of the execution environment |
+| `determinism` | `cudnn_benchmark` or `deterministic` (`--deterministic`); blank in rows from before the column |
 
 > **`seq` GPU util quirk**: Sequential executor monitors per-job (stored in `master_individual.csv`), not at group level. Average its individual rows per group to compare it with the others.
 

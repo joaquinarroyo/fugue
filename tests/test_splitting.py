@@ -266,3 +266,27 @@ def test_a_dataset_hiding_its_transform_is_reported() -> None:
     wrapped = torch.utils.data.Subset(base, list(range(10)))
     with pytest.warns(UserWarning):
         Splitter.resolve(wrapped, _Augmented(5, lambda x: x), SplitSpec(kind="fixed"))
+
+
+def test_a_split_kind_is_lower_cased_once_where_it_is_made() -> None:
+    """Kinds were registered as given and looked up lower-cased, so the
+    lookup and ``same_partition_as`` could disagree on "KFold" and "kfold"."""
+    spec = SplitSpec(kind="KFold", k=3)
+    assert spec.kind == "kfold"
+    assert spec.same_partition_as(SplitSpec(kind="kfold", k=3))
+    assert SplitSpec(kind="").kind == "fixed"
+
+
+def test_a_split_registered_in_capitals_is_found_lower_cased() -> None:
+    from fugue.helpers import splitting
+
+    @splitting.register_split("TailCut")
+    def _tail(dataset, spec):
+        return None, None
+
+    try:
+        assert "tailcut" in splitting.split_kinds()
+        train, val = Splitter.make_split(_ds(10), SplitSpec(kind="TAILCUT"))
+        assert train is None and val is None
+    finally:
+        splitting.SPLITS.unregister("tailcut")
