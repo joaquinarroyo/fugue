@@ -27,9 +27,11 @@ file honest when the extension surface changes.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 import torch
@@ -37,6 +39,7 @@ import torch.nn as nn
 from torch.utils.data import TensorDataset
 
 from fugue.api import (
+    Callback,
     DatasetBundle,
     Features,
     Flag,
@@ -47,6 +50,7 @@ from fugue.api import (
     Strategy,
     Trainer,
     Unit,
+    UnitOptions,
     WorkloadStrategy,
     register_dataset,
     register_model,
@@ -140,8 +144,38 @@ class LearningCurveWorkload(WorkloadStrategy):
 # here exactly as it does under the baseline.
 
 
+class EpochTimes(Callback):
+    """A measurement of the plugin's own: each job's slowest and fastest epoch.
+
+    A callback answers the events it needs — training begins and ends once,
+    each epoch begins and ends — and the trainer sends them; nothing calls it
+    by hand. Its columns reach the job's row through ``fields``.
+    """
+
+    def on_train_begin(self, trainer, state):
+        self.times: list[float] = []
+
+    def on_epoch_begin(self, trainer, state, epoch):
+        self.t0 = perf_counter()
+
+    def on_epoch_end(self, trainer, state, epoch):
+        self.times.append(perf_counter() - self.t0)
+
+    def on_train_end(self, trainer, state):
+        self.slowest, self.fastest = max(self.times), min(self.times)
+
+    def fields(self):
+        return {"epoch_slowest_s": self.slowest, "epoch_fastest_s": self.fastest}
+
+
 class ThreadsTrainer(Trainer):
-    """Overrides no step: what differs is where jobs run, not how."""
+    """Overrides no step: what differs is where jobs run, not how. It adds a
+    callback, the same way a trainer adds any measurement of its own."""
+
+    def __init__(
+        self, opts: UnitOptions | None = None, callbacks: Sequence[Callback] = ()
+    ) -> None:
+        super().__init__(opts, [EpochTimes(), *callbacks])
 
 
 # Its columns — the feature signature for the group, which slot ran each job —
@@ -154,8 +188,11 @@ class Threads(Strategy):
     slug = "threads"
     label = "Threads"
     trainer = ThreadsTrainer
-    records = ("features",)
-    records_job = ("thread_slot",)
+    # Group columns: one recorded while running, one derived from the jobs'
+    # rows in `aggregate`.
+    records = ("features", "slowest_epoch_s")
+    # Per-job columns: one set in `execute`, two from the EpochTimes callback.
+    records_job = ("thread_slot", "epoch_slowest_s", "epoch_fastest_s")
     # Its own switch, asked for as `--features ts:0`. The parser, the child
     # argv, the recorded signature and the resume check all read this.
     features = (
@@ -172,6 +209,7 @@ class Threads(Strategy):
         # How many at once was planned before the clock started: a complete
         # measured profile decides it; --max-parallel always wins; with
         # neither, everything runs at once and says what is missing.
+        # A group column known while running goes through `run.record`.
         run.record(features=self.switches.csv())
 
         def train(slot: int, unit: Unit) -> dict[str, Any]:
@@ -181,9 +219,8 @@ class Threads(Strategy):
                 else None
             )
             with torch.cuda.stream(stream) if stream else nullcontext():
-                # Trained in this thread with the strategy's trainer. No
-                # per-job device monitor: these jobs overlap, so fugue
-                # monitors the group once instead (`group_gpu_metrics`).
+                # Trained in this thread with the strategy's trainer. The jobs
+                # overlap, so the device is monitored once, for the group.
                 [row] = run.here(unit)
             # A per-job column of this strategy's own: which slot ran it.
             row["thread_slot"] = slot
@@ -191,3 +228,13 @@ class Threads(Strategy):
 
         with ThreadPoolExecutor(max_workers=max(1, run.layout.units)) as pool:
             return list(pool.map(train, range(len(units)), units))
+
+    def aggregate(self, results: list[dict[str, Any]], **group: Any) -> dict[str, Any]:
+        # A group column derived from the jobs' rows: the standard row, extended.
+        row = super().aggregate(results, **group)
+        row["slowest_epoch_s"] = max(r["epoch_slowest_s"] for r in results)
+        return row
+
+    # The group's steady memory is the largest job's by default (`group_vram`),
+    # right for threads of one process; a strategy with a process per job
+    # overrides it with the sum.

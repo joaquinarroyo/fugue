@@ -92,6 +92,11 @@ def test_the_example_executor_and_workload_run_and_record(tmp_path: Path) -> Non
     assert sorted(j["train_fraction"] for j in jobs) == ["0.25", "0.5", "0.75", "1.0"]
     # And the executor's own per-job column.
     assert sorted(j["thread_slot"] for j in jobs) == ["0", "1", "2", "3"]
+    # The columns of the plugin's callback, and the group column its
+    # aggregate derives from them.
+    slowest = [float(j["epoch_slowest_s"]) for j in jobs]
+    assert all(float(j["epoch_fastest_s"]) <= s for j, s in zip(jobs, slowest))
+    assert float(row["slowest_epoch_s"]) == max(slowest)
     # train_frac is a dimension of every split now, so it is recorded for every
     # run, plugin or not.
     assert sorted(j["train_frac"] for j in jobs) == ["0.25", "0.5", "0.75", "1.0"]

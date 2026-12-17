@@ -63,7 +63,7 @@ fugue run ─► core/parser.py   OPTIONS → argparse; validate_inputs() report
 attributes and the behaviour in methods with defaults. `src/fugue/strategies/catalog.py`
 holds one declaration per built-in, registered with `@register_strategy` in
 `STRATEGIES`: `slug` (the `executor` column and `--exec` value — a data key,
-renaming one orphans its rows), `label`, `baseline`, `process_per_job`,
+renaming one orphans its rows), `label`, `baseline`,
 `features` (its `--features` switches, as `Flag`s), `records` /
 `records_job` (its CSV columns), `teardown` / `measure` hooks, and its
 `implementation` (the subclass of it that runs it) and `trainer` by import
@@ -84,12 +84,16 @@ in `reasons`; `Strategy.load_trainer()` refuses one that does not (or explains
 a step it does not override). seq and MPS override nothing, Ray only
 `load_data`, the unified model its stacked steps.
 
-**Measurement is callbacks** (`src/fugue/training/callbacks.py`):
-`ClockCallback` (training time), `VramWindowCallback` (steady VRAM after the
-first epoch) and, when sampling, `GPUMonitorCallback`. Each puts its own
-columns in the row through `fields()`; the clock's hooks run inside every
-other callback's, so an observer's work stays out of the time. The unified
-model's loops fire the same hooks. A group runs through one fixed sequence,
+**Measurement is callbacks** (`src/fugue/training/callbacks.py`), one
+interface of four events (`on_train_begin`, `on_epoch_begin`, `on_epoch_end`,
+`on_train_end`) plus `fields()` for the row. fugue's own are
+`ClockCallback` (training time), `VramWindowCallback` (steady VRAM, epochs
+after the first) and, for seq's trainer, `GPUMonitorCallback`; they sit in
+`Trainer.measures`, and `Trainer.notify` runs them innermost (after every other
+callback on a begin event, before on an end event), so an observer's work
+stays out of the time. The unified model's loop sends the same events, one
+epoch per round. The group row's steady VRAM combines as the strategy's
+`group_vram()` says (the largest by default; the sum for a process per job). A group runs through one fixed sequence,
 `run_group()` (`src/fugue/strategies/base.py`): `start()`, the plan (once,
 lazily, through `RunContext.plan()`), the group's `GroupClock`, `execute()`,
 `stop()` whatever happened, then `aggregate()`. A strategy written as `execute()`
@@ -183,7 +187,7 @@ not compare them.
 The default `plan()` calls `optimize_cluster_layout()`: over every feasible
 DataLoader worker count it calls `estimate_max_parallel()` and keeps the most
 parallel jobs, then the most workers. What applies is the strategy's to
-declare in `src/fugue/strategies/base.py`: `process_vram_field[_compiled]`,
+declare in `src/fugue/strategies/base.py`: `process_field()`,
 `required_pair_fields()`, `required_host_fields()`, `group_ram_mb()` /
 `group_vram_mb()` (paid once per group), `ram_first()` / `ram_marginal()`, and
 `missing_profile_fields()`, the single completeness check.

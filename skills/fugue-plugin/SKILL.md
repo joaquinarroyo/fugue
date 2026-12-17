@@ -159,8 +159,52 @@ class Mine(Strategy):
   module makes `fugue list` pay for it. To avoid that, declare the strategy in
   a light module and name the subclass that runs it in `implementation`
   (`"my_lab.mine_impl:MineImpl"`), as the built-ins do.
-- `process_per_job`, `teardown` (release the GPU after a killed cell) and
-  `measure` (profile what the strategy costs beyond its jobs) are optional.
+- `teardown` (release the GPU after a killed cell) and `measure` (profile
+  what the strategy costs beyond its jobs) are optional.
+
+### Columns and measurements
+
+fugue times the group, monitors the device and builds both rows; a strategy
+adds to them, it does not redo them.
+
+- **Group column known while running** (a scheduler, a count):
+  `run.record(col=value)`, declared in `records`.
+- **Group column derived from the jobs' rows**: extend the standard row.
+
+  ```python
+  def aggregate(self, results, **group):
+      row = super().aggregate(results, **group)
+      row["slowest_epoch_s"] = max(r["epoch_slowest_s"] for r in results)
+      return row
+  ```
+- **How the group's steady VRAM combines**: `group_vram(per_job, units)`, a
+  classmethod; the largest job by default (one process trains them all),
+  the sum of the `units` largest for a process per job (`mp`, `ray`).
+- **Per-job measurement**: a `Callback` the trainer is given. It answers the
+  events it needs — `on_train_begin` and `on_train_end` once,
+  `on_epoch_begin` and `on_epoch_end` around each epoch — and returns its
+  columns from `fields()`, declared in `records_job`. The trainer sends the
+  events; fugue's own clock and memory window always run innermost, so
+  whatever a callback does stays out of the measured time.
+
+  ```python
+  from time import perf_counter
+  from fugue.api import Callback, Trainer
+
+  class EpochTimes(Callback):
+      def on_train_begin(self, trainer, state):  self.times = []
+      def on_epoch_begin(self, trainer, state, epoch):  self.t0 = perf_counter()
+      def on_epoch_end(self, trainer, state, epoch):
+          self.times.append(perf_counter() - self.t0)
+      def on_train_end(self, trainer, state):
+          self.slowest, self.fastest = max(self.times), min(self.times)
+      def fields(self):
+          return {"epoch_slowest_s": self.slowest, "epoch_fastest_s": self.fastest}
+
+  class MyTrainer(Trainer):
+      def __init__(self, opts=None, callbacks=()):
+          super().__init__(opts, [EpochTimes(), *callbacks])
+  ```
 
 ## Workload types, splits, tasks, optimizers
 
