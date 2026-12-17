@@ -123,8 +123,8 @@ def test_the_recorded_campaign_still_parses_under_the_new_schema() -> None:
 
 
 def test_a_strategy_that_combines_its_jobs_differently_overrides_aggregate() -> None:
-    """``finish`` hands the group row to ``aggregate``; overriding it is the
-    whole of what a strategy does to combine its jobs another way."""
+    """The framework hands the group row to ``aggregate``; overriding it is
+    the whole of what a strategy does to combine its jobs another way."""
     from fugue.strategies.sequential import SequentialStrategy
 
     class Medians(SequentialStrategy):
@@ -132,6 +132,8 @@ def test_a_strategy_that_combines_its_jobs_differently_overrides_aggregate() -> 
             row = super().aggregate(results, **kwargs)
             return {**row, "T_group": 42.0}
 
-    row = Medians().finish([], [], T_group=1.0, workers=0)
+    row = Medians().aggregate(
+        [], T_group=1.0, K=0, gpu_group={}, units=None, workers=0, group_id="g"
+    )
     assert row["T_group"] == 42.0
     assert row["group_id"]

@@ -358,7 +358,7 @@ def test_the_prediction_is_the_layout_that_runs(
         return []
 
     monkeypatch.setattr(UnifiedModelStrategy, "execute", capture)
-    monkeypatch.setattr(UnifiedModelStrategy, "finish", lambda self, *a, **k: {})
+    monkeypatch.setattr(UnifiedModelStrategy, "aggregate", lambda self, *a, **k: {})
     jobs = [
         dataclasses.replace(j, split=SplitSpec(kind=kind, split_id=i, k=5))
         for i, j in enumerate(_jobs(5))

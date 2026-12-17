@@ -100,7 +100,7 @@ def test_build_passes_only_what_the_executor_declares(scratch_registry) -> None:
 
     seen: dict[str, object] = {}
 
-    class ToyDispatcher(Strategy):
+    class ToyImpl(Strategy):
         def __init__(self, **kwargs):
             seen.update(kwargs)
             super().__init__(
@@ -112,7 +112,7 @@ def test_build_passes_only_what_the_executor_declares(scratch_registry) -> None:
     class Toy(reg.Strategy):
         slug = "toy"
         label = "Toy"
-        implementation = ToyDispatcher
+        implementation = ToyImpl
         trainer = "fugue.strategies.sequential:SequentialTrainer"
 
     from fugue.core.options import RunOptions

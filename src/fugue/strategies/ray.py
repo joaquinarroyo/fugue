@@ -32,7 +32,6 @@ from fugue.strategies.base import RunContext
 from fugue.training.callbacks import Callback
 from fugue.training.trainer import (
     CachingTrainer,
-    JobSpec,
     JobState,
     Trainer,
     Unit,
@@ -244,24 +243,16 @@ class RayStrategy(catalog.Ray):
         return float(host["ram_ray_head_mb"])
 
     def _execute_tasks(
-        self,
-        jobs: list[JobSpec],
-        gpu_index: int,
-        seed: int,
-        effective_nw: int,
-        eff_parallel: int,
+        self, units: list[Unit], opts: UnitOptions, eff_parallel: int
     ) -> list[dict[str, Any]]:
         """Independent jobs: eff_parallel actors keep the CUDA context and the
         dataset across the jobs each is handed, so neither is paid per job."""
         import ray
         from ray.util import ActorPool
 
-        units = [Unit.of(job, seed + i) for i, job in enumerate(jobs)]
-        # The actor is the strategy's trainer itself, looked up by slug so a
-        # variant registered on this strategy trains with its own.
-        from fugue.strategies.catalog import get_strategy
-
-        trainer_cls = get_strategy(self.slug).load_trainer()
+        # The actor is the strategy's trainer itself: a variant registered on
+        # this strategy's implementation trains with its own.
+        trainer_cls = type(self).load_trainer()
         RemoteActor = ray.remote(trainer_cls).options(
             num_gpus=1.0 / eff_parallel, num_cpus=0.5
         )
@@ -269,8 +260,8 @@ class RayStrategy(catalog.Ray):
         # job that needs it. For homogeneous workloads the single dataset is
         # loaded when the actor starts — inside the group's clock, which is
         # already running when the actors are created.
+        jobs = [unit.job for unit in units]
         prewarm_ds = None if RayStrategy._is_heterogeneous(jobs) else jobs[0].dataset
-        opts = UnitOptions(gpu_index=gpu_index, num_workers=effective_nw)
         actors = [RemoteActor.remote(opts, prewarm_ds) for _ in range(eff_parallel)]
         pool = ActorPool(actors)
         try:
@@ -334,10 +325,8 @@ class RayStrategy(catalog.Ray):
 
     def _execute_hpo(
         self,
-        jobs: list[JobSpec],
-        gpu_index: int,
-        seed: int,
-        effective_nw: int,
+        units: list[Unit],
+        opts: UnitOptions,
         eff_parallel: int,
         scheduler: str = "fifo",
     ) -> list[dict[str, Any]]:
@@ -351,14 +340,12 @@ class RayStrategy(catalog.Ray):
         """
         from ray import tune
 
-        max_epochs = jobs[0].epochs
+        max_epochs = units[0].job.epochs
         # Never longer than the run itself: ASHA asserts grace_period <= max_t,
         # and a one-epoch sweep asked for two. Unreachable while experiments
         # came only from the registry, where every sweep trains for at least
         # five — `--epochs 1` on the command line is what made it possible.
         grace_period = min(max_epochs, max(2, max_epochs // 2))
-        units = [Unit.of(job, seed + i).to_dict() for i, job in enumerate(jobs)]
-        opts = UnitOptions(gpu_index=gpu_index, num_workers=effective_nw)
 
         tune_scheduler = self._make_tune_scheduler(scheduler, max_epochs, grace_period)
 
@@ -368,7 +355,7 @@ class RayStrategy(catalog.Ray):
                 resources={"gpu": 1.0 / eff_parallel, "cpu": 0.5},
             ),
             param_space={
-                "unit": tune.grid_search(units),
+                "unit": tune.grid_search([unit.to_dict() for unit in units]),
                 "opts": dataclasses.asdict(opts),
                 # Only a scheduler that prunes reads the per-epoch validation.
                 # FIFO lets every trial finish, so its trials evaluate once at
@@ -395,7 +382,7 @@ class RayStrategy(catalog.Ray):
         # runtime (the delegate is a plain list, and its IndexError ends the
         # loop) and invisible to mypy, which does not implement that fallback.
         return [
-            self._build_result_from_tune(r, gpu_index)
+            self._build_result_from_tune(r, opts.gpu_index)
             for r in result_grid  # type: ignore[attr-defined]
         ]
 
@@ -493,28 +480,18 @@ class RayStrategy(catalog.Ray):
     def execute(self, units: list[Unit], run: RunContext) -> list[dict[str, Any]]:
         """The Tune path or the ActorPool one, depending on whether the
         workload's jobs are trials of a single search."""
-        jobs = [unit.job for unit in units]
-        eff_parallel, effective_nw = run.layout.units, run.layout.workers
-        if eff_parallel < len(jobs):
-            print(f"  [INFO] {len(jobs)} jobs, max_parallel={eff_parallel}")
+        eff_parallel, opts = run.layout.units, run.unit_options()
+        if eff_parallel < len(units):
+            print(f"  [INFO] {len(units)} jobs, max_parallel={eff_parallel}")
 
         scheduled = run.workload is not None and run.workload.uses_trial_scheduler
-        # Declared in this executor's spec as ``records``; only a run that
-        # schedules trials has one to report.
+        # Declared in this strategy's ``records``; only a run that schedules
+        # trials has one to report.
         run.record(scheduler=self._scheduler if scheduled else None)
         if scheduled:
             print(f"  [ray] scheduler={self._scheduler}")
-            return self._execute_hpo(
-                jobs,
-                run.gpu_index,
-                run.seed,
-                effective_nw,
-                eff_parallel,
-                self._scheduler,
-            )
-        return self._execute_tasks(
-            jobs, run.gpu_index, run.seed, effective_nw, eff_parallel
-        )
+            return self._execute_hpo(units, opts, eff_parallel, self._scheduler)
+        return self._execute_tasks(units, opts, eff_parallel)
 
     def stop(self, run: RunContext) -> None:
         """Ray down, and its session and Tune directories removed."""

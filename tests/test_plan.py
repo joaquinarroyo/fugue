@@ -115,7 +115,7 @@ def scratch_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_a_plugin_parallel_strategy_is_simulated(scratch_catalog: None) -> None:
     from fugue.strategies.base import Strategy
 
-    class HalfDispatcher(Strategy):
+    class HalfImpl(Strategy):
         """Runs half the jobs at once, whatever the budget."""
 
         def plan(self, jobs, budget, *, verbose=True):
@@ -126,7 +126,7 @@ def test_a_plugin_parallel_strategy_is_simulated(scratch_catalog: None) -> None:
         slug = "half_for_test"
         label = "Half"
         parallel = True
-        implementation = HalfDispatcher
+        implementation = HalfImpl
         trainer = "fugue.strategies.sequential:SequentialTrainer"
 
     rows = sim.compare(

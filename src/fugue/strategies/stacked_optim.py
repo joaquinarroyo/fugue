@@ -355,14 +355,7 @@ def stacked_builder(name: str) -> Any:
     from fugue.strategies.catalog import UnifiedModel
 
     get_optimizer(name)  # an unknown name fails as it does everywhere else
-    try:
-        return UnifiedModel.stacked_optimizers.get(name)
-    except ValueError:
-        raise ValueError(
-            f"optimizer {name!r} has no stacked implementation, so the unified "
-            "model cannot train K sub-models with it. Use another strategy, or "
-            "register one in UnifiedModel.stacked_optimizers."
-        ) from None
+    return UnifiedModel.stacked_optimizers.get(name)
 
 
 def build_stacked_sgd(*, params, lr, vec, kwargs_per_job, **_) -> torch.optim.Optimizer:

@@ -92,7 +92,7 @@ other callback's, so an observer's work stays out of the time. The unified
 model's loops fire the same hooks. A group runs through one fixed sequence,
 `run_group()` (`src/fugue/strategies/base.py`): `start()`, the plan (once,
 lazily, through `RunContext.plan()`), the group's `GroupClock`, `execute()`,
-`stop()` whatever happened, then `finish()`. A strategy written as `execute()`
+`stop()` whatever happened, then `aggregate()`. A strategy written as `execute()`
 gets the clock, the plan and the group row from it. Ray plans in `start()`
 before `ray.init`, so the head's RAM is charged once, from the profile; mp
 plans after its MPS server is up and runs its units through
@@ -141,7 +141,7 @@ core/cli.py                   # ExperimentRunner
 core/campaign.py              # The matrix: expand, resume, retries, watchdog
 core/workloads.py             # Workload registry + the four built-in workloads
 strategies/catalog.py         # built-in declarations + STRATEGIES; build_strategy(). Torch-free
-strategies/base.py            # Strategy, RunContext, run_group(): start → plan → clock → execute → stop → finish. Torch-free
+strategies/base.py            # Strategy, RunContext, run_group(): start → plan → clock → execute → stop → aggregate. Torch-free
 strategies/sequential.py      # The baseline
 strategies/mps.py             # MPS clients (+ MPSManager, the daemon and its teardown)
 strategies/ray.py             # Ray actors and Tune trials (+ the head-node measure hook, Ray-only helpers)

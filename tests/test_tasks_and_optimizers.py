@@ -58,7 +58,9 @@ def test_an_optimizer_without_a_stacked_form_says_so(monkeypatch) -> None:
 
     spec = OptimizerSpec(slug="toy", build=cast(Any, lambda params, lr, **kw: None))
     monkeypatch.setitem(OPTIMIZERS._entries, "toy", spec)
-    with pytest.raises(ValueError, match="no stacked implementation"):
+    with pytest.raises(
+        ValueError, match="unknown stacked optimizer 'toy'.*cannot train K sub-models"
+    ):
         stacked_builder("toy")
 
 

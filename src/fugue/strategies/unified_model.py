@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import dataclasses
 import gc
+import itertools
 import math
 import os
 import subprocess
@@ -171,8 +172,10 @@ class UnifiedModelStrategy(catalog.UnifiedModel):
                     f"{min(chunk, K)}/{K} sub-models at once, "
                     f"without a memory check."
                 )
-            for i in range(0, K, chunk):
-                parts.append(LayoutPart(tuple(jobs[i : i + chunk]), workers))
+            parts = [
+                LayoutPart(b, workers)
+                for b in itertools.batched(jobs, chunk, strict=False)
+            ]
             return _layout_of(parts, missing=tuple(missing))
 
         if self._max_parallel is not None:
@@ -183,12 +186,11 @@ class UnifiedModelStrategy(catalog.UnifiedModel):
             chunk = self._max_parallel
             if verbose:
                 print(f"  [unified_model] --max-parallel={chunk}: chunking {K} jobs")
-            for i in range(0, K, chunk):
-                sub = jobs[i : i + chunk]
+            for sub in itertools.batched(jobs, chunk, strict=False):
                 workers = self._process_workers(
-                    sub, budget, _loaders_in(sub), verbose=verbose
+                    list(sub), budget, _loaders_in(list(sub)), verbose=verbose
                 )
-                parts.append(LayoutPart(tuple(sub), workers))
+                parts.append(LayoutPart(sub, workers))
             return _layout_of(parts)
 
         # One process for every bucket if they fit, the tensors of all K
@@ -222,12 +224,11 @@ class UnifiedModelStrategy(catalog.UnifiedModel):
                     f"after another, in groups of at most {group_sizes}"
                 )
             for b, size in zip(buckets, group_sizes, strict=True):
-                for i in range(0, len(b), size):
-                    part = b[i : i + size]
+                for part in itertools.batched(b, size, strict=False):
                     workers = self._process_workers(
-                        part, budget, loader_count(part), verbose=verbose
+                        list(part), budget, loader_count(list(part)), verbose=verbose
                     )
-                    parts.append(LayoutPart(tuple(part), workers))
+                    parts.append(LayoutPart(part, workers))
         return _layout_of(parts)
 
     @classmethod
@@ -297,14 +298,10 @@ class UnifiedModelStrategy(catalog.UnifiedModel):
         # under CUDA Graph capture): the trainers run these and the column
         # records them, so what is recorded is what ran.
         features = _as_run(self._features, bool(units[0].jobs[0].compile))
-        run.record(
-            # Sub-models, not jobs: a bucket trains several at once.
-            K=len(units),
-            # Which extensions were on, so a later read can compare full
-            # against baseline against one-feature runs without the flags that
-            # produced them. Declared in this strategy's spec as ``records``.
-            features=features.csv(),
-        )
+        # Which extensions were on, so a later read can compare full against
+        # baseline against one-feature runs without the flags that produced
+        # them. Declared in this strategy's spec as ``records``.
+        run.record(features=features.csv())
         results: list[dict[str, Any]] = []
         for part in run.layout.parts:
             # The part's units: one per bucket of homogeneous jobs.

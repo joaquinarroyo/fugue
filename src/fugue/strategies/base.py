@@ -10,12 +10,9 @@ take down what the strategy owns, and sum the group up.
 from __future__ import annotations
 
 import gc
-import multiprocessing as mp
-import queue as _queue
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from multiprocessing.process import BaseProcess
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from fugue.core.options import Features, Flag
@@ -32,6 +29,9 @@ from fugue.helpers.registry import resolve
 from fugue.helpers.safety import DEFAULT_SAFETY
 
 if TYPE_CHECKING:
+    import multiprocessing as mp
+    from multiprocessing.process import BaseProcess
+
     from fugue.core.options import RunOptions
     from fugue.core.workloads import WorkloadStrategy
     from fugue.training.trainer import JobSpec, Trainer, Unit, UnitOptions
@@ -225,7 +225,7 @@ class RunContext:
         values: dict[str, Any] = {
             "gpu_index": self.gpu_index,
             "num_workers": self.workers,
-            "monitor_gpu": not _spec_of(self.strategy.slug).group_gpu_metrics,
+            "monitor_gpu": not self.strategy.group_gpu_metrics,
         }
         values.update(overrides)
         return UnitOptions(**values)
@@ -251,6 +251,9 @@ class RunContext:
             RuntimeError: when a job did not come back — its child raised, or
                 died without reporting (OOM killer, segfault).
         """
+        import multiprocessing as mp
+        import queue as _queue
+
         K = len(units)
         slots = self.layout.units
         opts = self.unit_options()
@@ -406,15 +409,21 @@ def run_group(
             # Even if the clock fails to stop: what start() brought up (a
             # daemon, a compute mode) must not outlive the group.
             strategy.stop(run)
-    parallel = _spec_of(strategy.slug).parallel
-    return results, strategy.finish(
-        jobs,
+    first = jobs[0] if jobs else None
+    return results, strategy.aggregate(
         results,
         T_group=group.T_group,
-        workers=layout.workers,
-        units=layout.units if parallel else None,
+        K=len(jobs),
         gpu_group=group.summary(),
+        # Concurrent units mean nothing for a strategy that runs one at a time.
+        units=layout.units if strategy.parallel else None,
+        workers=layout.workers,
         group_id=run.group_id,
+        compile=first.compile if first else False,
+        compile_mode=(
+            recorded_compile_mode(first.compile, first.compile_mode) if first else ""
+        ),
+        drop_last=first.drop_last if first else "",
         **run._recorded,
     )
 
@@ -696,63 +705,6 @@ class Strategy:
         """Take down what :meth:`start` brought up. Nothing by default; called
         whatever happened before it, once the clock has stopped."""
 
-    def finish(
-        self,
-        jobs: list[JobSpec],
-        results: list[dict[str, Any]],
-        *,
-        T_group: float,
-        workers: int,
-        units: int | None = None,
-        gpu_group: dict[str, Any] | None = None,
-        K: int | None = None,
-        group_id: str | None = None,
-        **recorded: Any,
-    ) -> dict[str, Any]:
-        """The group row for this run. Pass what only this executor knows.
-
-        Everything else is already here: the id, the slug the run is recorded
-        under, how many jobs there were and whether they compiled come from
-        ``self`` and ``jobs``, and the totals from ``results``. Every executor
-        used to spell those four out at the call site, identically, which is
-        four chances each to pass the wrong one — and the reason writing an
-        executor started by reading somebody else's.
-
-        Args:
-            jobs: what was asked for. Supplies K and the compile flag.
-            results: what came back, one dict per job.
-            T_group: wall-clock for the group. *Where* the clock starts stays
-                the executor's decision — it is a measurement boundary, not
-                bookkeeping — so it is passed rather than taken here.
-            workers: DataLoader workers per unit, as actually used.
-            units: concurrent units, as actually used. Left out by an executor
-                that runs one job at a time, where the column has no meaning.
-            gpu_group: group-level GPU metrics, for executors that sample the
-                device once for the whole group instead of per job.
-            K: how many units the group represents, when that is not
-                ``len(jobs)`` — the unified model counts sub-models.
-            group_id: the id, when the executor minted it earlier for its own
-                logs. One is minted here otherwise.
-            **recorded: this executor's own columns, as declared in its spec.
-        """
-        return self.aggregate(
-            results,
-            T_group=T_group,
-            K=len(jobs) if K is None else K,
-            gpu_group=gpu_group or {},
-            units=units,
-            workers=workers,
-            group_id=group_id or self.new_group_id(),
-            compile=jobs[0].compile if jobs else False,
-            compile_mode=(
-                recorded_compile_mode(jobs[0].compile, jobs[0].compile_mode)
-                if jobs
-                else ""
-            ),
-            drop_last=jobs[0].drop_last if jobs else "",
-            **recorded,
-        )
-
     def aggregate(
         self,
         results: list[dict[str, Any]],
@@ -782,7 +734,7 @@ class Strategy:
         it onto the returned dict afterwards.
         """
         executor = self.slug
-        declared = set(_spec_of(executor).records)
+        declared = set(self.records)
         unknown = set(recorded) - declared
         if unknown:
             # A named parameter caught this before: `schedular="asha"` now

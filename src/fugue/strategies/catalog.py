@@ -254,7 +254,9 @@ class UnifiedModel(Strategy):
     #: ``strategies/stacked_optim.py``). Built-ins by import path, so reading
     #: it costs no torch.
     stacked_optimizers: ClassVar[Registry[Callable[..., Any]]] = Registry(
-        "stacked optimizer"
+        "stacked optimizer",
+        hint="The unified model cannot train K sub-models with it: use another "
+        "strategy, or register one in UnifiedModel.stacked_optimizers.",
     )
 
     @classmethod
