@@ -30,7 +30,7 @@ from fugue.strategies import get_strategy
 if TYPE_CHECKING:
     from fugue.core.options import RunOptions
     from fugue.core.workloads import WorkloadStrategy
-    from fugue.strategies import Dispatcher
+    from fugue.strategies import Strategy
 
 # ── Suppress noisy warnings ──────────────────────────────────────────
 # NumPy 2.4: torchvision CIFAR pickle loader calls dtype(align=0) instead of align=False
@@ -49,13 +49,13 @@ warnings.filterwarnings(
 
 
 class ExperimentRunner:
-    """Runs one cell: the workload generates the jobs, the strategy's
-    dispatcher trains them, and the rows are written here."""
+    """Runs one cell: the workload generates the jobs, the strategy runs
+    them, and the rows are written here."""
 
     def __init__(self):
         """Initialize the experiment runner with no strategies set."""
         self._workload_strategy: WorkloadStrategy | None = None
-        self._dispatcher: Dispatcher | None = None
+        self._strategy: Strategy | None = None
         self._exp_config: dict[str, Any] = dict()
         self._exp_id: str | None = None
         self._mode: str | None = None
@@ -69,9 +69,9 @@ class ExperimentRunner:
         """
         self._workload_strategy = strategy
 
-    def set_dispatcher(self, strategy: Dispatcher):
-        """Set the dispatcher of the strategy the cell runs under."""
-        self._dispatcher = strategy
+    def set_strategy(self, strategy: Strategy):
+        """Set the strategy the cell runs under."""
+        self._strategy = strategy
 
     def configure_experiment(self, exp_id: str):
         """
@@ -118,7 +118,7 @@ class ExperimentRunner:
         seed: int,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """
-        Execute jobs with the configured strategy's dispatcher.
+        Execute jobs with the configured strategy.
 
         Args:
             jobs: List of JobSpec instances
@@ -129,12 +129,12 @@ class ExperimentRunner:
             Tuple of (results list, group_metrics dict)
 
         Raises:
-            RuntimeError: If no dispatcher is set
+            RuntimeError: If no strategy is set
         """
-        if self._dispatcher is None:
-            raise RuntimeError("Dispatcher not set. Call set_dispatcher() first.")
+        if self._strategy is None:
+            raise RuntimeError("Strategy not set. Call set_strategy() first.")
 
-        return self._dispatcher.dispatch(
+        return self._strategy.dispatch(
             jobs=jobs,
             gpu_index=gpu_index,
             seed=seed,
@@ -189,7 +189,7 @@ class ExperimentRunner:
         Returns:
             Tuple of (results list, group_metrics dict)
         """
-        from fugue.strategies import build_dispatcher
+        from fugue.strategies import build_strategy
 
         exp_id, executor_name = opts.exp, opts.executor
         Registries.use_gpu(opts.gpu)
@@ -200,7 +200,7 @@ class ExperimentRunner:
         # Both strategies come from their registry: which workload types and
         # which executors exist is not knowledge this function should carry.
         self.set_workload_strategy(build_workload(self._mode))
-        self.set_dispatcher(build_dispatcher(executor_name, opts))
+        self.set_strategy(build_strategy(executor_name, opts))
 
         # Cold TorchInductor cache per invocation. Each benchmark run measures
         # torch.compile warmup from scratch, so repeated runs are comparable and

@@ -1,4 +1,4 @@
-"""Tests for RayDispatcher's scheduling decisions, with the cluster mocked out.
+"""Tests for RayStrategy's scheduling decisions, with the cluster mocked out.
 
 Ray itself needs a GPU host, but what decides how many trials run at once is
 plain arithmetic over the profile: one process per trial, each charged its
@@ -25,7 +25,7 @@ from fugue.helpers.layout import (
 )
 from fugue.helpers.registries import Registries
 from fugue.helpers.splitting import SplitSpec
-from fugue.strategies.ray import RayDispatcher
+from fugue.strategies.ray import RayStrategy
 from fugue.training.trainer import JobSpec
 
 
@@ -68,7 +68,7 @@ HOST = {"ram_worker_mb": 200.0, "ram_ray_head_mb": 500.0}
 BUDGET = Budget(HardwareBudget(cpus=8, ram_mb=None, vram_mb=None))
 
 
-def _plan(dispatcher: RayDispatcher, jobs: list[JobSpec]) -> tuple[int, int]:
+def _plan(dispatcher: RayStrategy, jobs: list[JobSpec]) -> tuple[int, int]:
     layout = dispatcher.plan(jobs, BUDGET)
     return layout.units, layout.workers
 
@@ -100,7 +100,7 @@ def test_layout_is_estimated_in_one_pass_capped_at_k(
 ) -> None:
     """Each actor's runtime is inside ``ram_mb_ray``, so nothing depends on a
     preliminary actor count: one pass, capped at the trial count."""
-    _plan(RayDispatcher(), [_job()] * 3)
+    _plan(RayStrategy(), [_job()] * 3)
     assert len(layouts) == 1
     assert layouts[0]["max_jobs"] == 3
 
@@ -110,7 +110,7 @@ def test_only_the_head_is_charged_once(
 ) -> None:
     """The head comes from the profile; no per-actor runtime on top, which
     ``ram_mb_ray`` already holds."""
-    _plan(RayDispatcher(), [_job()] * 6)
+    _plan(RayStrategy(), [_job()] * 6)
     assert layouts[0]["cost"].fixed_ram_mb == pytest.approx(500.0)
     assert layouts[0]["cost"].fixed_vram_mb == 0.0
 
@@ -118,7 +118,7 @@ def test_only_the_head_is_charged_once(
 def test_ray_charges_each_actor_its_own_process_vram(
     profiles: None, layouts: list[dict[str, Any]]
 ) -> None:
-    _plan(RayDispatcher(), [_job()] * 6)
+    _plan(RayStrategy(), [_job()] * 6)
     assert layouts[0]["cost"].process_vram_mb == pytest.approx(140.0)
     assert layouts[0]["cost"].worker_ram_mb == pytest.approx(200.0)
 
@@ -131,14 +131,14 @@ def test_a_compiled_run_reads_the_compiled_process_field(
     }
     monkeypatch.setattr(Registries, "_profiles", compiled, raising=False)
     monkeypatch.setattr(Registries, "_host_profile", HOST, raising=False)
-    _plan(RayDispatcher(), [_job(compile_=True)] * 2)
+    _plan(RayStrategy(), [_job(compile_=True)] * 2)
     assert layouts[0]["cost"].process_vram_mb == pytest.approx(300.0)
 
 
 def test_homogeneous_jobs_use_their_single_profile(
     profiles: None, layouts: list[dict[str, Any]]
 ) -> None:
-    _plan(RayDispatcher(), [_job()] * 2)
+    _plan(RayStrategy(), [_job()] * 2)
     assert layouts[0]["vram_mb"] == pytest.approx(200.0)
     assert layouts[0]["cost"].ram_mb == pytest.approx(800.0)  # the ray-specific figure
 
@@ -147,7 +147,7 @@ def test_homogeneous_jobs_use_their_single_profile(
 
 
 def test_ray_needs_its_host_fields(monkeypatch: pytest.MonkeyPatch) -> None:
-    missing = RayDispatcher.missing_profile_fields(
+    missing = RayStrategy.missing_profile_fields(
         {"resnet18__cifar10": PROFILES["resnet18__cifar10"]},
         {"ram_worker_mb": 200.0},
     )
@@ -155,7 +155,7 @@ def test_ray_needs_its_host_fields(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_a_compiled_run_without_the_compiled_field_is_incomplete() -> None:
-    missing = RayDispatcher.missing_profile_fields(
+    missing = RayStrategy.missing_profile_fields(
         {"resnet18__cifar10": PROFILES["resnet18__cifar10"]}, HOST, compiled=True
     )
     assert missing == ["resnet18__cifar10.vram_process_compiled_mb"]
@@ -172,7 +172,7 @@ def test_without_the_head_figure_every_trial_runs(
     monkeypatch.setattr(
         Registries, "_host_profile", {"ram_worker_mb": 200.0}, raising=False
     )
-    eff, _ = _plan(RayDispatcher(), [_job()] * 6)
+    eff, _ = _plan(RayStrategy(), [_job()] * 6)
     assert eff == 6
     assert layouts == []
     assert "_host.ram_ray_head_mb" in capsys.readouterr().out
@@ -187,7 +187,7 @@ def test_heterogeneous_jobs_are_sized_by_the_heaviest_member(
     """Slots are uniform, so the biggest model sets the cost. Averaging would
     let the scheduler open a slot the ResNet-50 job cannot fit in."""
     jobs = [_job(), _job("resnet50", "cifar100")]
-    _plan(RayDispatcher(), jobs)
+    _plan(RayStrategy(), jobs)
     assert layouts[0]["vram_mb"] == pytest.approx(900.0)
     assert layouts[0]["cost"].ram_mb == pytest.approx(1800.0)
     assert layouts[0]["cost"].process_vram_mb == pytest.approx(160.0)
@@ -197,7 +197,7 @@ def test_heterogeneous_marginal_is_the_largest_when_all_are_known(
     profiles: None, layouts: list[dict[str, Any]]
 ) -> None:
     jobs = [_job(), _job("resnet50", "cifar100")]
-    _plan(RayDispatcher(), jobs)
+    _plan(RayStrategy(), jobs)
     assert layouts[0]["cost"].ram_marginal_mb == pytest.approx(900.0)
 
 
@@ -218,13 +218,13 @@ def test_a_single_unknown_marginal_disables_the_two_value_model(
     monkeypatch.setattr(Registries, "_profiles", partial, raising=False)
     monkeypatch.setattr(Registries, "_host_profile", HOST, raising=False)
     jobs = [_job(), _job("resnet50", "cifar100")]
-    _plan(RayDispatcher(), jobs)
+    _plan(RayStrategy(), jobs)
     assert layouts[0]["cost"].ram_marginal_mb is None
 
 
 def test_heterogeneity_is_detected_from_model_and_dataset() -> None:
-    assert RayDispatcher._is_heterogeneous([_job(), _job("resnet50", "cifar100")])
-    assert not RayDispatcher._is_heterogeneous([_job(), _job()])
+    assert RayStrategy._is_heterogeneous([_job(), _job("resnet50", "cifar100")])
+    assert not RayStrategy._is_heterogeneous([_job(), _job()])
 
 
 # ── Pinned DataLoader workers ────────────────────────────────────────────────
@@ -285,7 +285,7 @@ def test_without_a_pin_the_layout_is_still_the_joint_optimum(
     profiles: None, layouts: list[dict[str, Any]]
 ) -> None:
     """Without a pin, one joint optimisation and no re-estimation."""
-    eff, nw = _plan(RayDispatcher(), [_job()] * 6)
+    eff, nw = _plan(RayStrategy(), [_job()] * 6)
     assert (eff, nw) == (4, 2)
     assert len(layouts) == 1
 
@@ -293,7 +293,7 @@ def test_without_a_pin_the_layout_is_still_the_joint_optimum(
 def test_user_overrides_win_over_the_estimate(
     profiles: None, layouts: list[dict[str, Any]]
 ) -> None:
-    eff, _ = _plan(RayDispatcher(max_parallel=6), [_job()] * 6)
+    eff, _ = _plan(RayStrategy(max_parallel=6), [_job()] * 6)
     assert eff == 6
 
 
@@ -307,9 +307,9 @@ def test_the_grace_period_never_outlasts_the_run() -> None:
     is what made it possible, and it died on a real GPU rather than here."""
     import inspect
 
-    from fugue.strategies.ray import RayDispatcher
+    from fugue.strategies.ray import RayStrategy
 
-    src = inspect.getsource(RayDispatcher._execute_hpo)
+    src = inspect.getsource(RayStrategy._execute_hpo)
     assert "min(max_epochs, max(2, max_epochs // 2))" in src
 
     for epochs in (1, 2, 3, 10):
@@ -319,10 +319,10 @@ def test_the_grace_period_never_outlasts_the_run() -> None:
 
 def test_asha_accepts_the_grace_period_for_a_one_epoch_sweep() -> None:
     pytest.importorskip("ray.tune")
-    from fugue.strategies.ray import RayDispatcher
+    from fugue.strategies.ray import RayStrategy
 
     # The call that raised: max_t=1 with the old grace period of 2.
-    scheduler = RayDispatcher._make_tune_scheduler("asha", 1, min(1, max(2, 0)))
+    scheduler = RayStrategy._make_tune_scheduler("asha", 1, min(1, max(2, 0)))
     assert scheduler is not None
 
 
@@ -331,6 +331,6 @@ def test_every_declared_scheduler_can_be_built() -> None:
     from fugue.strategies import get_strategy
 
     for name in get_strategy("ray").options["scheduler"]:
-        assert RayDispatcher._make_tune_scheduler(name, 4, 2) is not None
+        assert RayStrategy._make_tune_scheduler(name, 4, 2) is not None
     with pytest.raises(ValueError, match="Unknown scheduler"):
-        RayDispatcher._make_tune_scheduler("greedy", 4, 2)
+        RayStrategy._make_tune_scheduler("greedy", 4, 2)

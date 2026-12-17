@@ -1,6 +1,6 @@
 """The baseline: one job at a time, in the launching process.
 
-Laid out like every strategy file: 1. the dispatcher, 2. the trainer, 3. the
+Laid out like every strategy file: 1. the strategy, 2. the trainer, 3. the
 transport to the process that trains (none here: it is this one), 4. the
 strategy's own pieces (none).
 """
@@ -10,13 +10,14 @@ from __future__ import annotations
 from typing import Any
 
 from fugue.helpers.layout import Budget, Layout, workers_for_concurrency
-from fugue.strategies.base import Dispatcher, RunContext
+from fugue.strategies import catalog
+from fugue.strategies.base import RunContext
 from fugue.training.trainer import JobSpec, Trainer, Unit
 
-# ── 1. Dispatcher ────────────────────────────────────────────────────────────
+# ── 1. Strategy ──────────────────────────────────────────────────────────────
 
 
-class SequentialDispatcher(Dispatcher):
+class SequentialStrategy(catalog.Sequential):
     """Execute jobs sequentially on a single GPU."""
 
     def plan(

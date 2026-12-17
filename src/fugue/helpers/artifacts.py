@@ -307,11 +307,11 @@ _JOB_DEFAULTS: dict[str, Any] = {**_GROUP_DEFAULTS, "early_stopped": False}
 class RunRecord:
     """One run, as it lands in the two master CSVs.
 
-    Built from what ran: the group row the dispatcher aggregated
-    (:meth:`Dispatcher.aggregate`), the result each job returned, and what only
+    Built from what ran: the group row the strategy aggregated
+    (:meth:`Strategy.aggregate`), the result each job returned, and what only
     the runner knows (which experiment, which seeds, when). The rows come out
     of here and nowhere else; the runner no longer writes its context into the
-    dispatcher's dict for a writer to read back out.
+    strategy's dict for a writer to read back out.
 
     LAYOUT.  Everything a run produces lands in the two master CSVs.  The only
     thing written outside them is the GPU sampling time series, because it is
@@ -331,7 +331,7 @@ class RunRecord:
     accuracies it was the sole holder of.
     """
 
-    #: The group row as the dispatcher aggregated it.
+    #: The group row as the strategy aggregated it.
     group: dict[str, Any]
     #: One result per job, as the trainers returned them.
     jobs: list[dict[str, Any]] = field(default_factory=list)

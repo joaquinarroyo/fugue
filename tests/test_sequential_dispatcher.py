@@ -1,4 +1,4 @@
-"""Smoke test for SequentialDispatcher with a mocked ``run_unit``.
+"""Smoke test for SequentialStrategy with a mocked ``run_unit``.
 
 Verifies the executor's orchestration contract — iteration order, seed
 incrementing, group_metrics aggregation — without touching CUDA or running
@@ -10,8 +10,8 @@ from __future__ import annotations
 import pytest
 
 from fugue.helpers.splitting import SplitSpec
-from fugue.strategies import SequentialDispatcher
-from fugue.strategies import base as base_mod
+from fugue.strategies import SequentialStrategy
+from fugue.training import worker as worker_mod
 from fugue.training.trainer import JobSpec
 
 
@@ -53,32 +53,32 @@ def mocked_train_one(monkeypatch):
             }
         ]
 
-    monkeypatch.setattr(base_mod, "run_unit", fake_run_unit)
+    monkeypatch.setattr(worker_mod, "run_unit", fake_run_unit)
     return calls
 
 
 def test_executes_one_call_per_job_in_order(mocked_train_one) -> None:
     jobs = _make_jobs(3)
-    results, _ = SequentialDispatcher().dispatch(jobs, gpu_index=0, seed=100)
+    results, _ = SequentialStrategy().dispatch(jobs, gpu_index=0, seed=100)
     assert len(results) == 3
     assert [c["job_id"] for c in mocked_train_one] == ["j0", "j1", "j2"]
 
 
 def test_seed_is_incremented_per_job(mocked_train_one) -> None:
     jobs = _make_jobs(3)
-    SequentialDispatcher().dispatch(jobs, gpu_index=0, seed=42)
+    SequentialStrategy().dispatch(jobs, gpu_index=0, seed=42)
     assert [c["seed"] for c in mocked_train_one] == [42, 43, 44]
 
 
 def test_gpu_index_propagated_to_each_job(mocked_train_one) -> None:
     jobs = _make_jobs(2)
-    SequentialDispatcher().dispatch(jobs, gpu_index=3, seed=0)
+    SequentialStrategy().dispatch(jobs, gpu_index=3, seed=0)
     assert all(c["gpu_index"] == 3 for c in mocked_train_one)
 
 
 def test_group_metrics_schema(mocked_train_one) -> None:
     jobs = _make_jobs(3)
-    _, group_metrics = SequentialDispatcher().dispatch(jobs, gpu_index=0, seed=0)
+    _, group_metrics = SequentialStrategy().dispatch(jobs, gpu_index=0, seed=0)
     expected_keys = {
         "group_id",
         "T_group",
@@ -95,7 +95,7 @@ def test_group_metrics_schema(mocked_train_one) -> None:
 
 def test_group_metrics_aggregations(mocked_train_one) -> None:
     jobs = _make_jobs(4)
-    _, group_metrics = SequentialDispatcher().dispatch(jobs, gpu_index=0, seed=0)
+    _, group_metrics = SequentialStrategy().dispatch(jobs, gpu_index=0, seed=0)
     assert group_metrics["K"] == 4
     assert group_metrics["executor"] == "seq"
     assert group_metrics["total_samples"] == 4 * 1000
@@ -106,12 +106,12 @@ def test_group_metrics_aggregations(mocked_train_one) -> None:
 
 
 def test_compile_flag_taken_from_first_job(mocked_train_one) -> None:
-    _, group_metrics = SequentialDispatcher().dispatch(
+    _, group_metrics = SequentialStrategy().dispatch(
         _make_jobs(2, compile=True), gpu_index=0, seed=0
     )
     assert group_metrics["compile"] is True
 
-    _, group_metrics = SequentialDispatcher().dispatch(
+    _, group_metrics = SequentialStrategy().dispatch(
         _make_jobs(2, compile=False), gpu_index=0, seed=0
     )
     assert group_metrics["compile"] is False
@@ -126,24 +126,22 @@ def test_compile_mode_taken_from_first_job_and_blank_when_not_compiled(
         dataclasses.replace(j, compile_mode="default")
         for j in _make_jobs(2, compile=True)
     ]
-    _, group_metrics = SequentialDispatcher().dispatch(jobs, gpu_index=0, seed=0)
+    _, group_metrics = SequentialStrategy().dispatch(jobs, gpu_index=0, seed=0)
     assert group_metrics["compile_mode"] == "default"
 
-    _, group_metrics = SequentialDispatcher().dispatch(
+    _, group_metrics = SequentialStrategy().dispatch(
         _make_jobs(2, compile=False), gpu_index=0, seed=0
     )
     assert group_metrics["compile_mode"] == ""
 
 
 def test_group_id_starts_with_seq_prefix(mocked_train_one) -> None:
-    _, group_metrics = SequentialDispatcher().dispatch(
-        _make_jobs(1), gpu_index=0, seed=0
-    )
+    _, group_metrics = SequentialStrategy().dispatch(_make_jobs(1), gpu_index=0, seed=0)
     assert group_metrics["group_id"].startswith("seq_")
 
 
 def test_handles_empty_job_list_gracefully(mocked_train_one) -> None:
-    results, group_metrics = SequentialDispatcher().dispatch([], gpu_index=0, seed=0)
+    results, group_metrics = SequentialStrategy().dispatch([], gpu_index=0, seed=0)
     assert results == []
     assert group_metrics["K"] == 0
     assert group_metrics["total_samples"] == 0
@@ -177,9 +175,7 @@ def test_group_energy_is_measured_over_the_group_when_the_device_reports_it(
         GPUMonitor, "summary", lambda self: dict(measured), raising=True
     )
 
-    _, group_metrics = SequentialDispatcher().dispatch(
-        _make_jobs(4), gpu_index=0, seed=0
-    )
+    _, group_metrics = SequentialStrategy().dispatch(_make_jobs(4), gpu_index=0, seed=0)
     # Not 4 x 50.0, which is what summing the per-job windows gives.
     assert group_metrics["energy_group"] == 999.0
 
@@ -191,9 +187,7 @@ def test_group_energy_falls_back_to_the_jobs_when_the_device_reports_nothing(
 
     This is the path every machine without a GPU takes, this suite included.
     """
-    _, group_metrics = SequentialDispatcher().dispatch(
-        _make_jobs(4), gpu_index=0, seed=0
-    )
+    _, group_metrics = SequentialStrategy().dispatch(_make_jobs(4), gpu_index=0, seed=0)
     assert group_metrics["energy_group"] == 4 * 50.0
 
 
@@ -216,6 +210,6 @@ def test_energy_is_blank_when_no_job_measured_it(monkeypatch) -> None:
             }
         ]
 
-    monkeypatch.setattr(base_mod, "run_unit", fake_run_unit)
-    _, gm = SequentialDispatcher().dispatch(_make_jobs(2), gpu_index=0, seed=0)
+    monkeypatch.setattr(worker_mod, "run_unit", fake_run_unit)
+    _, gm = SequentialStrategy().dispatch(_make_jobs(2), gpu_index=0, seed=0)
     assert gm["energy_group"] is None

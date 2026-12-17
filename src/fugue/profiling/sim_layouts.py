@@ -44,7 +44,7 @@ from typing import TYPE_CHECKING, Any
 from fugue.core.options import add_safety_arguments
 from fugue.core.workloads import workload_class
 from fugue.helpers.layout import Budget, HardwareBudget, Layout
-from fugue.strategies import STRATEGIES, build_dispatcher
+from fugue.strategies import STRATEGIES, build_strategy
 
 # The strategies' own modules and `JobSpec` are imported where they are used,
 # not here: they pull torch, and `fugue simulate --help` is a page of flags.
@@ -128,7 +128,7 @@ def plan_for(executor: str, jobs: list[JobSpec], budget: Budget) -> Layout:
     layout is ``estimated=False`` when the profile is incomplete for it, and
     is then the strategy's fallback, every job at once.
     """
-    return build_dispatcher(executor).plan(jobs, budget, verbose=False)
+    return build_strategy(executor).plan(jobs, budget, verbose=False)
 
 
 def layout_for(

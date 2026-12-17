@@ -58,9 +58,9 @@ def test_unknown_slug_lists_what_is_registered() -> None:
 
 
 def test_registering_a_new_executor_makes_it_visible(scratch_registry) -> None:
-    from fugue.strategies.base import Dispatcher
+    from fugue.strategies.base import Strategy
 
-    class ToyDispatcher(Dispatcher):
+    class ToyDispatcher(Strategy):
         def dispatch(self, jobs, gpu_index, seed, *, workload=None):  # pragma: no cover
             raise NotImplementedError
 
@@ -68,20 +68,20 @@ def test_registering_a_new_executor_makes_it_visible(scratch_registry) -> None:
     class Toy(reg.Strategy):
         slug = "toy"
         label = "Toy"
-        dispatcher = ToyDispatcher
+        implementation = ToyDispatcher
         trainer = "fugue.strategies.sequential:SequentialTrainer"
 
     assert reg.get_strategy("toy").parallel
     assert "toy" in reg.strategy_slugs()
     assert reg.get_strategy("toy").label == "Toy"
-    assert isinstance(reg.build_dispatcher("toy"), ToyDispatcher)
+    assert isinstance(reg.build_strategy("toy"), ToyDispatcher)
 
 
 def test_a_slug_cannot_be_claimed_twice(scratch_registry) -> None:
     class Other(reg.Strategy):
         slug = "seq"
         label = "Other"
-        dispatcher = "x:Y"
+        implementation = "x:Y"
         trainer = "fugue.strategies.sequential:SequentialTrainer"
 
     with pytest.raises(ValueError, match="already registered"):
@@ -99,11 +99,11 @@ def test_a_declaration_must_say_what_it_is(scratch_registry) -> None:
 def test_build_passes_only_what_the_executor_declares(scratch_registry) -> None:
     """A scheduler handed to an executor that does not take one is a TypeError
     waiting to happen; the spec is what decides."""
-    from fugue.strategies.base import Dispatcher
+    from fugue.strategies.base import Strategy
 
     seen: dict[str, object] = {}
 
-    class ToyDispatcher(Dispatcher):
+    class ToyDispatcher(Strategy):
         def __init__(self, **kwargs):
             seen.update(kwargs)
             super().__init__(
@@ -118,12 +118,12 @@ def test_build_passes_only_what_the_executor_declares(scratch_registry) -> None:
     class Toy(reg.Strategy):
         slug = "toy"
         label = "Toy"
-        dispatcher = ToyDispatcher
+        implementation = ToyDispatcher
         trainer = "fugue.strategies.sequential:SequentialTrainer"
 
     from fugue.core.options import RunOptions
 
-    reg.build_dispatcher(
+    reg.build_strategy(
         "toy",
         RunOptions(scheduler="asha", features={"vf": False}, max_parallel=2),
     )

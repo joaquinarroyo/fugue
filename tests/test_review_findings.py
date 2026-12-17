@@ -17,7 +17,7 @@ import pytest
 
 from fugue.helpers import artifacts, paths
 from fugue.helpers.artifacts import RunRecord
-from fugue.strategies import build_dispatcher
+from fugue.strategies import build_strategy
 from fugue.strategies import catalog as reg
 
 REPO = Path(__file__).resolve().parent.parent
@@ -89,28 +89,28 @@ def test_two_specs_sharing_a_class_keep_their_own_slugs(monkeypatch) -> None:
     """Registering a preconfigured variant beside the executor it wraps is the
     natural way to do it. Deriving the slug from the class alone gave both the
     same name, so the variant's runs were recorded as the other's."""
-    from fugue.strategies.ray import RayDispatcher
+    from fugue.strategies.ray import RayStrategy
 
     class RayAsha(reg.Strategy):
         slug = "ray_asha"
         label = "Ray (ASHA)"
-        dispatcher = "fugue.strategies.ray:RayDispatcher"
+        implementation = "fugue.strategies.ray:RayStrategy"
         trainer = "fugue.strategies.ray:RayTrainer"
         options = {"scheduler": {"asha": "ASHA"}}
         records = ("scheduler",)
 
     monkeypatch.setitem(reg.STRATEGIES._entries, "ray_asha", RayAsha)
 
-    built = reg.build_dispatcher("ray_asha")
-    assert isinstance(built, RayDispatcher)
+    built = reg.build_strategy("ray_asha")
+    assert isinstance(built, RayStrategy)
     assert built.slug == "ray_asha"
     assert built.new_group_id().startswith("ray_asha_")
 
 
 def test_an_executor_built_directly_still_knows_its_slug() -> None:
-    from fugue.strategies.sequential import SequentialDispatcher
+    from fugue.strategies.sequential import SequentialStrategy
 
-    assert SequentialDispatcher().slug == "seq"
+    assert SequentialStrategy().slug == "seq"
 
 
 # ── What reaches the CSV ─────────────────────────────────────────────────────
@@ -120,7 +120,7 @@ def test_a_column_the_executor_does_not_declare_is_refused() -> None:
     """A named parameter caught a typo; ``**recorded`` did not, and the column
     came out blank for a whole campaign with no error anywhere."""
     with pytest.raises(TypeError, match="does not declare"):
-        build_dispatcher("ray").aggregate(
+        build_strategy("ray").aggregate(
             [],
             group_id="g1",
             T_group=1.0,
@@ -139,7 +139,7 @@ def test_a_recorded_zero_is_written_not_blanked(tmp_path, monkeypatch) -> None:
     class Counter(reg.Strategy):
         slug = "counter"
         label = "Counter"
-        dispatcher = "x:Y"
+        implementation = "x:Y"
         trainer = "fugue.strategies.sequential:SequentialTrainer"
         records = ("shards",)
 
@@ -159,7 +159,7 @@ def test_the_schema_is_read_when_the_row_is_written(monkeypatch) -> None:
     class Late(reg.Strategy):
         slug = "late"
         label = "Late"
-        dispatcher = "x:Y"
+        implementation = "x:Y"
         trainer = "fugue.strategies.sequential:SequentialTrainer"
         records = ("late_col",)
 

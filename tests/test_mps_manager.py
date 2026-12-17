@@ -172,7 +172,7 @@ def test_a_failed_layout_still_stops_the_daemon(
     def boom(*a: Any, **k: Any) -> None:
         raise KeyError("ram_mb")
 
-    executor = mps_mod.MPSDispatcher()
+    executor = mps_mod.MPSStrategy()
     monkeypatch.setattr(executor, "budget", lambda i: None)
     monkeypatch.setattr(executor, "plan", boom)
     run = RunContext(executor, [object()], gpu_index=0, seed=0)  # type: ignore[list-item]

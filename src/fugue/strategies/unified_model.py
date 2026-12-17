@@ -1,7 +1,7 @@
 """The unified model: a group's sub-models trained stacked, in one process
 and one CUDA context.
 
-Laid out like every strategy file: 1. the dispatcher, 2. the trainer, 3. the
+Laid out like every strategy file: 1. the strategy, 2. the trainer, 3. the
 transport (here only the precompile helpers), 4. the strategy's own pieces, in
 the order of the trainer's steps.
 
@@ -12,7 +12,7 @@ assembled by :func:`build_bucket_model`, and one fused optimizer
 data split (ensemble, same-split HPO), one DataLoader is shared across all
 sub-models so each step feeds one ``(B, …)`` tensor instead of a stacked
 ``(K, B, …)`` one. Buckets take turns one epoch at a time (see
-:class:`UnifiedModelDispatcher`). Datasets are loaded once per unique name and
+:class:`UnifiedModelStrategy`). Datasets are loaded once per unique name and
 shared across all buckets that reference the same dataset.
 
 Performance levers (fused/foreach optimizers, vectorised loss, the template
@@ -58,7 +58,8 @@ from fugue.helpers.splitting import Splitter
 from fugue.helpers.stacked_optim import _SlicedStacked, build_bucket_optimizer
 from fugue.helpers.tasks import get_task
 from fugue.helpers.utils import Utils
-from fugue.strategies.base import Dispatcher, RunContext
+from fugue.strategies import catalog
+from fugue.strategies.base import RunContext
 from fugue.training.callbacks import ClockCallback
 from fugue.training.trainer import (
     CachingTrainer,
@@ -81,10 +82,10 @@ if TYPE_CHECKING:
     from fugue.helpers.tasks import StackedTaskOps
 
 
-# ── 1. Dispatcher ────────────────────────────────────────────────────────────
+# ── 1. Strategy ──────────────────────────────────────────────────────────────
 
 
-class UnifiedModelDispatcher(Dispatcher):
+class UnifiedModelStrategy(catalog.UnifiedModel):
     """Trains a group's sub-models in a single process and CUDA context.
 
     All workload types (ensemble, CV, HPO, multi-model) go through
@@ -94,7 +95,7 @@ class UnifiedModelDispatcher(Dispatcher):
     DataLoaders otherwise (CV folds).
 
     When the combined VRAM of all buckets would exceed the free VRAM, buckets
-    are run sequentially — same pooling pattern as ``MPSDispatcher`` when
+    are run sequentially — same pooling pattern as ``MPSStrategy`` when
     ``eff_parallel < K``.
     """
 
@@ -340,7 +341,7 @@ def train_together(
     """Train ``units`` in this process, under one clock: set each up, drive
     their epochs, evaluate them. Returns their rows, one per job.
 
-    The epochs are the dispatcher's to schedule, through the trainer's
+    The epochs are the strategy's to schedule, through the trainer's
     :meth:`~UnifiedModelTrainer.setup` and
     :meth:`~UnifiedModelTrainer.train_epoch`. With more than one unit, the
     paper's per-epoch round-robin: bucket 1 runs one epoch, bucket 2 runs one
@@ -720,7 +721,7 @@ class UnifiedModelTrainer(CachingTrainer):
 
     Jobs are grouped into buckets by homogeneity; each bucket owns its own
     ``MultiModel`` (K=1 for structurally unique jobs). :meth:`setup` builds
-    them, through the steps below, and :class:`UnifiedModelDispatcher` drives
+    them, through the steps below, and :class:`UnifiedModelStrategy` drives
     the epochs: with more than one bucket, the paper's per-epoch round-robin
     — bucket 1 runs a whole epoch, then bucket 2, and so on — so buckets run
     one after the other and each compiles, lazily, on its first step. Eager,
@@ -790,7 +791,7 @@ class UnifiedModelTrainer(CachingTrainer):
         same way (:func:`loader_count`), one each otherwise.
 
         Workers per loader, whichever kind: the layout was planned for
-        ``loader_count(jobs)`` loaders (see UnifiedModelDispatcher), so each
+        ``loader_count(jobs)`` loaders (see UnifiedModelStrategy), so each
         one gets the per-loader count it was planned with — the same unit as
         an MPS or Ray job, which feeds one loader of its own.
         """
@@ -856,7 +857,7 @@ class UnifiedModelTrainer(CachingTrainer):
                 )
             )
         ref = unit.jobs[0]
-        # Off when the run compiles (the dispatcher normalised the features
+        # Off when the run compiles (the declaration normalised the features
         # against --compile) or when the streams ablation flag is off.
         return build_bucket_model(
             sub_models,
@@ -1058,7 +1059,7 @@ def _multi(model: nn.Module) -> MultiModel:
 # ── 3. Transport ─────────────────────────────────────────────────────────────
 
 
-# The unit trains in the dispatcher's process. The only other processes are
+# The unit trains in the strategy's process. The only other processes are
 # the precompile helpers, which compile a bucket's forward ahead of its turn
 # (see _launch_precompiles); this is their entry point and their protocol.
 
@@ -1320,7 +1321,7 @@ def _stop_precompiles(helpers: dict[int, subprocess.Popen[bytes]]) -> None:
 
 
 # load_data → bucketing: which jobs share a MultiModel, and how many loaders
-# and how much memory the buckets need (the dispatcher plans with these).
+# and how much memory the buckets need (the strategy plans with these).
 
 
 def _homogeneity_key(job: JobSpec) -> tuple:

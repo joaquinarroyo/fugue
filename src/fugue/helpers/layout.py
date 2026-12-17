@@ -114,7 +114,7 @@ class ProfileBudget:
     """What one unit of a group costs a strategy, all read from the profile.
 
     Built only from a complete profile (see
-    :meth:`Dispatcher.missing_profile_fields`): nothing here is a
+    :meth:`Strategy.missing_profile_fields`): nothing here is a
     default or a run-time measurement.
 
     Attributes:
@@ -382,9 +382,9 @@ def optimize_cluster_layout(
     Find the optimal (concurrent_units, num_workers) layout for the hardware.
 
     A "concurrent unit" is whatever the caller treats as one parallel
-    consumer of VRAM/RAM/CPU: a process for ``MPSDispatcher`` / ``RayDispatcher``,
+    consumer of VRAM/RAM/CPU: a process for ``MPSStrategy`` / ``RayStrategy``,
     or the single process holding a bucket of sub-models for
-    ``UnifiedModelDispatcher``. The estimator does not distinguish — it just
+    ``UnifiedModelStrategy``. The estimator does not distinguish — it just
     counts how many such units fit under the hardware constraints.
 
     Iterates over all feasible DataLoader worker counts and selects the

@@ -14,7 +14,7 @@ import pytest
 
 from fugue.helpers.layout import Layout
 from fugue.helpers.splitting import SplitSpec
-from fugue.strategies.base import Dispatcher, GroupClock, RunContext, run_group
+from fugue.strategies.base import GroupClock, RunContext, Strategy, run_group
 from fugue.training.trainer import JobSpec, Unit
 
 
@@ -48,8 +48,8 @@ def events(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return log
 
 
-class Fake(Dispatcher):
-    _slug = "seq"
+class Fake(Strategy):
+    slug = "seq"
 
     def __init__(
         self, log: list[str], *, plan_in_start: bool = False, fail: bool = False

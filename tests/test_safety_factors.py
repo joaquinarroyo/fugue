@@ -20,12 +20,12 @@ from fugue.helpers.layout import Layout
 from fugue.helpers.registries import Registries
 from fugue.helpers.safety import DEFAULT_SAFETY, safety_fraction
 from fugue.helpers.splitting import SplitSpec
-from fugue.strategies.base import Dispatcher
+from fugue.strategies.base import Strategy
 from fugue.strategies.unified_model import split_to_fit
 from fugue.training.trainer import JobSpec
 
 
-class _Strategy(Dispatcher):
+class _Strategy(Strategy):
     def dispatch(self, jobs, gpu_index, seed, *, workload=None):  # pragma: no cover
         raise NotImplementedError
 
@@ -101,10 +101,10 @@ def test_simulate_validates_the_same_flags() -> None:
 
 def test_every_executor_is_built_with_them() -> None:
     from fugue.core.options import RunOptions
-    from fugue.strategies import build_dispatcher, strategy_slugs
+    from fugue.strategies import build_strategy, strategy_slugs
 
     for slug in strategy_slugs():
-        executor = build_dispatcher(slug, RunOptions(vram_safety=0.7, ram_safety=0.6))
+        executor = build_strategy(slug, RunOptions(vram_safety=0.7, ram_safety=0.6))
         assert (executor._vram_safety, executor._ram_safety) == (0.7, 0.6), slug
 
 
@@ -171,9 +171,9 @@ def test_the_fit_check_reads_the_fraction() -> None:
 def test_the_unified_model_fit_check_uses_its_own_fraction() -> None:
     """The fit check reads the fraction off the budget, which carries the
     dispatcher's own."""
-    from fugue.strategies.unified_model import UnifiedModelDispatcher
+    from fugue.strategies.unified_model import UnifiedModelStrategy
 
-    src = inspect.getsource(UnifiedModelDispatcher.plan)
+    src = inspect.getsource(UnifiedModelStrategy.plan)
     assert "safety=budget.hardware.vram_safety" in src
-    budget = UnifiedModelDispatcher(vram_safety=0.7, ram_safety=0.6).budget(0)
+    budget = UnifiedModelStrategy(vram_safety=0.7, ram_safety=0.6).budget(0)
     assert (budget.hardware.vram_safety, budget.hardware.ram_safety) == (0.7, 0.6)

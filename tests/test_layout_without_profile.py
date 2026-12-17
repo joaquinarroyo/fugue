@@ -15,11 +15,11 @@ from fugue.helpers.layout import Budget, HardwareBudget, workers_for_concurrency
 from fugue.helpers.models import MLP
 from fugue.helpers.registries import Registries
 from fugue.helpers.splitting import SplitSpec
-from fugue.strategies.base import Dispatcher
+from fugue.strategies.base import Strategy
 from fugue.training.trainer import JobSpec
 
 
-class _Strategy(Dispatcher):
+class _Strategy(Strategy):
     """Concrete stand-in: only the layout helpers are under test."""
 
     def dispatch(self, jobs, gpu_index, seed, *, workload=None):  # pragma: no cover
@@ -31,7 +31,7 @@ class _Strategy(Dispatcher):
 BUDGET = Budget(HardwareBudget(cpus=os.cpu_count() or 1, ram_mb=None, vram_mb=None))
 
 
-def _plan(strategy: Dispatcher, jobs: list[JobSpec]) -> tuple[int, int]:
+def _plan(strategy: Strategy, jobs: list[JobSpec]) -> tuple[int, int]:
     layout = strategy.plan(jobs, BUDGET)
     return layout.units, layout.workers
 

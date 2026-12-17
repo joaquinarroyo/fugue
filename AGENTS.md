@@ -52,21 +52,23 @@ FUGUE_PLUGINS=tests/smoke_plugin.py fugue run \
 ```
 fugue run ─► core/parser.py   OPTIONS → argparse; validate_inputs() reports every error at once
           ─► core/campaign.py one subprocess per cell (RunOptions); resume, retries, watchdog
-          ─► core/cli.py      ExperimentRunner: workload → jobs, strategy → Dispatcher
+          ─► core/cli.py      ExperimentRunner: workload → jobs, strategy → run_group()
                  ├── WorkloadStrategy  ensemble | cv | hpo | multi_model   (core/workloads.py)
-                 └── Strategy (strategies/catalog.py)
-                        ├── Dispatcher  parent process: start(), plan() a Layout, execute(), stop()
+                 └── Strategy (strategies/base.py)  parent process: start(), plan() a Layout, execute(), stop()
                         └── Trainer     training process: the common steps, overridden per strategy
 ```
 
-**A strategy is a declaration plus two roles.** `src/fugue/strategies/catalog.py` holds
-one `Strategy` subclass per strategy, registered with `@register_strategy` in
+**A strategy is one class, composed with a trainer.** `Strategy`
+(`src/fugue/strategies/base.py`, torch-free) is the declaration in class
+attributes and the behaviour in methods with defaults. `src/fugue/strategies/catalog.py`
+holds one declaration per built-in, registered with `@register_strategy` in
 `STRATEGIES`: `slug` (the `executor` column and `--exec` value — a data key,
 renaming one orphans its rows), `label`, `baseline`, `process_per_job`,
 `features` (its `--features` switches, as `Flag`s), `records` /
 `records_job` (its CSV columns), `teardown` / `measure` hooks, and its
-`dispatcher` and `trainer` by import path. The catalog is torch-free. Each
-strategy lives in one file with the same layout — 1. Dispatcher, 2. Trainer,
+`implementation` (the subclass of it that runs it) and `trainer` by import
+path. The catalog is torch-free. Each built-in lives in one file with the same
+layout — 1. Strategy (e.g. `RayStrategy(catalog.Ray)`), 2. Trainer,
 3. transport to another process, 4. its own pieces in step order:
 `sequential.py`, `mps.py`, `ray.py`, `unified_model.py`.
 
@@ -74,7 +76,7 @@ strategy lives in one file with the same layout — 1. Dispatcher, 2. Trainer,
 `load_data`, `build_models`, `compile`, `build_loaders`, `build_optimizer`,
 `train_epoch`, `evaluate`. A trainer trains a `Unit`: the jobs one step loop
 trains together, with their seeds — one job for seq, MPS and Ray, a bucket of
-K for the unified model. Processes are the dispatcher's business, not the
+K for the unified model. Processes are the strategy's business, not the
 unit's. Every trainer's steps have the same signatures (the unit, or the state
 `setup` built for it); `evaluate` returns one metrics dict per job and
 `run(unit)` one row per job. A trainer overrides a step only with its reason
@@ -110,7 +112,7 @@ input against the catalog and `OPTIONS` and reports all errors together;
 `fugue validate` runs the same function.
 
 **Layouts are planned, not guessed** (`src/fugue/helpers/layout.py`, torch-free):
-`Dispatcher.plan(jobs, budget) -> Layout`; `Budget` is the hardware plus the
+`Strategy.plan(jobs, budget) -> Layout`; `Budget` is the hardware plus the
 profiles. The budget is a parameter, so `fugue simulate` asks every
 `STRATEGIES.where(parallel=True)` about another card without naming any.
 
@@ -123,7 +125,7 @@ torch** (it keeps `fugue run --help` at ~0.04 s); `tests/test_torch_free_paths.p
 guards it, and `tests/test_heavy_deps_stay_lazy.py` does the same for ray.
 
 **Rows are built from what ran** (`src/fugue/helpers/artifacts.py`): `RunRecord` turns
-the jobs' results and the dispatcher's `aggregate()` into the two CSV rows.
+the jobs' results and the strategy's `aggregate()` into the two CSV rows.
 The schema is the shared columns plus what registered strategies and workloads
 declare, plus an experiment's `record` fields (validated before training;
 they cannot name a column the tool writes).
@@ -138,8 +140,8 @@ core/options.py               # OPTIONS, RunOptions, Flag/Features, validate_inp
 core/cli.py                   # ExperimentRunner
 core/campaign.py              # The matrix: expand, resume, retries, watchdog
 core/workloads.py             # Workload registry + the four built-in workloads
-strategies/catalog.py         # Strategy declarations + STRATEGIES; load_trainer(), build_dispatcher(). Torch-free
-strategies/base.py            # Dispatcher, RunContext, run_group(): start → plan → clock → execute → stop → finish
+strategies/catalog.py         # built-in declarations + STRATEGIES; build_strategy(). Torch-free
+strategies/base.py            # Strategy, RunContext, run_group(): start → plan → clock → execute → stop → finish. Torch-free
 strategies/sequential.py      # The baseline
 strategies/mps.py             # MPS clients (+ MPSManager, the daemon and its teardown)
 strategies/ray.py             # Ray actors and Tune trials (+ the head-node measure hook, Ray-only helpers)
@@ -231,8 +233,8 @@ file in the same commit. The writer migrates an older header before appending
   `X | None`, `list[T]`.
 - `@dataclass(frozen=True)` for value objects (`JobSpec`, `SplitSpec`); never
   add mutable state to `JobSpec`.
-- New strategy: a `Strategy` under `@register_strategy` with its `Dispatcher`
-  and `Trainer`, in one file. New workload: `@register_workload("slug")` with
+- New strategy: a `Strategy` subclass under `@register_strategy` that writes
+  `execute()`, plus a `Trainer` if it trains differently, in one file. New workload: `@register_workload("slug")` with
   `required_keys`. Nothing in `src/fugue/core/cli.py` is edited.
 - Overriding a Trainer step: write the reason in `reasons`.
 - Heavy imports (torch, ray) inside the function that needs them on any path

@@ -1,7 +1,7 @@
-"""The dispatcher — a strategy's role in the launching process — and what
-every dispatcher shares: the group's clock, its aggregation, its profiles.
+"""The strategy — its declaration and how a group runs under it — and what
+every strategy shares: the group's clock, its aggregation, its profiles.
 
-A strategy says how a group's units run (:meth:`Dispatcher.execute`), and the
+A strategy says how a group's units run (:meth:`Strategy.execute`), and the
 framework does the rest in one fixed sequence (:func:`run_group`): bring up
 what the strategy owns, plan, start the group's clock, execute, stop the clock,
 take down what the strategy owns, and sum the group up.
@@ -18,8 +18,8 @@ from collections.abc import Callable, Mapping, Sequence
 from multiprocessing.process import BaseProcess
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from fugue.core.options import Features, Flag
 from fugue.helpers.compiling import recorded_compile_mode
-from fugue.helpers.hardware import GPUMonitor
 from fugue.helpers.layout import (
     Budget,
     Layout,
@@ -28,13 +28,13 @@ from fugue.helpers.layout import (
     workers_for_concurrency,
 )
 from fugue.helpers.registries import HOST_KEY, Registries
+from fugue.helpers.registry import resolve
 from fugue.helpers.safety import DEFAULT_SAFETY
-from fugue.training.trainer import JobSpec, Unit, UnitOptions
-from fugue.training.worker import run_unit
 
 if TYPE_CHECKING:
+    from fugue.core.options import RunOptions
     from fugue.core.workloads import WorkloadStrategy
-    from fugue.strategies.catalog import Strategy
+    from fugue.training.trainer import JobSpec, Trainer, Unit, UnitOptions
 
 
 def _spec_of(slug: str) -> type[Strategy]:
@@ -43,7 +43,7 @@ def _spec_of(slug: str) -> type[Strategy]:
     A strategy nobody registered is described by the declaration's own
     defaults, so every question about it gets the same answer everywhere.
     """
-    from fugue.strategies.catalog import Strategy, get_strategy
+    from fugue.strategies.catalog import get_strategy
 
     try:
         return get_strategy(slug)
@@ -107,7 +107,7 @@ def _group_energy(
     declares. Jobs that ran *concurrently* each sample the whole device, so
     adding their energies counts the same joules K times; only an executor
     whose jobs run one at a time (``group_gpu_metrics=False``) can be summed.
-    SequentialDispatcher built that sum by hand while everyone else read the
+    SequentialStrategy built that sum by hand while everyone else read the
     monitor, and here both answers come out of the same place.
     """
     measured = gpu_group.get("energy_j")
@@ -128,9 +128,9 @@ def _group_energy(
 
 class GroupClock:
     """The group's wall clock and its device monitor, the window every
-    dispatcher measures a group over.
+    strategy measures a group over.
 
-    Built where the dispatcher wants the monitor's view of the device to
+    Built where the strategy wants the monitor's view of the device to
     begin (MPS builds it before its server starts, so the server is the
     group's), started just before the first job, stopped once the last one is
     back. :meth:`stop` may be called again (from a ``finally``) and changes
@@ -138,6 +138,8 @@ class GroupClock:
     """
 
     def __init__(self, gpu_index: int) -> None:
+        from fugue.helpers.hardware import GPUMonitor
+
         self.monitor = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)
         self.T_group = 0.0
         self._t0: float | None = None
@@ -163,29 +165,29 @@ class GroupClock:
 class RunContext:
     """What one group's run offers the strategy that executes it.
 
-    Built by :func:`run_group` and handed to :meth:`Dispatcher.start`,
-    :meth:`Dispatcher.execute` and :meth:`Dispatcher.stop`. The plan is lazy
+    Built by :func:`run_group` and handed to :meth:`Strategy.start`,
+    :meth:`Strategy.execute` and :meth:`Strategy.stop`. The plan is lazy
     and asked for once: a strategy that has to plan at a particular moment of
     its own setup — after its daemon is up, before its head node starts —
-    calls :meth:`plan` in :meth:`Dispatcher.start`; otherwise the framework
+    calls :meth:`plan` in :meth:`Strategy.start`; otherwise the framework
     plans right before the clock starts.
     """
 
     def __init__(
         self,
-        dispatcher: Dispatcher,
+        strategy: Strategy,
         jobs: list[JobSpec],
         *,
         gpu_index: int,
         seed: int,
         workload: WorkloadStrategy | None = None,
     ) -> None:
-        self.dispatcher = dispatcher
+        self.strategy = strategy
         self.jobs = jobs
         self.gpu_index = gpu_index
         self.seed = seed
         self.workload = workload
-        self.group_id = dispatcher.new_group_id()
+        self.group_id = strategy.new_group_id()
         self._budget: Budget | None = None
         self._layout: Layout | None = None
         self._recorded: dict[str, Any] = {}
@@ -193,15 +195,15 @@ class RunContext:
     @property
     def budget(self) -> Budget:
         """What the plan is computed against, read once: the device's free
-        memory and the profiles (see :meth:`Dispatcher.budget`)."""
+        memory and the profiles (see :meth:`Strategy.budget`)."""
         if self._budget is None:
-            self._budget = self.dispatcher.budget(self.gpu_index)
+            self._budget = self.strategy.budget(self.gpu_index)
         return self._budget
 
     def plan(self) -> Layout:
         """The group's :class:`Layout`, planned the first time it is asked for."""
         if self._layout is None:
-            self._layout = self.dispatcher.plan(self.jobs, self.budget)
+            self._layout = self.strategy.plan(self.jobs, self.budget)
         return self._layout
 
     @property
@@ -218,17 +220,21 @@ class RunContext:
         """How a unit of this group trains: this group's device, the planned
         workers and, for a strategy whose jobs run one at a time, each job's
         own GPU monitor. ``overrides`` replace any of them."""
+        from fugue.training.trainer import UnitOptions
+
         values: dict[str, Any] = {
             "gpu_index": self.gpu_index,
             "num_workers": self.workers,
-            "monitor_gpu": not _spec_of(self.dispatcher.slug).group_gpu_metrics,
+            "monitor_gpu": not _spec_of(self.strategy.slug).group_gpu_metrics,
         }
         values.update(overrides)
         return UnitOptions(**values)
 
     def here(self, unit: Unit, opts: UnitOptions | None = None) -> list[dict[str, Any]]:
         """Train ``unit`` in this process with the strategy's trainer: its rows."""
-        return run_unit(self.dispatcher.slug, unit, opts or self.unit_options())
+        from fugue.training.worker import run_unit
+
+        return run_unit(self.strategy.slug, unit, opts or self.unit_options())
 
     def spawn(
         self, units: list[Unit], *, init: Callable[[], None] | None = None
@@ -255,7 +261,7 @@ class RunContext:
         # The tag is the whole point of the protocol: a child that raised
         # puts ("err", {...}) and one that trained puts ("ok", rows). Both
         # used to be appended to the results unread, and nothing downstream
-        # could tell them apart — `Dispatcher.aggregate` sums `total_samples`
+        # could tell them apart — `Strategy.aggregate` sums `total_samples`
         # with a default of 0, so a crashed job contributed nothing to the
         # numerator while the group's wall clock kept the full denominator.
         # The row that came out looked like a slow group rather than a failed
@@ -267,7 +273,7 @@ class RunContext:
         def launch() -> None:
             p = ctx.Process(
                 target=_spawned_unit,
-                args=(self.dispatcher.slug, units[len(all_procs)], opts, init, q),
+                args=(self.strategy.slug, units[len(all_procs)], opts, init, q),
             )
             p.start()
             all_procs.append(p)
@@ -343,6 +349,8 @@ def _spawned_unit(
     out_q: mp.Queue,
 ) -> None:
     """A child of :meth:`RunContext.spawn`: set up, train, report."""
+    from fugue.training.worker import run_unit
+
     try:
         if init is not None:
             init()
@@ -365,7 +373,7 @@ def _stop_workers(procs: Sequence[BaseProcess], grace: float = 5.0) -> None:
 
 
 def run_group(
-    dispatcher: Dispatcher,
+    strategy: Strategy,
     jobs: list[JobSpec],
     gpu_index: int,
     seed: int,
@@ -375,31 +383,31 @@ def run_group(
     """The framework's sequence for one group, the same for every strategy.
 
     The group's clock is built first, so its device monitor sees whatever the
-    strategy brings onto the device in :meth:`~Dispatcher.start` as the
+    strategy brings onto the device in :meth:`~Strategy.start` as the
     group's (MPS's server). Then: start, the plan if start did not ask for it,
-    the clock, :meth:`~Dispatcher.execute`, the clock stops, and
-    :meth:`~Dispatcher.stop` runs whatever happened before it. Each job is
+    the clock, :meth:`~Strategy.execute`, the clock stops, and
+    :meth:`~Strategy.stop` runs whatever happened before it. Each job is
     its own unit, seeded ``seed + i``, the same for every strategy.
     """
-    run = RunContext(
-        dispatcher, jobs, gpu_index=gpu_index, seed=seed, workload=workload
-    )
+    run = RunContext(strategy, jobs, gpu_index=gpu_index, seed=seed, workload=workload)
+    from fugue.training.trainer import Unit
+
     units = [Unit.of(job, seed + i) for i, job in enumerate(jobs)]
     group = GroupClock(gpu_index)
     try:
-        dispatcher.start(run)
+        strategy.start(run)
         layout = run.plan()
         group.start()
-        results = dispatcher.execute(units, run)
+        results = strategy.execute(units, run)
     finally:
         try:
             group.stop()
         finally:
             # Even if the clock fails to stop: what start() brought up (a
             # daemon, a compute mode) must not outlive the group.
-            dispatcher.stop(run)
-    parallel = _spec_of(dispatcher.slug).parallel
-    return results, dispatcher.finish(
+            strategy.stop(run)
+    parallel = _spec_of(strategy.slug).parallel
+    return results, strategy.finish(
         jobs,
         results,
         T_group=group.T_group,
@@ -411,11 +419,130 @@ def run_group(
     )
 
 
-class Dispatcher:
-    """A strategy's role in the launching process: how a group's jobs are
-    spread (:meth:`plan`), launched (:meth:`dispatch`) and summed up
-    (:meth:`finish`). The other role, training, is the strategy's
-    :class:`~fugue.training.trainer.Trainer`."""
+class Strategy:
+    """One concurrency strategy: what it declares about itself, and how a
+    group's units run under it.
+
+    The declaration is class attributes, read without instantiating — the
+    catalog, the CLI and ``fugue simulate`` ask them of the class. The
+    behaviour is methods with defaults, called by the framework in one fixed
+    sequence (:func:`run_group`): :meth:`start`, :meth:`plan`,
+    :meth:`execute` (the only one a strategy has to write), :meth:`stop`,
+    then :meth:`aggregate`. A subclass overrides what differs.
+
+    Training itself is the strategy's :class:`~fugue.training.trainer.Trainer`,
+    composed rather than inherited: it runs wherever the units train — here,
+    in a child process, inside an actor.
+
+    A strategy whose code is heavy keeps its declaration torch-free and names
+    the subclass that runs it in :attr:`implementation`, as the built-ins do
+    (``catalog.py``), so reading the catalog costs nothing.
+    """
+
+    #: What ``--exec`` accepts and what the ``executor`` column records.
+    slug: ClassVar[str] = ""
+    #: What the CLI calls the strategy in its help.
+    label: ClassVar[str] = ""
+    #: The subclass that runs the strategy, or its ``"module:Class"``,
+    #: resolved on first use (see :meth:`load`). Empty: this class itself. A
+    #: built-in names one so that reading the catalog imports nothing heavy.
+    implementation: ClassVar[str | type] = ""
+    #: The :class:`~training.trainer.Trainer` that trains the units, or its
+    #: ``"module:Class"``, resolved on first use (see :meth:`load_trainer`).
+    #: The common one unless the strategy trains differently.
+    trainer: ClassVar[str | type] = "fugue.training.trainer:Trainer"
+    #: The reference the speedup is computed against. Exactly one strategy.
+    baseline: ClassVar[bool] = False
+    #: Runs jobs concurrently. Every strategy but the baseline; derived from
+    #: ``baseline`` unless a subclass says otherwise.
+    parallel: ClassVar[bool]
+    #: GPU metrics come from a group-level device monitor rather than per job.
+    #: False only for the strategy that runs one job at a time.
+    group_gpu_metrics: ClassVar[bool] = True
+    #: Each job trains in a process of its own, concurrently with the others
+    #: (MPS clients, Ray actors): the group's steady-state memory is the sum of
+    #: its jobs'. False where one process trains every job -- one at a time
+    #: (the baseline) or all at once (the unified model) -- and the group's is
+    #: the largest any job recorded.
+    process_per_job: ClassVar[bool] = False
+    #: The switches this strategy exposes through ``--features``, in the
+    #: order its signature lists them. Empty when it has no optional behaviour.
+    features: ClassVar[tuple[Flag, ...]] = ()
+    #: Columns this strategy writes into ``master_groups.csv`` beyond the ones
+    #: every run has. The schema is the union of what is registered — a column
+    #: nobody else can produce does not belong in everybody's header.
+    records: ClassVar[tuple[str, ...]] = ()
+    #: Columns this strategy writes into ``master_individual.csv`` beyond the
+    #: ones every job has — what its own machinery did with one job. Filled
+    #: from the per-job result dict; see ``helpers.artifacts.RunRecord.job_row``.
+    records_job: ClassVar[tuple[str, ...]] = ()
+    #: Choices of the options this strategy takes, by option: for
+    #: ``"scheduler"``, slug to display name, so the CLI, the tables and the
+    #: legend all read one list. A strategy that does not list an option does
+    #: not take it: sweeping ``--scheduler`` for it would duplicate runs.
+    options: ClassVar[dict[str, Any]] = {}
+    #: ``"module:function"`` (or the function) that records, once before a
+    #: campaign starts, whatever :attr:`teardown` will need to put back:
+    #: ``prepare(gpu_index) -> state``. The state is opaque to the campaign,
+    #: kept by slug and handed back. Empty when the teardown needs nothing.
+    prepare: ClassVar[str | Callable[..., Any]] = ""
+    #: ``"module:function"`` (or the function) that undoes what a run of this
+    #: strategy leaves on the machine when its cell is killed before it can
+    #: clean up: ``teardown(gpu_index, state)``, with what :attr:`prepare`
+    #: returned (None without one). It must be a no-op when there is nothing
+    #: to undo — the campaign calls every declared one after a killed cell.
+    #: Empty when nothing outlives a run (MPS's daemon and compute mode do).
+    teardown: ClassVar[str | Callable[..., None]] = ""
+    #: ``"module:function"`` (or the function) that ``fugue profile`` calls to
+    #: measure what this strategy costs beyond a plain training process, as
+    #: ``measure(configs, args, profiles, host, with_margin)``, writing the
+    #: fields its plan reads into ``profiles`` and ``host``. Empty when
+    #: the shared per-process measurements are all it reads.
+    measure: ClassVar[str | Callable[..., None]] = ""
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        if "parallel" not in cls.__dict__:
+            cls.parallel = not cls.baseline
+
+    @classmethod
+    def takes(cls, option: str) -> bool:
+        """Whether this strategy takes ``option`` (it lists its choices)."""
+        return bool(cls.options.get(option))
+
+    @classmethod
+    def effective(cls, opts: RunOptions) -> Features:
+        """This strategy's switches as a run with ``opts`` uses them.
+
+        The one normalisation: what was asked for (``opts.features``), the
+        declared default for every key left out, then :meth:`normalise`. The
+        signature the run records and the one ``--resume`` looks for are both
+        read off this, so they cannot disagree.
+        """
+        values = {
+            flag.key: bool(opts.features.get(flag.key, flag.default))
+            for flag in cls.features
+        }
+        values = cls.normalise(values, opts)
+        return Features(tuple((flag.key, values[flag.key]) for flag in cls.features))
+
+    @classmethod
+    def normalise(cls, values: dict[str, bool], opts: RunOptions) -> dict[str, bool]:
+        """Settle switches that depend on each other or on the run (e.g. one
+        that cannot be combined with compiling). Identity by default."""
+        return values
+
+    @classmethod
+    def load(cls) -> type[Strategy]:
+        """The class that runs this strategy, imported on first use."""
+        return resolve(cls.implementation) if cls.implementation else cls
+
+    @classmethod
+    def load_trainer(cls) -> type[Trainer]:
+        """The trainer class, imported on first use, its overrides checked."""
+        trainer: type[Trainer] = resolve(cls.trainer)
+        check_reasons(trainer)
+        return trainer
 
     def __init__(
         self,
@@ -588,7 +715,7 @@ class Dispatcher:
             seed: Base random seed for reproducibility
             workload: The workload the jobs come from, for a strategy whose
                 dispatch depends on it (Ray schedules the trials of a search
-                apart). Passed, not stamped on the dispatcher beforehand.
+                apart). Passed, not stamped on the strategy beforehand.
 
         Returns:
             Tuple of (results list, group_metrics dict)
@@ -728,26 +855,6 @@ class Dispatcher:
     # itself, so the layout simulator can ask any of them — it used to branch on
     # the slug and reach into these as private statics, which meant a plugin
     # executor could not be simulated at all.
-
-    #: The slug this instance was built for, stamped by ``build_dispatcher``.
-    #: Two specs may share one class, so the class alone cannot answer.
-    _slug: str = ""
-
-    @property
-    def slug(self) -> str:
-        """The slug this executor is registered under.
-
-        It is the value of the ``executor`` column, the prefix of every group
-        id, and what ``--exec`` accepts — one string, asked for rather than
-        repeated in each executor. What it was *built for* when that is known,
-        falling back to what the class is registered as, so an executor
-        constructed directly still answers.
-        """
-        if self._slug:
-            return self._slug
-        from fugue.strategies.catalog import slug_for
-
-        return slug_for(type(self))
 
     def new_group_id(self) -> str:
         """A fresh id for one group of jobs, prefixed with this executor.
@@ -909,3 +1016,26 @@ class Dispatcher:
     def _is_heterogeneous(jobs: list[JobSpec]) -> bool:
         """True when jobs span more than one (model, dataset) — i.e. multi_model."""
         return len({Registries.pair_key(j.model, j.dataset) for j in jobs}) > 1
+
+
+Strategy.parallel = True
+
+
+def check_reasons(trainer: type[Trainer]) -> None:
+    """Fail unless ``trainer`` says why it overrides each step it overrides.
+
+    A departure from the common path is how the asymmetries between
+    strategies went unnoticed before (a decision taken for one never reached
+    the others), so one is only accepted with its reason written next to it.
+    A reason for a step the trainer does not override is refused too: it
+    would document a departure that does not happen.
+    """
+    overridden = set(trainer.overridden())
+    declared = set(trainer.reasons)
+    problems = []
+    if missing := [s for s in trainer.STEPS if s in overridden - declared]:
+        problems.append(f"overrides {missing} without a reason in `reasons`")
+    if stale := sorted(declared - overridden):
+        problems.append(f"gives reasons for {stale}, which it does not override")
+    if problems:
+        raise TypeError(f"{trainer.__qualname__} " + "; ".join(problems))

@@ -1,6 +1,6 @@
 """MPS: one spawned process per job, all of them clients of one MPS server.
 
-Laid out like every strategy file: 1. the dispatcher, 2. the trainer, 3. the
+Laid out like every strategy file: 1. the strategy, 2. the trainer, 3. the
 transport to the process that trains, 4. the strategy's own pieces (the
 compute mode and the MPS daemon).
 """
@@ -18,13 +18,14 @@ from collections.abc import Iterator
 from typing import Any
 
 from fugue.helpers.hardware import gpu_compute_mode
-from fugue.strategies.base import Dispatcher, RunContext
+from fugue.strategies import catalog
+from fugue.strategies.base import RunContext
 from fugue.training.trainer import Trainer, Unit
 
-# ── 1. Dispatcher ────────────────────────────────────────────────────────────
+# ── 1. Strategy ──────────────────────────────────────────────────────────────
 
 
-class MPSDispatcher(Dispatcher):
+class MPSStrategy(catalog.MPS):
     """Execute jobs in parallel using multiprocessing with CUDA MPS for GPU time-slicing."""
 
     # The layout charges each client the generic per-process cost, as if it
@@ -90,7 +91,7 @@ class MPSDispatcher(Dispatcher):
 class MPSTrainer(Trainer):
     """The common path, unchanged: each MPS client trains one job exactly as
     the baseline does. What differs is only where it runs (see
-    :class:`MPSDispatcher`)."""
+    :class:`MPSStrategy`)."""
 
 
 # ── 3. Transport ─────────────────────────────────────────────────────────────
@@ -99,7 +100,7 @@ class MPSTrainer(Trainer):
 def _mps_client(units: int) -> None:
     """Set a spawned process up as an MPS client with ``1/units`` of the
     device's threads, before it trains."""
-    MPSDispatcher.setup_env()
+    MPSStrategy.setup_env()
     os.environ["CUDA_MPS_ACTIVE_THREAD_PERCENTAGE"] = str(100 // units)
 
 

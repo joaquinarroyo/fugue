@@ -27,7 +27,6 @@ file honest when the extension surface changes.
 
 from __future__ import annotations
 
-import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
@@ -38,19 +37,16 @@ import torch.nn as nn
 from torch.utils.data import TensorDataset
 
 from fugue.api import (
-    DEFAULT_SAFETY,
     DatasetBundle,
-    Dispatcher,
     Features,
     Flag,
-    GPUMonitor,
     JobSpec,
+    RunContext,
     RunOptions,
     SplitSpec,
     Strategy,
     Trainer,
     Unit,
-    UnitOptions,
     WorkloadStrategy,
     register_dataset,
     register_model,
@@ -136,109 +132,27 @@ class LearningCurveWorkload(WorkloadStrategy):
         ]
 
 
-# ── The strategy: a dispatcher and a trainer ─────────────────────────────────
-# The dispatcher decides how a group's jobs are spread — here, over threads of
-# this process. The trainer trains each one; it inherits every step of the
-# common path, so a job trains here exactly as it does under the baseline.
+# ── The strategy: one class, and a trainer ───────────────────────────────────
+# The strategy declares itself in class attributes and says how a group's units
+# run in `execute` — here, over threads of this process. fugue does the rest:
+# the layout, the group's clock and device monitor, the group row. The trainer
+# trains each unit; it inherits every step of the common path, so a job trains
+# here exactly as it does under the baseline.
 
 
 class ThreadsTrainer(Trainer):
     """Overrides no step: what differs is where jobs run, not how."""
 
 
-class ThreadsDispatcher(Dispatcher):
-    """Run a group's jobs in N threads of a single process."""
-
-    def __init__(
-        self,
-        *,
-        features: Features | None = None,
-        max_parallel: int | None = None,
-        num_workers: int | None = None,
-        vram_safety: float = DEFAULT_SAFETY,
-        ram_safety: float = DEFAULT_SAFETY,
-    ) -> None:
-        super().__init__(
-            max_parallel=max_parallel,
-            num_workers=num_workers,
-            vram_safety=vram_safety,
-            ram_safety=ram_safety,
-        )
-        # The run's switches as the catalog settled them (see `Threads`
-        # below): declared defaults filled in, read with `enabled`.
-        self.features = features or Threads.effective(RunOptions())
-
-    def dispatch(
-        self,
-        jobs: list[JobSpec],
-        gpu_index: int,
-        seed: int,
-        *,
-        workload: WorkloadStrategy | None = None,
-    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        # How many at once, and with how many DataLoader workers. A complete
-        # measured profile decides it; --max-parallel always wins; with
-        # neither, everything runs at once and says what is missing.
-        layout = self.plan(jobs, self.budget(gpu_index))
-        units, workers = layout.units, layout.workers
-
-        def run(slot: int, job: JobSpec) -> dict[str, Any]:
-            stream = (
-                torch.cuda.Stream()
-                if self.features.enabled("ts") and torch.cuda.is_available()
-                else None
-            )
-            # No per-job monitor (monitor_gpu stays off), because these jobs
-            # overlap: a per-job monitor samples the whole device, so K of them
-            # would each report the card's total utilisation and energy as if
-            # it were one job's. Concurrent strategies monitor once, below.
-            opts = UnitOptions(gpu_index=gpu_index, num_workers=workers)
-            with torch.cuda.stream(stream) if stream else nullcontext():
-                # A unit of one job; the trainer returns one row per job.
-                [result] = ThreadsTrainer(opts).run(Unit.of(job, seed + slot))
-            # A per-job column of this strategy's own: which slot ran it.
-            result["thread_slot"] = slot
-            return result
-
-        # One monitor for the group, started before the clock and stopped after
-        # it: with jobs overlapping, device-wide numbers only mean anything at
-        # this level. `group_gpu_metrics` in the spec (True by default) is what
-        # tells the rest of the tool to read them from here.
-        monitor = GPUMonitor(interval_s=0.5, gpu_index=gpu_index)
-        monitor.start()
-        # The clock starts here, after the layout is decided and before any job
-        # runs: what this executor claims to measure is the wall time of the
-        # group, not of choosing how to lay it out.
-        t0 = time.perf_counter()
-        try:
-            with ThreadPoolExecutor(max_workers=max(1, units)) as pool:
-                results = list(pool.map(run, range(len(jobs)), jobs))
-            t_group = time.perf_counter() - t0
-        finally:
-            monitor.stop()
-
-        # Everything else about the row — the id, the executor, K, compile, the
-        # totals — comes from what was already passed in.
-        return results, self.finish(
-            jobs,
-            results,
-            T_group=t_group,
-            units=units,
-            workers=workers,
-            gpu_group=monitor.summary(),
-            features=self.features.csv(),
-        )
-
-
-# The declaration: what everything else reads about the strategy. Its columns
-# — the feature signature for the group, which slot ran each job — appear in
-# the two CSV headers because they are declared here; nothing in fugue is
-# edited for it.
+# Its columns — the feature signature for the group, which slot ran each job —
+# appear in the two CSV headers because they are declared here; nothing in
+# fugue is edited for it.
 @register_strategy
 class Threads(Strategy):
+    """Run a group's units in N threads of a single process."""
+
     slug = "threads"
     label = "Threads"
-    dispatcher = ThreadsDispatcher
     trainer = ThreadsTrainer
     records = ("features",)
     records_job = ("thread_slot",)
@@ -247,3 +161,33 @@ class Threads(Strategy):
     features = (
         Flag("ts", "thread streams", help="give each thread its own CUDA stream"),
     )
+
+    def __init__(self, *, features: Features | None = None, **limits: Any) -> None:
+        super().__init__(**limits)
+        # The run's switches as the declaration settled them: defaults filled
+        # in, read with `enabled`.
+        self.switches = features or Threads.effective(RunOptions())
+
+    def execute(self, units: list[Unit], run: RunContext) -> list[dict[str, Any]]:
+        # How many at once was planned before the clock started: a complete
+        # measured profile decides it; --max-parallel always wins; with
+        # neither, everything runs at once and says what is missing.
+        run.record(features=self.switches.csv())
+
+        def train(slot: int, unit: Unit) -> dict[str, Any]:
+            stream = (
+                torch.cuda.Stream()
+                if self.switches.enabled("ts") and torch.cuda.is_available()
+                else None
+            )
+            with torch.cuda.stream(stream) if stream else nullcontext():
+                # Trained in this thread with the strategy's trainer. No
+                # per-job device monitor: these jobs overlap, so fugue
+                # monitors the group once instead (`group_gpu_metrics`).
+                [row] = run.here(unit)
+            # A per-job column of this strategy's own: which slot ran it.
+            row["thread_slot"] = slot
+            return row
+
+        with ThreadPoolExecutor(max_workers=max(1, run.layout.units)) as pool:
+            return list(pool.map(train, range(len(units)), units))

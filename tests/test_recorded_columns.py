@@ -18,8 +18,8 @@ import pytest
 
 from fugue.helpers import paths
 from fugue.helpers.artifacts import GROUP_COLUMNS, RunRecord
-from fugue.strategies import build_dispatcher, get_strategy, recorded_columns
-from fugue.strategies.base import Dispatcher
+from fugue.strategies import build_strategy, get_strategy, recorded_columns
+from fugue.strategies.base import Strategy
 
 
 def test_the_schema_is_the_union_of_what_the_executors_declare() -> None:
@@ -39,13 +39,13 @@ def test_the_shared_builder_no_longer_names_anyone_s_column() -> None:
     its own needs no change here."""
     import inspect
 
-    params = inspect.signature(Dispatcher.aggregate).parameters
+    params = inspect.signature(Strategy.aggregate).parameters
     assert "scheduler" not in params
     assert "recorded" in params
 
 
 def test_what_an_executor_records_reaches_the_metrics() -> None:
-    metrics = build_dispatcher("ray").aggregate(
+    metrics = build_strategy("ray").aggregate(
         [{"total_samples": 10}],
         group_id="g1",
         T_group=2.0,
@@ -97,7 +97,7 @@ def test_a_plugin_executor_gets_its_own_column(monkeypatch) -> None:
     class Probe(reg.Strategy):
         slug = "probe_records"
         label = "Probe"
-        dispatcher = "x:Y"
+        implementation = "x:Y"
         trainer = "fugue.strategies.sequential:SequentialTrainer"
         records = ("probe_col",)
 
@@ -125,9 +125,9 @@ def test_the_recorded_campaign_still_parses_under_the_new_schema() -> None:
 def test_a_strategy_that_combines_its_jobs_differently_overrides_aggregate() -> None:
     """``finish`` hands the group row to ``aggregate``; overriding it is the
     whole of what a strategy does to combine its jobs another way."""
-    from fugue.strategies.sequential import SequentialDispatcher
+    from fugue.strategies.sequential import SequentialStrategy
 
-    class Medians(SequentialDispatcher):
+    class Medians(SequentialStrategy):
         def aggregate(self, results, **kwargs):
             row = super().aggregate(results, **kwargs)
             return {**row, "T_group": 42.0}

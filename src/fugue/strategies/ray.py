@@ -1,6 +1,6 @@
 """Ray: an actor pool for independent jobs, Ray Tune for the trials of a search.
 
-Laid out like every strategy file: 1. the dispatcher, 2. the trainers, 3. the
+Laid out like every strategy file: 1. the strategy, 2. the trainers, 3. the
 transport to the process that trains, 4. the strategy's own pieces.
 """
 
@@ -27,7 +27,8 @@ from fugue.helpers.layout import get_available_ram_mb
 from fugue.helpers.registries import HOST_KEY, Registries
 from fugue.helpers.runtime_env import scratch_dir
 from fugue.helpers.safety import DEFAULT_SAFETY
-from fugue.strategies.base import Dispatcher, RunContext
+from fugue.strategies import catalog
+from fugue.strategies.base import RunContext
 from fugue.training.callbacks import Callback
 from fugue.training.trainer import (
     CachingTrainer,
@@ -132,7 +133,7 @@ def report_to_tune(
     total_samples: int,
     **metrics: float | None,
 ) -> None:
-    """One report to Ray Tune, in the shape ``RayDispatcher`` reads back."""
+    """One report to Ray Tune, in the shape ``RayStrategy`` reads back."""
     import ray.tune
 
     ray.tune.report(
@@ -147,12 +148,12 @@ def report_to_tune(
     )
 
 
-# ── 1. Dispatcher ────────────────────────────────────────────────────────────
+# ── 1. Strategy ──────────────────────────────────────────────────────────────
 
 
-class RayDispatcher(Dispatcher):
+class RayStrategy(catalog.Ray):
     """
-    Dispatcher using Ray for parallel training.
+    Ray: parallel training on Ray actors or Tune trials.
 
     Two paths, chosen by the workload: those whose jobs are trials of one
     search (``uses_trial_scheduler``) run under Ray Tune, so a scheduler can
@@ -257,7 +258,7 @@ class RayDispatcher(Dispatcher):
 
         units = [Unit.of(job, seed + i) for i, job in enumerate(jobs)]
         # The actor is the strategy's trainer itself, looked up by slug so a
-        # variant registered on this dispatcher trains with its own.
+        # variant registered on this strategy trains with its own.
         from fugue.strategies.catalog import get_strategy
 
         trainer_cls = get_strategy(self.slug).load_trainer()
@@ -268,7 +269,7 @@ class RayDispatcher(Dispatcher):
         # job that needs it. For homogeneous workloads the single dataset is
         # loaded when the actor starts — inside the group's clock, which is
         # already running when the actors are created.
-        prewarm_ds = None if RayDispatcher._is_heterogeneous(jobs) else jobs[0].dataset
+        prewarm_ds = None if RayStrategy._is_heterogeneous(jobs) else jobs[0].dataset
         opts = UnitOptions(gpu_index=gpu_index, num_workers=effective_nw)
         actors = [RemoteActor.remote(opts, prewarm_ds) for _ in range(eff_parallel)]
         pool = ActorPool(actors)
@@ -451,7 +452,7 @@ class RayDispatcher(Dispatcher):
         with the head already up would count it a second time. ``ray.init``
         itself stays outside the group's clock, which starts after this.
         """
-        RayDispatcher.setup_env()
+        RayStrategy.setup_env()
 
         import ray
 
@@ -723,7 +724,7 @@ def profile_concurrent(
 
     from fugue.profiling import profile_resources as prof
 
-    RayDispatcher.setup_env()
+    RayStrategy.setup_env()
     was_init = ray.is_initialized()
     if not was_init:
         ray.init(**ray_init_kwargs(log_to_driver=False))
@@ -782,7 +783,7 @@ def profile_head() -> float:
 
     if ray.is_initialized():
         raise RuntimeError("Ray is already running: its head cannot be measured")
-    RayDispatcher.setup_env()
+    RayStrategy.setup_env()
     gc.collect()
     time.sleep(0.3)
     before = get_available_ram_mb()
@@ -814,7 +815,7 @@ def measure(
     this strategy declares (``Ray.measure`` in the catalog), after the
     measurements every strategy shares."""
 
-    RayDispatcher.setup_env()
+    RayStrategy.setup_env()
     print("\n--- Ray head node ---\n")
     host["ram_ray_head_mb"] = with_margin(profile_head())
     print(f"  {HOST_KEY}.ram_ray_head_mb = {host['ram_ray_head_mb']}MB")
