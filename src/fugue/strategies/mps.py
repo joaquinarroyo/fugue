@@ -31,7 +31,7 @@ class MPSStrategy(catalog.MPS):
     # The layout charges each client the generic per-process cost, as if it
     # had a CUDA context of its own. That overestimates a client, which uses
     # the server's context, and leaves the server's own VRAM (one per group)
-    # to the safety margin. Overriding `process_vram_field(_compiled)` and
+    # to the safety margin. Overriding `process_field` and
     # `group_vram_mb` with a measured cost is the way to tighten it.
 
     @staticmethod

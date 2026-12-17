@@ -27,6 +27,7 @@ DEFINED_IN = {
     "offline": "fugue.helpers.paths",
     "dataset_missing": "fugue.helpers.datasets",
     "torchvision_split": "fugue.helpers.datasets",
+    "Callback": "fugue.training.callbacks",
     "DEFAULT_SAFETY": "fugue.helpers.safety",
     "DatasetBundle": "fugue.helpers.registries",
     "Download": "fugue.helpers.registries",

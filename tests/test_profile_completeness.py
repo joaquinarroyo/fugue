@@ -89,8 +89,8 @@ def test_every_built_in_executor_reads_the_generic_process_field() -> None:
     """MPS too: nothing is measured under MPS, its clients are charged as
     processes with their own context."""
     for cls in (MPSStrategy, RayStrategy, UnifiedModelStrategy):
-        assert cls.process_vram_field == "vram_process_mb", cls
-        assert cls.process_vram_field_compiled == "vram_process_compiled_mb", cls
+        assert cls.process_field(False) == "vram_process_mb", cls
+        assert cls.process_field(True) == "vram_process_compiled_mb", cls
 
 
 def test_a_complete_profile_misses_nothing() -> None:
@@ -144,7 +144,9 @@ def test_a_strategy_can_override_the_process_hook() -> None:
     """The extension point: a strategy with a measured cost of its own."""
 
     class Measured(MPSStrategy):
-        process_vram_field = "vram_process_client_mb"
+        @classmethod
+        def process_field(cls, compiled: bool) -> str:
+            return "vram_process_client_mb"
 
     measured = {**NEW, "vram_process_client_mb": 60.0}
     assert Measured.missing_profile_fields({"p": NEW}, HOST) == [

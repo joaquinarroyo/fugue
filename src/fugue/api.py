@@ -21,7 +21,7 @@ Every name here is also importable from where it is defined; this module only
 gathers them, so a plugin does not depend on the package's internal layout.
 
 Importing this module costs no torch. The names whose definition needs torch
-(``Trainer``, ``JobSpec``, ``Unit``, ``UnitOptions``, ``GPUMonitor``,
+(``Trainer``, ``Callback``, ``JobSpec``, ``Unit``, ``UnitOptions``, ``GPUMonitor``,
 ``SplitSpec``, ``register_split``, ``dataset_missing``, ``torchvision_split``)
 are resolved on first access, so a plugin that only registers models, datasets and experiments keeps
 ``fugue list`` and ``fugue run --help`` as cheap as they are without it.
@@ -55,10 +55,12 @@ if TYPE_CHECKING:
     from fugue.helpers.datasets import dataset_missing, torchvision_split
     from fugue.helpers.hardware import GPUMonitor
     from fugue.helpers.splitting import SplitSpec, register_split
+    from fugue.training.callbacks import Callback
     from fugue.training.trainer import JobSpec, Trainer, Unit, UnitOptions
 
 #: Name -> module, for the names that import torch where they are defined.
 _LAZY = {
+    "Callback": "fugue.training.callbacks",
     "Trainer": "fugue.training.trainer",
     "JobSpec": "fugue.training.trainer",
     "Unit": "fugue.training.trainer",
@@ -71,6 +73,7 @@ _LAZY = {
 }
 
 __all__ = [
+    "Callback",
     "DATASETS",
     "DEFAULT_SAFETY",
     "DatasetBundle",

@@ -55,7 +55,6 @@ from fugue.helpers.utils import Utils
 from fugue.training.callbacks import (
     Callback,
     ClockCallback,
-    GPUMonitorCallback,
     VramWindowCallback,
 )
 from fugue.training.worker import bootstrap
@@ -205,9 +204,6 @@ class UnitOptions:
     Attributes:
         gpu_index: CUDA device to train on.
         num_workers: DataLoader workers per loader; None for one per CPU.
-        monitor_gpu: Sample the device over each job's training. Only a
-            strategy that trains one job at a time can attribute the device
-            to a job; the others sample it once for the whole group.
         deterministic: Deterministic kernels instead of cuDNN benchmark mode.
         intraop_threads: torch's intra-op thread count. A Ray worker gets one
             thread from its ``num_cpus`` and an MPS client torch's default,
@@ -222,7 +218,6 @@ class UnitOptions:
 
     gpu_index: int = 0
     num_workers: int | None = None
-    monitor_gpu: bool = False
     deterministic: bool = field(
         default_factory=lambda: bool(torch.backends.cudnn.deterministic)
     )
@@ -320,7 +315,7 @@ class Trainer:
     handed, once per part of the plan for the unified model.
 
     Every trainer carries the two measurements, :attr:`clock` and
-    :attr:`vram`, ahead of any other callback (see ``training.callbacks``).
+    :attr:`vram`, innermost among its callbacks (see :meth:`notify`).
     """
 
     #: The overridable steps, in the order a unit goes through them.
@@ -352,11 +347,10 @@ class Trainer:
         )
         self.clock = ClockCallback()
         self.vram = VramWindowCallback()
-        # The measurements first: the clock stops before, and starts after,
-        # every other callback (see fire_clock_start / fire_clock_stop).
-        self.callbacks: list[Callback] = [self.clock, self.vram, *callbacks]
-        if self.opts.monitor_gpu:
-            self.callbacks.append(GPUMonitorCallback(self.opts.gpu_index))
+        #: fugue's measurements, the clock first; a subclass appends its own.
+        self.measures: list[Callback] = [self.clock, self.vram]
+        #: Everything else told about training: a strategy's, a plugin's.
+        self.callbacks: list[Callback] = list(callbacks)
 
     @classmethod
     def overridden(cls) -> list[str]:
@@ -455,24 +449,26 @@ class Trainer:
 
     # ── Callbacks ────────────────────────────────────────────────────────────
 
-    def fire(self, hook: str, state: UnitState, *args: Any) -> None:
-        """Call ``hook`` on every callback, measurements first."""
-        for cb in self.callbacks:
-            getattr(cb, hook)(self, state, *args)
+    def notify(self, event: str, state: UnitState, *args: Any) -> None:
+        """Tell every callback ``event`` (``"on_train_begin"``,
+        ``"on_epoch_begin"``, ``"on_epoch_end"``, ``"on_train_end"``).
 
-    def fire_clock_start(self, state: UnitState) -> None:
-        """Start the clock last, so nothing else runs inside it."""
-        for cb in reversed(self.callbacks):
-            cb.on_clock_start(self, state)
-
-    def fire_clock_stop(self, state: UnitState, epoch: int) -> None:
-        """Stop the clock first, so nothing else runs inside it."""
-        self.fire("on_clock_stop", state, epoch)
+        The measurements are innermost: on a begin event they run after the
+        other callbacks, the clock last; on an end event before them, the
+        clock first. Whatever another callback does falls outside the clock
+        and outside the memory window.
+        """
+        if event.endswith("_begin"):
+            order = [*self.callbacks, *reversed(self.measures)]
+        else:
+            order = [*self.measures, *self.callbacks]
+        for cb in order:
+            getattr(cb, event)(self, state, *args)
 
     def measured(self) -> dict[str, Any]:
         """What the callbacks add to a job's row: time, memory, device."""
         out: dict[str, Any] = {}
-        for cb in self.callbacks:
+        for cb in [*self.measures, *self.callbacks]:
             out.update(cb.fields())
         return out
 
@@ -490,37 +486,20 @@ class Trainer:
         return JobState(unit=unit, data=data, model=model, loaders=loaders)
 
     def train_epochs(self, state: UnitState) -> None:
-        """Train every epoch, the measurements running (see
-        ``training.callbacks``).
+        """Train every epoch, telling the callbacks before and after each one
+        (see :meth:`notify`).
 
         The one loop of the strategies that train a job at a time. The
-        optimizer is built before the clock starts.
-
-        When a callback asks for every epoch (``per_epoch``), its hooks run
-        after each one with the figures so far, outside both measurements: the
-        clock stops before them and restarts after them, and so does the
-        memory window, which is therefore read once per epoch. Otherwise the
-        clock runs through and the window opens once, after the first epoch.
+        optimizer is built before the first epoch, outside the clock.
         """
         s = _job_state(state)
         job = s.job
         s.opt, s.scaler, s.crit = self.build_optimizer(s.unit, s.model)
-        per_epoch = any(cb.per_epoch for cb in self.callbacks)
-        self.fire_clock_start(state)
         for epoch in range(job.epochs):
+            self.notify("on_epoch_begin", state, epoch)
             self.train_epoch(state)
-            last = epoch == job.epochs - 1
-            if per_epoch or last:
-                self.fire_clock_stop(state, epoch)
+            self.notify("on_epoch_end", state, epoch)
             print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
-            if per_epoch:
-                self.fire(
-                    "on_epoch_end", state, epoch, self.clock.elapsed, self.vram.steady
-                )
-                self.fire("on_warm", state)
-                self.fire_clock_start(state)
-            elif epoch == 0:
-                self.fire("on_warm", state)
 
     def record(
         self,
@@ -560,7 +539,7 @@ class Trainer:
         strategy that trains a job at a time goes through."""
         state = self.setup(unit)
         s = _job_state(state)
-        self.fire("on_train_begin", state)
+        self.notify("on_train_begin", state)
         s.train_eval_loader = make_eval_loader(
             s.train_eval,
             s.job.batch_size,
@@ -569,7 +548,7 @@ class Trainer:
             s.seed,
         )
         self.train_epochs(state)
-        self.fire("on_train_end", state)
+        self.notify("on_train_end", state)
         # Training metrics over the training samples through the test-time
         # transforms, not over the shuffled, augmented loader the model
         # trained from.
@@ -795,6 +774,20 @@ def job_record_fields(job: JobSpec) -> dict[str, Any]:
     }
 
 
+#: The measured fields :func:`job_result` places itself.
+_MEASURED = frozenset(
+    (
+        "total_time_s",
+        "gpu_util_mean",
+        "gpu_util_max",
+        "vram_peak_mb",
+        "vram_steady_mb",
+        "energy_j",
+        "gpu_samples",
+    )
+)
+
+
 def job_result(
     job: JobSpec,
     *,
@@ -855,4 +848,6 @@ def job_result(
         "env": env,
         "seed": seed,
         **job_record_fields(job),
+        # A callback's own columns (a strategy declares them in records_job).
+        **{k: v for k, v in measured.items() if k not in _MEASURED},
     }

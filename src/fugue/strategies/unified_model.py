@@ -373,49 +373,52 @@ def train_together(
 
 
 def _drive(trainer: UnifiedModelTrainer, states: list[_BucketState]) -> None:
-    """Every epoch of ``states``, the trainer's measurements running.
+    """Every epoch of ``states``, telling the trainer's callbacks the same
+    events :meth:`Trainer.train_epochs` tells them for one job (see
+    ``training.callbacks``).
 
-    The units share one clock and one memory window, fired through the same
-    hooks as :meth:`Trainer.train_epochs` fires them for one job (see
-    ``training.callbacks``). The hooks get the first unit's state: the
-    unified model's trainer carries only the two measurements, which read
-    the device, not the state.
+    The units share one clock and one memory window. An epoch here is a
+    round: one epoch of every unit not yet done. The events get the first
+    unit's state: the unified model's trainer carries only the measurements,
+    which read the device, not the state.
     """
     first = states[0]
-    trainer.fire("on_train_begin", first)
+    trainer.notify("on_train_begin", first)
     for s in states:
         s.clock = trainer.clock
     if first.lockstep_run:
-        epochs = first.jobs[0].epochs
-        trainer.fire_clock_start(first)
-        for epoch in range(epochs):
+        for epoch in range(first.jobs[0].epochs):
+            trainer.notify("on_epoch_begin", first, epoch)
             trainer.train_epoch(first)
-            if epoch == 0:
-                trainer.fire("on_warm", first)
-        trainer.fire_clock_stop(first, epochs - 1)
+            trainer.notify("on_epoch_end", first, epoch)
         return
 
-    trainer.fire_clock_start(first)
+    # Launching and awaiting the precompile helpers is part of the first
+    # round, inside the clock, as is stopping them after the last.
+    rnd = 0
+    trainer.notify("on_epoch_begin", first, rnd)
     helpers: dict[int, subprocess.Popen[bytes]] = {}
     try:
         _launch_precompiles(states, helpers)
-        warm = False
-        while any(not s.fully_done() for s in states):
-            for i, s in enumerate(states):
-                if s.fully_done():
-                    continue
+        trained = False
+        while pending := [i for i, s in enumerate(states) if not s.fully_done()]:
+            if trained:
+                trainer.notify("on_epoch_end", first, rnd)
+                rnd += 1
+                trainer.notify("on_epoch_begin", first, rnd)
+            for i in pending:
                 _await_precompile(helpers, i)
-                trainer.train_epoch(s)
-            # Every bucket past its first epoch: the steady window opens.
-            if not warm:
-                warm = True
-                trainer.fire("on_warm", first)
+                trainer.train_epoch(states[i])
+            trained = True
     finally:
         _stop_precompiles(helpers)
     # All bucket ambient streams may still hold pending kernels; the clock
-    # synchronises them, which eval also needs before it reads weights. The
-    # window is blank when any member trained a single epoch.
-    trainer.fire_clock_stop(first, min(j.epochs for s in states for j in s.jobs) - 1)
+    # synchronises them, which eval also needs before it reads weights.
+    trainer.notify("on_epoch_end", first, rnd)
+    if min(j.epochs for s in states for j in s.jobs) == 1:
+        # A member that trained a single epoch has no steady state, so the
+        # unit has none either: blank, as for a job of one epoch.
+        trainer.vram.steady = None
 
 
 # ── 2. Trainer ───────────────────────────────────────────────────────────────
@@ -2579,7 +2582,7 @@ def _step_bucket(s: _BucketState, device: torch.device, single_bucket: bool) -> 
         )
 
     def _finish_sub(i: int) -> None:
-        s.finish_times[i] = s.clock.since_start()
+        s.finish_times[i] = s.clock.so_far()
         s.epoch_mask[i] = 0.0
         s.active_count -= 1
         if not s.multi._stat_gating:

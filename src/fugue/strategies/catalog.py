@@ -181,6 +181,13 @@ def _runnable(declared: type[Strategy]) -> type[Strategy]:
 # nothing. Order matters: it is the order of the ``--exec`` choices.
 
 
+def _side_by_side(per_job: list[float], units: int | None) -> float:
+    """Steady memory of jobs that each train in a process of their own: the
+    ``units`` largest add up (an upper bound when a layout capped below K runs
+    jobs of different sizes in waves)."""
+    return sum(sorted(per_job, reverse=True)[: units or len(per_job)])
+
+
 @register_strategy
 class Sequential(Strategy):
     slug = "seq"
@@ -188,7 +195,6 @@ class Sequential(Strategy):
     implementation = "fugue.strategies.sequential:SequentialStrategy"
     trainer = "fugue.strategies.sequential:SequentialTrainer"
     baseline = True
-    group_gpu_metrics = False
 
 
 @register_strategy
@@ -197,9 +203,12 @@ class MPS(Strategy):
     label = "MPS"
     implementation = "fugue.strategies.mps:MPSStrategy"
     trainer = "fugue.strategies.mps:MPSTrainer"
-    process_per_job = True
     prepare = "fugue.strategies.mps:gpu_state"
     teardown = "fugue.strategies.mps:release_gpu"
+
+    @classmethod
+    def group_vram(cls, per_job: list[float], units: int | None) -> float:
+        return _side_by_side(per_job, units)
 
 
 @register_strategy
@@ -208,7 +217,6 @@ class Ray(Strategy):
     label = "Ray"
     implementation = "fugue.strategies.ray:RayStrategy"
     trainer = "fugue.strategies.ray:RayTrainer"
-    process_per_job = True
     measure = "fugue.strategies.ray:measure"
     records = ("scheduler", "head_overhead_mb")
     options = {
@@ -219,6 +227,10 @@ class Ray(Strategy):
             "hyperband": "HB",
         },
     }
+
+    @classmethod
+    def group_vram(cls, per_job: list[float], units: int | None) -> float:
+        return _side_by_side(per_job, units)
 
 
 @register_strategy

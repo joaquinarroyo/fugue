@@ -107,23 +107,15 @@ class TuneReport(Callback):
     its trials evaluate once at the end, like seq, mp and the unified model.
     """
 
-    per_epoch = True
-
-    def on_epoch_end(
-        self,
-        trainer: Trainer,
-        state: UnitState,
-        epoch: int,
-        elapsed_s: float,
-        steady_mb: float | None,
-    ) -> None:
+    def on_epoch_end(self, trainer: Trainer, state: UnitState, epoch: int) -> None:
         # A trial is one job: its unit, set up, is a JobState.
         assert isinstance(state, JobState)
         [val] = trainer.evaluate(state, state.val_loader)
+        # The measurements ran first: the clock has stopped on this epoch.
         report_to_tune(
             epoch,
-            elapsed_s,
-            steady_mb,
+            trainer.clock.elapsed,
+            trainer.vram.steady,
             total_samples=state.train_size * (epoch + 1),
             val_loss=val["loss"],
             val_acc=val["acc"],
@@ -552,12 +544,13 @@ class RayTuneTrainer(Trainer):
 
     def __init__(self, opts: UnitOptions, *, evaluate_each_epoch: bool) -> None:
         super().__init__(opts, callbacks=[TuneReport()] if evaluate_each_epoch else ())
+        self.evaluate_each_epoch = evaluate_each_epoch
 
     def run_trial(self, unit: Unit) -> None:
         """Train the trial and report it to Ray Tune."""
-        if any(cb.per_epoch for cb in self.callbacks):
+        if self.evaluate_each_epoch:
             state = self.setup(unit)
-            self.fire("on_train_begin", state)
+            self.notify("on_train_begin", state)
             self.train_epochs(state)
             return
         [row] = self.run(unit)

@@ -105,7 +105,6 @@ def test_group_metrics_aggregations(mocked_train_one) -> None:
     assert group_metrics["K"] == 4
     assert group_metrics["executor"] == "seq"
     assert group_metrics["total_samples"] == 4 * 1000
-    assert group_metrics["energy_group"] == 4 * 50.0
     assert group_metrics["T_group"] > 0
     # throughput = total_samples / T_group; sanity check it's positive
     assert group_metrics["throughput_group"] > 0
@@ -145,7 +144,7 @@ def test_handles_empty_job_list_gracefully(mocked_train_one) -> None:
     assert results == []
     assert group_metrics["K"] == 0
     assert group_metrics["total_samples"] == 0
-    assert group_metrics["energy_group"] == 0
+    assert group_metrics["energy_group"] is None
     assert group_metrics["compile"] is False
 
 
@@ -180,15 +179,13 @@ def test_group_energy_is_measured_over_the_group_when_the_device_reports_it(
     assert group_metrics["energy_group"] == 999.0
 
 
-def test_group_energy_falls_back_to_the_jobs_when_the_device_reports_nothing(
+def test_group_energy_is_blank_when_the_device_reports_nothing(
     mocked_train_one,
 ) -> None:
-    """No NVML, no card, no samples: the per-job sum is still better than blank.
-
-    This is the path every machine without a GPU takes, this suite included.
-    """
+    """No NVML, no card, no samples: blank, as for every strategy. The jobs'
+    own monitors read the same counter, so there is nothing to sum instead."""
     _, group_metrics = _run(_make_jobs(4), gpu_index=0, seed=0)
-    assert group_metrics["energy_group"] == 4 * 50.0
+    assert group_metrics["energy_group"] is None
 
 
 def test_energy_is_blank_when_no_job_measured_it(monkeypatch) -> None:

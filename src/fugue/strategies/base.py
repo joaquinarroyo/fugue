@@ -63,10 +63,8 @@ def _group_steady_vram(
 ) -> float | None:
     """The group's steady-state memory from its jobs' (see mark_warmup_done).
 
-    Summed over the jobs that train side by side when each has a process --
-    the ``parallel`` largest, since a layout capped below K runs them in
-    waves (an upper bound when the jobs differ in size) -- and the largest
-    when one process trains them all. Blank unless every job has one: a
+    How the jobs' figures combine is the strategy's (:meth:`Strategy.group_vram`).
+    Blank unless every job has one: a
     partial sum (a failed job, a trial a pruning scheduler stopped after its
     first epoch) would read as a smaller group, not a missing value.
 
@@ -94,42 +92,16 @@ def _group_steady_vram(
     shared = sum(
         mb for pid, mb in (device_processes or {}).items() if pid not in job_pids
     )
-    vals = sorted((float(v) for v in raw if v is not None), reverse=True)
-    if declaration.process_per_job:
-        own = sum(vals[: parallel or len(vals)])
-    else:
-        own = vals[0]
-    return own + shared
+    vals = [float(v) for v in raw if v is not None]
+    return declaration.group_vram(vals, parallel) + shared
 
 
-def _group_energy(
-    gpu_group: dict[str, Any],
-    results: list[dict[str, Any]],
-    declaration: type[Strategy],
-) -> float | None:
-    """The group's energy: measured for the whole group, or summed from its jobs.
-
-    Which one is not a guess from an empty dict — it is what the executor
-    declares. Jobs that ran *concurrently* each sample the whole device, so
-    adding their energies counts the same joules K times; only an executor
-    whose jobs run one at a time (``group_gpu_metrics=False``) can be summed.
-    SequentialStrategy built that sum by hand while everyone else read the
-    monitor, and here both answers come out of the same place.
-    """
+def _group_energy(gpu_group: dict[str, Any]) -> float | None:
+    """The group's energy, from the group's monitor: blank when it measured
+    none (a card without the NVML counter, or no card at all) rather than a 0
+    that never happened."""
     measured = gpu_group.get("energy_j")
-    if measured is not None:
-        return float(measured)
-    if declaration.group_gpu_metrics:
-        # Its metrics come from a monitor that reported none: not measured.
-        return None
-    per_job = [r.get("energy_j") for r in results]
-    if results and not any(e is not None for e in per_job):
-        # Jobs ran and none reported energy — a card without the NVML counter,
-        # or no card at all. Blank says "not measured"; a 0 here would be a
-        # measurement that never happened. An empty group still sums to 0,
-        # which is the arithmetic and not a claim about hardware.
-        return None
-    return float(sum(e for e in per_job if e is not None))
+    return None if measured is None else float(measured)
 
 
 class GroupClock:
@@ -221,15 +193,13 @@ class RunContext:
         return self.plan().workers
 
     def unit_options(self, **overrides: Any) -> UnitOptions:
-        """How a unit of this group trains: this group's device, the planned
-        workers and, for a strategy whose jobs run one at a time, each job's
-        own GPU monitor. ``overrides`` replace any of them."""
+        """How a unit of this group trains: this group's device and the
+        planned workers. ``overrides`` replace any of them."""
         from fugue.training.trainer import UnitOptions
 
         values: dict[str, Any] = {
             "gpu_index": self.gpu_index,
             "num_workers": self.workers,
-            "monitor_gpu": not self.strategy.declaration.group_gpu_metrics,
         }
         values.update(overrides)
         return UnitOptions(**values)
@@ -481,15 +451,6 @@ class Strategy:
     #: Runs jobs concurrently. Every strategy but the baseline; derived from
     #: ``baseline`` unless a subclass says otherwise.
     parallel: ClassVar[bool]
-    #: GPU metrics come from a group-level device monitor rather than per job.
-    #: False only for the strategy that runs one job at a time.
-    group_gpu_metrics: ClassVar[bool] = True
-    #: Each job trains in a process of its own, concurrently with the others
-    #: (MPS clients, Ray actors): the group's steady-state memory is the sum of
-    #: its jobs'. False where one process trains every job -- one at a time
-    #: (the baseline) or all at once (the unified model) -- and the group's is
-    #: the largest any job recorded.
-    process_per_job: ClassVar[bool] = False
     #: The switches this strategy exposes through ``--features``, in the
     #: order its signature lists them. Empty when it has no optional behaviour.
     features: ClassVar[tuple[Flag, ...]] = ()
@@ -753,9 +714,9 @@ class Strategy:
         """The group row, from the rows its jobs returned.
 
         The shared default every built-in uses: throughput over the group's
-        wall clock, energy and steady memory as the strategy's declaration says
-        they combine (``group_gpu_metrics``, ``process_per_job``). A strategy
-        whose jobs combine differently overrides this, and nothing else.
+        wall clock, energy from the group's monitor, steady memory combined as
+        :meth:`group_vram` says. A strategy adds columns by overriding this and
+        extending what ``super().aggregate(...)`` returns.
 
         ``recorded`` carries whatever the strategy declares in ``records`` —
         Ray's scheduler, the unified model's feature signature. It used to take
@@ -783,7 +744,7 @@ class Strategy:
             "T_group": T_group,
             "total_samples": total_samples,
             "throughput_group": throughput_group,
-            "energy_group": _group_energy(gpu_group, results, declaration),
+            "energy_group": _group_energy(gpu_group),
             "gpu_util_mean": gpu_group.get("gpu_util_mean"),
             "gpu_util_max": gpu_group.get("gpu_util_max"),
             "vram_peak_mb": gpu_group.get("vram_peak_mb"),
@@ -836,21 +797,29 @@ class Strategy:
             )
         return profile.get("ram_mb_marginal")
 
-    #: Per-pair profile field holding the VRAM each of this executor's
-    #: processes holds outside PyTorch's allocator: CUDA context, loaded
-    #: modules, library handles. The generic assumption is a process with a
-    #: context of its own, which every built-in executor uses. A compiled run
-    #: also loads Triton/Inductor modules there, so it reads its own field.
-    #: A strategy whose processes do not fit the assumption — MPS clients,
-    #: which share the server's context and are overcharged by it — can point
-    #: these at a field with its own measured cost.
-    process_vram_field: ClassVar[str] = "vram_process_mb"
-    process_vram_field_compiled: ClassVar[str] = "vram_process_compiled_mb"
+    @classmethod
+    def group_vram(cls, per_job: list[float], units: int | None) -> float:
+        """The group's steady-state memory from its jobs', ``units`` of them
+        training side by side.
 
+        The largest by default: one process trains every job, one at a time
+        (the baseline) or all at once (the unified model). A strategy whose
+        jobs each train in a process of their own overrides it with the sum.
+        """
+        return max(per_job)
+
+    #: :meth:`process_field` names the per-pair profile field holding the VRAM
+    #: each of this executor's processes holds outside PyTorch's allocator:
+    #: CUDA context, loaded modules, library handles. The generic assumption is
+    #: a process with a context of its own, which every built-in executor uses.
+    #: A compiled run also loads Triton/Inductor modules there, so it reads its
+    #: own field. A strategy whose processes do not fit the assumption — MPS
+    #: clients, which share the server's context and are overcharged by it —
+    #: overrides it to name a field with its own measured cost.
     @classmethod
     def process_field(cls, compiled: bool) -> str:
         """The process-VRAM field a run reads, eager or compiled."""
-        return cls.process_vram_field_compiled if compiled else cls.process_vram_field
+        return "vram_process_compiled_mb" if compiled else "vram_process_mb"
 
     @classmethod
     def required_pair_fields(cls, compiled: bool = False) -> tuple[str, ...]:

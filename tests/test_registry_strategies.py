@@ -40,9 +40,13 @@ def test_exactly_one_baseline() -> None:
     assert reg.parallel_slugs() == ["mp", "ray", "unified_model"]
 
 
-def test_only_the_baseline_reports_per_job_gpu_metrics() -> None:
-    per_group = {s.slug for s in reg.STRATEGIES.where(group_gpu_metrics=True)}
-    assert per_group == {"mp", "ray", "unified_model"}
+def test_jobs_with_a_process_each_add_up_their_steady_memory() -> None:
+    """One process per job (MPS, Ray): the ``units`` largest add up. One process
+    for every job (seq, the unified model): the largest."""
+    per_job = [30.0, 10.0, 20.0]
+    combined = {s.slug: s.group_vram(per_job, 2) for s in reg.STRATEGIES.values()}
+    assert combined == {"seq": 30.0, "mp": 50.0, "ray": 50.0, "unified_model": 30.0}
+    assert reg.get_strategy("mp").group_vram(per_job, None) == 60.0
 
 
 def test_capabilities_are_declared_not_guessed() -> None:

@@ -7,12 +7,14 @@ strategy's own pieces (none).
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from fugue.helpers.layout import Budget, Layout, workers_for_concurrency
 from fugue.strategies import catalog
 from fugue.strategies.base import RunContext
-from fugue.training.trainer import JobSpec, Trainer, Unit
+from fugue.training.callbacks import Callback, GPUMonitorCallback
+from fugue.training.trainer import JobSpec, Trainer, Unit, UnitOptions
 
 # ── 1. Strategy ──────────────────────────────────────────────────────────────
 
@@ -38,7 +40,7 @@ class SequentialStrategy(catalog.Sequential):
         windows do not tile it, since loading a dataset and building a model
         between jobs falls outside them.
 
-        Each job keeps its own GPU window too (``group_gpu_metrics=False``):
+        Each job keeps its own GPU window too (:class:`SequentialTrainer`):
         they run one at a time, so the device during one is that job's.
         Training takes ``--num-workers`` as given, None meaning one loader
         worker per CPU, while the group row records the planned figure.
@@ -52,4 +54,15 @@ class SequentialStrategy(catalog.Sequential):
 
 class SequentialTrainer(Trainer):
     """The common path, unchanged: the baseline every other strategy is
-    measured against overrides no step."""
+    measured against overrides no step.
+
+    It adds one measurement, the device sampled over each job's training: a
+    job that runs alone on the device is the one thing on it, so the device's
+    utilisation and energy are that job's.
+    """
+
+    def __init__(
+        self, opts: UnitOptions | None = None, callbacks: Sequence[Callback] = ()
+    ) -> None:
+        super().__init__(opts, callbacks)
+        self.measures.append(GPUMonitorCallback(self.opts.gpu_index))
