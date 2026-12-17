@@ -8,7 +8,7 @@ the order of the trainer's steps.
 Jobs are grouped into buckets by homogeneity key ``(dataset, model,
 batch_size, task, amp, optimizer)``; each bucket owns one ``MultiModel``,
 assembled by :func:`build_bucket_model`, and one fused optimizer
-(``helpers.stacked_optim``). Within a bucket, when all jobs share the same
+(``strategies.stacked_optim``). Within a bucket, when all jobs share the same
 data split (ensemble, same-split HPO), one DataLoader is shared across all
 sub-models so each step feeds one ``(B, …)`` tensor instead of a stacked
 ``(K, B, …)`` one. Buckets take turns one epoch at a time (see
@@ -55,11 +55,11 @@ from fugue.helpers.registries import DatasetBundle, Registries
 from fugue.helpers.registry import Registry
 from fugue.helpers.safety import DEFAULT_SAFETY
 from fugue.helpers.splitting import Splitter
-from fugue.helpers.stacked_optim import _SlicedStacked, build_bucket_optimizer
 from fugue.helpers.tasks import get_task
 from fugue.helpers.utils import Utils
 from fugue.strategies import catalog
 from fugue.strategies.base import RunContext
+from fugue.strategies.stacked_optim import _SlicedStacked, build_bucket_optimizer
 from fugue.training.callbacks import ClockCallback
 from fugue.training.trainer import (
     CachingTrainer,
@@ -707,8 +707,8 @@ class BucketBuilder:
         ):
             raise ValueError(
                 "these jobs finish at different steps, so each has to be frozen on "
-                f"its own, and {type(s.opt_fused).__name__} cannot: build_stacked "
-                "has to return a _SlicedStacked optimizer"
+                f"its own, and {type(s.opt_fused).__name__} cannot: a stacked "
+                "optimizer builder has to return a _SlicedStacked optimizer"
             )
         s.multi.set_stat_gating(len(steps) > 1)
         if s.precompile_spec is not None:
@@ -2233,7 +2233,7 @@ def settle_template(multi: MultiModel) -> list[str]:
 
 # compile: the bucket's forward under torch.compile, with the layout one
 # member would get alone. build_loaders needs nothing beyond the trainer's
-# step, and build_optimizer lives in helpers.stacked_optim.
+# step, and build_optimizer lives in strategies.stacked_optim.
 
 
 def _compile_forward(

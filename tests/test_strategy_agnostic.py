@@ -18,7 +18,7 @@ import torch.nn as nn
 
 from fugue.helpers.optimizer_builders import zero_momentum_buffers
 from fugue.helpers.optimizers import build_optimizer
-from fugue.helpers.stacked_optim import StackedSGD
+from fugue.strategies.stacked_optim import StackedSGD
 
 
 def test_the_generic_builder_never_asks_for_fused_off_cuda() -> None:

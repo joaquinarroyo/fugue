@@ -298,7 +298,7 @@ def build_stacked_optimizer(
     Only reached from the vmap path when the jobs do not agree on ``lr`` or
     ``optimizer_kwargs`` -- in practice, HPO sweeping a numeric hyperparameter.
     Each such value becomes a length-K vector broadcast over the stacking
-    dimension; see ``helpers.stacked_optim``.
+    dimension; see ``strategies.stacked_optim``.
 
     Flags that change the update rule rather than scale it cannot be
     vectorised, so a bucket whose jobs disagree on them is rejected outright
@@ -332,11 +332,7 @@ def build_stacked_optimizer(
 
     lr = per_submodel_tensor([float(j.lr) for j in jobs], device, dtype)
 
-    # Which optimizers have a stacked form is declared in the registry next to
-    # the per-job ones, so an optimizer cannot exist for seq/MPS/Ray and be
-    # missing here — that asymmetry is how the two halves of a comparison stop
-    # being the same experiment.
-    builder = get_optimizer(name).stacked_builder()
+    builder = stacked_builder(name)
     return builder(
         name=name,
         params=params,
@@ -345,6 +341,59 @@ def build_stacked_optimizer(
         kwargs_per_job=kwargs_per_job,
         device=device,
         dtype=dtype,
+    )
+
+
+def stacked_builder(name: str) -> Any:
+    """The stacked form of optimizer ``name``, from the unified model's own
+    registry (``UnifiedModel.stacked_optimizers``).
+
+    Refused by name when it has none: an optimizer that exists for seq, MPS
+    and Ray and silently fell back to another one here is how the two halves
+    of a comparison stop being the same experiment.
+    """
+    from fugue.strategies.catalog import UnifiedModel
+
+    get_optimizer(name)  # an unknown name fails as it does everywhere else
+    try:
+        return UnifiedModel.stacked_optimizers.get(name)
+    except ValueError:
+        raise ValueError(
+            f"optimizer {name!r} has no stacked implementation, so the unified "
+            "model cannot train K sub-models with it. Use another strategy, or "
+            "register one in UnifiedModel.stacked_optimizers."
+        ) from None
+
+
+def build_stacked_sgd(*, params, lr, vec, kwargs_per_job, **_) -> torch.optim.Optimizer:
+    """SGD over stacked parameters, with a per-sub-model lr/momentum/decay."""
+    return StackedSGD(
+        params,
+        lr=lr,
+        momentum=vec("momentum", 0.0),
+        weight_decay=vec("weight_decay", 0.0),
+        # Scalars: they change the update rule rather than scale it, and a
+        # bucket that disagrees on them was rejected above.
+        dampening=float(kwargs_per_job[0].get("dampening", 0.0)),
+        nesterov=bool(kwargs_per_job[0].get("nesterov", False)),
+    )
+
+
+def build_stacked_adam(
+    *, name, params, lr, vec, kwargs_per_job, device, dtype
+) -> torch.optim.Optimizer:
+    """Adam/AdamW over stacked parameters. torch defaults: Adam decays nothing,
+    AdamW decays 1e-2, and that difference is the whole of ``decoupled``."""
+    decoupled = name == "adamw"
+    betas = [kw.get("betas", (0.9, 0.999)) for kw in kwargs_per_job]
+    return StackedAdam(
+        params,
+        lr=lr,
+        beta1=per_submodel_tensor([float(b[0]) for b in betas], device, dtype),
+        beta2=per_submodel_tensor([float(b[1]) for b in betas], device, dtype),
+        eps=vec("eps", 1e-8),
+        weight_decay=vec("weight_decay", 1e-2 if decoupled else 0.0),
+        decoupled=decoupled,
     )
 
 

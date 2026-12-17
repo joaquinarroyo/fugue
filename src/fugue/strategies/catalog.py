@@ -29,8 +29,8 @@ already recorded under the old name.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from fugue.core.options import Flag
 from fugue.helpers.registry import Registry, resolve
@@ -247,6 +247,16 @@ class UnifiedModel(Strategy):
         ),
     )
 
+    #: The stacked form of each optimizer, over K sub-models' parameters at
+    #: once, by optimizer slug: ``build(*, name, params, lr, vec,
+    #: kwargs_per_job, device, dtype, **_) -> Optimizer``. The per-job form is
+    #: in the optimizer registry; one missing here is refused by name (see
+    #: ``strategies/stacked_optim.py``). Built-ins by import path, so reading
+    #: it costs no torch.
+    stacked_optimizers: ClassVar[Registry[Callable[..., Any]]] = Registry(
+        "stacked optimizer"
+    )
+
     @classmethod
     def normalise(cls, values: dict[str, bool], opts: RunOptions) -> dict[str, bool]:
         # Streams and CUDA Graph capture are mutually exclusive, so a compiled
@@ -254,3 +264,13 @@ class UnifiedModel(Strategy):
         # ran. Recording the s:1 that was asked for gave one behaviour two
         # signatures, and --resume looks for the string.
         return {**values, "s": values["s"] and not opts.compile}
+
+
+for _slug, _builder in (
+    ("sgd", "build_stacked_sgd"),
+    ("adam", "build_stacked_adam"),
+    ("adamw", "build_stacked_adam"),
+):
+    UnifiedModel.stacked_optimizers.register(
+        _slug, f"fugue.strategies.stacked_optim:{_builder}"
+    )

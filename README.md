@@ -271,13 +271,13 @@ register_experiment("my-ensemble", {
 FUGUE_PLUGINS=my_lab.fugue_plugin fugue validate
 ```
 
-A **strategy** is a `Strategy` declaration (slug, switches, columns) plus a
-`Dispatcher`, which spreads a group's jobs from the launching process, and a
-`Trainer`, which trains a `Unit` (the jobs one step loop trains together),
-inherits every training step and may override one only with the reason
-written in `reasons`. A **workload type**, **task**, **optimizer**
-(per job, plus an optional stacked form for `unified_model`) and **split** are
-registered the same way.
+A **strategy** is one `Strategy` subclass: its declaration (slug, switches,
+columns) in class attributes, and how a group's units run in `execute()`. fugue
+does the rest in one fixed sequence: `start()`, the layout, the group's clock,
+`execute()`, `stop()`, the group row. Its `Trainer` trains a `Unit` (the jobs
+one step loop trains together), inherits every training step and may override
+one only with the reason written in `reasons`. A **workload type**, **task**,
+**optimizer** and **split** are registered the same way.
 
 [`examples/plugin.py`](examples/plugin.py) is a complete plugin — a model, a
 synthetic dataset, a workload and a strategy — that runs on CPU (needs a

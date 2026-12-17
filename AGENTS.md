@@ -146,6 +146,7 @@ strategies/sequential.py      # The baseline
 strategies/mps.py             # MPS clients (+ MPSManager, the daemon and its teardown)
 strategies/ray.py             # Ray actors and Tune trials (+ the head-node measure hook, Ray-only helpers)
 strategies/unified_model.py   # K models stacked: BucketBuilder, build_bucket_model, TEMPLATE_RULES, vmap kernels
+strategies/stacked_optim.py   # StackedSGD/StackedAdam, their builders, the bucket optimizer assembly
 training/trainer.py           # JobSpec, Unit, UnitOptions, Trainer
 training/callbacks.py         # Callback hooks: ClockCallback, VramWindowCallback, GPUMonitorCallback
 training/worker.py            # bootstrap() + run_unit()
@@ -159,7 +160,6 @@ helpers/hardware.py           # NVML: free VRAM, compute mode, HardwareInfo, GPU
 helpers/artifacts.py          # CSV schema (+ ENV_COLUMNS) + RunRecord + header migration
 helpers/tasks.py              # Task registry (torch-free) → task_kernels.py
 helpers/optimizers.py         # Optimizer registry (torch-free) → optimizer_builders.py
-helpers/stacked_optim.py      # StackedSGD/StackedAdam + the bucket optimizer assembly
 helpers/splitting.py          # SplitSpec + the split registry
 helpers/prefetch.py           # `fugue prefetch`
 helpers/paths.py              # data/runs/registry dirs, env-overridable, checkout vs installed

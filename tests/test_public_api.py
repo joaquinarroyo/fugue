@@ -40,7 +40,6 @@ DEFINED_IN = {
     "SplitSpec": "fugue.helpers.splitting",
     "Strategy": "fugue.strategies.base",
     "TaskSpec": "fugue.helpers.tasks",
-    "TemplateRule": "fugue.strategies.unified_model",
     "Trainer": "fugue.training.trainer",
     "Unit": "fugue.training.trainer",
     "UnitOptions": "fugue.training.trainer",
@@ -52,7 +51,6 @@ DEFINED_IN = {
     "register_split": "fugue.helpers.splitting",
     "register_strategy": "fugue.strategies.catalog",
     "register_task": "fugue.helpers.tasks",
-    "register_template_rule": "fugue.strategies.unified_model",
     "register_workload": "fugue.core.workloads",
 }
 
