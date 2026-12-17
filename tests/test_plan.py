@@ -121,9 +121,6 @@ def test_a_plugin_parallel_strategy_is_simulated(scratch_catalog: None) -> None:
         def plan(self, jobs, budget, *, verbose=True):
             return Layout(units=max(1, len(jobs) // 2), workers=0)
 
-        def dispatch(self, jobs, gpu_index, seed, *, workload=None):  # pragma: no cover
-            raise NotImplementedError
-
     @reg.register_strategy
     class Half(reg.Strategy):
         slug = "half_for_test"
@@ -204,8 +201,31 @@ def test_the_campaign_releases_through_the_catalog(
 # ── The workload is an argument ──────────────────────────────────────────────
 
 
-def test_every_dispatcher_takes_the_workload_as_an_argument() -> None:
-    for strategy in STRATEGIES.values():
-        params = inspect.signature(strategy.load().dispatch).parameters
-        assert params["workload"].kind is inspect.Parameter.KEYWORD_ONLY, strategy.slug
-        assert params["workload"].default is None, strategy.slug
+def test_the_workload_reaches_execute_through_the_run(monkeypatch) -> None:
+    """Passed with the group, not stamped on the strategy beforehand (Ray
+    schedules the trials of a search apart)."""
+    from fugue.strategies.base import GroupClock, RunContext, Strategy, run_group
+
+    monkeypatch.setattr(GroupClock, "__init__", lambda self, gpu_index: None)
+    monkeypatch.setattr(GroupClock, "start", lambda self: None)
+    monkeypatch.setattr(GroupClock, "stop", lambda self: 0.0)
+    monkeypatch.setattr(GroupClock, "summary", lambda self: {})
+    monkeypatch.setattr(GroupClock, "T_group", 0.0, raising=False)
+    seen: list[object] = []
+
+    class Probe(Strategy):
+        slug = "seq"
+
+        def plan(self, jobs, budget, *, verbose=True):
+            return Layout(units=1, workers=0)
+
+        def budget(self, gpu_index):
+            return None
+
+        def execute(self, units, run: RunContext):
+            seen.append(run.workload)
+            return []
+
+    workload = object()
+    run_group(Probe(), sim.pair_jobs("m__d", 1), 0, 0, workload=workload)  # type: ignore[arg-type]
+    assert seen == [workload]

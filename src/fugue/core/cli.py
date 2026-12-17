@@ -134,10 +134,13 @@ class ExperimentRunner:
         if self._strategy is None:
             raise RuntimeError("Strategy not set. Call set_strategy() first.")
 
-        return self._strategy.dispatch(
-            jobs=jobs,
-            gpu_index=gpu_index,
-            seed=seed,
+        from fugue.strategies.base import run_group
+
+        return run_group(
+            self._strategy,
+            jobs,
+            gpu_index,
+            seed,
             workload=self._workload_strategy,
         )
 

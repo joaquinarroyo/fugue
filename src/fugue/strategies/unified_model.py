@@ -1403,7 +1403,7 @@ def split_to_fit(
     after another, each in groups of the size given here -- at least one
     sub-model, even where not even one fits.
 
-    The one place this is decided: ``dispatch`` runs it and ``plan``,
+    The one place this is decided: ``execute`` runs it and ``plan``,
     which is what ``fugue simulate`` reports, predicts with it. Only VRAM
     counts: the host RAM is one process's however many sub-models it holds.
     """

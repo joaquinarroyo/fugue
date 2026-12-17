@@ -1,8 +1,8 @@
 """The training side of every strategy: what is common is written once here.
 
-A strategy has two roles (see ``strategies/base.py``): a *dispatcher*, in the
-launching process, that decides how jobs are spread; and a *trainer*, in
-whichever process trains, that trains them. Every trainer is a
+A strategy (``strategies/base.py``) runs in the launching process and decides
+how a group's units are spread; its *trainer*, in whichever process trains,
+trains them. Every trainer is a
 :class:`Trainer`. The class is a template: :meth:`Trainer.run` fixes the order
 of the phases — set the unit up, train it epoch by epoch, evaluate, record —
 and each phase calls *steps* that have a default here:
@@ -18,7 +18,7 @@ and answers per job where it answers about jobs — :meth:`Trainer.evaluate`
 returns one entry per job, :meth:`Trainer.run` one row per job. The defaults
 here train units of one job; a trainer that trains K overrides them, and
 accepts everything the defaults accept. How many processes train, and which
-units go to which, is the dispatcher's business, not the unit's.
+units go to which, is the strategy's business, not the unit's.
 
 A strategy inherits the defaults and overrides a step only when its design
 needs to, saying why in ``reasons`` (``SequentialTrainer`` and ``MPSTrainer``
@@ -125,7 +125,7 @@ class Unit:
     One job for seq, MPS and Ray; a bucket of K for the unified model, whose
     members share one stacked model, one optimizer and one data stream. A
     unit reads one dataset. Where it trains — the launching process, an MPS
-    client, a Ray actor — is the dispatcher's decision, not the unit's.
+    client, a Ray actor — is the strategy's decision, not the unit's.
 
     Each seed is the run's base seed plus the job's index in the group, the
     same for every strategy, so a job sees the same initial weights and batch

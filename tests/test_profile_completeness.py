@@ -22,6 +22,7 @@ from fugue.helpers.layout import (
 )
 from fugue.helpers.registries import Registries
 from fugue.helpers.splitting import SplitSpec
+from fugue.strategies.base import run_group
 from fugue.strategies.mps import MPSStrategy
 from fugue.strategies.ray import RayStrategy
 from fugue.strategies.unified_model import UnifiedModelStrategy, split_to_fit
@@ -362,7 +363,7 @@ def test_the_prediction_is_the_layout_that_runs(
         dataclasses.replace(j, split=SplitSpec(kind=kind, split_id=i, k=5))
         for i, j in enumerate(_jobs(5))
     ]
-    UnifiedModelStrategy().dispatch(jobs, 0, 0)
+    run_group(UnifiedModelStrategy(), jobs, 0, 0)
     [live] = ran
     assert [j for part in live.parts for j in part.jobs] == jobs
 

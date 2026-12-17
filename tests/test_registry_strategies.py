@@ -58,23 +58,20 @@ def test_unknown_slug_lists_what_is_registered() -> None:
 
 
 def test_registering_a_new_executor_makes_it_visible(scratch_registry) -> None:
-    from fugue.strategies.base import Strategy
-
-    class ToyDispatcher(Strategy):
-        def dispatch(self, jobs, gpu_index, seed, *, workload=None):  # pragma: no cover
-            raise NotImplementedError
+    """One class is a whole strategy: declared, registered and built."""
 
     @reg.register_strategy
     class Toy(reg.Strategy):
         slug = "toy"
         label = "Toy"
-        implementation = ToyDispatcher
-        trainer = "fugue.strategies.sequential:SequentialTrainer"
+
+        def execute(self, units, run):  # pragma: no cover
+            return []
 
     assert reg.get_strategy("toy").parallel
     assert "toy" in reg.strategy_slugs()
     assert reg.get_strategy("toy").label == "Toy"
-    assert isinstance(reg.build_strategy("toy"), ToyDispatcher)
+    assert type(reg.build_strategy("toy")) is Toy
 
 
 def test_a_slug_cannot_be_claimed_twice(scratch_registry) -> None:
@@ -110,9 +107,6 @@ def test_build_passes_only_what_the_executor_declares(scratch_registry) -> None:
                 max_parallel=kwargs.get("max_parallel"),
                 num_workers=kwargs.get("num_workers"),
             )
-
-        def dispatch(self, jobs, gpu_index, seed, *, workload=None):  # pragma: no cover
-            raise NotImplementedError
 
     @reg.register_strategy
     class Toy(reg.Strategy):

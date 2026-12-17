@@ -22,9 +22,6 @@ from fugue.training.trainer import JobSpec
 class _Strategy(Strategy):
     """Concrete stand-in: only the layout helpers are under test."""
 
-    def dispatch(self, jobs, gpu_index, seed, *, workload=None):  # pragma: no cover
-        raise NotImplementedError
-
 
 #: This machine's cores, and no RAM or VRAM to read: the registry's profiles,
 #: as patched by each test, are what is planned with.

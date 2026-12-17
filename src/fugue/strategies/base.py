@@ -690,40 +690,11 @@ class Strategy:
         group's clock and device monitor, and sums its rows up (see
         :func:`run_group`).
         """
-        raise NotImplementedError(
-            f"{type(self).__name__} defines neither execute() nor dispatch()"
-        )
+        raise NotImplementedError(f"{type(self).__name__} does not define execute()")
 
     def stop(self, run: RunContext) -> None:
         """Take down what :meth:`start` brought up. Nothing by default; called
         whatever happened before it, once the clock has stopped."""
-
-    def dispatch(
-        self,
-        jobs: list[JobSpec],
-        gpu_index: int,
-        seed: int,
-        *,
-        workload: WorkloadStrategy | None = None,
-    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        """
-        Train a group's jobs the way this strategy spreads them.
-
-        Args:
-            jobs: List of JobSpec instances to execute
-            gpu_index: CUDA device index to use
-            seed: Base random seed for reproducibility
-            workload: The workload the jobs come from, for a strategy whose
-                dispatch depends on it (Ray schedules the trials of a search
-                apart). Passed, not stamped on the strategy beforehand.
-
-        Returns:
-            Tuple of (results list, group_metrics dict)
-
-        The framework's sequence (:func:`run_group`) around :meth:`execute`.
-        A strategy not yet written as ``execute`` overrides this whole.
-        """
-        return run_group(self, jobs, gpu_index, seed, workload=workload)
 
     def finish(
         self,

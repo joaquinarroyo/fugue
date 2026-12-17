@@ -26,8 +26,7 @@ from fugue.training.trainer import JobSpec
 
 
 class _Strategy(Strategy):
-    def dispatch(self, jobs, gpu_index, seed, *, workload=None):  # pragma: no cover
-        raise NotImplementedError
+    """Concrete stand-in: only planning is under test."""
 
 
 def _jobs(k: int) -> list[JobSpec]:
