@@ -9,11 +9,12 @@ new callback brings its columns without the trainer naming it.
 
 fugue's measurements — the clock (:class:`ClockCallback`), the steady-state
 memory window (:class:`VramWindowCallback`) and, for the baseline, the GPU
-monitor (:class:`GPUMonitorCallback`) — use the same four events. The trainer
-keeps them innermost: on a begin event they run after every other callback,
-on an end event before, so whatever another callback does falls outside the
-clock and outside the memory window (see :meth:`Trainer.notify`). A
-comparison between strategies then compares strategies and not stopwatches.
+monitor (:class:`GPUMonitorCallback`) — belong to the trainer, which opens and
+closes their window itself (:meth:`Trainer.notify`): once around every epoch
+when nothing else is told about them, and paused around each epoch's events
+when other callbacks are, so whatever those do falls outside the clock and
+outside the memory window. A comparison between strategies then compares
+strategies and not stopwatches.
 
 The loop that sends the events is :meth:`Trainer.train_epochs` for a trainer
 that trains one job at a time, and the unified model's bucket loop for one
@@ -58,8 +59,7 @@ def clock(device: torch.device) -> float:
 
 
 def mark_warmup_done(device: torch.device) -> None:
-    """Start the steady-state memory window: called as each epoch after the
-    first begins.
+    """Start the steady-state memory window: called after the first epoch.
 
     The first steps carry cuDNN's algorithm search (cudnn.benchmark), whose
     workspace PyTorch sizes from whatever device memory is free at that
@@ -133,8 +133,9 @@ class Callback:
 
 
 class ClockCallback(Callback):
-    """The training clock: the time spent inside epochs, the device's queue
-    drained at both ends (see :func:`clock`)."""
+    """The training clock: the time inside the measurement window, the
+    device's queue drained at both ends (see :func:`clock`). The trainer opens
+    and closes the window (:meth:`Trainer.notify`)."""
 
     def __init__(self) -> None:
         self.elapsed = 0.0
@@ -145,14 +146,16 @@ class ClockCallback(Callback):
         self.elapsed = 0.0
         self._device = trainer.device
 
-    def on_epoch_begin(self, trainer: Trainer, state: UnitState, epoch: int) -> None:
+    def open(self) -> None:
+        """The window opens: training starts, or resumes after other callbacks."""
         self.t0 = clock(self._device)
 
-    def on_epoch_end(self, trainer: Trainer, state: UnitState, epoch: int) -> None:
+    def close(self) -> None:
+        """The window closes: training stops, or pauses for other callbacks."""
         self.elapsed += clock(self._device) - self.t0
 
     def so_far(self) -> float:
-        """Seconds of training so far, the current epoch included and the
+        """Seconds of training so far, the open window included and the
         device's queue drained: when a member of a unit that finishes early
         is done."""
         return self.elapsed + clock(self._device) - self.t0
@@ -162,15 +165,11 @@ class ClockCallback(Callback):
 
 
 class VramWindowCallback(Callback):
-    """The steady-state memory: the peak over every epoch after the first.
-
-    Each epoch from the second on opens its own window
-    (:func:`mark_warmup_done`) and reads it when it ends
-    (:func:`steady_vram_mb`); the figure is the largest. The first epoch is
-    left out, and so is whatever runs between epochs (a pruning scheduler's
-    validation). One epoch has no steady state, so its figure is blank, as for
-    every strategy.
-    """
+    """The steady-state memory: the peak once the first epoch is behind
+    (:func:`mark_warmup_done`), read when the window closes
+    (:func:`steady_vram_mb`); the largest read when the window closes more
+    than once. One epoch has no steady state, so its figure is blank, as for
+    every strategy. The trainer says when (:meth:`Trainer.notify`)."""
 
     def __init__(self) -> None:
         self.steady: float | None = None
@@ -180,11 +179,12 @@ class VramWindowCallback(Callback):
         self.steady = None
         self._device = trainer.device
 
-    def on_epoch_begin(self, trainer: Trainer, state: UnitState, epoch: int) -> None:
-        if epoch > 0:
-            mark_warmup_done(self._device)
+    def warm(self) -> None:
+        """The steady state begins: reset the peak."""
+        mark_warmup_done(self._device)
 
-    def on_epoch_end(self, trainer: Trainer, state: UnitState, epoch: int) -> None:
+    def read(self, epoch: int) -> None:
+        """Read the window as it closes after ``epoch`` (0-based)."""
         now = steady_vram_mb(self._device) if epoch > 0 else None
         if now is not None:
             self.steady = now if self.steady is None else max(self.steady, now)

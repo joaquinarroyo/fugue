@@ -87,12 +87,13 @@ a step it does not override). seq and MPS override nothing, Ray only
 **Measurement is callbacks** (`src/fugue/training/callbacks.py`), one
 interface of four events (`on_train_begin`, `on_epoch_begin`, `on_epoch_end`,
 `on_train_end`) plus `fields()` for the row. fugue's own are
-`ClockCallback` (training time), `VramWindowCallback` (steady VRAM, epochs
-after the first) and, for seq's trainer, `GPUMonitorCallback`; they sit in
-`Trainer.measures`, and `Trainer.notify` runs them innermost (after every other
-callback on a begin event, before on an end event), so an observer's work
-stays out of the time. The unified model's loop sends the same events, one
-epoch per round. The group row's steady VRAM combines as the strategy's
+`ClockCallback` (training time), `VramWindowCallback` (steady VRAM after the
+first epoch) and, for seq's trainer, `GPUMonitorCallback`, in
+`Trainer.measures`. `Trainer.notify` alone decides the measurement window:
+with no other callback it opens once before the first epoch and closes once
+after the last (no device sync in between); with other callbacks it pauses
+around each epoch's events, so an observer's work stays out of the time. The
+unified model's loop sends the same events, one epoch per round. The group row's steady VRAM combines as the strategy's
 `group_vram()` says (the largest by default; the sum for a process per job). A group runs through one fixed sequence,
 `run_group()` (`src/fugue/strategies/base.py`): `start()`, the plan (once,
 lazily, through `RunContext.plan()`), the group's `GroupClock`, `execute()`,

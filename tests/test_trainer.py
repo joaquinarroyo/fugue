@@ -322,18 +322,36 @@ def test_an_epoch_hook_stays_out_of_the_clock(
     assert (t.clock.elapsed, t.vram.steady) == (30.0, 100.0)
 
 
-def test_every_epoch_but_the_first_opens_a_window(
+def test_without_a_callback_the_window_opens_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     windows: list[int] = []
     monkeypatch.setattr(Trainer, "train_epoch", lambda self, state: None)
     monkeypatch.setattr(callbacks, "steady_vram_mb", lambda device: 70.0)
     monkeypatch.setattr(callbacks, "mark_warmup_done", lambda device: windows.append(1))
-    for epochs, steady, opened in ((3, 70.0, [1, 1]), (1, None, [])):
+    for epochs, steady, opened in ((3, 70.0, [1]), (1, None, [1])):
         windows.clear()
         t = Trainer()
         t.train_epochs(_state(epochs))
         assert (t.vram.steady, windows) == (steady, opened)
+
+
+def test_without_a_callback_the_clock_reads_the_device_twice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only fugue's measurements: the clock opens before the first epoch and
+    closes after the last, with no device synchronisation in between."""
+    reads: list[int] = []
+
+    def read(device: Any) -> float:
+        reads.append(1)
+        return 0.0
+
+    monkeypatch.setattr(Trainer, "train_epoch", lambda self, state: None)
+    monkeypatch.setattr(callbacks, "clock", read)
+    t = Trainer()
+    t.train_epochs(_state(3))
+    assert len(reads) == 2
 
 
 def test_the_measurements_bracket_every_other_callback() -> None:
@@ -350,10 +368,10 @@ def test_the_measurements_bracket_every_other_callback() -> None:
             order.append("spy end")
 
     t = Trainer(callbacks=[Spy()])
-    t.clock.on_epoch_begin = lambda trainer, state, epoch: order.append("clock start")  # type: ignore[method-assign]
-    t.clock.on_epoch_end = lambda trainer, state, epoch: order.append("clock stop")  # type: ignore[method-assign]
+    t.clock.open = lambda: order.append("clock start")  # type: ignore[method-assign]
+    t.clock.close = lambda: order.append("clock stop")  # type: ignore[method-assign]
     t.notify("on_epoch_begin", _state(1), 0)
-    t.notify("on_epoch_end", _state(1), 0)
+    t.notify("on_epoch_end", _state(1), 0, last=True)
     assert order == ["spy begin", "clock start", "clock stop", "spy end"]
 
 

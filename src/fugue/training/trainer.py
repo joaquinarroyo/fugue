@@ -315,7 +315,7 @@ class Trainer:
     handed, once per part of the plan for the unified model.
 
     Every trainer carries the two measurements, :attr:`clock` and
-    :attr:`vram`, innermost among its callbacks (see :meth:`notify`).
+    :attr:`vram`, whose window it opens and closes itself (see :meth:`notify`).
     """
 
     #: The overridable steps, in the order a unit goes through them.
@@ -347,7 +347,9 @@ class Trainer:
         )
         self.clock = ClockCallback()
         self.vram = VramWindowCallback()
-        #: fugue's measurements, the clock first; a subclass appends its own.
+        #: fugue's measurements, told when training begins and ends; the
+        #: trainer opens and closes the clock and memory window itself
+        #: (:meth:`notify`). A subclass appends its own.
         self.measures: list[Callback] = [self.clock, self.vram]
         #: Everything else told about training: a strategy's, a plugin's.
         self.callbacks: list[Callback] = list(callbacks)
@@ -449,21 +451,50 @@ class Trainer:
 
     # ── Callbacks ────────────────────────────────────────────────────────────
 
-    def notify(self, event: str, state: UnitState, *args: Any) -> None:
+    def notify(
+        self, event: str, state: UnitState, epoch: int = 0, *, last: bool = False
+    ) -> None:
         """Tell every callback ``event`` (``"on_train_begin"``,
-        ``"on_epoch_begin"``, ``"on_epoch_end"``, ``"on_train_end"``).
+        ``"on_epoch_begin"``, ``"on_epoch_end"``, ``"on_train_end"``), and open
+        or close the measurement window around it. ``last`` marks the end of
+        the last epoch.
 
-        The measurements are innermost: on a begin event they run after the
-        other callbacks, the clock last; on an end event before them, the
-        clock first. Whatever another callback does falls outside the clock
-        and outside the memory window.
+        The one place that decides when the clock runs and when the memory
+        window opens and is read:
+
+        * No other callback: the window opens once, at the first epoch, and
+          closes once, after the last; the memory window resets after the
+          first epoch and is read at the close. Nothing synchronises the
+          device in between.
+        * Other callbacks: the window pauses around each epoch's events — it
+          closes (and the memory is read) before their ``on_epoch_end`` and
+          reopens (the memory window reset) after their ``on_epoch_begin`` —
+          so whatever they do stays out of the time and out of the memory.
         """
-        if event.endswith("_begin"):
-            order = [*self.callbacks, *reversed(self.measures)]
+        paused = bool(self.callbacks)
+        if event == "on_train_begin":
+            for cb in [*self.callbacks, *reversed(self.measures)]:
+                cb.on_train_begin(self, state)
+        elif event == "on_epoch_begin":
+            for cb in self.callbacks:
+                cb.on_epoch_begin(self, state, epoch)
+            if paused or epoch == 0:
+                if epoch > 0:
+                    self.vram.warm()
+                self.clock.open()
+        elif event == "on_epoch_end":
+            if paused or last:
+                self.clock.close()
+                self.vram.read(epoch)
+            if not paused and epoch == 0:
+                self.vram.warm()
+            for cb in self.callbacks:
+                cb.on_epoch_end(self, state, epoch)
+        elif event == "on_train_end":
+            for cb in [*self.measures, *self.callbacks]:
+                cb.on_train_end(self, state)
         else:
-            order = [*self.measures, *self.callbacks]
-        for cb in order:
-            getattr(cb, event)(self, state, *args)
+            raise ValueError(f"unknown event {event!r}")
 
     def measured(self) -> dict[str, Any]:
         """What the callbacks add to a job's row: time, memory, device."""
@@ -496,9 +527,10 @@ class Trainer:
         job = s.job
         s.opt, s.scaler, s.crit = self.build_optimizer(s.unit, s.model)
         for epoch in range(job.epochs):
+            last = epoch == job.epochs - 1
             self.notify("on_epoch_begin", state, epoch)
             self.train_epoch(state)
-            self.notify("on_epoch_end", state, epoch)
+            self.notify("on_epoch_end", state, epoch, last=last)
             print(f"[{job.job_id}] epoch {epoch + 1}/{job.epochs}", flush=True)
 
     def record(

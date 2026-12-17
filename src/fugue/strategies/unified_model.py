@@ -377,8 +377,10 @@ def _drive(trainer: UnifiedModelTrainer, states: list[_BucketState]) -> None:
     events :meth:`Trainer.train_epochs` tells them for one job (see
     ``training.callbacks``).
 
-    The units share one clock and one memory window. An epoch here is a
-    round: one epoch of every unit not yet done. The events get the first
+    The units share one clock and one memory window, opened once and closed
+    once (the trainer has no other callback, see :meth:`Trainer.notify`): no
+    device synchronisation between rounds. An epoch here is a round: one
+    epoch of every unit not yet done. The events get the first
     unit's state: the unified model's trainer carries only the measurements,
     which read the device, not the state.
     """
@@ -387,10 +389,11 @@ def _drive(trainer: UnifiedModelTrainer, states: list[_BucketState]) -> None:
     for s in states:
         s.clock = trainer.clock
     if first.lockstep_run:
-        for epoch in range(first.jobs[0].epochs):
+        epochs = first.jobs[0].epochs
+        for epoch in range(epochs):
             trainer.notify("on_epoch_begin", first, epoch)
             trainer.train_epoch(first)
-            trainer.notify("on_epoch_end", first, epoch)
+            trainer.notify("on_epoch_end", first, epoch, last=epoch == epochs - 1)
         return
 
     # Launching and awaiting the precompile helpers is part of the first
@@ -414,7 +417,7 @@ def _drive(trainer: UnifiedModelTrainer, states: list[_BucketState]) -> None:
         _stop_precompiles(helpers)
     # All bucket ambient streams may still hold pending kernels; the clock
     # synchronises them, which eval also needs before it reads weights.
-    trainer.notify("on_epoch_end", first, rnd)
+    trainer.notify("on_epoch_end", first, rnd, last=True)
     if min(j.epochs for s in states for j in s.jobs) == 1:
         # A member that trained a single epoch has no steady state, so the
         # unit has none either: blank, as for a job of one epoch.

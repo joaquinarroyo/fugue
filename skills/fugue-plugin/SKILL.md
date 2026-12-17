@@ -184,7 +184,7 @@ adds to them, it does not redo them.
   events it needs — `on_train_begin` and `on_train_end` once,
   `on_epoch_begin` and `on_epoch_end` around each epoch — and returns its
   columns from `fields()`, declared in `records_job`. The trainer sends the
-  events; fugue's own clock and memory window always run innermost, so
+  events; fugue's clock and memory window pause around a callback's events, so
   whatever a callback does stays out of the measured time.
 
   ```python
