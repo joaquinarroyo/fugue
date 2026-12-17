@@ -14,7 +14,7 @@ import pytest
 
 from fugue.helpers.layout import Layout
 from fugue.helpers.splitting import SplitSpec
-from fugue.strategies.base import GroupClock, RunContext, Strategy, run_group
+from fugue.strategies.base import RunContext, Strategy, run_group
 from fugue.training.trainer import JobSpec, Unit
 
 
@@ -32,20 +32,8 @@ def _job(i: int) -> JobSpec:
 
 
 @pytest.fixture
-def events(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    log: list[str] = []
-    monkeypatch.setattr(GroupClock, "start", lambda self: log.append("clock.start"))
-
-    def stop(self: GroupClock) -> float:
-        log.append("clock.stop")
-        return 0.0
-
-    monkeypatch.setattr(GroupClock, "stop", stop)
-    monkeypatch.setattr(GroupClock, "summary", lambda self: {})
-    monkeypatch.setattr(
-        "fugue.helpers.hardware.GPUMonitor.__init__", lambda self, **k: None
-    )
-    return log
+def events(stub_group_clock: list[str]) -> list[str]:
+    return stub_group_clock
 
 
 class Fake(Strategy):
@@ -135,7 +123,7 @@ def test_stop_runs_when_start_raises_halfway(events: list[str]) -> None:
 
 
 def _spawning_run() -> RunContext:
-    run = RunContext(Fake([]), [_job(0), _job(1)], gpu_index=0, seed=0)
+    run = RunContext(Fake([]), [_job(0), _job(1)], gpu_index=0)
     run._layout = Layout(units=2, workers=0)
     return run
 

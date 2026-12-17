@@ -96,11 +96,10 @@ lazily, through `RunContext.plan()`), the group's `GroupClock`, `execute()`,
 gets the clock, the plan and the group row from it. Ray plans in `start()`
 before `ray.init`, so the head's RAM is charged once, from the profile; mp
 plans after its MPS server is up and runs its units through
-`RunContext.spawn()`, which fails the group when a job does not come back. A
-plan that cuts the
-group into stretches run one after another says so in `Layout.parts` (the
-unified model's buckets when they do not fit together), so `fugue simulate`
-reads the layout that runs. Every
+`RunContext.spawn()`, which fails the group when a job does not come back.
+The unified model plans a `UnifiedLayout` whose `parts` are the stretches it
+trains one after another (its buckets when they do not fit together), so
+`fugue simulate` reads the layout that runs. Every
 training process starts through `src/fugue/training/worker.py`: `bootstrap()`
 then `run_unit(slug, unit, opts)` — a child gets the slug, not the class.
 

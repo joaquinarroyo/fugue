@@ -66,11 +66,7 @@ class MPSStrategy(catalog.MPS):
         teardown.callback(MPSManager.stop)
         if not MPSManager.start(gpu_index=run.gpu_index):
             raise RuntimeError("MPS start failed, aborting multiprocessing execution")
-        layout = run.plan()
-        if layout.units < len(run.jobs):
-            print(
-                f"  [INFO] Pooling {len(run.jobs)} jobs with max_parallel={layout.units}"
-            )
+        run.plan()
 
     def execute(self, units: list[Unit], run: RunContext) -> list[dict[str, Any]]:
         """Each unit in its own MPS client, ``layout.units`` at a time, each

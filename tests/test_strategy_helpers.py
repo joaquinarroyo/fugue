@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from fugue.helpers.splitting import SplitSpec
-from fugue.strategies.base import Strategy
-from fugue.strategies.ray import RayStrategy
+from fugue.strategies.ray import RayStrategy, _is_heterogeneous
 from fugue.training.trainer import JobSpec
 
 
@@ -69,28 +68,28 @@ def test_ray_ram_marginal_compiled_always_none() -> None:
 
 def test_homogeneous_jobs_return_false() -> None:
     jobs = [_job("resnet18", "cifar10"), _job("resnet18", "cifar10")]
-    assert Strategy._is_heterogeneous(jobs) is False
+    assert _is_heterogeneous(jobs) is False
 
 
 def test_different_models_make_heterogeneous() -> None:
     jobs = [_job("resnet18", "cifar10"), _job("resnet50", "cifar10")]
-    assert Strategy._is_heterogeneous(jobs) is True
+    assert _is_heterogeneous(jobs) is True
 
 
 def test_different_datasets_make_heterogeneous() -> None:
     jobs = [_job("resnet18", "cifar10"), _job("resnet18", "cifar100")]
-    assert Strategy._is_heterogeneous(jobs) is True
+    assert _is_heterogeneous(jobs) is True
 
 
 def test_model_case_insensitive() -> None:
     jobs = [_job("ResNet18", "cifar10"), _job("resnet18", "cifar10")]
-    assert Strategy._is_heterogeneous(jobs) is False
+    assert _is_heterogeneous(jobs) is False
 
 
 def test_dataset_case_insensitive() -> None:
     jobs = [_job("resnet18", "CIFAR10"), _job("resnet18", "cifar10")]
-    assert Strategy._is_heterogeneous(jobs) is False
+    assert _is_heterogeneous(jobs) is False
 
 
 def test_empty_jobs_returns_false() -> None:
-    assert Strategy._is_heterogeneous([]) is False
+    assert _is_heterogeneous([]) is False

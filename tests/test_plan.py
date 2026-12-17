@@ -201,16 +201,12 @@ def test_the_campaign_releases_through_the_catalog(
 # ── The workload is an argument ──────────────────────────────────────────────
 
 
-def test_the_workload_reaches_execute_through_the_run(monkeypatch) -> None:
+@pytest.mark.usefixtures("stub_group_clock")
+def test_the_workload_reaches_execute_through_the_run() -> None:
     """Passed with the group, not stamped on the strategy beforehand (Ray
     schedules the trials of a search apart)."""
-    from fugue.strategies.base import GroupClock, RunContext, Strategy, run_group
+    from fugue.strategies.base import RunContext, Strategy, run_group
 
-    monkeypatch.setattr(GroupClock, "__init__", lambda self, gpu_index: None)
-    monkeypatch.setattr(GroupClock, "start", lambda self: None)
-    monkeypatch.setattr(GroupClock, "stop", lambda self: 0.0)
-    monkeypatch.setattr(GroupClock, "summary", lambda self: {})
-    monkeypatch.setattr(GroupClock, "T_group", 0.0, raising=False)
     seen: list[object] = []
 
     class Probe(Strategy):

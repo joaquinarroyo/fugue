@@ -175,7 +175,7 @@ def test_a_failed_layout_still_stops_the_daemon(
     executor = mps_mod.MPSStrategy()
     monkeypatch.setattr(executor, "budget", lambda i: None)
     monkeypatch.setattr(executor, "plan", boom)
-    run = RunContext(executor, [object()], gpu_index=0, seed=0)  # type: ignore[list-item]
+    run = RunContext(executor, [object()], gpu_index=0)  # type: ignore[list-item]
     with pytest.raises(KeyError):
         executor.start(run)
     executor.stop(run)

@@ -48,7 +48,6 @@ from fugue.helpers.hardware import HardwareInfo
 from fugue.helpers.layout import (
     Budget,
     Layout,
-    LayoutPart,
     plan_units,
     workers_for_concurrency,
 )
@@ -159,24 +158,18 @@ class UnifiedModelStrategy(catalog.UnifiedModel):
         # — or in chunks of --max-parallel, which is the knob for walking the
         # chunk size down until it fits instead of measuring first.
         if missing := self.profile_gaps(jobs, budget):
-            chunk = self._max_parallel or K
-            workers = self._workers(
-                self.unprofiled_plan(
-                    K, loaders=_loaders_in(jobs), cpus=budget.hardware.cpus
-                ).workers
+            unprofiled = self.unprofiled_layout(
+                K,
+                missing,
+                _loaders_in(jobs),
+                cpus=budget.hardware.cpus,
+                verbose=verbose,
             )
-            if verbose:
-                print(
-                    f"  [WARN] No complete profile for this workload under "
-                    f"{self.slug} (missing: {', '.join(missing)}): training "
-                    f"{min(chunk, K)}/{K} sub-models at once, "
-                    f"without a memory check."
-                )
             parts = [
-                LayoutPart(b, workers)
-                for b in itertools.batched(jobs, chunk, strict=False)
+                LayoutPart(b, unprofiled.workers)
+                for b in itertools.batched(jobs, unprofiled.units, strict=False)
             ]
-            return _layout_of(parts, missing=tuple(missing))
+            return _layout_of(parts, missing=unprofiled.missing)
 
         if self._max_parallel is not None:
             # Profiles exist, so each chunk still gets its worker count from the
@@ -269,10 +262,8 @@ class UnifiedModelStrategy(catalog.UnifiedModel):
     def start(self, run: RunContext) -> None:
         """Refuse a group the unified model cannot batch, before anything runs.
 
-        The batched kernels have a branch per task and, until this check
-        existed, a final ``else`` that treated anything unrecognised as
-        classification: a task nobody vectorised was not refused, it was
-        scored with argmax against a cross-entropy loss. Ask up front.
+        The batched kernels have a branch per task; a task nobody vectorised
+        is refused here rather than scored as classification.
         """
         if not run.jobs:
             raise ValueError("No jobs to execute")
@@ -303,7 +294,9 @@ class UnifiedModelStrategy(catalog.UnifiedModel):
         # them. Declared in this strategy's spec as ``records``.
         run.record(features=features.csv())
         results: list[dict[str, Any]] = []
-        for part in run.layout.parts:
+        layout = run.layout
+        assert isinstance(layout, UnifiedLayout)  # what plan() returns
+        for part in layout.parts:
             # The part's units: one per bucket of homogeneous jobs.
             buckets = [
                 Unit(tuple(b), tuple(seed_of[id(j)] for j in b))
@@ -319,11 +312,31 @@ class UnifiedModelStrategy(catalog.UnifiedModel):
         return results
 
 
-def _layout_of(parts: list[LayoutPart], *, missing: tuple[str, ...] = ()) -> Layout:
+@dataclasses.dataclass(frozen=True)
+class LayoutPart:
+    """One stretch of a group trained on its own: ``jobs`` together, with
+    ``workers`` per loader. The parts of a group run one after another."""
+
+    jobs: tuple[JobSpec, ...]
+    workers: int
+
+
+@dataclasses.dataclass(frozen=True)
+class UnifiedLayout(Layout):
+    """A unified-model layout: the group cut into ``parts`` trained one after
+    another, when its buckets do not fit together. ``units`` and ``workers``
+    are the largest part's, which is what the group records."""
+
+    parts: tuple[LayoutPart, ...] = ()
+
+
+def _layout_of(
+    parts: list[LayoutPart], *, missing: tuple[str, ...] = ()
+) -> UnifiedLayout:
     """The layout of ``parts``: the largest part's figures, which the group
     records as its concurrency (peak co-resident sub-models) and workers."""
     biggest = max(parts, key=lambda p: len(p.jobs))
-    return Layout(
+    return UnifiedLayout(
         len(biggest.jobs),
         biggest.workers,
         estimated=not missing,

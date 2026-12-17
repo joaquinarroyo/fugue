@@ -32,6 +32,7 @@ from fugue.strategies.base import RunContext
 from fugue.training.callbacks import Callback
 from fugue.training.trainer import (
     CachingTrainer,
+    JobSpec,
     JobState,
     Trainer,
     Unit,
@@ -52,6 +53,11 @@ logging.getLogger("ray.tune").setLevel(logging.ERROR)
 #: macOS (107 on Linux), and Ray appends up to 64 to the directory:
 #: ``/session_<date>_<time>_<pid>/sockets/plasma_store``.
 _RAY_DIR_MAX = 103 - 64
+
+
+def _is_heterogeneous(jobs: list[JobSpec]) -> bool:
+    """True when jobs span more than one (model, dataset) — i.e. multi_model."""
+    return len({Registries.pair_key(j.model, j.dataset) for j in jobs}) > 1
 
 
 def ray_session_dir() -> Path:
@@ -242,7 +248,7 @@ class RayStrategy(catalog.Ray):
         """
         return float(host["ram_ray_head_mb"])
 
-    def _execute_tasks(
+    def _run_tasks(
         self, units: list[Unit], opts: UnitOptions, eff_parallel: int
     ) -> list[dict[str, Any]]:
         """Independent jobs: eff_parallel actors keep the CUDA context and the
@@ -261,7 +267,7 @@ class RayStrategy(catalog.Ray):
         # loaded when the actor starts — inside the group's clock, which is
         # already running when the actors are created.
         jobs = [unit.job for unit in units]
-        prewarm_ds = None if RayStrategy._is_heterogeneous(jobs) else jobs[0].dataset
+        prewarm_ds = None if _is_heterogeneous(jobs) else jobs[0].dataset
         actors = [RemoteActor.remote(opts, prewarm_ds) for _ in range(eff_parallel)]
         pool = ActorPool(actors)
         try:
@@ -323,7 +329,7 @@ class RayStrategy(catalog.Ray):
             )
         return maker()
 
-    def _execute_hpo(
+    def _run_hpo(
         self,
         units: list[Unit],
         opts: UnitOptions,
@@ -481,8 +487,6 @@ class RayStrategy(catalog.Ray):
         """The Tune path or the ActorPool one, depending on whether the
         workload's jobs are trials of a single search."""
         eff_parallel, opts = run.layout.units, run.unit_options()
-        if eff_parallel < len(units):
-            print(f"  [INFO] {len(units)} jobs, max_parallel={eff_parallel}")
 
         scheduled = run.workload is not None and run.workload.uses_trial_scheduler
         # Declared in this strategy's ``records``; only a run that schedules
@@ -490,8 +494,8 @@ class RayStrategy(catalog.Ray):
         run.record(scheduler=self._scheduler if scheduled else None)
         if scheduled:
             print(f"  [ray] scheduler={self._scheduler}")
-            return self._execute_hpo(units, opts, eff_parallel, self._scheduler)
-        return self._execute_tasks(units, opts, eff_parallel)
+            return self._run_hpo(units, opts, eff_parallel, self._scheduler)
+        return self._run_tasks(units, opts, eff_parallel)
 
     def stop(self, run: RunContext) -> None:
         """Ray down, and its session and Tune directories removed."""

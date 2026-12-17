@@ -24,7 +24,7 @@ from fugue.helpers.layout import (
     plan_units,
     workers_for_concurrency,
 )
-from fugue.helpers.registries import HOST_KEY, Registries
+from fugue.helpers.registries import HOST_KEY
 from fugue.helpers.registry import resolve
 from fugue.helpers.safety import DEFAULT_SAFETY
 
@@ -56,7 +56,7 @@ def _spec_of(slug: str, unregistered: type[Strategy] | None = None) -> type[Stra
 
 
 def _group_steady_vram(
-    slug: str,
+    declaration: type[Strategy],
     results: list[dict[str, Any]],
     parallel: int | None,
     device_processes: dict[int, float] | None = None,
@@ -95,7 +95,7 @@ def _group_steady_vram(
         mb for pid, mb in (device_processes or {}).items() if pid not in job_pids
     )
     vals = sorted((float(v) for v in raw if v is not None), reverse=True)
-    if _spec_of(slug).process_per_job:
+    if declaration.process_per_job:
         own = sum(vals[: parallel or len(vals)])
     else:
         own = vals[0]
@@ -103,7 +103,9 @@ def _group_steady_vram(
 
 
 def _group_energy(
-    gpu_group: dict[str, Any], results: list[dict[str, Any]], executor: str
+    gpu_group: dict[str, Any],
+    results: list[dict[str, Any]],
+    declaration: type[Strategy],
 ) -> float | None:
     """The group's energy: measured for the whole group, or summed from its jobs.
 
@@ -117,7 +119,7 @@ def _group_energy(
     measured = gpu_group.get("energy_j")
     if measured is not None:
         return float(measured)
-    if _spec_of(executor).group_gpu_metrics:
+    if declaration.group_gpu_metrics:
         # Its metrics come from a monitor that reported none: not measured.
         return None
     per_job = [r.get("energy_j") for r in results]
@@ -183,13 +185,11 @@ class RunContext:
         jobs: list[JobSpec],
         *,
         gpu_index: int,
-        seed: int,
         workload: WorkloadStrategy | None = None,
     ) -> None:
         self.strategy = strategy
         self.jobs = jobs
         self.gpu_index = gpu_index
-        self.seed = seed
         self.workload = workload
         self.group_id = strategy.new_group_id()
         self._budget: Budget | None = None
@@ -265,14 +265,9 @@ class RunContext:
         ctx = mp.get_context("spawn")
         q: mp.Queue = ctx.Queue()
         results: list[dict[str, Any]] = []
-        # The tag is the whole point of the protocol: a child that raised
-        # puts ("err", {...}) and one that trained puts ("ok", rows). Both
-        # used to be appended to the results unread, and nothing downstream
-        # could tell them apart — `Strategy.aggregate` sums `total_samples`
-        # with a default of 0, so a crashed job contributed nothing to the
-        # numerator while the group's wall clock kept the full denominator.
-        # The row that came out looked like a slow group rather than a failed
-        # one, `run()` still returned 0, and `--resume` counted the cell done.
+        # A child that raised puts ("err", {...}) and one that trained puts
+        # ("ok", rows): a failed job fails the group instead of reading as a
+        # slow one with fewer samples.
         failures: list[dict[str, Any]] = []
         all_procs: list[BaseProcess] = []
         running: list[BaseProcess] = []
@@ -396,7 +391,7 @@ def run_group(
     :meth:`~Strategy.stop` runs whatever happened before it. Each job is
     its own unit, seeded ``seed + i``, the same for every strategy.
     """
-    run = RunContext(strategy, jobs, gpu_index=gpu_index, seed=seed, workload=workload)
+    run = RunContext(strategy, jobs, gpu_index=gpu_index, workload=workload)
     from fugue.training.trainer import Unit
 
     units = [Unit.of(job, seed + i) for i, job in enumerate(jobs)]
@@ -404,6 +399,8 @@ def run_group(
     try:
         strategy.start(run)
         layout = run.plan()
+        if strategy.declaration.parallel and layout.units < len(jobs):
+            print(f"  [INFO] {len(jobs)} jobs, max_parallel={layout.units}")
         group.start()
         results = strategy.execute(units, run)
     finally:
@@ -753,7 +750,8 @@ class Strategy:
         it onto the returned dict afterwards.
         """
         executor = self.slug
-        declared = set(self.declaration.records)
+        declaration = self.declaration
+        declared = set(declaration.records)
         unknown = set(recorded) - declared
         if unknown:
             # A named parameter caught this before: `schedular="asha"` now
@@ -771,12 +769,12 @@ class Strategy:
             "T_group": T_group,
             "total_samples": total_samples,
             "throughput_group": throughput_group,
-            "energy_group": _group_energy(gpu_group, results, executor),
+            "energy_group": _group_energy(gpu_group, results, declaration),
             "gpu_util_mean": gpu_group.get("gpu_util_mean"),
             "gpu_util_max": gpu_group.get("gpu_util_max"),
             "vram_peak_mb": gpu_group.get("vram_peak_mb"),
             "vram_steady_mb": _group_steady_vram(
-                executor,
+                declaration,
                 results,
                 units,
                 gpu_group.get("device_processes"),
@@ -953,11 +951,6 @@ class Strategy:
         return cls.budget_from_profiles(
             [p for p in profiles.values() if p is not None], host, compiled=compiled
         )
-
-    @staticmethod
-    def _is_heterogeneous(jobs: list[JobSpec]) -> bool:
-        """True when jobs span more than one (model, dataset) — i.e. multi_model."""
-        return len({Registries.pair_key(j.model, j.dataset) for j in jobs}) > 1
 
 
 Strategy.parallel = True

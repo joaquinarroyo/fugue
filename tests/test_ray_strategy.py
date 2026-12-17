@@ -25,7 +25,7 @@ from fugue.helpers.layout import (
 )
 from fugue.helpers.registries import Registries
 from fugue.helpers.splitting import SplitSpec
-from fugue.strategies.ray import RayStrategy
+from fugue.strategies.ray import RayStrategy, _is_heterogeneous
 from fugue.training.trainer import JobSpec
 
 
@@ -223,8 +223,8 @@ def test_a_single_unknown_marginal_disables_the_two_value_model(
 
 
 def test_heterogeneity_is_detected_from_model_and_dataset() -> None:
-    assert RayStrategy._is_heterogeneous([_job(), _job("resnet50", "cifar100")])
-    assert not RayStrategy._is_heterogeneous([_job(), _job()])
+    assert _is_heterogeneous([_job(), _job("resnet50", "cifar100")])
+    assert not _is_heterogeneous([_job(), _job()])
 
 
 # ── Pinned DataLoader workers ────────────────────────────────────────────────
@@ -309,7 +309,7 @@ def test_the_grace_period_never_outlasts_the_run() -> None:
 
     from fugue.strategies.ray import RayStrategy
 
-    src = inspect.getsource(RayStrategy._execute_hpo)
+    src = inspect.getsource(RayStrategy._run_hpo)
     assert "min(max_epochs, max(2, max_epochs // 2))" in src
 
     for epochs in (1, 2, 3, 10):

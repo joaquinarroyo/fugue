@@ -34,14 +34,9 @@ class SequentialStrategy(catalog.Sequential):
         """One unit after another, in this process.
 
         The group is measured over the whole group, as it is for every other
-        strategy (the framework's clock, see ``run_group``). Its energy used to
-        be the sum of the per-job windows, and those windows do not tile the
-        group: between one job and the next this strategy loads a dataset,
-        builds a model and tears the previous one down, and nothing sampled
-        the device during it. Measured over the recorded campaign that gap is
-        48 s of 493 s at the median — an undercount of about 2.5 % of the
-        group's energy, and never more than 7.4 %. Small, but it is the
-        denominator of every energy ratio in the comparison.
+        strategy (the framework's clock, see ``run_group``): the per-job
+        windows do not tile it, since loading a dataset and building a model
+        between jobs falls outside them.
 
         Each job keeps its own GPU window too (``group_gpu_metrics=False``):
         they run one at a time, so the device during one is that job's.
