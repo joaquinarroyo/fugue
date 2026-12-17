@@ -154,3 +154,43 @@ def test_a_group_missing_rows_gets_no_group_row(events: list[str]) -> None:
 
     with pytest.raises(RuntimeError, match="2 jobs ran and 0 rows"):
         run_group(Short(events), [_job(0), _job(1)], 0, 7)
+
+
+def test_parallel_follows_a_subclass_s_own_baseline() -> None:
+    from fugue.strategies import catalog
+
+    class Fast(catalog.Sequential):
+        baseline = False
+
+    class Solo(catalog.MPS):
+        baseline = True
+
+    class Pinned(catalog.Sequential):
+        baseline = False
+        parallel = False
+
+    class PinnedChild(Pinned):
+        pass
+
+    assert catalog.Sequential.parallel is False
+    assert catalog.MPS.parallel is True
+    assert Fast.parallel is True
+    assert Solo.parallel is False
+    assert Pinned.parallel is False
+    assert PinnedChild.parallel is False
+
+
+def test_a_failed_multi_job_unit_names_every_job() -> None:
+    import queue
+
+    from fugue.strategies.base import _spawned_unit
+
+    def boom() -> None:
+        raise RuntimeError("init failed")
+
+    q: queue.Queue[Any] = queue.Queue()
+    unit = Unit((_job(0), _job(1)), (0, 1))
+    _spawned_unit("seq", unit, None, boom, q)  # type: ignore[arg-type]
+    tag, payload = q.get_nowait()
+    assert tag == "err"
+    assert payload["job_id"] == "j0,j1"

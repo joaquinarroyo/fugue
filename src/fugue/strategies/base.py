@@ -259,6 +259,10 @@ class RunContext:
         import queue as _queue
 
         K = len(units)
+        # A unit may hold several jobs, and reports its rows all at once: the
+        # loop counts reports (one per unit), the check below counts rows.
+        n_jobs = sum(len(u) for u in units)
+        reported = 0
         slots = self.layout.units
         opts = self.unit_options()
         # Spawned, so no child inherits this process's CUDA state.
@@ -282,6 +286,8 @@ class RunContext:
             running.append(p)
 
         def report(tag: str, payload: Any) -> None:
+            nonlocal reported
+            reported += 1
             if tag == "ok":
                 results.extend(payload)
             else:
@@ -290,7 +296,7 @@ class RunContext:
         try:
             while len(all_procs) < min(slots, K):
                 launch()
-            while len(results) + len(failures) < K:
+            while reported < K:
                 try:
                     report(*q.get(timeout=1.0))
                     running[:] = [p for p in running if p.is_alive()]
@@ -320,9 +326,9 @@ class RunContext:
 
         # A group that did not finish does not get a group row. Everything
         # derived from one — throughput, energy per sample, the resume
-        # bookkeeping — is only meaningful over K completed jobs, and children
-        # killed without reporting leave the loop with fewer rows than jobs.
-        missing = K - len(results)
+        # bookkeeping — is only meaningful over every job completed, and
+        # children killed without reporting leave the loop with fewer rows.
+        missing = n_jobs - len(results)
         if missing:
             reasons = (
                 "; ".join(
@@ -332,7 +338,7 @@ class RunContext:
                 or "no worker reported"
             )
             raise RuntimeError(
-                f"Group {self.group_id}: {missing} of {K} jobs did not complete "
+                f"Group {self.group_id}: {missing} of {n_jobs} jobs did not complete "
                 f"({reasons})"
             )
         return results
@@ -358,7 +364,8 @@ def _spawned_unit(
             init()
         out_q.put(("ok", run_unit(slug, unit, opts)))
     except Exception as e:
-        out_q.put(("err", {"job_id": unit.job.job_id, "error": repr(e)}))
+        job_ids = ",".join(job.job_id for job in unit.jobs)
+        out_q.put(("err", {"job_id": job_ids, "error": repr(e)}))
 
 
 def _stop_workers(procs: Sequence[BaseProcess], grace: float = 5.0) -> None:
@@ -517,13 +524,20 @@ class Strategy:
     #: fields its plan reads into ``profiles`` and ``host``. Empty when
     #: the shared per-process measurements are all it reads.
     measure: ClassVar[str | Callable[..., None]] = ""
+    #: Whether ``parallel`` was written by a class rather than derived.
+    _parallel_written: ClassVar[bool] = False
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        # Derived once, where it is first left out: an implementation that
-        # subclasses its declaration inherits what the declaration said.
-        if not any("parallel" in base.__dict__ for base in cls.__mro__[:-2]):
+        # A ``parallel`` some class wrote is inherited: an implementation that
+        # subclasses its declaration keeps what the declaration said. A derived
+        # one is derived again, so a subclass that changes ``baseline`` without
+        # writing ``parallel`` gets the value its own ``baseline`` implies.
+        if "parallel" in cls.__dict__:
+            cls._parallel_written = True
+        elif not cls._parallel_written:
             cls.parallel = not cls.baseline
+            cls._parallel_written = False
 
     @property
     def declaration(self) -> type[Strategy]:
