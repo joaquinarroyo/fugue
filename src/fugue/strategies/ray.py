@@ -250,9 +250,9 @@ class RayStrategy(catalog.Ray):
         import ray
         from ray.util import ActorPool
 
-        # The actor is the strategy's trainer itself: a variant registered on
-        # this strategy's implementation trains with its own.
-        trainer_cls = type(self).load_trainer()
+        # The actor is the strategy's trainer itself, as declared, the same
+        # one a unit trained anywhere else gets (``run_unit``).
+        trainer_cls = self.declaration.load_trainer()
         RemoteActor = ray.remote(trainer_cls).options(
             num_gpus=1.0 / eff_parallel, num_cpus=0.5
         )

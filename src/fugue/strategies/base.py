@@ -37,18 +37,22 @@ if TYPE_CHECKING:
     from fugue.training.trainer import JobSpec, Trainer, Unit, UnitOptions
 
 
-def _spec_of(slug: str) -> type[Strategy]:
+def _spec_of(slug: str, unregistered: type[Strategy] | None = None) -> type[Strategy]:
     """What the strategy under this slug declares about itself.
 
-    A strategy nobody registered is described by the declaration's own
-    defaults, so every question about it gets the same answer everywhere.
+    The registered declaration is the one source: the catalog, the CSV schema
+    and the CLI read it without importing the class that runs, so the run
+    reads it too, and an implementation (or a variant built on another
+    strategy's) cannot describe itself differently from what is written.
+    A strategy nobody registered is described by ``unregistered`` (the class
+    of an instance built directly), or by the defaults.
     """
     from fugue.strategies.catalog import get_strategy
 
     try:
         return get_strategy(slug)
     except ValueError:
-        return Strategy
+        return unregistered or Strategy
 
 
 def _group_steady_vram(
@@ -225,7 +229,7 @@ class RunContext:
         values: dict[str, Any] = {
             "gpu_index": self.gpu_index,
             "num_workers": self.workers,
-            "monitor_gpu": not self.strategy.group_gpu_metrics,
+            "monitor_gpu": not self.strategy.declaration.group_gpu_metrics,
         }
         values.update(overrides)
         return UnitOptions(**values)
@@ -409,6 +413,14 @@ def run_group(
             # Even if the clock fails to stop: what start() brought up (a
             # daemon, a compute mode) must not outlive the group.
             strategy.stop(run)
+    if len(results) != len(jobs):
+        # One row per job, or no group row: a row over fewer jobs would read
+        # as a slow group rather than a failed one, and --resume would count
+        # the cell as done.
+        raise RuntimeError(
+            f"{strategy.slug}: {len(jobs)} jobs ran and {len(results)} rows "
+            "came back; execute() returns one row per job"
+        )
     first = jobs[0] if jobs else None
     return results, strategy.aggregate(
         results,
@@ -416,7 +428,7 @@ def run_group(
         K=len(jobs),
         gpu_group=group.summary(),
         # Concurrent units mean nothing for a strategy that runs one at a time.
-        units=layout.units if strategy.parallel else None,
+        units=layout.units if strategy.declaration.parallel else None,
         workers=layout.workers,
         group_id=run.group_id,
         compile=first.compile if first else False,
@@ -511,8 +523,15 @@ class Strategy:
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        if "parallel" not in cls.__dict__:
+        # Derived once, where it is first left out: an implementation that
+        # subclasses its declaration inherits what the declaration said.
+        if not any("parallel" in base.__dict__ for base in cls.__mro__[:-2]):
             cls.parallel = not cls.baseline
+
+    @property
+    def declaration(self) -> type[Strategy]:
+        """What this strategy is registered as declaring (see ``_spec_of``)."""
+        return _spec_of(self.slug, type(self))
 
     @classmethod
     def takes(cls, option: str) -> bool:
@@ -734,7 +753,7 @@ class Strategy:
         it onto the returned dict afterwards.
         """
         executor = self.slug
-        declared = set(self.records)
+        declared = set(self.declaration.records)
         unknown = set(recorded) - declared
         if unknown:
             # A named parameter caught this before: `schedular="asha"` now

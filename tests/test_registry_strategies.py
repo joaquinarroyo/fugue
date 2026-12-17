@@ -152,3 +152,27 @@ def test_a_plugin_can_add_a_workload_type(monkeypatch) -> None:
 
     assert "toy" in workload_slugs()
     assert isinstance(build_workload("toy"), ToyWorkload)
+
+
+def test_a_declaration_with_an_implementation_names_its_trainer(
+    scratch_registry,
+) -> None:
+    """Left to the default, a variant on another strategy's implementation
+    would train with the common trainer instead of that strategy's."""
+    with pytest.raises(TypeError, match="trainer"):
+
+        @reg.register_strategy
+        class Variant(reg.Strategy):
+            slug = "variant"
+            label = "Variant"
+            implementation = "fugue.strategies.mps:MPSStrategy"
+
+
+def test_an_implementation_keeps_what_its_declaration_says_about_parallel() -> None:
+    class Declared(reg.Strategy):
+        parallel = False
+
+    class Runs(Declared):
+        pass
+
+    assert Runs.parallel is False

@@ -224,7 +224,7 @@ def test_the_workload_reaches_execute_through_the_run(monkeypatch) -> None:
 
         def execute(self, units, run: RunContext):
             seen.append(run.workload)
-            return []
+            return [{"job_id": u.job.job_id} for u in units]
 
     workload = object()
     run_group(Probe(), sim.pair_jobs("m__d", 1), 0, 0, workload=workload)  # type: ignore[arg-type]

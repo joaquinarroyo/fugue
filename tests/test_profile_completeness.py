@@ -355,7 +355,7 @@ def test_the_prediction_is_the_layout_that_runs(
 
     def capture(self, units, run):
         ran.append(run.layout)
-        return []
+        return [{"job_id": u.job.job_id} for u in units]
 
     monkeypatch.setattr(UnifiedModelStrategy, "execute", capture)
     monkeypatch.setattr(UnifiedModelStrategy, "aggregate", lambda self, *a, **k: {})

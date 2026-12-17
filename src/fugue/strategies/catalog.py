@@ -54,6 +54,11 @@ def register_strategy[S: type[Strategy]](cls: S) -> S:
     that is already taken.
     """
     missing = [a for a in ("slug", "label") if not getattr(cls, a)]
+    if cls.implementation and cls.trainer is Strategy.trainer:
+        # A declaration that runs on another class says how it trains, too:
+        # left to the default, a variant on another strategy's implementation
+        # would train with the common trainer rather than that strategy's.
+        missing.append("trainer")
     if missing:
         raise TypeError(f"strategy {cls.__name__} does not declare {missing}")
     STRATEGIES.register(cls.slug, cls)

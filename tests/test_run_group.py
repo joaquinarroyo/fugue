@@ -104,7 +104,7 @@ def test_units_are_one_job_each_seeded_from_the_group_seed(events: list[str]) ->
     class Seeds(Fake):
         def execute(self, units: list[Unit], run: RunContext) -> list[dict[str, Any]]:
             seen.extend(units)
-            return []
+            return [{"job_id": u.job.job_id} for u in units]
 
     run_group(Seeds(events), [_job(0), _job(1), _job(2)], 0, 40)
     assert [(u.job.job_id, u.seeds) for u in seen] == [
@@ -155,3 +155,14 @@ def test_spawn_raises_when_a_child_dies_without_reporting() -> None:
     units = [Unit.of(job, i) for i, job in enumerate(run.jobs)]
     with pytest.raises(RuntimeError, match="no worker reported"):
         run.spawn(units, init=functools.partial(os._exit, 1))
+
+
+def test_a_group_missing_rows_gets_no_group_row(events: list[str]) -> None:
+    """Fewer rows than jobs would read as a slow group, not a failed one."""
+
+    class Short(Fake):
+        def execute(self, units: list[Unit], run: RunContext) -> list[dict[str, Any]]:
+            return []
+
+    with pytest.raises(RuntimeError, match="2 jobs ran and 0 rows"):
+        run_group(Short(events), [_job(0), _job(1)], 0, 7)
