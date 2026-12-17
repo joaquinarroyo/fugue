@@ -237,7 +237,7 @@ class RunContext:
         return run_unit(self.strategy.slug, unit, opts or self.unit_options())
 
     def spawn(
-        self, units: list[Unit], *, init: Callable[[], None] | None = None
+        self, units: list[Unit], *, init: Callable[[], object] | None = None
     ) -> list[dict[str, Any]]:
         """Train each unit in a fresh spawned process, ``layout.units`` at a
         time: its rows, one per job.
@@ -345,7 +345,7 @@ def _spawned_unit(
     slug: str,
     unit: Unit,
     opts: UnitOptions,
-    init: Callable[[], None] | None,
+    init: Callable[[], object] | None,
     out_q: mp.Queue,
 ) -> None:
     """A child of :meth:`RunContext.spawn`: set up, train, report."""
