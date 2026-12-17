@@ -25,7 +25,11 @@ from fugue.helpers.splitting import SplitSpec
 from fugue.strategies.base import run_group
 from fugue.strategies.mps import MPSStrategy
 from fugue.strategies.ray import RayStrategy
-from fugue.strategies.unified_model import UnifiedModelStrategy, split_to_fit
+from fugue.strategies.unified_model import (
+    UnifiedLayout,
+    UnifiedModelStrategy,
+    split_to_fit,
+)
 from fugue.training.trainer import JobSpec
 
 #: A profile as measured before the process fields existed.
@@ -365,6 +369,7 @@ def test_the_prediction_is_the_layout_that_runs(
     ]
     run_group(UnifiedModelStrategy(), jobs, 0, 0)
     [live] = ran
+    assert isinstance(live, UnifiedLayout)
     assert [j for part in live.parts for j in part.jobs] == jobs
 
     predicted = UnifiedModelStrategy().plan(jobs, Budget(box), verbose=False)
