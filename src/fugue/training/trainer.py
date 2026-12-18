@@ -466,12 +466,18 @@ class Trainer:
           closes once, after the last; the memory window resets after the
           first epoch and is read at the close. Nothing synchronises the
           device in between.
-        * Other callbacks: the window pauses around each epoch's events — it
-          closes (and the memory is read) before their ``on_epoch_end`` and
+        * A callback that acts at every epoch (it overrides ``on_epoch_begin``
+          or ``on_epoch_end``): the window pauses around each epoch's events —
+          it closes (and the memory is read) before their ``on_epoch_end`` and
           reopens (the memory window reset) after their ``on_epoch_begin`` —
-          so whatever they do stays out of the time and out of the memory.
+          so whatever they do stays out of the time and out of the memory. One
+          that only acts at the start and end of training does not pause it.
         """
-        paused = bool(self.callbacks)
+        paused = any(
+            type(cb).on_epoch_begin is not Callback.on_epoch_begin
+            or type(cb).on_epoch_end is not Callback.on_epoch_end
+            for cb in self.callbacks
+        )
         if event == "on_train_begin":
             for cb in [*self.callbacks, *reversed(self.measures)]:
                 cb.on_train_begin(self, state)
@@ -849,7 +855,7 @@ def job_result(
     """
     epochs_run = job.epochs if epochs_run is None else epochs_run
     total_time_s = float(measured["total_time_s"])
-    return {
+    row = {
         "job_id": job.job_id,
         "exp_id": job.exp_id,
         "pid": pid,
@@ -880,6 +886,14 @@ def job_result(
         "env": env,
         "seed": seed,
         **job_record_fields(job),
-        # A callback's own columns (a strategy declares them in records_job).
-        **{k: v for k, v in measured.items() if k not in _MEASURED},
     }
+    # A callback's own columns (a strategy declares them in records_job). One
+    # that names a column the row already has would overwrite it unseen.
+    extra = {k: v for k, v in measured.items() if k not in _MEASURED}
+    clash = sorted(set(extra) & set(row))
+    if clash:
+        raise ValueError(
+            f"callback columns {clash} collide with columns every job has; rename them"
+        )
+    row.update(extra)
+    return row

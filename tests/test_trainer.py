@@ -412,3 +412,30 @@ def test_the_base_trainer_overrides_nothing() -> None:
         "train_epoch",
         "evaluate",
     }
+
+
+def test_a_callback_of_the_whole_training_does_not_pause_the_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a callback that acts at every epoch pauses the window: one that
+    acts at the start and end of training leaves it as without callbacks."""
+    reads: list[int] = []
+
+    def read(device: Any) -> float:
+        reads.append(1)
+        return 0.0
+
+    class Whole(Callback):
+        def on_train_begin(self, trainer: Any, state: Any) -> None:
+            pass
+
+    class PerEpoch(Callback):
+        def on_epoch_end(self, trainer: Any, state: Any, epoch: int) -> None:
+            pass
+
+    monkeypatch.setattr(Trainer, "train_epoch", lambda self, state: None)
+    monkeypatch.setattr(callbacks, "clock", read)
+    for cb, expected in ((Whole(), 2), (PerEpoch(), 6)):
+        reads.clear()
+        Trainer(callbacks=[cb]).train_epochs(_state(3))
+        assert len(reads) == expected
