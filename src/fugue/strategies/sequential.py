@@ -1,26 +1,25 @@
 """The baseline: one job at a time, in the launching process.
 
-Laid out like every strategy file: 1. the dispatcher, 2. the trainer, 3. the
+Laid out like every strategy file: 1. the strategy, 2. the trainer, 3. the
 transport to the process that trains (none here: it is this one), 4. the
 strategy's own pieces (none).
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from collections.abc import Sequence
+from typing import Any
 
 from fugue.helpers.layout import Budget, Layout, workers_for_concurrency
-from fugue.strategies.base import Dispatcher, GroupClock
+from fugue.strategies import catalog
+from fugue.strategies.base import RunContext
+from fugue.training.callbacks import Callback, GPUMonitorCallback
 from fugue.training.trainer import JobSpec, Trainer, Unit, UnitOptions
-from fugue.training.worker import run_unit
 
-if TYPE_CHECKING:
-    from fugue.core.workloads import WorkloadStrategy
-
-# ── 1. Dispatcher ────────────────────────────────────────────────────────────
+# ── 1. Strategy ──────────────────────────────────────────────────────────────
 
 
-class SequentialDispatcher(Dispatcher):
+class SequentialStrategy(catalog.Sequential):
     """Execute jobs sequentially on a single GPU."""
 
     def plan(
@@ -33,68 +32,21 @@ class SequentialDispatcher(Dispatcher):
             1, self._workers(workers_for_concurrency(1, cpus=budget.hardware.cpus))
         )
 
-    def dispatch(
-        self,
-        jobs: list[JobSpec],
-        gpu_index: int,
-        seed: int,
-        *,
-        workload: WorkloadStrategy | None = None,
-    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    def execute(self, units: list[Unit], run: RunContext) -> list[dict[str, Any]]:
+        """One unit after another, in this process.
+
+        The group is measured over the whole group, as it is for every other
+        strategy (the framework's clock, see ``run_group``): the per-job
+        windows do not tile it, since loading a dataset and building a model
+        between jobs falls outside them.
+
+        Each job keeps its own GPU window too (:class:`SequentialTrainer`):
+        they run one at a time, so the device during one is that job's.
+        Training takes ``--num-workers`` as given, None meaning one loader
+        worker per CPU, while the group row records the planned figure.
         """
-        Execute jobs sequentially on a single GPU.
-
-        Args:
-            jobs: List of JobSpec instances to execute
-            gpu_index: CUDA device index to use
-            seed: Base random seed for reproducibility
-
-        Returns:
-            Tuple of (results list, group_metrics dict)
-        """
-        effective_nw = self.plan(jobs, self.budget(gpu_index)).workers
-
-        # The group is measured over the group, as it is for every other
-        # executor. Its energy used to be the sum of the per-job windows, and
-        # those windows do not tile the group: between one job and the next
-        # this executor loads a dataset, builds a model and tears the previous
-        # one down, and nothing sampled the device during it. Measured over the
-        # recorded campaign that gap is 48 s of 493 s at the median — an
-        # undercount of about 2.5 % of the group's energy once the idle draw of
-        # the card is what fills it, and never more than 7.4 %.
-        #
-        # Small, but it is the denominator of every energy ratio in the
-        # comparison: `mp`, `ray` and the unified model each report one
-        # continuous window over their own `T_group`, so the baseline reporting
-        # a sum of shorter ones made the concurrent strategies' saving read as
-        # slightly smaller than it is. Same window for everybody now.
-        group = GroupClock(gpu_index)
-        group.start()
-        # Each job's own GPU window, too: they run one at a time, so the
-        # device during one is that job's.
-        opts = UnitOptions(
-            gpu_index=gpu_index, num_workers=self._num_workers, monitor_gpu=True
-        )
-        try:
-            results = [
-                row
-                for i, job in enumerate(jobs)
-                for row in run_unit(self.slug, Unit.of(job, seed + i), opts)
-            ]
-        finally:
-            group.stop()
-
-        # The per-job GPU metrics stay per job, and the executor keeps
-        # declaring so: its jobs run one at a time, so each one's utilisation
-        # and peak VRAM are its own rather than a share of something
-        # concurrent. What was wrong was only the group's energy.
-        return results, self.finish(
-            jobs,
-            results,
-            T_group=group.T_group,
-            workers=effective_nw,
-            gpu_group=group.summary(),
-        )
+        opts = run.unit_options(num_workers=self._num_workers)
+        return [row for unit in units for row in run.here(unit, opts)]
 
 
 # ── 2. Trainer ───────────────────────────────────────────────────────────────
@@ -102,4 +54,15 @@ class SequentialDispatcher(Dispatcher):
 
 class SequentialTrainer(Trainer):
     """The common path, unchanged: the baseline every other strategy is
-    measured against overrides no step."""
+    measured against overrides no step.
+
+    It adds one measurement, the device sampled over each job's training: a
+    job that runs alone on the device is the one thing on it, so the device's
+    utilisation and energy are that job's.
+    """
+
+    def __init__(
+        self, opts: UnitOptions | None = None, callbacks: Sequence[Callback] = ()
+    ) -> None:
+        super().__init__(opts, callbacks)
+        self.measures.append(GPUMonitorCallback(self.opts.gpu_index))

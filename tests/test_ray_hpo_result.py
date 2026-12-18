@@ -14,7 +14,7 @@ import pytest
 
 from fugue.helpers.hardware import HardwareInfo
 from fugue.helpers.splitting import SplitSpec
-from fugue.strategies.ray import RayDispatcher
+from fugue.strategies.ray import RayStrategy
 from fugue.training.trainer import JobSpec, Unit
 
 
@@ -39,7 +39,7 @@ def _no_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_a_fifo_trial_carries_its_final_train_metrics() -> None:
-    row = RayDispatcher._build_result_from_tune(
+    row = RayStrategy._build_result_from_tune(
         _result(
             {
                 "val_loss": 1.1,
@@ -60,7 +60,7 @@ def test_a_fifo_trial_carries_its_final_train_metrics() -> None:
 
 
 def test_a_pruned_trial_reports_no_train_metrics() -> None:
-    row = RayDispatcher._build_result_from_tune(
+    row = RayStrategy._build_result_from_tune(
         _result(
             {
                 "val_loss": 2.0,

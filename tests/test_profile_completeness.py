@@ -22,9 +22,14 @@ from fugue.helpers.layout import (
 )
 from fugue.helpers.registries import Registries
 from fugue.helpers.splitting import SplitSpec
-from fugue.strategies.mps import MPSDispatcher
-from fugue.strategies.ray import RayDispatcher
-from fugue.strategies.unified_model import UnifiedModelDispatcher, split_to_fit
+from fugue.strategies.base import run_group
+from fugue.strategies.mps import MPSStrategy
+from fugue.strategies.ray import RayStrategy
+from fugue.strategies.unified_model import (
+    UnifiedLayout,
+    UnifiedModelStrategy,
+    split_to_fit,
+)
 from fugue.training.trainer import JobSpec
 
 #: A profile as measured before the process fields existed.
@@ -83,27 +88,27 @@ def registry(monkeypatch: pytest.MonkeyPatch):
 def test_every_built_in_executor_reads_the_generic_process_field() -> None:
     """MPS too: nothing is measured under MPS, its clients are charged as
     processes with their own context."""
-    for cls in (MPSDispatcher, RayDispatcher, UnifiedModelDispatcher):
-        assert cls.process_vram_field == "vram_process_mb", cls
-        assert cls.process_vram_field_compiled == "vram_process_compiled_mb", cls
+    for cls in (MPSStrategy, RayStrategy, UnifiedModelStrategy):
+        assert cls.process_field(False) == "vram_process_mb", cls
+        assert cls.process_field(True) == "vram_process_compiled_mb", cls
 
 
 def test_a_complete_profile_misses_nothing() -> None:
-    for cls in (MPSDispatcher, RayDispatcher, UnifiedModelDispatcher):
+    for cls in (MPSStrategy, RayStrategy, UnifiedModelStrategy):
         assert cls.missing_profile_fields({"p": NEW}, HOST) == [], cls
 
 
 def test_an_old_profile_is_incomplete_and_says_what_it_lacks() -> None:
-    assert MPSDispatcher.missing_profile_fields({"p": OLD}, {}) == [
+    assert MPSStrategy.missing_profile_fields({"p": OLD}, {}) == [
         "p.vram_process_mb",
         "_host.ram_worker_mb",
     ]
-    assert RayDispatcher.missing_profile_fields({"p": OLD}, {}) == [
+    assert RayStrategy.missing_profile_fields({"p": OLD}, {}) == [
         "p.vram_process_mb",
         "_host.ram_worker_mb",
         "_host.ram_ray_head_mb",
     ]
-    assert UnifiedModelDispatcher.missing_profile_fields({"p": OLD}, {}) == [
+    assert UnifiedModelStrategy.missing_profile_fields({"p": OLD}, {}) == [
         "p.vram_process_mb",
         "_host.ram_worker_mb",
     ]
@@ -111,37 +116,37 @@ def test_an_old_profile_is_incomplete_and_says_what_it_lacks() -> None:
 
 def test_a_compiled_run_needs_the_compiled_field_only() -> None:
     eager_only = {k: v for k, v in NEW.items() if "compiled" not in k}
-    for cls in (MPSDispatcher, RayDispatcher, UnifiedModelDispatcher):
+    for cls in (MPSStrategy, RayStrategy, UnifiedModelStrategy):
         assert not cls.missing_profile_fields({"p": eager_only}, HOST), cls
         assert cls.missing_profile_fields({"p": eager_only}, HOST, compiled=True)
-    assert MPSDispatcher.missing_profile_fields(
+    assert MPSStrategy.missing_profile_fields(
         {"p": eager_only}, HOST, compiled=True
     ) == ["p.vram_process_compiled_mb"]
     # And a compiled-only profile is incomplete for an eager run.
     no_eager = {k: v for k, v in NEW.items() if k != "vram_process_mb"}
-    assert not RayDispatcher.missing_profile_fields({"p": no_eager}, HOST, True)
-    assert RayDispatcher.missing_profile_fields({"p": no_eager}, HOST)
+    assert not RayStrategy.missing_profile_fields({"p": no_eager}, HOST, True)
+    assert RayStrategy.missing_profile_fields({"p": no_eager}, HOST)
 
 
 def test_only_ray_needs_its_head_figure() -> None:
     host = {k: v for k, v in HOST.items() if k != "ram_ray_head_mb"}
-    assert RayDispatcher.missing_profile_fields({"p": NEW}, host) == [
+    assert RayStrategy.missing_profile_fields({"p": NEW}, host) == [
         "_host.ram_ray_head_mb"
     ]
-    assert not MPSDispatcher.missing_profile_fields({"p": NEW}, host)
+    assert not MPSStrategy.missing_profile_fields({"p": NEW}, host)
 
 
 def test_an_unmeasured_pair_is_named_as_such() -> None:
-    assert MPSDispatcher.missing_profile_fields({"p": None}, HOST) == [
-        "p (not profiled)"
-    ]
+    assert MPSStrategy.missing_profile_fields({"p": None}, HOST) == ["p (not profiled)"]
 
 
 def test_a_strategy_can_override_the_process_hook() -> None:
     """The extension point: a strategy with a measured cost of its own."""
 
-    class Measured(MPSDispatcher):
-        process_vram_field = "vram_process_client_mb"
+    class Measured(MPSStrategy):
+        @classmethod
+        def process_field(cls, compiled: bool) -> str:
+            return "vram_process_client_mb"
 
     measured = {**NEW, "vram_process_client_mb": 60.0}
     assert Measured.missing_profile_fields({"p": NEW}, HOST) == [
@@ -155,21 +160,21 @@ def test_a_strategy_can_override_the_process_hook() -> None:
 
 
 def test_mps_and_ray_read_the_same_process_field() -> None:
-    mps = MPSDispatcher.budget_from_profiles([NEW], HOST, compiled=False)
-    ray = RayDispatcher.budget_from_profiles([NEW], HOST, compiled=False)
+    mps = MPSStrategy.budget_from_profiles([NEW], HOST, compiled=False)
+    ray = RayStrategy.budget_from_profiles([NEW], HOST, compiled=False)
     assert mps.process_vram_mb == ray.process_vram_mb == 140.0
     assert mps.worker_ram_mb == ray.worker_ram_mb == 200.0
-    mps_c = MPSDispatcher.budget_from_profiles([NEW], HOST, compiled=True)
-    ray_c = RayDispatcher.budget_from_profiles([NEW], HOST, compiled=True)
+    mps_c = MPSStrategy.budget_from_profiles([NEW], HOST, compiled=True)
+    ray_c = RayStrategy.budget_from_profiles([NEW], HOST, compiled=True)
     assert mps_c.process_vram_mb == ray_c.process_vram_mb == 300.0
 
 
 def test_what_the_group_pays_once_is_declared_by_the_executor() -> None:
     """Ray's head in RAM; nothing for MPS (its server is left to the safety
     margin) nor for the unified model."""
-    mps = MPSDispatcher.budget_from_profiles([NEW], HOST, compiled=False)
-    ray = RayDispatcher.budget_from_profiles([NEW], HOST, compiled=False)
-    unified = UnifiedModelDispatcher.budget_from_profiles([NEW], HOST, compiled=False)
+    mps = MPSStrategy.budget_from_profiles([NEW], HOST, compiled=False)
+    ray = RayStrategy.budget_from_profiles([NEW], HOST, compiled=False)
+    unified = UnifiedModelStrategy.budget_from_profiles([NEW], HOST, compiled=False)
     assert (mps.fixed_vram_mb, mps.fixed_ram_mb) == (0.0, 0.0)
     assert (ray.fixed_vram_mb, ray.fixed_ram_mb) == (0.0, 400.0)
     assert (unified.fixed_vram_mb, unified.fixed_ram_mb) == (0.0, 0.0)
@@ -209,7 +214,7 @@ def test_the_unified_model_pays_its_process_vram_once(
     fits = HardwareBudget(cpus=8, ram_mb=1_000_000, vram_mb=5000)  # 4750 usable
     pair = {"vram_mb": 1000.0, "ram_mb": 1000.0, "vram_process_mb": 500.0}
     budget = Budget(fits, profiles={"resnet18__cifar10": pair}, host=HOST)
-    layout = UnifiedModelDispatcher().plan(_jobs(4), budget, verbose=False)
+    layout = UnifiedModelStrategy().plan(_jobs(4), budget, verbose=False)
     assert layout.units == 4
 
     from fugue.helpers import layout as layout_module
@@ -221,7 +226,7 @@ def test_the_unified_model_pays_its_process_vram_once(
         return Layout(units=1, workers=2)
 
     monkeypatch.setattr(layout_module, "optimize_cluster_layout", fake)
-    UnifiedModelDispatcher().plan(_jobs(4), budget, verbose=False)
+    UnifiedModelStrategy().plan(_jobs(4), budget, verbose=False)
     # One unit: the K sub-models' tensors, and one process's own VRAM.
     assert seen[0]["max_jobs"] == 1
     assert seen[0]["vram_mb"] == 4000.0
@@ -254,7 +259,7 @@ def test_an_incomplete_profile_runs_all_k(
     registry, capsys: pytest.CaptureFixture[str]
 ) -> None:
     registry(OLD, HOST)
-    units = MPSDispatcher().plan(_jobs(9), Budget(BOX)).units
+    units = MPSStrategy().plan(_jobs(9), Budget(BOX)).units
     assert units == 9
     out = capsys.readouterr().out
     assert "resnet18__cifar10.vram_process_mb" in out
@@ -263,13 +268,13 @@ def test_an_incomplete_profile_runs_all_k(
 
 def test_a_missing_host_section_runs_all_k(registry) -> None:
     registry(NEW, {})
-    units = MPSDispatcher().plan(_jobs(9), Budget(BOX)).units
+    units = MPSStrategy().plan(_jobs(9), Budget(BOX)).units
     assert units == 9
 
 
 def test_the_user_wins_over_the_fallback(registry) -> None:
     registry(OLD, {})
-    layout = MPSDispatcher(max_parallel=3, num_workers=1).plan(_jobs(9), Budget(BOX))
+    layout = MPSStrategy(max_parallel=3, num_workers=1).plan(_jobs(9), Budget(BOX))
     units, workers = layout.units, layout.workers
     assert (units, workers) == (3, 1)
 
@@ -283,7 +288,7 @@ def test_the_user_wins_over_the_estimate(
     monkeypatch.setattr(
         layout_module, "optimize_cluster_layout", lambda **kw: Layout(2, 4)
     )
-    layout = MPSDispatcher(max_parallel=7).plan(_jobs(9), Budget(BOX))
+    layout = MPSStrategy(max_parallel=7).plan(_jobs(9), Budget(BOX))
     assert (layout.units, layout.workers) == (7, 4)
 
 
@@ -300,7 +305,7 @@ def test_a_complete_profile_is_estimated(
 
     registry(NEW, HOST)
     monkeypatch.setattr(layout_module, "optimize_cluster_layout", fake)
-    layout = MPSDispatcher().plan(_jobs(9), Budget(BOX))
+    layout = MPSStrategy().plan(_jobs(9), Budget(BOX))
     assert (layout.units, layout.workers) == (2, 4)
     # MPS clients pay the generic per-process cost.
     assert seen[0]["cost"].process_vram_mb == 140.0
@@ -309,11 +314,11 @@ def test_a_complete_profile_is_estimated(
 
 
 def test_the_unified_model_falls_back_to_one_process_with_k_sub_models() -> None:
-    plan = UnifiedModelDispatcher.unprofiled_plan(6, loaders=1, cpus=8)
+    plan = UnifiedModelStrategy.unprofiled_plan(6, loaders=1, cpus=8)
     assert plan.units == 6
     # The CPU term is for one unit, not six.
     assert plan.workers == 8
-    assert MPSDispatcher.unprofiled_plan(6, cpus=8).workers < plan.workers
+    assert MPSStrategy.unprofiled_plan(6, cpus=8).workers < plan.workers
 
 
 # ── The unified model in parts ───────────────────────────────────────────────
@@ -338,7 +343,12 @@ def test_buckets_that_do_not_fit_are_split() -> None:
 def test_the_prediction_is_the_layout_that_runs(
     registry, monkeypatch: pytest.MonkeyPatch, free: float, kind: str
 ) -> None:
-    """``fugue simulate`` asks ``plan``; ``dispatch`` builds its own plan."""
+    """``fugue simulate`` asks ``plan``; a live run trains the layout it plans.
+
+    The run used to re-plan inside ``dispatch`` on its own, so the prediction
+    and what ran could drift. Now both are ``plan()``: the run's layout, read
+    by ``execute``, has to be the one simulate prints.
+    """
     from fugue.helpers import hardware
     from fugue.helpers import layout as layout_module
 
@@ -347,20 +357,24 @@ def test_the_prediction_is_the_layout_that_runs(
     monkeypatch.setattr(hardware, "get_free_vram_mb", lambda gpu_index=0: free)
     monkeypatch.setattr(layout_module, "get_available_ram_mb", lambda: box.ram_mb)
     monkeypatch.setattr(layout_module.os, "cpu_count", lambda: box.cpus)
-    plans: list = []
+    ran: list[Layout] = []
 
-    def capture(self, jobs, gpu_index, seed, plan):
-        plans.extend(plan)
-        return [], {}
+    def capture(self, units, run):
+        ran.append(run.layout)
+        return [{"job_id": u.job.job_id} for u in units]
 
-    monkeypatch.setattr(UnifiedModelDispatcher, "_execute_subgrouped", capture)
+    monkeypatch.setattr(UnifiedModelStrategy, "execute", capture)
+    monkeypatch.setattr(UnifiedModelStrategy, "aggregate", lambda self, *a, **k: {})
     jobs = [
         dataclasses.replace(j, split=SplitSpec(kind=kind, split_id=i, k=5))
         for i, j in enumerate(_jobs(5))
     ]
-    UnifiedModelDispatcher().dispatch(jobs, 0, 0)
-    assert [j for part, _, _ in plans for j in part] == jobs
+    run_group(UnifiedModelStrategy(), jobs, 0, 0)
+    [live] = ran
+    assert isinstance(live, UnifiedLayout)
+    assert [j for part in live.parts for j in part.jobs] == jobs
 
-    predicted = UnifiedModelDispatcher().plan(jobs, Budget(box), verbose=False)
-    biggest = max(plans, key=lambda p: len(p[0]))
-    assert predicted == Layout(units=len(biggest[0]), workers=biggest[1])
+    predicted = UnifiedModelStrategy().plan(jobs, Budget(box), verbose=False)
+    assert predicted == live
+    biggest = max(live.parts, key=lambda p: len(p.jobs))
+    assert (predicted.units, predicted.workers) == (len(biggest.jobs), biggest.workers)

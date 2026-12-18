@@ -31,7 +31,7 @@ import pytest
 import torch
 
 from fugue.helpers.splitting import SplitSpec
-from fugue.helpers.stacked_optim import _SlicedStacked, build_bucket_optimizer
+from fugue.strategies.stacked_optim import _SlicedStacked, build_bucket_optimizer
 from fugue.strategies.unified_model import MultiModel
 from fugue.training.trainer import JobSpec
 from tests.unified_run import (

@@ -1,4 +1,4 @@
-"""``Dispatcher.plan(jobs, budget)``: one layout per strategy, over a stated budget.
+"""``Strategy.plan(jobs, budget)``: one layout per strategy, over a stated budget.
 
 The figures below are what the estimator returned before ``plan()`` existed,
 for the same profile and budgets: moving the arithmetic must not move a single
@@ -15,7 +15,7 @@ import pytest
 import fugue.profiling.sim_layouts as sim
 from fugue.helpers.layout import Budget, HardwareBudget, Layout
 from fugue.helpers.splitting import SplitSpec
-from fugue.strategies import STRATEGIES, build_dispatcher, prepare_gpu, release_gpu
+from fugue.strategies import STRATEGIES, build_strategy, prepare_gpu, release_gpu
 from fugue.strategies import catalog as reg
 
 PROFILE = {
@@ -90,9 +90,7 @@ def test_the_unified_model_plans_its_buckets() -> None:
 
 
 def test_sequential_plans_one_unit() -> None:
-    layout = build_dispatcher("seq").plan(
-        sim.pair_jobs("m__d", 4), Budget(BOXES["box"])
-    )
+    layout = build_strategy("seq").plan(sim.pair_jobs("m__d", 4), Budget(BOXES["box"]))
     assert layout.units == 1
 
 
@@ -115,23 +113,20 @@ def scratch_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_a_plugin_parallel_strategy_is_simulated(scratch_catalog: None) -> None:
-    from fugue.strategies.base import Dispatcher
+    from fugue.strategies.base import Strategy
 
-    class HalfDispatcher(Dispatcher):
+    class HalfImpl(Strategy):
         """Runs half the jobs at once, whatever the budget."""
 
         def plan(self, jobs, budget, *, verbose=True):
             return Layout(units=max(1, len(jobs) // 2), workers=0)
-
-        def dispatch(self, jobs, gpu_index, seed, *, workload=None):  # pragma: no cover
-            raise NotImplementedError
 
     @reg.register_strategy
     class Half(reg.Strategy):
         slug = "half_for_test"
         label = "Half"
         parallel = True
-        dispatcher = HalfDispatcher
+        implementation = HalfImpl
         trainer = "fugue.strategies.sequential:SequentialTrainer"
 
     rows = sim.compare(
@@ -167,7 +162,7 @@ def test_release_gpu_runs_every_declared_teardown(scratch_catalog: None) -> None
     class Owning(reg.Strategy):
         slug = "owning_for_test"
         label = "Owning"
-        dispatcher = "fugue.strategies.sequential:SequentialDispatcher"
+        implementation = "fugue.strategies.sequential:SequentialStrategy"
         trainer = "fugue.strategies.sequential:SequentialTrainer"
         prepare = staticmethod(lambda gpu: f"state of {gpu}")
         teardown = staticmethod(lambda gpu, state: calls.append((gpu, state)))
@@ -206,8 +201,27 @@ def test_the_campaign_releases_through_the_catalog(
 # ── The workload is an argument ──────────────────────────────────────────────
 
 
-def test_every_dispatcher_takes_the_workload_as_an_argument() -> None:
-    for strategy in STRATEGIES.values():
-        params = inspect.signature(strategy.load().dispatch).parameters
-        assert params["workload"].kind is inspect.Parameter.KEYWORD_ONLY, strategy.slug
-        assert params["workload"].default is None, strategy.slug
+@pytest.mark.usefixtures("stub_group_clock")
+def test_the_workload_reaches_execute_through_the_run() -> None:
+    """Passed with the group, not stamped on the strategy beforehand (Ray
+    schedules the trials of a search apart)."""
+    from fugue.strategies.base import RunContext, Strategy, run_group
+
+    seen: list[object] = []
+
+    class Probe(Strategy):
+        slug = "seq"
+
+        def plan(self, jobs, budget, *, verbose=True):
+            return Layout(units=1, workers=0)
+
+        def budget(self, gpu_index):
+            return None
+
+        def execute(self, units, run: RunContext):
+            seen.append(run.workload)
+            return [{"job_id": u.job.job_id} for u in units]
+
+    workload = object()
+    run_group(Probe(), sim.pair_jobs("m__d", 1), 0, 0, workload=workload)  # type: ignore[arg-type]
+    assert seen == [workload]

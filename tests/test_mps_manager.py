@@ -159,7 +159,12 @@ def test_stopping_the_daemon_drops_the_signature(
 def test_a_failed_layout_still_stops_the_daemon(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The plan comes after the server is up; when it fails, stop() still
+    takes the server down."""
+    from fugue.strategies.base import RunContext
+
     stopped: list[bool] = []
+    monkeypatch.setattr(mps_mod, "gpu_compute_mode", lambda i: "EXCLUSIVE_PROCESS")
     monkeypatch.setattr(MPSManager, "is_running", staticmethod(lambda: False))
     monkeypatch.setattr(MPSManager, "start", staticmethod(lambda **kw: True))
     monkeypatch.setattr(MPSManager, "stop", staticmethod(lambda: stopped.append(True)))
@@ -167,11 +172,16 @@ def test_a_failed_layout_still_stops_the_daemon(
     def boom(*a: Any, **k: Any) -> None:
         raise KeyError("ram_mb")
 
-    executor = mps_mod.MPSDispatcher()
+    executor = mps_mod.MPSStrategy()
+    monkeypatch.setattr(executor, "budget", lambda i: None)
     monkeypatch.setattr(executor, "plan", boom)
+    run = RunContext(executor, [object()], gpu_index=0)  # type: ignore[list-item]
     with pytest.raises(KeyError):
-        executor._execute_under_mps([], 0, 0, "g")
+        executor.start(run)
+    executor.stop(run)
     assert stopped == [True]
+    executor.stop(run)
+    assert stopped == [True], "a second stop() changes nothing"
 
 
 def test_start_restarts_a_healthy_daemon_when_forced(

@@ -123,7 +123,7 @@ def test_a_plugin_declares_its_own_switch(monkeypatch) -> None:
     class Toy(Strategy):
         slug = "toy"
         label = "Toy"
-        dispatcher = "fugue.strategies.sequential:SequentialDispatcher"
+        implementation = "fugue.strategies.sequential:SequentialStrategy"
         trainer = "fugue.strategies.sequential:SequentialTrainer"
         features = (Flag("a", "alpha", default=False),)
 

@@ -40,9 +40,13 @@ def test_exactly_one_baseline() -> None:
     assert reg.parallel_slugs() == ["mp", "ray", "unified_model"]
 
 
-def test_only_the_baseline_reports_per_job_gpu_metrics() -> None:
-    per_group = {s.slug for s in reg.STRATEGIES.where(group_gpu_metrics=True)}
-    assert per_group == {"mp", "ray", "unified_model"}
+def test_jobs_with_a_process_each_add_up_their_steady_memory() -> None:
+    """One process per job (MPS, Ray): the ``units`` largest add up. One process
+    for every job (seq, the unified model): the largest."""
+    per_job = [30.0, 10.0, 20.0]
+    combined = {s.slug: s.group_vram(per_job, 2) for s in reg.STRATEGIES.values()}
+    assert combined == {"seq": 30.0, "mp": 50.0, "ray": 50.0, "unified_model": 30.0}
+    assert reg.get_strategy("mp").group_vram(per_job, None) == 60.0
 
 
 def test_capabilities_are_declared_not_guessed() -> None:
@@ -58,30 +62,27 @@ def test_unknown_slug_lists_what_is_registered() -> None:
 
 
 def test_registering_a_new_executor_makes_it_visible(scratch_registry) -> None:
-    from fugue.strategies.base import Dispatcher
-
-    class ToyDispatcher(Dispatcher):
-        def dispatch(self, jobs, gpu_index, seed, *, workload=None):  # pragma: no cover
-            raise NotImplementedError
+    """One class is a whole strategy: declared, registered and built."""
 
     @reg.register_strategy
     class Toy(reg.Strategy):
         slug = "toy"
         label = "Toy"
-        dispatcher = ToyDispatcher
-        trainer = "fugue.strategies.sequential:SequentialTrainer"
+
+        def execute(self, units, run):  # pragma: no cover
+            return []
 
     assert reg.get_strategy("toy").parallel
     assert "toy" in reg.strategy_slugs()
     assert reg.get_strategy("toy").label == "Toy"
-    assert isinstance(reg.build_dispatcher("toy"), ToyDispatcher)
+    assert type(reg.build_strategy("toy")) is Toy
 
 
 def test_a_slug_cannot_be_claimed_twice(scratch_registry) -> None:
     class Other(reg.Strategy):
         slug = "seq"
         label = "Other"
-        dispatcher = "x:Y"
+        implementation = "x:Y"
         trainer = "fugue.strategies.sequential:SequentialTrainer"
 
     with pytest.raises(ValueError, match="already registered"):
@@ -99,11 +100,11 @@ def test_a_declaration_must_say_what_it_is(scratch_registry) -> None:
 def test_build_passes_only_what_the_executor_declares(scratch_registry) -> None:
     """A scheduler handed to an executor that does not take one is a TypeError
     waiting to happen; the spec is what decides."""
-    from fugue.strategies.base import Dispatcher
+    from fugue.strategies.base import Strategy
 
     seen: dict[str, object] = {}
 
-    class ToyDispatcher(Dispatcher):
+    class ToyImpl(Strategy):
         def __init__(self, **kwargs):
             seen.update(kwargs)
             super().__init__(
@@ -111,19 +112,16 @@ def test_build_passes_only_what_the_executor_declares(scratch_registry) -> None:
                 num_workers=kwargs.get("num_workers"),
             )
 
-        def dispatch(self, jobs, gpu_index, seed, *, workload=None):  # pragma: no cover
-            raise NotImplementedError
-
     @reg.register_strategy
     class Toy(reg.Strategy):
         slug = "toy"
         label = "Toy"
-        dispatcher = ToyDispatcher
+        implementation = ToyImpl
         trainer = "fugue.strategies.sequential:SequentialTrainer"
 
     from fugue.core.options import RunOptions
 
-    reg.build_dispatcher(
+    reg.build_strategy(
         "toy",
         RunOptions(scheduler="asha", features={"vf": False}, max_parallel=2),
     )
@@ -158,3 +156,27 @@ def test_a_plugin_can_add_a_workload_type(monkeypatch) -> None:
 
     assert "toy" in workload_slugs()
     assert isinstance(build_workload("toy"), ToyWorkload)
+
+
+def test_a_declaration_with_an_implementation_names_its_trainer(
+    scratch_registry,
+) -> None:
+    """Left to the default, a variant on another strategy's implementation
+    would train with the common trainer instead of that strategy's."""
+    with pytest.raises(TypeError, match="trainer"):
+
+        @reg.register_strategy
+        class Variant(reg.Strategy):
+            slug = "variant"
+            label = "Variant"
+            implementation = "fugue.strategies.mps:MPSStrategy"
+
+
+def test_an_implementation_keeps_what_its_declaration_says_about_parallel() -> None:
+    class Declared(reg.Strategy):
+        parallel = False
+
+    class Runs(Declared):
+        pass
+
+    assert Runs.parallel is False

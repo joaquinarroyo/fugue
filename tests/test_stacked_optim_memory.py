@@ -6,7 +6,7 @@ from typing import Any
 
 import torch
 
-from fugue.helpers.stacked_optim import _SlicedStacked
+from fugue.strategies.stacked_optim import _SlicedStacked
 from tests.unified_run import job, train_unified
 
 

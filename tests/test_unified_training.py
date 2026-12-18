@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from fugue.helpers.splitting import SplitSpec
-from fugue.helpers.stacked_optim import _SlicedStacked
+from fugue.strategies.stacked_optim import _SlicedStacked
 from fugue.training.trainer import JobSpec
 from tests.unified_run import (
     BASELINE,
