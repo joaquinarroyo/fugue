@@ -9,8 +9,10 @@ fugue benchmarks GPU concurrency strategies (seq, MPS, Ray, unified model) for
 training many small models on one NVIDIA GPU. It ships a minimal set of models,
 datasets and three demo experiments; everything else comes from plugins.
 
-The thesis that uses it is the separate `../thesis` repo (document, figures,
-the campaign's CSVs, and the `fugue_thesis` plugin with E01–E17). The
+The thesis that uses it is the separate `../thesis` repo
+([GitHub](https://github.com/joaquinarroyo/thesis)): the document, and the
+`fugue_thesis` plugin with E01–E17, the campaign's CSVs and the generators of
+its figures. The
 dependency runs one way: thesis → fugue. Nothing here names the thesis's
 experiments, models or datasets.
 
