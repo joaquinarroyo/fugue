@@ -226,6 +226,6 @@ data/
 .DS_Store
 
 # Results a checkout writes. The thesis's campaign is versioned in the thesis
-# repository (data/), not here.
+# repository, not here.
 runs/
 

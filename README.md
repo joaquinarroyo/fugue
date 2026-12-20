@@ -11,11 +11,8 @@ same subject and sound at once, each one complete, over a single instrument._
 
 fugue is the experimental tool of an undergraduate thesis (UNR, Licenciatura en
 Ciencias de la Computación); the document and its measurements live in the
-[thesis repository](https://github.com/joaquinarroyo/thesis). The thesis runs
-its campaign through fugue as a plugin,
-[`fugue_thesis`](https://github.com/joaquinarroyo/thesis/tree/main/fugue_thesis):
-it registers its experiments, models and datasets with the API in
-[Extending](#extending), and fugue itself knows nothing of them.
+[thesis repository](https://github.com/joaquinarroyo/thesis), which runs its
+campaign through fugue as a plugin (see [Extending](#extending)).
 
 ## Why
 
