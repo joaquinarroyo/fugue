@@ -6,6 +6,12 @@ cross-validation, a hyperparameter search, a heterogeneous set of models —
 choose a concurrency strategy, and fugue writes the time, energy, GPU
 utilisation and peak memory of that run to a CSV.
 
+**fugue is extensible by design.** The strategies, workload types, models,
+datasets and experiments it ships are a starting set, not a closed list. Each
+lives in a registry, and a plugin adds its own from outside through
+`fugue.api`, without touching fugue: a model, a dataset, a workload type, or a
+whole new concurrency strategy. See [Extending](#extending).
+
 _The name comes from the musical fugue: several independent voices enter on the
 same subject and sound at once, each one complete, over a single instrument._
 
@@ -28,7 +34,8 @@ not split **one** large model across GPUs (that is DDP/FSDP).
 ## Strategies
 
 Every strategy runs the same workload and writes the same metrics. The software
-environment (torch, CUDA, driver, CPU) is stored in every result row.
+environment (torch, CUDA, driver, CPU) is stored in every result row. These four
+ship with fugue; a plugin can add its own (see [Extending](#extending)).
 
 | `--exec` | How it shares the GPU | Where it tends to pay off |
 |---|---|---|
