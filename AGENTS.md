@@ -308,6 +308,11 @@ Conventional Commits: `feat`, `fix`, `refactor`, `docs`, `test`, `chore`,
 characters; a body for non-obvious rationale. One concern per commit; a doc
 made stale by a change goes in the same commit as the change.
 
+`main` changes only through a pull request with green CI (the ruleset requires
+it). Pull requests are merged **with rebase** (`gh pr merge --rebase`), never
+with a merge commit or squash: `main` stays linear and every commit keeps its
+message.
+
 **Never add agent trailers to commits** — `Co-Authored-By: Claude`, `Generated
 with …`, session links, or any other agent's equivalent. The message explains
 the change; who typed it is not part of the record.
