@@ -316,8 +316,7 @@ the change; who typed it is not part of the record.
 
 `skills/` holds the skills users install with `npx skills add
 joaquinarroyo/fugue`: `fugue-run`, `fugue-plugin`, `fugue-results` (with the
-CSV schema in `references/`), `fugue-profile`. `.claude/skills/` links to
-them, so an agent working here reads what users get. They are written for a
+CSV schema in `references/`), `fugue-profile`. They are written for a
 user with `pip install fugue-bench`: no internal source paths, no thesis, no
 dev conventions. A change to a flag, a column or the plugin API updates the
 skill that shows it. The docs test checks the sub-commands and flags of the

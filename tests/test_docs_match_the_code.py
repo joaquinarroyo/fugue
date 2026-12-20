@@ -30,8 +30,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
-#: The installable skills, read from ``skills/`` only: ``.claude/skills`` holds
-#: symlinks to the same files, and reading both would report each drift twice.
+#: The installable skills.
 SKILLS = REPO / "skills"
 #: Where the CSV headers are written down, once. AGENTS.md links to it.
 COLUMNS = SKILLS / "fugue-results" / "references" / "columns.md"
@@ -231,15 +230,3 @@ def test_every_skill_follows_the_agent_skills_spec(skill: str) -> None:
     assert re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", skill) and len(skill) <= 64
     assert 0 < len(fields.get("description", "")) <= 1024
     assert len(text.splitlines()) < 500
-
-
-def test_the_dev_skills_are_the_installable_ones() -> None:
-    """``.claude/skills`` links to ``skills/`` and holds nothing of its own,
-    so the agent working on the repo reads what a user installs."""
-    linked = REPO / ".claude" / "skills"
-    for entry in linked.iterdir():
-        assert entry.is_symlink(), f"{entry.name} is a copy, not a link"
-        assert entry.resolve() == (SKILLS / entry.name).resolve()
-    assert {e.name for e in linked.iterdir()} == {
-        p.parent.name for p in SKILLS.glob("*/SKILL.md")
-    }
