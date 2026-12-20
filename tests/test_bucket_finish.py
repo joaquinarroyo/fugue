@@ -15,7 +15,7 @@ import fugue.strategies.unified_model as unified
 from fugue.core.options import Features
 from fugue.helpers.registries import DatasetBundle
 from fugue.helpers.splitting import SplitSpec
-from fugue.helpers.stacked_optim import _SlicedStacked
+from fugue.strategies.stacked_optim import _SlicedStacked
 from fugue.strategies.unified_model import (
     UnifiedModelTrainer,
     _BucketState,

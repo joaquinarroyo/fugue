@@ -12,7 +12,7 @@ are worth pinning.
 
 from __future__ import annotations
 
-from typing import cast
+from typing import Any, cast
 
 import pytest
 import torch
@@ -295,3 +295,18 @@ def test_job_result_reports_no_per_job_gpu_stats() -> None:
     )
     assert result["gpu_util_mean"] is None
     assert result["vram_peak_mb"] is None
+
+
+def test_a_callback_column_cannot_overwrite_a_base_one() -> None:
+    kwargs: dict[str, Any] = dict(
+        pid=1,
+        train_metrics={},
+        val_metrics={},
+        total_samples=1,
+        env={},
+        seed=42,
+    )
+    row = job_result(_job(), measured={"total_time_s": 1.0, "mine": 3}, **kwargs)
+    assert row["mine"] == 3
+    with pytest.raises(ValueError, match="seed"):
+        job_result(_job(), measured={"total_time_s": 1.0, "seed": 7}, **kwargs)

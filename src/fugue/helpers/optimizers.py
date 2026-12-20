@@ -1,19 +1,11 @@
-"""The optimizer registry: one name, two implementations.
+"""The optimizer registry: one name, one per-job build.
 
-An optimizer is built twice in this project, and the two builds are genuinely
-different code: the per-job executors ask torch for a plain optimizer over one
-model's parameters, and the unified model builds a *stacked* one that carries a
-per-sub-model learning rate over K models' parameters at once (see
-``helpers.stacked_optim``).
-
-Both used to be a ``match`` on the same three names in two files. Nothing tied
-them together, so adding a fourth optimizer to one and forgetting the other did
-not fail: the unified model raised on the name while seq/MPS/Ray ran happily,
-and the two halves of a comparison stopped being the same experiment.
-
-Registering both under one slug is what makes that impossible to get half-right:
-a spec with no stacked builder is refused by the unified executor, by name,
-instead of falling through.
+A job names its optimizer by slug, and every strategy that trains one model
+per job builds it from here. The unified model trains K stacked models and
+keeps the stacked form of each optimizer in a registry of its own
+(``UnifiedModel.stacked_optimizers`` in ``strategies/catalog.py``); an
+optimizer missing there is refused by the unified model, by name, instead of
+falling through to another one.
 
 The three built-ins live in ``helpers/optimizer_builders.py`` and are named
 here by import path, resolved when one is asked for: reading the table must not
@@ -25,7 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from fugue.helpers.registry import Registry
 
@@ -35,24 +27,11 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class OptimizerSpec:
-    """How to build one optimizer, for one model or for K stacked ones."""
+    """How to build one optimizer for one model."""
 
     slug: str
     #: ``(params, lr, **kwargs) -> Optimizer`` — the per-job path.
     build: Callable[..., optim.Optimizer]
-    #: Builds the stacked form, over K sub-models' parameters at once. None
-    #: when this optimizer has no vectorised implementation, which the unified
-    #: executor reports by name instead of guessing one.
-    build_stacked: Callable[..., Any] | None = None
-
-    def stacked_builder(self) -> Callable[..., Any]:
-        if self.build_stacked is None:
-            raise ValueError(
-                f"optimizer {self.slug!r} has no stacked implementation, so the "
-                f"unified model cannot train K sub-models with it. Use another "
-                f"executor, or register one (see helpers/optimizers.py)."
-            )
-        return self.build_stacked
 
 
 #: Every optimizer, keyed case-insensitively: a job config carrying "AdamW"

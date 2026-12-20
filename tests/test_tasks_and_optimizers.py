@@ -46,16 +46,22 @@ def test_an_unknown_optimizer_names_the_ones_that_exist() -> None:
 def test_every_built_in_has_a_stacked_form() -> None:
     """An optimizer that seq/MPS/Ray accept and the unified model rejects makes
     the two halves of a comparison different experiments."""
+    from fugue.strategies.stacked_optim import stacked_builder
+
     for slug in OPTIMIZERS.names():
-        assert callable(get_optimizer(slug).stacked_builder()), slug
+        assert callable(stacked_builder(slug)), slug
 
 
-def test_an_optimizer_without_a_stacked_form_says_so() -> None:
+def test_an_optimizer_without_a_stacked_form_says_so(monkeypatch) -> None:
     from fugue.helpers.optimizers import OptimizerSpec
+    from fugue.strategies.stacked_optim import stacked_builder
 
     spec = OptimizerSpec(slug="toy", build=cast(Any, lambda params, lr, **kw: None))
-    with pytest.raises(ValueError, match="no stacked implementation"):
-        spec.stacked_builder()
+    monkeypatch.setitem(OPTIMIZERS._entries, "toy", spec)
+    with pytest.raises(
+        ValueError, match="unknown stacked optimizer 'toy'.*cannot train K sub-models"
+    ):
+        stacked_builder("toy")
 
 
 # ── Tasks ────────────────────────────────────────────────────────────────────
@@ -156,7 +162,6 @@ def test_an_optimizer_is_reachable_under_the_case_it_registered_with() -> None:
     from fugue.helpers.optimizers import (
         OPTIMIZERS,
         OptimizerSpec,
-        get_optimizer,
         register_optimizer,
     )
 

@@ -21,11 +21,9 @@ Every name here is also importable from where it is defined; this module only
 gathers them, so a plugin does not depend on the package's internal layout.
 
 Importing this module costs no torch. The names whose definition needs torch
-(``Trainer``, ``Dispatcher``, ``JobSpec``, ``Unit``, ``UnitOptions``,
-``GPUMonitor``, ``SplitSpec``, ``register_split``, ``register_template_rule``,
-``TemplateRule``, ``dataset_missing``, ``torchvision_split``) are resolved on
-first access,
-so a plugin that only registers models, datasets and experiments keeps
+(``Trainer``, ``Callback``, ``JobSpec``, ``Unit``, ``UnitOptions``, ``GPUMonitor``,
+``SplitSpec``, ``register_split``, ``dataset_missing``, ``torchvision_split``)
+are resolved on first access, so a plugin that only registers models, datasets and experiments keeps
 ``fugue list`` and ``fugue run --help`` as cheap as they are without it.
 """
 
@@ -50,19 +48,19 @@ from fugue.helpers.registries import (
 )
 from fugue.helpers.safety import DEFAULT_SAFETY
 from fugue.helpers.tasks import TaskSpec, register_task
+from fugue.strategies.base import RunContext
 from fugue.strategies.catalog import Strategy, register_strategy
 
 if TYPE_CHECKING:
     from fugue.helpers.datasets import dataset_missing, torchvision_split
     from fugue.helpers.hardware import GPUMonitor
     from fugue.helpers.splitting import SplitSpec, register_split
-    from fugue.strategies.base import Dispatcher
-    from fugue.strategies.unified_model import TemplateRule, register_template_rule
+    from fugue.training.callbacks import Callback
     from fugue.training.trainer import JobSpec, Trainer, Unit, UnitOptions
 
 #: Name -> module, for the names that import torch where they are defined.
 _LAZY = {
-    "Dispatcher": "fugue.strategies.base",
+    "Callback": "fugue.training.callbacks",
     "Trainer": "fugue.training.trainer",
     "JobSpec": "fugue.training.trainer",
     "Unit": "fugue.training.trainer",
@@ -72,15 +70,13 @@ _LAZY = {
     "dataset_missing": "fugue.helpers.datasets",
     "torchvision_split": "fugue.helpers.datasets",
     "register_split": "fugue.helpers.splitting",
-    "register_template_rule": "fugue.strategies.unified_model",
-    "TemplateRule": "fugue.strategies.unified_model",
 }
 
 __all__ = [
+    "Callback",
     "DATASETS",
     "DEFAULT_SAFETY",
     "DatasetBundle",
-    "Dispatcher",
     "Download",
     "Features",
     "Flag",
@@ -88,11 +84,11 @@ __all__ = [
     "JobSpec",
     "MODELS",
     "OptimizerSpec",
+    "RunContext",
     "RunOptions",
     "SplitSpec",
     "Strategy",
     "TaskSpec",
-    "TemplateRule",
     "Trainer",
     "Unit",
     "UnitOptions",
@@ -108,7 +104,6 @@ __all__ = [
     "register_split",
     "register_strategy",
     "register_task",
-    "register_template_rule",
     "register_workload",
     "torchvision_split",
 ]

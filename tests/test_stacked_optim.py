@@ -1,4 +1,4 @@
-"""Tests for helpers.stacked_optim that are not about training.
+"""Tests for strategies.stacked_optim that are not about training.
 
 That the stacked optimizers train each member as its own ``torch.optim`` would is
 checked on the real step, in ``test_unified_training.py``.
@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from fugue.helpers.stacked_optim import per_submodel_tensor
+from fugue.strategies.stacked_optim import per_submodel_tensor
 
 
 def test_per_submodel_tensor_builds_a_length_k_vector() -> None:

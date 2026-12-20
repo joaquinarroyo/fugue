@@ -1,6 +1,6 @@
 ---
 name: fugue-plugin
-description: Extend fugue from outside the package with a plugin — register models, datasets, experiments, workload types, tasks, optimizers, splits or a whole new concurrency strategy through `fugue.api`. Use when the user wants to benchmark their own model or dataset with fugue, define experiments, write an `experiments.json` (`~/.local/share/fugue/` when pip-installed, `registry/` in a clone, or `$FUGUE_EXPERIMENTS_DIR`), add a strategy (Strategy + Dispatcher + Trainer), or load code with FUGUE_PLUGINS or the `fugue.plugins` entry point.
+description: Extend fugue from outside the package with a plugin — register models, datasets, experiments, workload types, tasks, optimizers, splits or a whole new concurrency strategy through `fugue.api`. Use when the user wants to benchmark their own model or dataset with fugue, define experiments, write an `experiments.json` (`~/.local/share/fugue/` when pip-installed, `registry/` in a clone, or `$FUGUE_EXPERIMENTS_DIR`), add a strategy (a Strategy subclass + its Trainer), or load code with FUGUE_PLUGINS or the `fugue.plugins` entry point.
 ---
 
 # Extending fugue with a plugin
@@ -87,21 +87,41 @@ is 4 trials. `multi_model` has no top-level `model`/`dataset`; each entry of
 
 ## A new strategy
 
-A strategy is a declaration plus two roles. The **Dispatcher** runs in the
-launching process and spreads a group's jobs; the **Trainer** trains them and
-inherits every step of the common path (`load_data`, `build_models`, `compile`,
-`build_loaders`, `build_optimizer`, `train_epoch`, `evaluate`).
+A strategy is one class. Its class attributes are the declaration (`slug`,
+`label`, `features`, `records`, …); its methods say how a group runs, each with
+a default:
 
-A trainer trains a `Unit`: the jobs one step loop trains together, with their
-seeds. Built-in strategies hand it units of one job (`Unit.of(job, seed)`),
-except `unified_model`, whose units are buckets of K stacked models. Every step
-takes the unit, or the state `setup` built for it, and `run(unit)` returns one
-row per job.
+| Method | Default | Override to |
+|---|---|---|
+| `start(run)` | nothing | bring up what the strategy owns (a daemon, a cluster); call `run.plan()` here to plan before or after it |
+| `plan(jobs, budget)` | the layout from the measured profiles, `--max-parallel`/`--num-workers` winning | lay units out differently |
+| `execute(units, run)` | — (required) | run the units; return one row per job |
+| `stop(run)` | nothing | take down what `start` brought up; always called, even when something raised |
+
+fugue runs them in one fixed sequence: `start` → plan → the group's clock and
+device monitor start → `execute` → they stop → `stop` → the group row → CSV.
+`run` is a `RunContext`:
+
+- `run.layout` (`units`, `workers`), `run.jobs`, `run.gpu_index`, `run.workload`;
+- `run.here(unit)`: train a unit in this process with the strategy's trainer;
+- `run.spawn(units, init=)`: each unit in a fresh process, `layout.units` at a
+  time; `init` (a module-level function or a `partial` of one) runs in the
+  child first; raises when a job does not come back;
+- `run.unit_options(**over)`: the `UnitOptions` a unit trains with;
+- `run.record(**cols)`: this strategy's own group columns, as declared in
+  `records`.
+
+The **Trainer** trains the units and inherits every step of the common path
+(`load_data`, `build_models`, `compile`, `build_loaders`, `build_optimizer`,
+`train_epoch`, `evaluate`). A trainer trains a `Unit`: the jobs one step loop
+trains together, with their seeds. Built-in strategies hand it units of one
+job, except `unified_model`, whose units are buckets of K stacked models.
+Every step takes the unit, or the state `setup` built for it, and `run(unit)`
+returns one row per job. A strategy with no `trainer` gets the common one.
 
 ```python
-import time
-from fugue.api import (Dispatcher, Flag, RunOptions, Strategy, Trainer, Unit,
-                       UnitOptions, register_strategy)
+from fugue.api import (Flag, RunContext, RunOptions, Strategy, Trainer, Unit,
+                       register_strategy)
 
 class MyTrainer(Trainer):
     reasons = {"evaluate": "prints what it scores"}   # required per override
@@ -111,43 +131,80 @@ class MyTrainer(Trainer):
         print(metrics)
         return metrics
 
-class MyDispatcher(Dispatcher):
-    def __init__(self, *, features=None, **kw):        # declared features arrive here
-        super().__init__(**kw)
-        self.features = features or Mine.effective(RunOptions())
-
-    def dispatch(self, jobs, gpu_index, seed, *, workload=None):
-        layout = self.plan(jobs, self.budget(gpu_index))   # honours --max-parallel/--num-workers
-        opts = UnitOptions(gpu_index=gpu_index, num_workers=layout.workers)
-        t0 = time.perf_counter()
-        results = [row for i, job in enumerate(jobs)
-                   for row in MyTrainer(opts).run(Unit.of(job, seed + i))]
-        return results, self.finish(jobs, results, T_group=time.perf_counter() - t0,
-                                    units=layout.units, workers=layout.workers,
-                                    features=self.features.csv())
-
 @register_strategy
 class Mine(Strategy):
     slug = "mine"                  # --exec value and `executor` column: a data key, never rename
     label = "Mine"
-    dispatcher = MyDispatcher      # or "my_lab.mine:MyDispatcher", resolved on use
-    trainer = MyTrainer
+    trainer = MyTrainer            # or "my_lab.mine:MyTrainer", resolved on use
     records = ("features",)        # group columns; records_job adds per-job ones
     features = (Flag("fast", "fast path", help="what --features fast:1 turns on"),)
+
+    def __init__(self, *, features=None, **limits):    # declared features arrive here
+        super().__init__(**limits)
+        self.switches = features or Mine.effective(RunOptions())
+
+    def execute(self, units: list[Unit], run: RunContext):
+        run.record(features=self.switches.csv())
+        return [row for unit in units for row in run.here(unit)]
 ```
 
 - A trainer that overrides a step without a reason in `reasons` (or explains a
   step it does not override) is refused when loaded.
 - A strategy that declares `features` gets the run's switches as the
-  dispatcher's `features=` keyword argument; read one with
-  `self.features.enabled("fast")`, and pass `features.csv()` to `finish` to
-  fill the `features` column. `--features` with an undeclared key is rejected
-  before anything runs. `examples/plugin.py` shows the whole path.
-- `process_per_job`, `teardown` (release the GPU after a killed cell) and
-  `measure` (profile what the strategy costs beyond its jobs) are optional.
-- Where the group's clock starts is yours to decide: it is a measurement
-  boundary. The training clock inside each unit is the trainer's, the same for
-  every strategy.
+  `features=` keyword argument; read one with `.enabled("fast")`, and record
+  `features.csv()` to fill the `features` column. `--features` with an
+  undeclared key is rejected before anything runs. `examples/plugin.py` shows
+  the whole path.
+- Heavy code (torch, a cluster library) imported at the top of the strategy's
+  module makes `fugue list` pay for it. To avoid that, declare the strategy in
+  a light module and name the subclass that runs it in `implementation`
+  (`"my_lab.mine_impl:MineImpl"`), as the built-ins do.
+- `teardown` (release the GPU after a killed cell) and `measure` (profile
+  what the strategy costs beyond its jobs) are optional.
+
+### Columns and measurements
+
+fugue times the group, monitors the device and builds both rows; a strategy
+adds to them, it does not redo them.
+
+- **Group column known while running** (a scheduler, a count):
+  `run.record(col=value)`, declared in `records`.
+- **Group column derived from the jobs' rows**: extend the standard row.
+
+  ```python
+  def aggregate(self, results, **group):
+      row = super().aggregate(results, **group)
+      row["slowest_epoch_s"] = max(r["epoch_slowest_s"] for r in results)
+      return row
+  ```
+- **How the group's steady VRAM combines**: `group_vram(per_job, units)`, a
+  classmethod; the largest job by default (one process trains them all),
+  the sum of the `units` largest for a process per job (`mp`, `ray`).
+- **Per-job measurement**: a `Callback` the trainer is given. It answers the
+  events it needs — `on_train_begin` and `on_train_end` once,
+  `on_epoch_begin` and `on_epoch_end` around each epoch — and returns its
+  columns from `fields()`, declared in `records_job`. The trainer sends the
+  events; fugue's clock and memory window pause around a callback's events, so
+  whatever a callback does stays out of the measured time.
+
+  ```python
+  from time import perf_counter
+  from fugue.api import Callback, Trainer
+
+  class EpochTimes(Callback):
+      def on_train_begin(self, trainer, state):  self.times = []
+      def on_epoch_begin(self, trainer, state, epoch):  self.t0 = perf_counter()
+      def on_epoch_end(self, trainer, state, epoch):
+          self.times.append(perf_counter() - self.t0)
+      def on_train_end(self, trainer, state):
+          self.slowest, self.fastest = max(self.times), min(self.times)
+      def fields(self):
+          return {"epoch_slowest_s": self.slowest, "epoch_fastest_s": self.fastest}
+
+  class MyTrainer(Trainer):
+      def __init__(self, opts=None, callbacks=()):
+          super().__init__(opts, [EpochTimes(), *callbacks])
+  ```
 
 ## Workload types, splits, tasks, optimizers
 
@@ -174,12 +231,13 @@ register_task(TaskSpec(slug="my_task", criterion=MyLoss,
 register_optimizer(OptimizerSpec(
     slug="lion",
     build=lambda params, lr, **kw: Lion(params, lr=lr, **kw),   # per job
-    build_stacked=build_stacked_lion,   # optional: over K stacked models (unified_model)
 ))
 ```
 
-Without `build_stacked`, `unified_model` refuses that optimizer by name; same
-for a task with no vectorised kernel.
+`unified_model` trains K stacked models and keeps the stacked form of each
+optimizer in a registry of its own: without an entry in
+`UnifiedModel.stacked_optimizers` (`fugue.strategies.catalog`) it refuses that
+optimizer by name; same for a task with no vectorised kernel.
 
 ## A complete example
 

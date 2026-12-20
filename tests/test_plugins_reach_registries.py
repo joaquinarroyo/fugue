@@ -31,7 +31,7 @@ PLUGIN_SOURCE = "\n".join(
         "class Probe(Strategy):",
         '    slug = "probe_exec"',
         '    label = "Probe"',
-        '    dispatcher = "x:Y"',
+        '    implementation = "x:Y"',
         '    trainer = "x:Z"',
         "",
         "",

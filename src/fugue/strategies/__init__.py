@@ -1,4 +1,4 @@
-"""Strategies: the catalog, and the four built-in ones (a dispatcher and a
+"""Strategies: the catalog, and the four built-in ones (a strategy and a
 trainer each).
 
 Every name here is imported lazily. Reading the registry — which is what the
@@ -13,7 +13,7 @@ from fugue.strategies.catalog import (
     STRATEGIES,
     Strategy,
     baseline_slug,
-    build_dispatcher,
+    build_strategy,
     default_scheduler,
     feature_strategies,
     get_strategy,
@@ -24,16 +24,14 @@ from fugue.strategies.catalog import (
     register_strategy,
     release_gpu,
     scheduler_choices,
-    slug_for,
     strategy_slugs,
 )
 
 _LAZY = {
-    "Dispatcher": "fugue.strategies.base:Dispatcher",
-    "SequentialDispatcher": "fugue.strategies.sequential:SequentialDispatcher",
-    "MPSDispatcher": "fugue.strategies.mps:MPSDispatcher",
-    "RayDispatcher": "fugue.strategies.ray:RayDispatcher",
-    "UnifiedModelDispatcher": "fugue.strategies.unified_model:UnifiedModelDispatcher",
+    "SequentialStrategy": "fugue.strategies.sequential:SequentialStrategy",
+    "MPSStrategy": "fugue.strategies.mps:MPSStrategy",
+    "RayStrategy": "fugue.strategies.ray:RayStrategy",
+    "UnifiedModelStrategy": "fugue.strategies.unified_model:UnifiedModelStrategy",
     "SequentialTrainer": "fugue.strategies.sequential:SequentialTrainer",
     "MPSTrainer": "fugue.strategies.mps:MPSTrainer",
     "RayTrainer": "fugue.strategies.ray:RayTrainer",
@@ -52,20 +50,19 @@ def __getattr__(name: str):
 
 
 __all__ = [
-    "Dispatcher",
-    "MPSDispatcher",
+    "MPSStrategy",
     "MPSTrainer",
-    "RayDispatcher",
+    "RayStrategy",
     "RayTrainer",
     "RayTuneTrainer",
     "STRATEGIES",
-    "SequentialDispatcher",
+    "SequentialStrategy",
     "SequentialTrainer",
     "Strategy",
-    "UnifiedModelDispatcher",
+    "UnifiedModelStrategy",
     "UnifiedModelTrainer",
     "baseline_slug",
-    "build_dispatcher",
+    "build_strategy",
     "default_scheduler",
     "feature_strategies",
     "get_strategy",
@@ -76,6 +73,5 @@ __all__ = [
     "prepare_gpu",
     "release_gpu",
     "scheduler_choices",
-    "slug_for",
     "strategy_slugs",
 ]

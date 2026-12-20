@@ -52,21 +52,23 @@ FUGUE_PLUGINS=tests/smoke_plugin.py fugue run \
 ```
 fugue run ─► core/parser.py   OPTIONS → argparse; validate_inputs() reports every error at once
           ─► core/campaign.py one subprocess per cell (RunOptions); resume, retries, watchdog
-          ─► core/cli.py      ExperimentRunner: workload → jobs, strategy → Dispatcher
+          ─► core/cli.py      ExperimentRunner: workload → jobs, strategy → run_group()
                  ├── WorkloadStrategy  ensemble | cv | hpo | multi_model   (core/workloads.py)
-                 └── Strategy (strategies/catalog.py)
-                        ├── Dispatcher  parent process: plan() a Layout, dispatch(), aggregate()
+                 └── Strategy (strategies/base.py)  parent process: start(), plan() a Layout, execute(), stop()
                         └── Trainer     training process: the common steps, overridden per strategy
 ```
 
-**A strategy is a declaration plus two roles.** `src/fugue/strategies/catalog.py` holds
-one `Strategy` subclass per strategy, registered with `@register_strategy` in
+**A strategy is one class, composed with a trainer.** `Strategy`
+(`src/fugue/strategies/base.py`, torch-free) is the declaration in class
+attributes and the behaviour in methods with defaults. `src/fugue/strategies/catalog.py`
+holds one declaration per built-in, registered with `@register_strategy` in
 `STRATEGIES`: `slug` (the `executor` column and `--exec` value — a data key,
-renaming one orphans its rows), `label`, `baseline`, `process_per_job`,
+renaming one orphans its rows), `label`, `baseline`,
 `features` (its `--features` switches, as `Flag`s), `records` /
 `records_job` (its CSV columns), `teardown` / `measure` hooks, and its
-`dispatcher` and `trainer` by import path. The catalog is torch-free. Each
-strategy lives in one file with the same layout — 1. Dispatcher, 2. Trainer,
+`implementation` (the subclass of it that runs it) and `trainer` by import
+path. The catalog is torch-free. Each built-in lives in one file with the same
+layout — 1. Strategy (e.g. `RayStrategy(catalog.Ray)`), 2. Trainer,
 3. transport to another process, 4. its own pieces in step order:
 `sequential.py`, `mps.py`, `ray.py`, `unified_model.py`.
 
@@ -74,7 +76,7 @@ strategy lives in one file with the same layout — 1. Dispatcher, 2. Trainer,
 `load_data`, `build_models`, `compile`, `build_loaders`, `build_optimizer`,
 `train_epoch`, `evaluate`. A trainer trains a `Unit`: the jobs one step loop
 trains together, with their seeds — one job for seq, MPS and Ray, a bucket of
-K for the unified model. Processes are the dispatcher's business, not the
+K for the unified model. Processes are the strategy's business, not the
 unit's. Every trainer's steps have the same signatures (the unit, or the state
 `setup` built for it); `evaluate` returns one metrics dict per job and
 `run(unit)` one row per job. A trainer overrides a step only with its reason
@@ -82,13 +84,27 @@ in `reasons`; `Strategy.load_trainer()` refuses one that does not (or explains
 a step it does not override). seq and MPS override nothing, Ray only
 `load_data`, the unified model its stacked steps.
 
-**Measurement is callbacks** (`src/fugue/training/callbacks.py`):
+**Measurement is callbacks** (`src/fugue/training/callbacks.py`), one
+interface of four events (`on_train_begin`, `on_epoch_begin`, `on_epoch_end`,
+`on_train_end`) plus `fields()` for the row. fugue's own are
 `ClockCallback` (training time), `VramWindowCallback` (steady VRAM after the
-first epoch) and, when sampling, `GPUMonitorCallback`. Each puts its own
-columns in the row through `fields()`; the clock's hooks run inside every
-other callback's, so an observer's work stays out of the time. The unified
-model's loops fire the same hooks. A group's `T_group` is `GroupClock`
-(`src/fugue/strategies/base.py`), shared by the four dispatchers. Every
+first epoch) and, for seq's trainer, `GPUMonitorCallback`, in
+`Trainer.measures`. `Trainer.notify` alone decides the measurement window:
+with no other callback it opens once before the first epoch and closes once
+after the last (no device sync in between); with other callbacks it pauses
+around each epoch's events, so an observer's work stays out of the time. The
+unified model's loop sends the same events, one epoch per round. The group row's steady VRAM combines as the strategy's
+`group_vram()` says (the largest by default; the sum for a process per job). A group runs through one fixed sequence,
+`run_group()` (`src/fugue/strategies/base.py`): `start()`, the plan (once,
+lazily, through `RunContext.plan()`), the group's `GroupClock`, `execute()`,
+`stop()` whatever happened, then `aggregate()`. A strategy written as `execute()`
+gets the clock, the plan and the group row from it. Ray plans in `start()`
+before `ray.init`, so the head's RAM is charged once, from the profile; mp
+plans after its MPS server is up and runs its units through
+`RunContext.spawn()`, which fails the group when a job does not come back.
+The unified model plans a `UnifiedLayout` whose `parts` are the stretches it
+trains one after another (its buckets when they do not fit together), so
+`fugue simulate` reads the layout that runs. Every
 training process starts through `src/fugue/training/worker.py`: `bootstrap()`
 then `run_unit(slug, unit, opts)` — a child gets the slug, not the class.
 
@@ -100,7 +116,7 @@ input against the catalog and `OPTIONS` and reports all errors together;
 `fugue validate` runs the same function.
 
 **Layouts are planned, not guessed** (`src/fugue/helpers/layout.py`, torch-free):
-`Dispatcher.plan(jobs, budget) -> Layout`; `Budget` is the hardware plus the
+`Strategy.plan(jobs, budget) -> Layout`; `Budget` is the hardware plus the
 profiles. The budget is a parameter, so `fugue simulate` asks every
 `STRATEGIES.where(parallel=True)` about another card without naming any.
 
@@ -113,7 +129,7 @@ torch** (it keeps `fugue run --help` at ~0.04 s); `tests/test_torch_free_paths.p
 guards it, and `tests/test_heavy_deps_stay_lazy.py` does the same for ray.
 
 **Rows are built from what ran** (`src/fugue/helpers/artifacts.py`): `RunRecord` turns
-the jobs' results and the dispatcher's `aggregate()` into the two CSV rows.
+the jobs' results and the strategy's `aggregate()` into the two CSV rows.
 The schema is the shared columns plus what registered strategies and workloads
 declare, plus an experiment's `record` fields (validated before training;
 they cannot name a column the tool writes).
@@ -128,12 +144,13 @@ core/options.py               # OPTIONS, RunOptions, Flag/Features, validate_inp
 core/cli.py                   # ExperimentRunner
 core/campaign.py              # The matrix: expand, resume, retries, watchdog
 core/workloads.py             # Workload registry + the four built-in workloads
-strategies/catalog.py         # Strategy declarations + STRATEGIES; load_trainer(), build_dispatcher(). Torch-free
-strategies/base.py            # Dispatcher: budget(), plan(), dispatch(), finish() → aggregate()
+strategies/catalog.py         # built-in declarations + STRATEGIES; build_strategy(). Torch-free
+strategies/base.py            # Strategy, RunContext, run_group(): start → plan → clock → execute → stop → aggregate. Torch-free
 strategies/sequential.py      # The baseline
 strategies/mps.py             # MPS clients (+ MPSManager, the daemon and its teardown)
 strategies/ray.py             # Ray actors and Tune trials (+ the head-node measure hook, Ray-only helpers)
 strategies/unified_model.py   # K models stacked: BucketBuilder, build_bucket_model, TEMPLATE_RULES, vmap kernels
+strategies/stacked_optim.py   # StackedSGD/StackedAdam, their builders, the bucket optimizer assembly
 training/trainer.py           # JobSpec, Unit, UnitOptions, Trainer
 training/callbacks.py         # Callback hooks: ClockCallback, VramWindowCallback, GPUMonitorCallback
 training/worker.py            # bootstrap() + run_unit()
@@ -147,7 +164,6 @@ helpers/hardware.py           # NVML: free VRAM, compute mode, HardwareInfo, GPU
 helpers/artifacts.py          # CSV schema (+ ENV_COLUMNS) + RunRecord + header migration
 helpers/tasks.py              # Task registry (torch-free) → task_kernels.py
 helpers/optimizers.py         # Optimizer registry (torch-free) → optimizer_builders.py
-helpers/stacked_optim.py      # StackedSGD/StackedAdam + the bucket optimizer assembly
 helpers/splitting.py          # SplitSpec + the split registry
 helpers/prefetch.py           # `fugue prefetch`
 helpers/paths.py              # data/runs/registry dirs, env-overridable, checkout vs installed
@@ -172,7 +188,7 @@ not compare them.
 The default `plan()` calls `optimize_cluster_layout()`: over every feasible
 DataLoader worker count it calls `estimate_max_parallel()` and keeps the most
 parallel jobs, then the most workers. What applies is the strategy's to
-declare in `src/fugue/strategies/base.py`: `process_vram_field[_compiled]`,
+declare in `src/fugue/strategies/base.py`: `process_field()`,
 `required_pair_fields()`, `required_host_fields()`, `group_ram_mb()` /
 `group_vram_mb()` (paid once per group), `ram_first()` / `ram_marginal()`, and
 `missing_profile_fields()`, the single completeness check.
@@ -221,8 +237,8 @@ file in the same commit. The writer migrates an older header before appending
   `X | None`, `list[T]`.
 - `@dataclass(frozen=True)` for value objects (`JobSpec`, `SplitSpec`); never
   add mutable state to `JobSpec`.
-- New strategy: a `Strategy` under `@register_strategy` with its `Dispatcher`
-  and `Trainer`, in one file. New workload: `@register_workload("slug")` with
+- New strategy: a `Strategy` subclass under `@register_strategy` that writes
+  `execute()`, plus a `Trainer` if it trains differently, in one file. New workload: `@register_workload("slug")` with
   `required_keys`. Nothing in `src/fugue/core/cli.py` is edited.
 - Overriding a Trainer step: write the reason in `reasons`.
 - Heavy imports (torch, ray) inside the function that needs them on any path

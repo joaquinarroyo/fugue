@@ -1,35 +1,31 @@
-"""What runs beside training without being part of it: the measurements and
-the observers, every one of them a :class:`Callback`.
+"""What runs beside training without being part of it, every piece a
+:class:`Callback`: fugue's own measurements and a strategy's own.
 
-Two kinds, told apart by ``measures``.
+A callback is told four things, and nothing during the steps themselves (a
+hook per step would run inside the clock): training begins, an epoch begins,
+an epoch ends, training ends. It answers the ones it needs and says what it
+adds to the job's row (:meth:`Callback.fields`). The row is the union, so a
+new callback brings its columns without the trainer naming it.
 
-* **Measurements** — the clock (:class:`ClockCallback`) and the steady-state
-  memory window (:class:`VramWindowCallback`). Every strategy times training
-  and reads its memory with these two, so a comparison between strategies
-  compares strategies and not stopwatches. Where they start and stop *is* the
-  measurement, so the epoch loop fires their hooks in a fixed bracket: the
-  clock starts last and stops first, and every other callback runs outside it.
-* **Observers** — the GPU monitor here, and a strategy's own (Ray Tune's
-  per-epoch report lives with the Ray strategy). They are told when training
-  begins, after each epoch and when the clock stops, and run outside the clock
-  and outside the memory window: a pruning scheduler's validation is its
-  input, not the workload.
+fugue's measurements — the clock (:class:`ClockCallback`), the steady-state
+memory window (:class:`VramWindowCallback`) and, for the baseline, the GPU
+monitor (:class:`GPUMonitorCallback`) — belong to the trainer, which opens and
+closes their window itself (:meth:`Trainer.notify`): once around every epoch
+when nothing else is told about them, and paused around each epoch's events
+when other callbacks are, so whatever those do falls outside the clock and
+outside the memory window. A comparison between strategies then compares
+strategies and not stopwatches.
 
-Each callback says what it adds to the job's row (:meth:`Callback.fields`):
-the clock its time, the window its steady memory, the monitor the device's
-utilisation and energy. The row is the union, so a new callback brings its
-columns without the trainer naming it.
-
-The epoch loop that fires them is :meth:`Trainer.train_epochs` for a trainer
+The loop that sends the events is :meth:`Trainer.train_epochs` for a trainer
 that trains one job at a time, and the unified model's bucket loop for one
-that trains K; both fire the same hooks in the same order.
+that trains K.
 """
 
 from __future__ import annotations
 
 import os
 import time
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any
 
 import torch
 
@@ -107,60 +103,29 @@ def steady_vram_mb(device: torch.device) -> float | None:
 
 
 class Callback:
-    """Something told about training: a measurement or an observer.
+    """Something told about training, by event.
 
-    The hooks, in the order the epoch loop fires them:
+    * :meth:`on_train_begin` — once, the unit set up, before anything is timed.
+    * :meth:`on_epoch_begin` — before each epoch.
+    * :meth:`on_epoch_end` — after each epoch.
+    * :meth:`on_train_end` — once, after the last epoch, before evaluating.
 
-    * :meth:`on_train_begin` — once the unit is set up, before anything is
-      timed.
-    * :meth:`on_clock_start` — the clock starts (and, when an observer runs
-      every epoch, restarts after each epoch's hooks).
-    * :meth:`on_warm` — the first epoch is behind: the steady-state window
-      opens (again after every epoch when an observer runs every epoch).
-    * :meth:`on_clock_stop` — the clock stops after ``epoch``: after every
-      epoch when some callback is ``per_epoch``, after the last otherwise.
-    * :meth:`on_epoch_end` — after ``epoch``, with the time and memory so far,
-      only when some callback of the run is ``per_epoch``.
-    * :meth:`on_train_end` — the instant the clock stops for the last time,
-      before evaluating.
-
-    The clock hooks belong to measurements (``measures``): the loop fires
-    :meth:`on_clock_start` last-to-first and :meth:`on_clock_stop`
-    first-to-last over the callbacks, and the measurements come first, so the
-    clock brackets nothing but training.
+    A callback overrides the events it needs; the rest do nothing. What it
+    measured goes into the job's row through :meth:`fields`; a strategy that
+    adds columns declares them in ``records_job``.
     """
 
-    #: Whether this callback needs :meth:`on_epoch_end` after every epoch.
-    per_epoch: ClassVar[bool] = False
-    #: Whether this callback is part of the measurement (see the class doc).
-    measures: ClassVar[bool] = False
-
     def on_train_begin(self, trainer: Trainer, state: UnitState) -> None:
-        """Before the training clock starts, once the unit is set up."""
+        """Once, before training."""
 
-    def on_clock_start(self, trainer: Trainer, state: UnitState) -> None:
-        """The clock (re)starts."""
+    def on_epoch_begin(self, trainer: Trainer, state: UnitState, epoch: int) -> None:
+        """Before ``epoch`` (0-based)."""
 
-    def on_warm(self, trainer: Trainer, state: UnitState) -> None:
-        """The first epoch is done: the steady state begins."""
-
-    def on_clock_stop(self, trainer: Trainer, state: UnitState, epoch: int) -> None:
-        """The clock stops after ``epoch`` (0-based)."""
-
-    def on_epoch_end(
-        self,
-        trainer: Trainer,
-        state: UnitState,
-        epoch: int,
-        elapsed_s: float,
-        steady_mb: float | None,
-    ) -> None:
-        """After ``epoch`` (0-based), with the time and memory so far. Called
-        after every epoch when some callback of the run is ``per_epoch``, and
-        not at all otherwise."""
+    def on_epoch_end(self, trainer: Trainer, state: UnitState, epoch: int) -> None:
+        """After ``epoch`` (0-based)."""
 
     def on_train_end(self, trainer: Trainer, state: UnitState) -> None:
-        """The instant the clock stops, before evaluating."""
+        """Once, after training and before evaluating."""
 
     def fields(self) -> dict[str, Any]:
         """What this callback adds to the job's row, by column."""
@@ -168,10 +133,9 @@ class Callback:
 
 
 class ClockCallback(Callback):
-    """The training clock: time spent training, the clock stopped while the
-    other callbacks run (see :func:`clock`)."""
-
-    measures = True
+    """The training clock: the time inside the measurement window, the
+    device's queue drained at both ends (see :func:`clock`). The trainer opens
+    and closes the window (:meth:`Trainer.notify`)."""
 
     def __init__(self) -> None:
         self.elapsed = 0.0
@@ -182,28 +146,30 @@ class ClockCallback(Callback):
         self.elapsed = 0.0
         self._device = trainer.device
 
-    def on_clock_start(self, trainer: Trainer, state: UnitState) -> None:
+    def open(self) -> None:
+        """The window opens: training starts, or resumes after other callbacks."""
         self.t0 = clock(self._device)
 
-    def on_clock_stop(self, trainer: Trainer, state: UnitState, epoch: int) -> None:
+    def close(self) -> None:
+        """The window closes: training stops, or pauses for other callbacks."""
         self.elapsed += clock(self._device) - self.t0
 
-    def since_start(self) -> float:
-        """Seconds since the clock last started, the device's queue drained:
-        when a member of a unit that finishes early is done."""
-        return clock(self._device) - self.t0
+    def so_far(self) -> float:
+        """Seconds of training so far, the open window included and the
+        device's queue drained: when a member of a unit that finishes early
+        is done."""
+        return self.elapsed + clock(self._device) - self.t0
 
     def fields(self) -> dict[str, Any]:
         return {"total_time_s": self.elapsed}
 
 
 class VramWindowCallback(Callback):
-    """The steady-state memory window: opened once the first epoch is behind
-    (:func:`mark_warmup_done`), read when the clock stops
-    (:func:`steady_vram_mb`). One epoch has no steady state, so a window read
-    after epoch 0 is blank, as for every strategy."""
-
-    measures = True
+    """The steady-state memory: the peak once the first epoch is behind
+    (:func:`mark_warmup_done`), read when the window closes
+    (:func:`steady_vram_mb`); the largest read when the window closes more
+    than once. One epoch has no steady state, so its figure is blank, as for
+    every strategy. The trainer says when (:meth:`Trainer.notify`)."""
 
     def __init__(self) -> None:
         self.steady: float | None = None
@@ -213,10 +179,12 @@ class VramWindowCallback(Callback):
         self.steady = None
         self._device = trainer.device
 
-    def on_warm(self, trainer: Trainer, state: UnitState) -> None:
+    def warm(self) -> None:
+        """The steady state begins: reset the peak."""
         mark_warmup_done(self._device)
 
-    def on_clock_stop(self, trainer: Trainer, state: UnitState, epoch: int) -> None:
+    def read(self, epoch: int) -> None:
+        """Read the window as it closes after ``epoch`` (0-based)."""
         now = steady_vram_mb(self._device) if epoch > 0 else None
         if now is not None:
             self.steady = now if self.steady is None else max(self.steady, now)
@@ -233,11 +201,11 @@ class GPUMonitorCallback(Callback):
     """Samples the device over one job's training, for a strategy that runs
     one job at a time and so can attribute the device to it.
 
-    It stops the instant the clock does, before the two evaluation passes:
-    otherwise the energy, utilisation and peak VRAM it reports cover a
-    strictly longer interval than the time beside them (one E02 job recorded
-    65.2 s and 4514.7 J, i.e. 69.2 W, against 63.4 W for the same group
-    measured over its own wall clock).
+    It stops when training does, before the two evaluation passes: otherwise
+    the energy, utilisation and peak VRAM it reports cover a strictly longer
+    interval than the time beside them (one E02 job recorded 65.2 s and
+    4514.7 J, i.e. 69.2 W, against 63.4 W for the same group measured over its
+    own wall clock).
     """
 
     def __init__(self, gpu_index: int) -> None:

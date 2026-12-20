@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 
 from fugue.strategies import catalog
+from fugue.strategies.base import check_reasons
 from fugue.training.trainer import Trainer
 
 
@@ -17,7 +18,7 @@ def _declaration(trainer: type[Trainer]) -> type[catalog.Strategy]:
     class Probe(catalog.Strategy):
         slug = "probe"
         label = "Probe"
-        dispatcher = "x:Y"
+        implementation = "x:Y"
 
     Probe.trainer = trainer
     return Probe
@@ -66,7 +67,7 @@ def test_every_built_in_trainer_explains_its_overrides(slug: str) -> None:
 def test_ray_tune_trainer_overrides_no_step() -> None:
     from fugue.strategies.ray import RayTuneTrainer
 
-    catalog.check_reasons(RayTuneTrainer)
+    check_reasons(RayTuneTrainer)
     assert RayTuneTrainer.overridden() == []
 
 

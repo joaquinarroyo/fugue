@@ -311,49 +311,68 @@ def test_an_epoch_hook_stays_out_of_the_clock(
     seen: list[tuple] = []
 
     class Validate(Callback):
-        per_epoch = True
-
-        def on_epoch_end(self, trainer, state, epoch, elapsed_s, steady_mb):
-            seen.append((epoch, elapsed_s, steady_mb))
+        def on_epoch_end(self, trainer, state, epoch):
+            seen.append((epoch, trainer.clock.elapsed, trainer.vram.steady))
             now[0] += 5
 
     t = Trainer(callbacks=[Validate()])
     t.train_epochs(_state(3))
     assert seen == [(0, 10.0, None), (1, 20.0, 100.0), (2, 30.0, 100.0)]
-    assert windows == [15.0, 30.0, 45.0]
+    assert windows == [15.0, 30.0]
     assert (t.clock.elapsed, t.vram.steady) == (30.0, 100.0)
 
 
-def test_without_a_hook_the_window_opens_once(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_without_a_callback_the_window_opens_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     windows: list[int] = []
     monkeypatch.setattr(Trainer, "train_epoch", lambda self, state: None)
     monkeypatch.setattr(callbacks, "steady_vram_mb", lambda device: 70.0)
     monkeypatch.setattr(callbacks, "mark_warmup_done", lambda device: windows.append(1))
-    for epochs, steady in ((3, 70.0), (1, None)):
+    for epochs, steady, opened in ((3, 70.0, [1]), (1, None, [1])):
         windows.clear()
         t = Trainer()
         t.train_epochs(_state(epochs))
-        assert (t.vram.steady, windows) == (steady, [1])
+        assert (t.vram.steady, windows) == (steady, opened)
+
+
+def test_without_a_callback_the_clock_reads_the_device_twice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only fugue's measurements: the clock opens before the first epoch and
+    closes after the last, with no device synchronisation in between."""
+    reads: list[int] = []
+
+    def read(device: Any) -> float:
+        reads.append(1)
+        return 0.0
+
+    monkeypatch.setattr(Trainer, "train_epoch", lambda self, state: None)
+    monkeypatch.setattr(callbacks, "clock", read)
+    t = Trainer()
+    t.train_epochs(_state(3))
+    assert len(reads) == 2
 
 
 def test_the_measurements_bracket_every_other_callback() -> None:
-    """The clock starts after, and stops before, every other callback: an
-    observer's clock hooks run outside the time they would otherwise inflate."""
+    """The clock starts after, and stops before, every other callback: what an
+    observer does on an epoch's events runs outside the time it would
+    otherwise inflate."""
     order: list[str] = []
 
     class Spy(Callback):
-        def on_clock_start(self, trainer, state):
-            order.append("spy start")
+        def on_epoch_begin(self, trainer, state, epoch):
+            order.append("spy begin")
 
-        def on_clock_stop(self, trainer, state, epoch):
-            order.append("spy stop")
+        def on_epoch_end(self, trainer, state, epoch):
+            order.append("spy end")
 
     t = Trainer(callbacks=[Spy()])
-    t.clock.on_clock_start = lambda trainer, state: order.append("clock start")  # type: ignore[method-assign]
-    t.clock.on_clock_stop = lambda trainer, state, epoch: order.append("clock stop")  # type: ignore[method-assign]
-    t.fire_clock_start(_state(1))
-    t.fire_clock_stop(_state(1), 0)
-    assert order == ["spy start", "clock start", "clock stop", "spy stop"]
+    t.clock.open = lambda: order.append("clock start")  # type: ignore[method-assign]
+    t.clock.close = lambda: order.append("clock stop")  # type: ignore[method-assign]
+    t.notify("on_epoch_begin", _state(1), 0)
+    t.notify("on_epoch_end", _state(1), 0, last=True)
+    assert order == ["spy begin", "clock start", "clock stop", "spy end"]
 
 
 def test_the_row_is_what_the_callbacks_measured() -> None:
@@ -393,3 +412,30 @@ def test_the_base_trainer_overrides_nothing() -> None:
         "train_epoch",
         "evaluate",
     }
+
+
+def test_a_callback_of_the_whole_training_does_not_pause_the_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a callback that acts at every epoch pauses the window: one that
+    acts at the start and end of training leaves it as without callbacks."""
+    reads: list[int] = []
+
+    def read(device: Any) -> float:
+        reads.append(1)
+        return 0.0
+
+    class Whole(Callback):
+        def on_train_begin(self, trainer: Any, state: Any) -> None:
+            pass
+
+    class PerEpoch(Callback):
+        def on_epoch_end(self, trainer: Any, state: Any, epoch: int) -> None:
+            pass
+
+    monkeypatch.setattr(Trainer, "train_epoch", lambda self, state: None)
+    monkeypatch.setattr(callbacks, "clock", read)
+    for cb, expected in ((Whole(), 2), (PerEpoch(), 6)):
+        reads.clear()
+        Trainer(callbacks=[cb]).train_epochs(_state(3))
+        assert len(reads) == expected

@@ -36,8 +36,8 @@ from fugue.helpers.registries import (
     register_model,
 )
 from fugue.helpers.splitting import SplitSpec
-from fugue.helpers.stacked_optim import _SlicedStacked
 from fugue.helpers.utils import Utils
+from fugue.strategies.stacked_optim import _SlicedStacked
 from fugue.training.trainer import JobSpec, JobState, Trainer, Unit, UnitOptions
 
 State = dict[str, torch.Tensor]
