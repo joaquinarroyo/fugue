@@ -221,8 +221,7 @@ data/
 *.run
 
 # Claude
-.claude/settings.local.json
-.claude/worktrees/
+.claude/
 **/.DS_Store
 .DS_Store
 
