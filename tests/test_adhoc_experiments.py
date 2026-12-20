@@ -134,7 +134,7 @@ def test_single_model_types_refuse_a_list(scratch_runs) -> None:
 def test_a_name_already_in_the_registry_is_refused(scratch_runs) -> None:
     with pytest.raises(SystemExit, match="already defined"):
         define_adhoc_experiment(
-            _args("--model", "mlp", "--dataset", "mnist", "--name", "E01")
+            _args("--model", "mlp", "--dataset", "mnist", "--name", "exp01")
         )
 
 

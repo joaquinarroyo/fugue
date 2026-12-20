@@ -12,8 +12,8 @@ from fugue.core.parser import build_parser
 
 
 def test_minimal_invocation_parses() -> None:
-    args = build_parser().parse_args(["--exp", "E01"])
-    assert args.exp == ["E01"]
+    args = build_parser().parse_args(["--exp", "exp01"])
+    assert args.exp == ["exp01"]
     assert args.executor == ["seq"]  # default
     assert args.compile == "off"  # default
     # No default here: which scheduler to use when none is named belongs
@@ -28,8 +28,8 @@ def test_selectors_take_several_values() -> None:
     args = build_parser().parse_args(
         [
             "--exp",
-            "E01",
-            "E03:E05",
+            "exp01",
+            "exp03:exp05",
             "--exec",
             "seq",
             "ray",
@@ -38,63 +38,63 @@ def test_selectors_take_several_values() -> None:
             "asha",
         ]
     )
-    assert args.exp == ["E01", "E03:E05"]
+    assert args.exp == ["exp01", "exp03:exp05"]
     assert args.executor == ["seq", "ray"]
     assert args.scheduler == ["fifo", "asha"]
 
 
 def test_executor_choices_accepted() -> None:
     for exec_name in ("seq", "mp", "ray", "unified_model"):
-        args = build_parser().parse_args(["--exp", "E01", "--exec", exec_name])
+        args = build_parser().parse_args(["--exp", "exp01", "--exec", exec_name])
         assert args.executor == [exec_name]
 
 
 def test_invalid_executor_rejected() -> None:
     with pytest.raises(SystemExit):
-        build_parser().parse_args(["--exp", "E01", "--exec", "bogus"])
+        build_parser().parse_args(["--exp", "exp01", "--exec", "bogus"])
 
 
 def test_scheduler_choices_accepted() -> None:
     for sched in ("fifo", "asha", "median", "hyperband"):
         args = build_parser().parse_args(
-            ["--exp", "E12", "--exec", "ray", "--scheduler", sched]
+            ["--exp", "exp12", "--exec", "ray", "--scheduler", sched]
         )
         assert args.scheduler == [sched]
 
 
 def test_invalid_scheduler_rejected() -> None:
     with pytest.raises(SystemExit):
-        build_parser().parse_args(["--exp", "E12", "--scheduler", "lottery"])
+        build_parser().parse_args(["--exp", "exp12", "--scheduler", "lottery"])
 
 
 def test_compile_is_off_on_or_both() -> None:
     parse = build_parser().parse_args
-    assert parse(["--exp", "E01"]).compile == "off"
-    assert parse(["--exp", "E01", "--compile"]).compile == "on"
-    assert parse(["--exp", "E01", "--compile", "both"]).compile == "both"
+    assert parse(["--exp", "exp01"]).compile == "off"
+    assert parse(["--exp", "exp01", "--compile"]).compile == "on"
+    assert parse(["--exp", "exp01", "--compile", "both"]).compile == "both"
     with pytest.raises(SystemExit):
-        parse(["--exp", "E01", "--compile", "maybe"])
+        parse(["--exp", "exp01", "--compile", "maybe"])
 
 
 def test_features_take_the_csv_format() -> None:
     args = build_parser().parse_args(
-        ["--exp", "E12", "--exec", "unified_model", "--features", "vf:0,s:0,fl:0"]
+        ["--exp", "exp12", "--exec", "unified_model", "--features", "vf:0,s:0,fl:0"]
     )
     assert args.features == ["vf:0,s:0,fl:0"]
 
 
 def test_features_default_to_nothing_asked() -> None:
-    assert build_parser().parse_args(["--exp", "E12"]).features is None
+    assert build_parser().parse_args(["--exp", "exp12"]).features is None
 
 
 def test_no_save_results_is_a_flag() -> None:
-    args = build_parser().parse_args(["--exp", "E01", "--no-save-results"])
+    args = build_parser().parse_args(["--exp", "exp01", "--no-save-results"])
     assert args.no_save_results is True
 
 
 def test_seed_and_split_seed_independent() -> None:
     args = build_parser().parse_args(
-        ["--exp", "E01", "--seed", "7", "--split-seed", "99"]
+        ["--exp", "exp01", "--seed", "7", "--split-seed", "99"]
     )
     assert args.seed == 7
     assert args.split_seed == 99
@@ -113,7 +113,7 @@ def test_naming_and_describing_an_experiment_at_once_is_refused() -> None:
     from fugue.core.parser import run
 
     with pytest.raises(SystemExit, match="pick one or the other"):
-        run(["--exp", "E01", "--model", "mlp", "--dataset", "mnist"])
+        run(["--exp", "exp01", "--model", "mlp", "--dataset", "mnist"])
 
 
 def test_a_reversed_range_is_refused_not_crashed() -> None:
@@ -121,14 +121,14 @@ def test_a_reversed_range_is_refused_not_crashed() -> None:
     from fugue.core.parser import run
 
     with pytest.raises(SystemExit, match="selected no experiments"):
-        run(["--exp", "E05:E02"])
+        run(["--exp", "exp05:exp02"])
 
 
 def test_since_without_resume_is_refused() -> None:
     from fugue.core.parser import run
 
     with pytest.raises(SystemExit, match="--since only means something"):
-        run(["--exp", "E01", "--since", "20260812_120000"])
+        run(["--exp", "exp01", "--since", "20260812_120000"])
 
 
 def test_feature_switches_travel_to_the_child_cells(monkeypatch) -> None:
@@ -136,9 +136,9 @@ def test_feature_switches_travel_to_the_child_cells(monkeypatch) -> None:
     silently trains with the default."""
     from fugue.core import campaign
 
-    monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["E01"])
+    monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["exp01"])
     args = build_parser().parse_args(
-        ["--exp", "E01", "--exec", "unified_model", "--features", "s:1,fl:0"]
+        ["--exp", "exp01", "--exec", "unified_model", "--features", "s:1,fl:0"]
     )
     (cell,) = campaign.expand(args)
     argv = cell.argv()
@@ -150,7 +150,7 @@ def test_counts_must_be_positive() -> None:
     parse = build_parser().parse_args
     for flag in ("--max-parallel", "--passes", "--retries"):
         with pytest.raises(SystemExit):
-            parse(["--exp", "E01", flag, "0"])
+            parse(["--exp", "exp01", flag, "0"])
 
 
 def test_listing_survives_an_experiment_that_sweeps_its_hyperparameters(

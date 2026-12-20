@@ -203,7 +203,7 @@ class GPUMonitorCallback(Callback):
 
     It stops when training does, before the two evaluation passes: otherwise
     the energy, utilisation and peak VRAM it reports cover a strictly longer
-    interval than the time beside them (one E02 job recorded 65.2 s and
+    interval than the time beside them (one job recorded 65.2 s and
     4514.7 J, i.e. 69.2 W, against 63.4 W for the same group measured over its
     own wall clock).
     """

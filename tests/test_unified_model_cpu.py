@@ -39,7 +39,7 @@ def _ops(task: str):
 def _job(**over) -> JobSpec:
     base = dict(
         job_id="j",
-        exp_id="E01",
+        exp_id="exp01",
         dataset="cifar10",
         model="resnet18",
         batch_size=64,

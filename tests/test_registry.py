@@ -80,8 +80,8 @@ def test_an_unknown_name_lists_what_exists_and_how_to_add_one() -> None:
 
 def test_case_sensitive_names_can_opt_out_of_lower_casing() -> None:
     reg: Registry[int] = Registry("id", normalize=str)
-    reg.register("E01", 1)
-    assert "E01" in reg and "e01" not in reg
+    reg.register("exp01", 1)
+    assert "exp01" in reg and "e01" not in reg
 
 
 # ── Models and datasets ──────────────────────────────────────────────────────

@@ -32,7 +32,7 @@ from fugue.training.trainer import JobSpec
 def _job(model: str = "resnet18", dataset: str = "cifar10", compile_: bool = False):
     return JobSpec(
         job_id=f"{model}_j",
-        exp_id="E01",
+        exp_id="exp01",
         dataset=dataset,
         model=model,
         batch_size=64,

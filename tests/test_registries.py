@@ -14,8 +14,8 @@ from fugue.helpers.registries import HOST_KEY, Registries
 
 
 def test_runs_dict_contains_known_experiments() -> None:
-    assert "E01" in Registries.RUNS
-    spec = Registries.RUNS["E01"]
+    assert "exp01" in Registries.RUNS
+    spec = Registries.RUNS["exp01"]
     assert "dataset" in spec
     assert "model" in spec
     assert "type" in spec

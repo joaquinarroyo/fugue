@@ -12,8 +12,8 @@ from fugue.training.trainer import JobSpec, Unit
 
 def _full_job() -> JobSpec:
     return JobSpec(
-        job_id="E12_t3",
-        exp_id="E12",
+        job_id="exp12_t3",
+        exp_id="exp12",
         dataset="cifar10",
         model="resnet18",
         batch_size=64,
@@ -63,7 +63,7 @@ def test_default_optional_fields_survive_round_trip() -> None:
     # Minimal JobSpec: only required fields, optionals at default
     job = JobSpec(
         job_id="x",
-        exp_id="E01",
+        exp_id="exp01",
         dataset="mnist",
         model="mlp",
         batch_size=32,

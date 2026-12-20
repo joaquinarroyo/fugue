@@ -14,7 +14,7 @@ def test_the_targets_come_from_the_experiments() -> None:
     every = datasets_for()
     assert "mnist" in every  # demo-cv
     assert "cifar10" in every  # demo-ensemble
-    assert "cifar100" in every  # E03, from the test catalogue
+    assert "cifar100" in every  # from the test catalogue
 
 
 def test_a_selection_narrows_it_to_what_those_need() -> None:

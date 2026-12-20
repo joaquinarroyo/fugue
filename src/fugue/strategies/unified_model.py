@@ -1864,7 +1864,7 @@ class MultiModel(nn.Module):
         there, reading a half-copied batch and half-updated weights. It is
         silent and grows with how much work is in flight: on the L4 ablation
         LeNet trained, ResNet-50 stayed at chance and VGG16 and XLM-RoBERTa
-        diverged, in exactly the K=1 buckets (E16, E17) where this path runs.
+        diverged, in exactly the K=1 buckets where this path runs.
         ``record_stream`` keeps the caching allocator from handing the input's
         block out again while the side stream still reads it.
         """
@@ -2499,9 +2499,9 @@ def _lockstep_epoch(s: _BucketState, device: torch.device, epoch: int) -> None:
     (with mask=None since active_count==K for the full run by construction).
     """
     # A plain loop: extra abstractions here (loss_fn dispatch, multi.forward
-    # direct calls) measurably regressed E02 K=7 by +5%. It no longer matches
-    # the b0b222d reference byte for byte -- the optimizer is the shared fused
-    # one and the batch order comes from the job's seeded generator.
+    # direct calls) measurably regressed a K=7 group by +5%. It no longer
+    # matches the b0b222d reference byte for byte -- the optimizer is the
+    # shared fused one and the batch order comes from the job's seeded generator.
     ref = s.jobs[0]
     loader = s.loaders[0]
     multi = s.multi

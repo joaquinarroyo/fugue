@@ -74,7 +74,7 @@ def test_workers_are_charged_per_loader() -> None:
 
 
 def test_one_process_with_five_loaders_gets_its_own_per_loader_count() -> None:
-    """E10's shape: the unified model's single process, five fold loaders.
+    """exp10's shape: the unified model's single process, five fold loaders.
 
     CPU model: 0.5 + 2 * W * 0.25 * 5 <= 16 cores-equivalent gives W = 6.
     One loader alone would be capped only by the 8 cores.
@@ -104,6 +104,6 @@ def test_the_simulator_plans_with_the_experiments_own_jobs() -> None:
     from fugue.profiling.sim_layouts import _experiment_jobs
     from fugue.strategies.unified_model import _loaders_in
 
-    assert _loaders_in(_experiment_jobs("E10")) == 5  # CV, five folds
-    assert _loaders_in(_experiment_jobs("E02")) == 1  # ensemble, one shared loader
-    assert _loaders_in(_experiment_jobs("E12")) == 2  # HPO: one per batch size
+    assert _loaders_in(_experiment_jobs("exp10")) == 5  # CV, five folds
+    assert _loaders_in(_experiment_jobs("exp02")) == 1  # ensemble, one shared loader
+    assert _loaders_in(_experiment_jobs("exp12")) == 2  # HPO: one per batch size
