@@ -87,9 +87,9 @@ def test_a_malformed_token_says_what_is_wrong(token: str, message: str) -> None:
 
 
 def test_several_values_are_several_cells(monkeypatch) -> None:
-    monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["E01"])
+    monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["exp01"])
     cells = campaign.expand(
-        _ns(exp=["E01"], executor=["unified_model"], features=["vf:0", "vf:1"])
+        _ns(exp=["exp01"], executor=["unified_model"], features=["vf:0", "vf:1"])
     )
     assert [c.features_csv for c in cells] == ["vf:0,s:1,fl:1", "vf:1,s:1,fl:1"]
 
@@ -156,16 +156,16 @@ def test_a_cell_is_immutable_and_replace_copies() -> None:
 def test_a_cell_survives_pickling() -> None:
     import pickle
 
-    opts = RunOptions(exp="E01", executor="unified_model", features={"s": False})
+    opts = RunOptions(exp="exp01", executor="unified_model", features={"s": False})
     assert pickle.loads(pickle.dumps(opts)) == opts
 
 
 def test_the_child_argv_round_trips_through_the_parser(monkeypatch) -> None:
-    monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["E01"])
+    monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["exp01"])
     parent = build_parser().parse_args(
         [
             "--exp",
-            "E01",
+            "exp01",
             "--exec",
             "unified_model",
             "--compile",
@@ -205,7 +205,7 @@ def test_resume_identity_is_declared_with_the_options() -> None:
 
 
 def test_a_good_command_line_has_no_problems() -> None:
-    assert validate_inputs(_ns(exp=["E01"], executor=["seq", "unified_model"])) == []
+    assert validate_inputs(_ns(exp=["exp01"], executor=["seq", "unified_model"])) == []
 
 
 def test_an_unknown_strategy_is_reported() -> None:
@@ -247,8 +247,8 @@ def test_a_scheduler_needs_a_strategy_that_takes_one() -> None:
 
 
 def test_an_unknown_experiment_is_reported() -> None:
-    (problem,) = validate_inputs(_ns(exp=["E99"]))
-    assert "unknown experiment 'E99'" in problem
+    (problem,) = validate_inputs(_ns(exp=["exp99"]))
+    assert "unknown experiment 'exp99'" in problem
 
 
 def test_an_adhoc_run_names_its_own_experiment() -> None:
@@ -280,7 +280,7 @@ def test_every_problem_is_reported_at_once(capsys) -> None:
         build_parser().parse_args(
             [
                 "--exp",
-                "E99",
+                "exp99",
                 "--exec",
                 "warp",
                 "--features",
@@ -291,7 +291,7 @@ def test_every_problem_is_reported_at_once(capsys) -> None:
         )
     assert exc.value.code == 2
     err = capsys.readouterr().err
-    for fragment in ("--k:", "unknown strategy 'warp'", "'zz'", "E99"):
+    for fragment in ("--k:", "unknown strategy 'warp'", "'zz'", "exp99"):
         assert fragment in err
 
 

@@ -26,7 +26,7 @@ def test_every_experiment_pair_is_covered(monkeypatch: pytest.MonkeyPatch) -> No
         Registries,
         "_runs",
         {
-            "E01": {
+            "exp01": {
                 "type": "ensemble",
                 "model": "resnet18",
                 "dataset": "cifar10",
@@ -34,7 +34,7 @@ def test_every_experiment_pair_is_covered(monkeypatch: pytest.MonkeyPatch) -> No
                 "lr": 0.01,
                 "amp": True,
             },
-            "E02": {
+            "exp02": {
                 "type": "cv",
                 "model": "mlp",
                 "dataset": "mnist",
@@ -55,7 +55,7 @@ def test_a_repeated_pair_is_profiled_once(monkeypatch: pytest.MonkeyPatch) -> No
         Registries,
         "_runs",
         {
-            "E01": {
+            "exp01": {
                 "type": "ensemble",
                 "model": "resnet18",
                 "dataset": "cifar10",
@@ -63,7 +63,7 @@ def test_a_repeated_pair_is_profiled_once(monkeypatch: pytest.MonkeyPatch) -> No
                 "lr": 0.01,
                 "amp": True,
             },
-            "E02": {
+            "exp02": {
                 "type": "cv",
                 "model": "resnet18",
                 "dataset": "cifar10",
@@ -86,7 +86,7 @@ def test_a_repeated_pair_keeps_the_largest_batch_size(
         Registries,
         "_runs",
         {
-            "E01": {
+            "exp01": {
                 "type": "ensemble",
                 "model": "resnet18",
                 "dataset": "cifar10",
@@ -94,7 +94,7 @@ def test_a_repeated_pair_keeps_the_largest_batch_size(
                 "lr": 0.01,
                 "amp": True,
             },
-            "E02": {
+            "exp02": {
                 "type": "cv",
                 "model": "resnet18",
                 "dataset": "cifar10",
@@ -110,13 +110,13 @@ def test_a_repeated_pair_keeps_the_largest_batch_size(
 def test_multi_model_experiments_expand_to_one_config_per_member(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """E16/E17 carry a list of models instead of scalar keys; each needs its
+    """exp16/exp17 carry a list of models instead of scalar keys; each needs its
     own profile or the heterogeneous workloads cannot be scheduled."""
     monkeypatch.setattr(
         Registries,
         "_runs",
         {
-            "E16": {
+            "exp16": {
                 "type": "multi_model",
                 "amp": True,
                 "models": [
@@ -147,7 +147,7 @@ def test_configs_carry_what_the_profiler_needs_to_train(
         Registries,
         "_runs",
         {
-            "E01": {
+            "exp01": {
                 "type": "ensemble",
                 "model": "resnet18",
                 "dataset": "cifar10",

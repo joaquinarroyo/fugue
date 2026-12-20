@@ -16,27 +16,27 @@ from fugue.helpers.registries import Registries
 
 
 def test_ensemble_generates_one_job_per_committee_member() -> None:
-    spec = Registries.RUNS["E01"]
+    spec = Registries.RUNS["exp01"]
     n = spec["committee_size"]
-    jobs = EnsembleWorkload().generate_jobs("E01")
+    jobs = EnsembleWorkload().generate_jobs("exp01")
     assert len(jobs) == n
-    assert {j.job_id for j in jobs} == {f"E01_ens_s{s}" for s in range(n)}
+    assert {j.job_id for j in jobs} == {f"exp01_ens_s{s}" for s in range(n)}
 
 
 def test_ensemble_uses_fixed_split_for_all_members() -> None:
-    jobs = EnsembleWorkload().generate_jobs("E01")
+    jobs = EnsembleWorkload().generate_jobs("exp01")
     for j in jobs:
         assert j.split.kind == "fixed"
 
 
 def test_ensemble_propagates_compile_flag() -> None:
-    jobs = EnsembleWorkload().generate_jobs("E01", compile=True)
+    jobs = EnsembleWorkload().generate_jobs("exp01", compile=True)
     assert all(j.compile is True for j in jobs)
 
 
 def test_ensemble_pulls_dataset_model_from_registry() -> None:
-    spec = Registries.RUNS["E01"]
-    jobs = EnsembleWorkload().generate_jobs("E01")
+    spec = Registries.RUNS["exp01"]
+    jobs = EnsembleWorkload().generate_jobs("exp01")
     assert all(j.dataset == spec["dataset"] for j in jobs)
     assert all(j.model == spec["model"] for j in jobs)
     assert all(j.batch_size == spec["batch_size"] for j in jobs)
@@ -53,9 +53,9 @@ def test_ensemble_missing_committee_size_raises(monkeypatch) -> None:
 
 
 def test_cv_generates_k_folds() -> None:
-    spec = Registries.RUNS["E07"]
+    spec = Registries.RUNS["exp07"]
     k = spec["folds"]
-    jobs = CVWorkload().generate_jobs("E07")
+    jobs = CVWorkload().generate_jobs("exp07")
     assert len(jobs) == k
     for fold, j in enumerate(jobs):
         assert j.split.kind == "kfold"
@@ -64,7 +64,7 @@ def test_cv_generates_k_folds() -> None:
 
 
 def test_cv_split_seed_is_propagated() -> None:
-    jobs = CVWorkload().generate_jobs("E07", split_seed=99)
+    jobs = CVWorkload().generate_jobs("exp07", split_seed=99)
     assert all(j.split.seed == 99 for j in jobs)
 
 
@@ -96,30 +96,30 @@ def test_hpo_search_space_cartesian_product() -> None:
 
 
 def test_hpo_generates_one_job_per_trial() -> None:
-    spec = Registries.RUNS["E12"]
+    spec = Registries.RUNS["exp12"]
     n_trials = 1
     for vals in spec["search_space"].values():
         n_trials *= len(vals)
-    jobs = HPOWorkload().generate_jobs("E12")
+    jobs = HPOWorkload().generate_jobs("exp12")
     assert len(jobs) == n_trials
 
 
 def test_hpo_uses_holdout_split() -> None:
-    jobs = HPOWorkload().generate_jobs("E12")
+    jobs = HPOWorkload().generate_jobs("exp12")
     for j in jobs:
         assert j.split.kind == "holdout"
         assert j.split.holdout == 0.2
 
 
 def test_hpo_each_trial_has_unique_split_id() -> None:
-    jobs = HPOWorkload().generate_jobs("E12")
+    jobs = HPOWorkload().generate_jobs("exp12")
     ids = [j.split.split_id for j in jobs]
     assert len(set(ids)) == len(ids)
 
 
 def test_hpo_overrides_apply_per_trial() -> None:
-    jobs = HPOWorkload().generate_jobs("E12")
-    space = Registries.RUNS["E12"]["search_space"]
+    jobs = HPOWorkload().generate_jobs("exp12")
+    space = Registries.RUNS["exp12"]["search_space"]
     if "batch_size" in space:
         seen_bs = {j.batch_size for j in jobs}
         assert seen_bs.issubset(set(space["batch_size"]))
@@ -142,8 +142,8 @@ def test_hpo_missing_search_space_raises(monkeypatch) -> None:
 
 
 def test_multi_model_one_job_per_models_entry() -> None:
-    spec = Registries.RUNS["E16"]
-    jobs = MultiModelWorkload().generate_jobs("E16")
+    spec = Registries.RUNS["exp16"]
+    jobs = MultiModelWorkload().generate_jobs("exp16")
     assert len(jobs) == len(spec["models"])
     for idx, (entry, job) in enumerate(zip(spec["models"], jobs)):
         assert job.model == entry["name"]
@@ -151,24 +151,24 @@ def test_multi_model_one_job_per_models_entry() -> None:
         assert job.batch_size == entry["batch_size"]
         assert job.epochs == entry["epochs"]
         assert job.lr == entry["lr"]
-        assert job.job_id == f"E16_m{idx}_{entry['name']}"
+        assert job.job_id == f"exp16_m{idx}_{entry['name']}"
 
 
 def test_multi_model_uses_fixed_split() -> None:
-    jobs = MultiModelWorkload().generate_jobs("E16")
+    jobs = MultiModelWorkload().generate_jobs("exp16")
     assert all(j.split.kind == "fixed" for j in jobs)
 
 
 def test_multi_model_falls_back_to_top_level_amp_task() -> None:
-    spec = Registries.RUNS["E16"]
+    spec = Registries.RUNS["exp16"]
     expected_amp = spec.get("amp", False)
-    jobs = MultiModelWorkload().generate_jobs("E16")
-    # E16's models don't override amp, so they inherit from the top-level field
+    jobs = MultiModelWorkload().generate_jobs("exp16")
+    # exp16's models don't override amp, so they inherit from the top-level field
     assert all(j.amp == expected_amp for j in jobs)
 
 
 def test_multi_model_optimizer_kwargs_become_tuple() -> None:
-    jobs = MultiModelWorkload().generate_jobs("E16")
+    jobs = MultiModelWorkload().generate_jobs("exp16")
     # Frozen dataclass requires hashable optimizer_kwargs → tuple of pairs
     assert all(isinstance(j.optimizer_kwargs, tuple) for j in jobs)
 
@@ -194,7 +194,7 @@ def test_multi_model_entry_missing_name_or_dataset_raises(monkeypatch) -> None:
 
 
 def test_multi_model_propagates_compile_flag() -> None:
-    jobs = MultiModelWorkload().generate_jobs("E16", compile=True)
+    jobs = MultiModelWorkload().generate_jobs("exp16", compile=True)
     assert all(j.compile is True for j in jobs)
 
 

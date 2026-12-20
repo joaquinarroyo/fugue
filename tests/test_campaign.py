@@ -20,7 +20,7 @@ from fugue.core.options import RunOptions
 
 def _args(**kwargs) -> argparse.Namespace:
     base = {
-        "exp": ["E01"],
+        "exp": ["exp01"],
         "executor": ["seq"],
         "compile": "off",
         "scheduler": ["fifo"],
@@ -37,22 +37,26 @@ def _cell(
     )
 
 
-KNOWN = ["demo-ensemble", "E01", "E02", "lab/run-3", "E05"]
+KNOWN = ["demo-ensemble", "exp01", "exp02", "lab/run-3", "exp05"]
 
 
 def test_selection_accepts_ids_lists_ranges_and_all() -> None:
-    assert parse_selection(["E01"], KNOWN) == ["E01"]
+    assert parse_selection(["exp01"], KNOWN) == ["exp01"]
     assert parse_selection(["lab/run-3"], KNOWN) == ["lab/run-3"]
-    assert parse_selection(["E01:lab/run-3"], KNOWN) == ["E01", "E02", "lab/run-3"]
-    assert parse_selection(["E02:"], KNOWN) == ["E02", "lab/run-3", "E05"]
-    assert parse_selection([":E01"], KNOWN) == ["demo-ensemble", "E01"]
-    assert parse_selection(["E01,E05"], KNOWN) == ["E01", "E05"]
+    assert parse_selection(["exp01:lab/run-3"], KNOWN) == [
+        "exp01",
+        "exp02",
+        "lab/run-3",
+    ]
+    assert parse_selection(["exp02:"], KNOWN) == ["exp02", "lab/run-3", "exp05"]
+    assert parse_selection([":exp01"], KNOWN) == ["demo-ensemble", "exp01"]
+    assert parse_selection(["exp01,exp05"], KNOWN) == ["exp01", "exp05"]
     assert parse_selection(["all"], KNOWN) == KNOWN
     assert parse_selection([], KNOWN) == KNOWN
 
 
 def test_selection_deduplicates_but_keeps_order() -> None:
-    assert parse_selection(["E02", "E01:E02"], KNOWN) == ["E02", "E01"]
+    assert parse_selection(["exp02", "exp01:exp02"], KNOWN) == ["exp02", "exp01"]
 
 
 def test_selection_takes_ids_exactly() -> None:
@@ -64,17 +68,17 @@ def test_selection_takes_ids_exactly() -> None:
 
 
 def test_selection_rejects_what_the_registry_does_not_have() -> None:
-    with pytest.raises(SystemExit, match="unknown experiment 'E99'"):
-        parse_selection(["E99"], KNOWN)
+    with pytest.raises(SystemExit, match="unknown experiment 'exp99'"):
+        parse_selection(["exp99"], KNOWN)
 
 
 def test_expand_is_the_product_of_the_selectors(monkeypatch) -> None:
-    monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["E01", "E02"])
+    monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["exp01", "exp02"])
     cells = campaign.expand(_args(executor=["seq", "mp"], compile="both"))
     assert len(cells) == 2 * 2 * 2
     assert {(c.exp, c.executor, c.compile) for c in cells} == {
         (exp, ex, comp)
-        for exp in ("E01", "E02")
+        for exp in ("exp01", "exp02")
         for ex in ("seq", "mp")
         for comp in (False, True)
     }
@@ -82,7 +86,7 @@ def test_expand_is_the_product_of_the_selectors(monkeypatch) -> None:
 
 def test_schedulers_only_expand_for_ray(monkeypatch) -> None:
     """Sweeping schedulers over seq would run the same configuration twice."""
-    monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["E12"])
+    monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["exp12"])
     cells = campaign.expand(_args(executor=["seq", "ray"], scheduler=["fifo", "asha"]))
     # seq records no scheduler at all — which is what every seq/mp/unified row
     # in the master CSV already holds. Handing it "fifo" was a literal from the
@@ -98,12 +102,12 @@ def test_ray_gets_no_scheduler_where_there_are_no_trials(monkeypatch) -> None:
     """Ray records a scheduler only for trials. Handing an ensemble cell "fifo"
     made resume compare it with rows that hold nothing, so every ``--passes N``
     re-ran all N passes; and two schedulers ran one configuration twice."""
-    monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["E01", "E12"])
+    monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["exp01", "exp12"])
     cells = campaign.expand(_args(executor=["ray"], scheduler=["fifo", "asha"]))
     assert [(c.exp, c.scheduler) for c in cells] == [
-        ("E01", ""),
-        ("E12", "fifo"),
-        ("E12", "asha"),
+        ("exp01", ""),
+        ("exp12", "fifo"),
+        ("exp12", "asha"),
     ]
     assert "--scheduler" not in cells[0].argv()
 
@@ -113,7 +117,7 @@ def test_resume_counts_ray_rows_of_experiments_without_trials(tmp_path) -> None:
         tmp_path,
         [
             {
-                "exp_id": "E01",
+                "exp_id": "exp01",
                 "executor": "ray",
                 "compile": "False",
                 "scheduler": "",
@@ -122,7 +126,7 @@ def test_resume_counts_ray_rows_of_experiments_without_trials(tmp_path) -> None:
             }
         ],
     )
-    assert campaign.done_count(_cell("E01", "ray", False, ""), "", path) == 1
+    assert campaign.done_count(_cell("exp01", "ray", False, ""), "", path) == 1
 
 
 def test_the_six_ablation_configs_are_explicit_feature_values(monkeypatch) -> None:
@@ -130,7 +134,7 @@ def test_the_six_ablation_configs_are_explicit_feature_values(monkeypatch) -> No
     Uncompiled and compiled are the compile axis, and a compiled cell whose
     streams setting only differs from another's runs once (streams are off
     whenever a run compiles)."""
-    monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["E16"])
+    monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["exp16"])
     plain = campaign.expand(
         _args(
             executor=["unified_model"],
@@ -160,7 +164,7 @@ def test_the_six_ablation_configs_are_explicit_feature_values(monkeypatch) -> No
 
 
 def test_features_do_not_multiply_a_strategy_without_them(monkeypatch) -> None:
-    monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["E16"])
+    monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["exp16"])
     cells = campaign.expand(
         _args(executor=["mp", "unified_model"], features=["fl:0", "fl:1"])
     )
@@ -173,22 +177,22 @@ def test_features_do_not_multiply_a_strategy_without_them(monkeypatch) -> None:
 
 def test_cell_argv_carries_its_configuration() -> None:
     cell = _cell(
-        "E16", "unified_model", True, features={"vf": True, "fl": True}, seed=7
+        "exp16", "unified_model", True, features={"vf": True, "fl": True}, seed=7
     )
     argv = cell.argv()
-    assert argv[:4] == ["--exp", "E16", "--exec", "unified_model"]
+    assert argv[:4] == ["--exp", "exp16", "--exec", "unified_model"]
     assert "--compile" in argv
     assert argv[argv.index("--features") + 1] == "vf:1,fl:1"
     assert argv[argv.index("--seed") + 1] == "7"
 
 
 def test_cell_argv_leaves_defaults_to_the_child() -> None:
-    assert _cell("E01", "seq").argv() == ["--exp", "E01", "--exec", "seq"]
+    assert _cell("exp01", "seq").argv() == ["--exp", "exp01", "--exec", "seq"]
 
 
 def test_ray_cells_pass_their_scheduler_and_others_do_not() -> None:
-    assert "--scheduler" in _cell("E12", "ray", False, "asha").argv()
-    assert "--scheduler" not in _cell("E12", "mp", False, "asha").argv()
+    assert "--scheduler" in _cell("exp12", "ray", False, "asha").argv()
+    assert "--scheduler" not in _cell("exp12", "mp", False, "asha").argv()
 
 
 def _write_groups(tmp_path, rows: list[dict[str, str]]):
@@ -216,7 +220,7 @@ def _write_groups(tmp_path, rows: list[dict[str, str]]):
 def test_done_count_separates_the_last_batch_rule(tmp_path) -> None:
     """Rows from before the column ran under another rule and never count."""
     row = {
-        "exp_id": "E01",
+        "exp_id": "exp01",
         "executor": "seq",
         "compile": "False",
         "scheduler": "",
@@ -227,9 +231,11 @@ def test_done_count_separates_the_last_batch_rule(tmp_path) -> None:
         tmp_path,
         [{**row, "drop_last": ""}, {**row, "drop_last": "False"}],
     )
-    assert campaign.done_count(_cell("E01", "seq", False), "", path) == 0
+    assert campaign.done_count(_cell("exp01", "seq", False), "", path) == 0
     assert (
-        campaign.done_count(_cell("E01", "seq", False, keep_last_batch=True), "", path)
+        campaign.done_count(
+            _cell("exp01", "seq", False, keep_last_batch=True), "", path
+        )
         == 1
     )
 
@@ -241,7 +247,7 @@ def test_done_count_reads_quoted_feature_signatures(tmp_path) -> None:
         tmp_path,
         [
             {
-                "exp_id": "E16",
+                "exp_id": "exp16",
                 "executor": "unified_model",
                 "compile": "False",
                 "scheduler": "",
@@ -250,7 +256,7 @@ def test_done_count_reads_quoted_feature_signatures(tmp_path) -> None:
             }
         ],
     )
-    cell = _cell("E16", "unified_model", False, "fifo", features={"fl": False})
+    cell = _cell("exp16", "unified_model", False, "fifo", features={"fl": False})
     assert campaign.done_count(cell, "", path) == 1
 
 
@@ -259,7 +265,7 @@ def test_done_count_respects_the_cutoff(tmp_path) -> None:
         tmp_path,
         [
             {
-                "exp_id": "E01",
+                "exp_id": "exp01",
                 "executor": "mp",
                 "compile": "True",
                 "compile_mode": "default",
@@ -269,7 +275,7 @@ def test_done_count_respects_the_cutoff(tmp_path) -> None:
             }
         ],
     )
-    cell = _cell("E01", "mp", True)
+    cell = _cell("exp01", "mp", True)
     assert campaign.done_count(cell, "", path) == 1
     assert campaign.done_count(cell, "20260812_120000", path) == 0
 
@@ -279,7 +285,7 @@ def test_done_count_separates_ray_schedulers(tmp_path) -> None:
         tmp_path,
         [
             {
-                "exp_id": "E12",
+                "exp_id": "exp12",
                 "executor": "ray",
                 "compile": "False",
                 "scheduler": "asha",
@@ -288,8 +294,8 @@ def test_done_count_separates_ray_schedulers(tmp_path) -> None:
             }
         ],
     )
-    assert campaign.done_count(_cell("E12", "ray", False, "asha"), "", path) == 1
-    assert campaign.done_count(_cell("E12", "ray", False, "fifo"), "", path) == 0
+    assert campaign.done_count(_cell("exp12", "ray", False, "asha"), "", path) == 1
+    assert campaign.done_count(_cell("exp12", "ray", False, "fifo"), "", path) == 0
 
 
 def test_done_count_separates_compile_modes(tmp_path) -> None:
@@ -298,7 +304,7 @@ def test_done_count_separates_compile_modes(tmp_path) -> None:
     2026 campaign compiled seq/MPS/Ray with ``default``, and resuming a
     ``reduce-overhead`` relaunch over them would skip every run it exists for."""
     row = {
-        "exp_id": "E06",
+        "exp_id": "exp06",
         "executor": "mp",
         "compile": "True",
         "scheduler": "",
@@ -313,9 +319,11 @@ def test_done_count_separates_compile_modes(tmp_path) -> None:
             {**row, "compile_mode": "reduce-overhead"},
         ],
     )
-    assert campaign.done_count(_cell("E06", "mp", True), "", path) == 1
+    assert campaign.done_count(_cell("exp06", "mp", True), "", path) == 1
     assert (
-        campaign.done_count(_cell("E06", "mp", True, compile_mode="default"), "", path)
+        campaign.done_count(
+            _cell("exp06", "mp", True, compile_mode="default"), "", path
+        )
         == 1
     )
 
@@ -327,7 +335,7 @@ def test_uncompiled_cells_still_count_rows_from_before_the_column(tmp_path) -> N
         tmp_path,
         [
             {
-                "exp_id": "E01",
+                "exp_id": "exp01",
                 "executor": "seq",
                 "compile": "False",
                 "scheduler": "",
@@ -336,7 +344,7 @@ def test_uncompiled_cells_still_count_rows_from_before_the_column(tmp_path) -> N
             }
         ],
     )
-    assert campaign.done_count(_cell("E01", "seq", False), "", path) == 1
+    assert campaign.done_count(_cell("exp01", "seq", False), "", path) == 1
 
 
 def test_expand_gives_every_cell_the_requested_compile_mode() -> None:
@@ -353,7 +361,7 @@ def test_resume_counts_a_compiled_unified_model_row(tmp_path) -> None:
 
     cell = campaign.expand(
         build_parser().parse_args(
-            ["--exp", "E10", "--exec", "unified_model", "--compile"]
+            ["--exp", "exp10", "--exec", "unified_model", "--compile"]
         )
     )[0]
     assert cell.features_csv == "vf:1,s:0,fl:1"
@@ -361,7 +369,7 @@ def test_resume_counts_a_compiled_unified_model_row(tmp_path) -> None:
         tmp_path,
         [
             {
-                "exp_id": "E10",
+                "exp_id": "exp10",
                 "executor": "unified_model",
                 "compile": "True",
                 "compile_mode": "default",
@@ -376,7 +384,8 @@ def test_resume_counts_a_compiled_unified_model_row(tmp_path) -> None:
 
 def test_done_count_survives_a_missing_csv(tmp_path) -> None:
     assert (
-        campaign.done_count(_cell("E01", "seq", False), "", tmp_path / "nope.csv") == 0
+        campaign.done_count(_cell("exp01", "seq", False), "", tmp_path / "nope.csv")
+        == 0
     )
 
 
@@ -388,7 +397,7 @@ def test_resume_matches_the_signature_a_plain_run_will_write(tmp_path) -> None:
         tmp_path,
         [
             {
-                "exp_id": "E01",
+                "exp_id": "exp01",
                 "executor": "unified_model",
                 "compile": "False",
                 "scheduler": "",
@@ -397,17 +406,17 @@ def test_resume_matches_the_signature_a_plain_run_will_write(tmp_path) -> None:
             }
         ],
     )
-    plain = _cell("E01", "unified_model", False)
+    plain = _cell("exp01", "unified_model", False)
     assert campaign.done_count(plain, "", path) == 1
 
     baseline = _cell(
-        "E01", "unified_model", False, features={"vf": False, "s": False, "fl": False}
+        "exp01", "unified_model", False, features={"vf": False, "s": False, "fl": False}
     )
     assert campaign.done_count(baseline, "", path) == 0
 
 
 def test_expand_stamps_the_signature_only_where_it_is_recorded(monkeypatch) -> None:
-    monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["E01"])
+    monkeypatch.setattr(campaign, "parse_selection", lambda t, k: ["exp01"])
     cells = campaign.expand(_args(executor=["seq", "unified_model"], features=["s:0"]))
     # Derived from the switches rather than handed in: seq records nothing, and
     # the unified model records what this invocation actually asks for.
@@ -421,7 +430,7 @@ def test_resume_stops_when_the_card_cannot_be_read(
     from fugue.core import campaign
 
     monkeypatch.setattr(campaign, "_current_gpu_name", lambda gpu_index: None)
-    cell = RunOptions(exp="E01", executor="seq")
+    cell = RunOptions(exp="exp01", executor="seq")
     matrix = campaign.Matrix(cells=[cell], resume=True)
     assert campaign.run_matrix(matrix) == 2
     assert "--resume" in capsys.readouterr().err

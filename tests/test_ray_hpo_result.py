@@ -20,8 +20,8 @@ from fugue.training.trainer import JobSpec, Unit
 
 def _result(metrics: dict) -> SimpleNamespace:
     job = JobSpec(
-        job_id="E12_t0",
-        exp_id="E12",
+        job_id="exp12_t0",
+        exp_id="exp12",
         dataset="cifar10",
         model="resnet18",
         batch_size=64,

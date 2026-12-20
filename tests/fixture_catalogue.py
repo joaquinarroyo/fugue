@@ -2,9 +2,8 @@
 
 The tool ships only a few demo experiments, and a test that needs an ensemble,
 a k-fold, a grid search or a mix of models of a realistic size reads one of
-these instead. The ids are arbitrary strings that look like a campaign"s; the
-models and datasets are the built-in ones, so ``fugue validate`` accepts every
-entry. Registered by ``conftest.py`` as a plugin would register its own.
+these instead. The ids are arbitrary strings; the models and datasets are the
+built-in ones, so ``fugue validate`` accepts every entry. Registered by ``conftest.py`` as a plugin would register its own.
 """
 
 from __future__ import annotations
@@ -12,7 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 EXPERIMENTS: dict[str, dict[str, Any]] = {
-    "E01": {
+    "exp01": {
         "dataset": "cifar10",
         "model": "resnet18",
         "type": "ensemble",
@@ -25,7 +24,7 @@ EXPERIMENTS: dict[str, dict[str, Any]] = {
         "amp": True,
         "record": {"size": "medium"},
     },
-    "E02": {
+    "exp02": {
         "dataset": "cifar10",
         "model": "resnet18",
         "type": "ensemble",
@@ -38,7 +37,7 @@ EXPERIMENTS: dict[str, dict[str, Any]] = {
         "amp": True,
         "record": {"size": "medium"},
     },
-    "E03": {
+    "exp03": {
         "dataset": "cifar100",
         "model": "resnet50",
         "type": "ensemble",
@@ -51,7 +50,7 @@ EXPERIMENTS: dict[str, dict[str, Any]] = {
         "amp": True,
         "record": {"size": "large"},
     },
-    "E04": {
+    "exp04": {
         "dataset": "cifar100",
         "model": "resnet50",
         "type": "ensemble",
@@ -64,7 +63,7 @@ EXPERIMENTS: dict[str, dict[str, Any]] = {
         "amp": True,
         "record": {"size": "large"},
     },
-    "E05": {
+    "exp05": {
         "dataset": "mnist",
         "model": "simplecnn",
         "type": "ensemble",
@@ -76,7 +75,7 @@ EXPERIMENTS: dict[str, dict[str, Any]] = {
         "amp": False,
         "record": {"size": "small"},
     },
-    "E06": {
+    "exp06": {
         "dataset": "mnist",
         "model": "simplecnn",
         "type": "ensemble",
@@ -88,7 +87,7 @@ EXPERIMENTS: dict[str, dict[str, Any]] = {
         "amp": False,
         "record": {"size": "small"},
     },
-    "E07": {
+    "exp07": {
         "dataset": "cifar10",
         "model": "resnet18",
         "type": "cv",
@@ -99,7 +98,7 @@ EXPERIMENTS: dict[str, dict[str, Any]] = {
         "amp": True,
         "record": {"size": "small"},
     },
-    "E08": {
+    "exp08": {
         "dataset": "cifar100",
         "model": "resnet18",
         "type": "cv",
@@ -110,7 +109,7 @@ EXPERIMENTS: dict[str, dict[str, Any]] = {
         "amp": True,
         "record": {"size": "medium"},
     },
-    "E10": {
+    "exp10": {
         "dataset": "cifar10",
         "model": "resnet18",
         "type": "cv",
@@ -121,7 +120,7 @@ EXPERIMENTS: dict[str, dict[str, Any]] = {
         "amp": True,
         "record": {"size": "medium"},
     },
-    "E12": {
+    "exp12": {
         "dataset": "cifar10",
         "model": "resnet18",
         "type": "hpo",
@@ -133,7 +132,7 @@ EXPERIMENTS: dict[str, dict[str, Any]] = {
         "amp": True,
         "record": {"size": "medium"},
     },
-    "E14": {
+    "exp14": {
         "dataset": "cifar10",
         "model": "simplecnn",
         "type": "hpo",
@@ -145,7 +144,7 @@ EXPERIMENTS: dict[str, dict[str, Any]] = {
         "amp": True,
         "record": {"size": "small"},
     },
-    "E16": {
+    "exp16": {
         "type": "multi_model",
         "scheduler": "priority",
         "models": [

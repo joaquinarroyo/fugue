@@ -50,7 +50,7 @@ def _jobs(k: int) -> list[JobSpec]:
     return [
         JobSpec(
             job_id=f"j{i}",
-            exp_id="E01",
+            exp_id="exp01",
             dataset="cifar10",
             model="resnet18",
             batch_size=64,

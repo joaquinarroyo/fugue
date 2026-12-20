@@ -65,7 +65,7 @@ def test_an_executor_that_records_nothing_leaves_the_columns_blank(
     already holds for seq, mp and the unified model's scheduler."""
     monkeypatch.setenv(paths.RUNS_DIR_ENV, str(tmp_path))
     RunRecord(
-        {"group_id": "g1", "exp_id": "E01", "executor": "seq", "T_group": 1.0},
+        {"group_id": "g1", "exp_id": "exp01", "executor": "seq", "T_group": 1.0},
         [],
     ).write_group()
     with (tmp_path / "master_groups.csv").open(newline="") as fh:
@@ -79,7 +79,7 @@ def test_a_recorded_value_lands_in_its_column(tmp_path, monkeypatch) -> None:
     RunRecord(
         {
             "group_id": "g2",
-            "exp_id": "E16",
+            "exp_id": "exp16",
             "executor": "unified_model",
             "features": "vf:1,s:0,fl:1",
         },

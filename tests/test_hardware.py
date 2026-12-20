@@ -163,8 +163,8 @@ def test_optimize_cluster_layout_respects_max_jobs() -> None:
     "device_name, expected",
     [
         # Real torch.cuda.get_device_name() outputs we expect to encounter.
-        ("Tesla T4", "nvidia-t4"),  # GCP T4 (E01–E15)
-        ("NVIDIA L4", "nvidia-l4"),  # GCP L4 (E16–E17)
+        ("Tesla T4", "nvidia-t4"),  # GCP T4
+        ("NVIDIA L4", "nvidia-l4"),  # GCP L4
         ("NVIDIA A100-SXM4-40GB", "nvidia-a100-sxm4-40gb"),
         ("NVIDIA GeForce RTX 4090", "nvidia-rtx-4090"),
         ("NVIDIA H100 80GB HBM3", "nvidia-h100-80gb-hbm3"),

@@ -48,7 +48,7 @@ def test_unknown_command_suggests_the_closest_one(
 
 
 def test_bare_flag_says_a_command_comes_first(capsys: pytest.CaptureFixture) -> None:
-    assert commands.main(["--exp", "E01"]) == 2
+    assert commands.main(["--exp", "exp01"]) == 2
     assert "fugue takes a command first" in capsys.readouterr().err
 
 

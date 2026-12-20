@@ -20,7 +20,7 @@ def _make_jobs(n: int = 3, compile: bool = False) -> list[JobSpec]:
     return [
         JobSpec(
             job_id=f"j{i}",
-            exp_id="E01",
+            exp_id="exp01",
             dataset="mnist",
             model="mlp",
             batch_size=32,

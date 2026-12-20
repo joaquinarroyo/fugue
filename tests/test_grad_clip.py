@@ -1,7 +1,8 @@
-"""Gradient clipping, which E17's transformer needs to train at SGD lr 5.0.
+"""Gradient clipping, which a transformer trained at SGD lr 5.0 needs.
 
 Without it the model diverged to NaN in every configuration, AMP's scaler then
-skipped every step, and the weights froze: E17 timed a model that never learned.
+skipped every step, and the weights froze: the run timed a model that never
+learned.
 """
 
 from __future__ import annotations

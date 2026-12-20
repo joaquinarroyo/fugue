@@ -41,7 +41,7 @@ from fugue.training.trainer import (
 def _job(**over: Any) -> JobSpec:
     base: dict[str, Any] = dict(
         job_id="j1",
-        exp_id="E01",
+        exp_id="exp01",
         dataset="cifar10",
         model="simplecnn",
         batch_size=4,

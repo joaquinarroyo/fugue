@@ -611,7 +611,7 @@ def eval_context(device: torch.device, amp: bool) -> Iterator[None]:
     runs once, so timing algorithms for its shapes never pays back, and the
     search reserves workspace. Evaluating in fp32 with the search on made
     cuDNN reserve ~5 GB for the unified model's stacked grouped
-    convolutions (T4, E01), reported as the group's peak VRAM.
+    convolutions (on a T4), reported as the group's peak VRAM.
     """
     cudnn = torch.backends.cudnn
     with (

@@ -33,7 +33,7 @@ def _jobs(k: int) -> list[JobSpec]:
     return [
         JobSpec(
             job_id=f"j{i}",
-            exp_id="E01",
+            exp_id="exp01",
             dataset="cifar10",
             model="resnet18",
             batch_size=64,
@@ -60,7 +60,7 @@ def profiled(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_the_default_is_the_one_constant() -> None:
-    args = build_parser().parse_args(["--exp", "E01"])
+    args = build_parser().parse_args(["--exp", "exp01"])
     assert args.vram_safety == args.ram_safety == DEFAULT_SAFETY
     for cls in (layout.HardwareBudget,):
         params = inspect.signature(cls).parameters
@@ -74,7 +74,7 @@ def test_the_default_is_the_one_constant() -> None:
 @pytest.mark.parametrize("raw", ["1", "0.5", "0.001"])
 def test_a_fraction_in_the_half_open_interval_is_accepted(raw: str) -> None:
     args = build_parser().parse_args(
-        ["--exp", "E01", "--vram-safety", raw, "--ram-safety", raw]
+        ["--exp", "exp01", "--vram-safety", raw, "--ram-safety", raw]
     )
     assert args.vram_safety == args.ram_safety == float(raw)
 
@@ -85,7 +85,7 @@ def test_anything_else_is_refused(raw: str) -> None:
         safety_fraction(raw)
     for flag in ("--vram-safety", "--ram-safety"):
         with pytest.raises(SystemExit):
-            build_parser().parse_args(["--exp", "E01", flag, raw])
+            build_parser().parse_args(["--exp", "exp01", flag, raw])
 
 
 def test_simulate_validates_the_same_flags() -> None:

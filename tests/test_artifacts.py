@@ -40,7 +40,7 @@ def _write_job(
 def _individual_result(job_id: str = "j1") -> dict:
     return {
         "job_id": job_id,
-        "exp_id": "E01",
+        "exp_id": "exp01",
         "config": {"dataset": "mnist", "model": "simplecnn"},
         "compile": False,
         "total_time_s": 1.23,
@@ -58,7 +58,7 @@ def _individual_result(job_id: str = "j1") -> dict:
 def _group_metrics(group_id: str = "g1") -> dict:
     return {
         "group_id": group_id,
-        "exp_id": "E01",
+        "exp_id": "exp01",
         "executor": "seq",
         "compile": False,
         "mode": "ensemble",

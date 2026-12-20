@@ -7,10 +7,10 @@ cannot cover a slice of a tensor, so all K sub-models ended up sharing the
 ``lr`` of the bucket's first job.
 
 For ensembles and CV that is harmless -- every job shares the same ``lr`` --
-but for HPO it is fatal: a learning-rate sweep stops sweeping. Measured on E14
-(4-value lr sweep), the 8 trials landed in an accuracy range of 0.034 against
-0.155 for the sequential executor, all of them training at the first trial's
-lr, and the best trial lost 12.3 points of accuracy.
+but for HPO it is fatal: a learning-rate sweep stops sweeping. Measured on an
+HPO experiment (4-value lr sweep), the 8 trials landed in an accuracy range of
+0.034 against 0.155 for the sequential executor, all of them training at the
+first trial's lr, and the best trial lost 12.3 points of accuracy.
 
 HOW IT WORKS. A stacked parameter is contiguous with K leading, so ``p[i]`` is
 a contiguous view of sub-model i. Exposing those views as K param_groups -- one
@@ -19,8 +19,8 @@ fused kernels do the update. Nothing here reimplements Adam or SGD.
 
 That matters for cost. An earlier version recomposed the update out of ~8
 elementwise passes; on a T4 it ran 3.8x-27x the fused step depending on how
-many parameter tensors the model has, and cost E12 +30% end to end. Slicing
-brings it to 1.12x-1.15x on ResNet-18.
+many parameter tensors the model has, and cost one experiment +30% end to
+end. Slicing brings it to 1.12x-1.15x on ResNet-18.
 
 The outer optimizer holds the *stacked* parameters so that ``GradScaler``
 unscales the real gradients under AMP; the inner one holds the views, whose

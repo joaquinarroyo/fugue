@@ -35,7 +35,7 @@ def test_shipped_registry_validates() -> None:
 def test_hpo_hyperparameters_may_live_in_the_search_space(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """E12-E15 carry batch_size/epochs/lr inside search_space, not at top level.
+    """exp12-exp15 carry batch_size/epochs/lr inside search_space, not at top level.
 
     A validator that demanded them at the top level reported four false errors
     on a registry that runs fine.

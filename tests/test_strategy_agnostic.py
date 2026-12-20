@@ -125,7 +125,7 @@ def test_evaluation_runs_on_the_uncompiled_module() -> None:
 
 def _groups_csv(tmp_path: Path, **row: str) -> Path:
     base = {
-        "exp_id": "E01",
+        "exp_id": "exp01",
         "executor": "mp",
         "compile": "False",
         "compile_mode": "",
@@ -151,7 +151,7 @@ def test_resume_does_not_count_another_cards_rows(tmp_path: Path) -> None:
     from fugue.core.options import RunOptions
 
     path = _groups_csv(tmp_path)
-    cell = RunOptions(exp="E01", executor="mp", num_workers=8)
+    cell = RunOptions(exp="exp01", executor="mp", num_workers=8)
     assert done_count(cell, "2026", path, gpu_name="Tesla T4") == 1
     assert done_count(cell, "2026", path, gpu_name="NVIDIA L4") == 0
 
@@ -161,7 +161,7 @@ def test_resume_compares_the_pinned_layout_as_numbers(tmp_path: Path) -> None:
     from fugue.core.options import RunOptions
 
     path = _groups_csv(tmp_path)
-    cell = RunOptions(exp="E01", executor="mp")
+    cell = RunOptions(exp="exp01", executor="mp")
     assert done_count(cell.replace(num_workers=8), "2026", path) == 1
     assert done_count(cell.replace(num_workers=5), "2026", path) == 0
     # Not pinned: whatever the estimate chose counts.
@@ -173,7 +173,7 @@ def test_resume_does_not_count_another_seed_or_definition(tmp_path: Path) -> Non
     from fugue.core.options import RunOptions
 
     path = _groups_csv(tmp_path, seed="7", split_seed="1", config_id="abc")
-    cell = RunOptions(exp="E01", executor="mp", seed=7, split_seed=1)
+    cell = RunOptions(exp="exp01", executor="mp", seed=7, split_seed=1)
     assert done_count(cell, "2026", path, config="abc") == 1
     assert done_count(cell.replace(seed=42), "2026", path, config="abc") == 0
     assert done_count(cell.replace(split_seed=0), "2026", path, config="abc") == 0
@@ -185,7 +185,7 @@ def test_rows_without_a_seed_count_for_the_default_one(tmp_path: Path) -> None:
     from fugue.core.options import RunOptions
 
     path = _groups_csv(tmp_path)
-    cell = RunOptions(exp="E01", executor="mp")
+    cell = RunOptions(exp="exp01", executor="mp")
     assert done_count(cell, "2026", path, config="abc") == 1
     assert done_count(cell.replace(seed=7), "2026", path, config="abc") == 0
 
