@@ -11,18 +11,17 @@
 # Structurally a mirror of the same file in `chorus`.
 name: CI
 
+# Every push to main and every pull request, prose-only ones included: the
+# ruleset on main requires these checks, so a run that skipped a pull request
+# would leave it unmergeable.
 on:
   push:
     branches: [main]
-    paths-ignore: &prose
-      - "**/*.md"
   pull_request:
-    paths-ignore: *prose
   workflow_call:
 
-# Supersede a run when a newer commit lands on the same ref. Actions minutes
-# are metered on a private repository, and nobody reads the result of a run
-# whose commit is already three behind.
+# Supersede a run when a newer commit lands on the same ref: nobody reads the
+# result of a run whose commit is already three behind.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
