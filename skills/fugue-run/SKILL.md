@@ -41,7 +41,8 @@ fugue prefetch --exp demo-ensemble                 # download datasets outside t
 once (unknown id, a `--features` key no selected strategy declares,
 `--scheduler` with no strategy that takes one), then checks every experiment
 definition. Exit code 2 when the command line is wrong, 1 when an experiment
-is broken (a model or dataset not registered, a missing key), 0 otherwise.
+is broken (a missing key; a model or dataset that is not registered, does not
+import or takes other arguments), 0 otherwise.
 
 ## Strategies (`--exec`)
 
