@@ -14,22 +14,20 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENV_DIR="$REPO_DIR/venv"
 # Keep in sync with requires-python in pyproject.toml.
-MIN_PY_MINOR=12
+MIN_PY_MINOR=13
 MAX_PY_MINOR=13
 
 echo "Installing dependencies..."
 echo ""
 
 # ── Locate a suitable interpreter ────────────────────────────────────────────
-# Oldest supported first, NOT newest. The dependencies are pinned to exact
-# versions, and the newest interpreter is the one most likely to have no wheel
-# for them: on a machine with 3.14 present, picking it got as far as resolving
-# and then failed with `ray==2.53.0 not found`: that version stopped at
-# cp313. The declared floor is the version everything is known to support;
-# anything newer is a fallback, not a preference.
+# The supported version by name, then whatever `python3` is if it falls in the
+# range. Never simply the newest: the dependencies are pinned to exact
+# versions, and a new interpreter is the one most likely to have no wheel for
+# them.
 find_python() {
     local candidate
-    for candidate in python3.12 python3.13 python3; do
+    for candidate in python3.13 python3; do
         if command -v "$candidate" &>/dev/null; then
             if "$candidate" - <<PYEOF 2>/dev/null
 import sys
@@ -47,8 +45,8 @@ PYEOF
 
 # Ubuntu is the platform this actually has to work on — the benchmark VMs run
 # it, macOS is only for development. So on apt systems we install a suitable
-# Python instead of printing instructions: 24.04 has 3.12 in its own repos,
-# 22.04 (the campaign's image, which ships 3.10) needs deadsnakes.
+# Python instead of printing instructions: 22.04 (the campaign's
+# image) ships 3.10 and 24.04 ships 3.12, so both need the deadsnakes PPA.
 install_python_apt() {
     local want="python3.$MIN_PY_MINOR"
     echo "📦 No suitable Python — installing $want ..."
