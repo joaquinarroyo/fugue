@@ -271,9 +271,8 @@ extra. `setup.sh` exists for the torch index URL that PEP 621 cannot express
   `fugue --help`, `fugue list`, `fugue run --help` and `import fugue.api`
   without torch.
 
-The installed environment is cached per `pyproject.toml` hash. The path filter
-skips CI when a change touches only `*.md` files, so a docs-only PR does not
-run the docs tests: they run on the next PR that touches code.
+The installed environment is cached per `pyproject.toml` hash. CI runs on every
+PR, docs-only ones included: the ruleset on `main` requires its checks.
 
 ## Releasing
 
