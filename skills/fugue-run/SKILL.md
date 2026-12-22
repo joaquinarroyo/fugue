@@ -21,7 +21,7 @@ numbers matter, clone and let the script pick the wheel from the driver:
 
 ```bash
 git clone https://github.com/joaquinarroyo/fugue.git && cd fugue
-./setup.sh                     # creates venv/, cu118..cu130 or CPU torch
+./setup.sh                     # creates venv/, cu126, cu129, cu130 or CPU torch
 source venv/bin/activate
 ```
 

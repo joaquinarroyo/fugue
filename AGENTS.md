@@ -254,7 +254,7 @@ file in the same commit. The writer migrates an older header before appending
 `pyproject.toml`: runtime in `[project].dependencies` (exact pins for torch and
 ray: the stack is part of the measurement), development tools in the `dev`
 extra. `setup.sh` exists for the torch index URL that PEP 621 cannot express
-(cu118 … cu130 from the driver, CPU otherwise) and installs `-e ".[dev]"`.
+(cu126, cu129 or cu130 from the driver, CPU otherwise) and installs `-e ".[dev]"`.
 `uv.lock` is not versioned: no lock can pick the torch wheel per driver.
 
 ## CI

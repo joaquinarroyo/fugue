@@ -118,7 +118,7 @@ jobs:
       matrix:
         # What `requires-python` declares, which is `>=3.13,<3.14` and so is
         # exactly one version today. A list of one rather than a bare string:
-        # the day the ray pin lifts the ceiling, this grows by one line and the
+        # the day `requires-python` lifts the ceiling, this grows by one line and the
         # claim stays proven instead of assumed.
         python-version: ["3.13"]
     steps:
