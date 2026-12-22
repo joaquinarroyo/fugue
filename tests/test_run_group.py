@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import functools
 import os
+import time
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -143,6 +145,43 @@ def test_spawn_raises_when_a_child_dies_without_reporting() -> None:
     units = [Unit.of(job, i) for i, job in enumerate(run.jobs)]
     with pytest.raises(RuntimeError, match="no worker reported"):
         run.spawn(units, init=functools.partial(os._exit, 1))
+
+
+def _train_as_scripted(marks: Path) -> None:
+    """Replace training, in a spawned child, by a job that leaves marks: j0
+    ends only once j2 has started, and j2 starts only once j1 has ended."""
+    from types import SimpleNamespace
+
+    from fugue.strategies import catalog
+
+    def run(unit: Unit) -> list[dict[str, Any]]:
+        job_id = unit.job.job_id
+        (marks / f"{job_id}.started").touch()
+        if job_id == "j0":
+            deadline = time.monotonic() + 60
+            while not (marks / "j2.started").exists():
+                if time.monotonic() > deadline:
+                    raise RuntimeError("j2 waited for the whole batch to end")
+                time.sleep(0.05)
+        if job_id == "j2" and not (marks / "j1.ended").exists():
+            raise RuntimeError("j2 started with no slot free")
+        (marks / f"{job_id}.ended").touch()
+        return [{"job_id": job_id}]
+
+    strategy = SimpleNamespace(
+        load_trainer=lambda: lambda opts: SimpleNamespace(run=run)
+    )
+    catalog.get_strategy = lambda slug: strategy  # type: ignore[assignment, return-value]
+
+
+def test_spawn_refills_a_slot_as_soon_as_one_job_ends(tmp_path: Path) -> None:
+    """A sliding window, not fixed batches: with two slots, the third job takes
+    the place of the first one to end while the other is still training."""
+    run = RunContext(Fake([]), [_job(i) for i in range(3)], gpu_index=0)
+    run._layout = Layout(units=2, workers=0)
+    units = [Unit.of(job, i) for i, job in enumerate(run.jobs)]
+    rows = run.spawn(units, init=functools.partial(_train_as_scripted, tmp_path))
+    assert sorted(row["job_id"] for row in rows) == ["j0", "j1", "j2"]
 
 
 def test_a_group_missing_rows_gets_no_group_row(events: list[str]) -> None:
