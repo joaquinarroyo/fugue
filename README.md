@@ -75,7 +75,7 @@ and the CLI are `fugue`.
 
 pip takes the PyTorch build that PyPI serves, which may not match your driver.
 On a machine where the numbers matter, clone and run `setup.sh`: it reads the
-driver's CUDA version, picks the matching wheel (cu118 … cu130, or CPU) and
+driver's CUDA version, picks the matching wheel (cu126, cu129, cu130, or CPU) and
 installs fugue in editable mode with the development tools.
 
 ```bash
@@ -84,7 +84,7 @@ git clone https://github.com/joaquinarroyo/fugue.git && cd fugue
 ```
 
 **Use a virtualenv of its own.** The dependencies are pinned exactly
-(`torch==2.11.0`, `ray==2.53.0`): a speedup means something only if every
+(`torch==2.13.0`, `ray==2.57.0`): a speedup means something only if every
 strategy ran on the same stack, so the stack is part of the instrument. What
 you add goes in a plugin (see [Extending](#extending)).
 

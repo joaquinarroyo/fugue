@@ -24,8 +24,8 @@ echo ""
 # Oldest supported first, NOT newest. The dependencies are pinned to exact
 # versions, and the newest interpreter is the one most likely to have no wheel
 # for them: on a machine with 3.14 present, picking it got as far as resolving
-# and then failed with `ray==2.53.0 not found` — ray publishes cp310..cp313
-# only. The declared floor is the version everything is known to support;
+# and then failed with `ray==2.53.0 not found`: that version stopped at
+# cp313. The declared floor is the version everything is known to support;
 # anything newer is a fallback, not a preference.
 find_python() {
     local candidate
@@ -139,8 +139,8 @@ fi
 echo ""
 
 # ── Pick the PyTorch wheel index from the driver's CUDA version ──────────────
-# The driver advertises the maximum CUDA version it supports; choose the
-# highest wheel tag at or below it.
+# The driver advertises the maximum CUDA version it supports; choose a tag the
+# pinned torch publishes for it (cu126, cu129 and cu130 for 2.13.0).
 CUDA_DRIVER_VER=""
 if command -v nvidia-smi &>/dev/null; then
     # Driver >=580 (CUDA 13) renamed the header field "CUDA Version:" to
@@ -156,13 +156,15 @@ if [ -n "$CUDA_DRIVER_VER" ]; then
     CUDA_MINOR=${CUDA_DRIVER_VER##*.}
     if   [ "$CUDA_MAJOR" -ge 13 ]; then TORCH_CUDA="cu130"
     elif [ "$CUDA_MAJOR" -eq 12 ]; then
-        if   [ "$CUDA_MINOR" -ge 8 ]; then TORCH_CUDA="cu128"
-        elif [ "$CUDA_MINOR" -ge 6 ]; then TORCH_CUDA="cu126"
-        elif [ "$CUDA_MINOR" -ge 4 ]; then TORCH_CUDA="cu124"
-        elif [ "$CUDA_MINOR" -ge 1 ]; then TORCH_CUDA="cu121"
-        else                               TORCH_CUDA="cu118"
+        # A CUDA 12 driver runs any CUDA 12 wheel (minor version
+        # compatibility), so cu126 also serves the ones older than 12.6.
+        if [ "$CUDA_MINOR" -ge 9 ]; then TORCH_CUDA="cu129"
+        else                             TORCH_CUDA="cu126"
         fi
-    else TORCH_CUDA="cu118"
+    else
+        echo "❌ Driver CUDA $CUDA_DRIVER_VER is too old: the pinned torch has no wheel"
+        echo "   below CUDA 12.6. Update the NVIDIA driver (>= 550)."
+        exit 1
     fi
     TORCH_INDEX="https://download.pytorch.org/whl/${TORCH_CUDA}"
     echo "ℹ️  Driver CUDA $CUDA_DRIVER_VER → PyTorch wheel: $TORCH_CUDA"

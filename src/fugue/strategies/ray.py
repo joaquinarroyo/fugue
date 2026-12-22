@@ -41,7 +41,7 @@ from fugue.training.trainer import (
     job_result,
 )
 
-# Ray 2.53: internal FutureWarnings about API changes (tune, air, accelerators)
+# Ray's internal FutureWarnings about API changes (tune, air, accelerators)
 warnings.filterwarnings("ignore", category=FutureWarning, module="ray")
 warnings.filterwarnings("ignore", category=DeprecationWarning, module="ray")
 # Reduce Ray log verbosity to errors only (skip scheduler/resource chatter)
@@ -76,7 +76,7 @@ RAY_OBJECT_STORE_MB = 78
 
 def ray_init_kwargs(
     *, log_to_driver: bool, temp_dir: Path | None = None
-) -> dict[str, object]:
+) -> dict[str, Any]:
     """The arguments every ``ray.init`` in fugue passes: the Ray strategy's
     and the profiler's, which measures what that one starts.
 
@@ -84,7 +84,7 @@ def ray_init_kwargs(
     reason to — whether worker output reaches the driver, and where the
     session lives.
     """
-    kwargs: dict[str, object] = {
+    kwargs: dict[str, Any] = {
         "num_cpus": os.cpu_count() or 4,
         "num_gpus": 1,
         "object_store_memory": RAY_OBJECT_STORE_MB * 1024 * 1024,
@@ -260,7 +260,9 @@ class RayStrategy(catalog.Ray):
         # already running when the actors are created.
         jobs = [unit.job for unit in units]
         prewarm_ds = None if _is_heterogeneous(jobs) else jobs[0].dataset
-        actors = [RemoteActor.remote(opts, prewarm_ds) for _ in range(eff_parallel)]
+        actors: list[Any] = [
+            RemoteActor.remote(opts, prewarm_ds) for _ in range(eff_parallel)
+        ]
         pool = ActorPool(actors)
         try:
             # Greedy scheduling: seed the pool, then fill each freed slot
