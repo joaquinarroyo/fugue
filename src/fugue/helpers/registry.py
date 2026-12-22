@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import inspect
 import os
 import sys
 from collections.abc import Callable, Iterable, Iterator
@@ -117,6 +118,33 @@ class Registry[T]:
             # Memoised: a run asks for the same entry once per job.
             self._entries[key] = entry
         return entry  # type: ignore[return-value]
+
+    def why_not_callable(self, name: str, *params: str) -> str | None:
+        """Why the entry cannot be called with ``params``, or None if it can.
+
+        Imports the entry and reads its signature; calls nothing. An entry
+        given by import path is not looked at until something asks for it, so
+        a typo in the path, a module that does not import or a factory with
+        another signature would otherwise wait for the first job.
+        """
+        path = self._entries.get(self.key(name))
+        origin = f" ({path})" if isinstance(path, str) else ""
+        try:
+            entry = self.get(name)
+        except Exception as exc:
+            return f"does not import{origin}: {type(exc).__name__}: {exc}"
+        if not callable(entry):
+            return f"is not callable{origin}: {entry!r}"
+        try:
+            signature = inspect.signature(entry)
+        except (TypeError, ValueError):
+            return None  # written in C, with no signature to read
+        try:
+            signature.bind(*params)
+        except TypeError as exc:
+            wanted = ", ".join(params)
+            return f"must accept ({wanted}), not {signature}{origin}: {exc}"
+        return None
 
     def names(self) -> list[str]:
         """Every registered name, in registration order. Imports nothing."""

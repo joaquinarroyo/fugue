@@ -58,6 +58,10 @@ FUGUE_PLUGINS=my_lab.extras fugue prefetch --exp my-ensemble
 FUGUE_PLUGINS=my_lab.extras fugue profile --filter my_net__my_data   # optional, see fugue-profile
 ```
 
+`fugue validate` imports the factory of every model and dataset an experiment
+names and checks it takes `(n_classes, in_shape)` or `(root, download)`. It
+does not call them: what they return is only seen when a job runs.
+
 ### Experiments without code
 
 `experiments.json` in the registry dir (`<repo>/registry/` in a clone,

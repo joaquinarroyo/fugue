@@ -24,7 +24,7 @@ from fugue.core.workloads import build_workload, workload_class
 from fugue.helpers import paths
 from fugue.helpers.artifacts import RunRecord, refuse_old_results
 from fugue.helpers.experiments import config_id, recorded_fields
-from fugue.helpers.registries import Registries
+from fugue.helpers.registries import DATASETS, MODELS, Registries
 from fugue.strategies import get_strategy
 
 if TYPE_CHECKING:
@@ -305,15 +305,18 @@ class ExperimentRunner:
         had run. This walks the whole registry up front and reports every
         problem at once.
 
-        It trains nothing and loads no dataset, but it is not GPU-free: it
-        reads the profile bucket for the active card, which queries NVML for
-        the device name. That is a device *identification*, not an allocation,
-        so it is safe to run alongside a campaign — but it does initialise
-        NVML, which is worth knowing before running it on a busy host.
+        It trains nothing, builds no model and loads no dataset, but it is not
+        GPU-free: it reads the profile bucket for the active card, which
+        queries NVML for the device name. That is a device *identification*,
+        not an allocation, so it is safe to run alongside a campaign — but it
+        does initialise NVML, which is worth knowing before running it on a
+        busy host.
 
         Checks per experiment: required keys, known workload type, model and
         dataset registered (plugins included), and a RAM/VRAM profile present
-        for each (model, dataset) pair on this machine's GPU.
+        for each (model, dataset) pair on this machine's GPU. Then, once per
+        model and dataset the experiments name, that its factory imports and
+        takes the arguments fugue calls it with. That imports torch.
         """
         models = set(Registries.available_models())
         datasets = set(Registries.available_datasets())
@@ -323,6 +326,9 @@ class ExperimentRunner:
 
         errors: list[str] = []
         warnings_: list[str] = []
+        # Each registered factory, and the experiments that name it.
+        used_models: dict[str, list[str]] = {}
+        used_datasets: dict[str, list[str]] = {}
 
         try:
             refuse_old_results()
@@ -349,8 +355,12 @@ class ExperimentRunner:
                     continue
                 if model.lower() not in models:
                     errors.append(f"{exp_id}: model {model!r} is not registered")
+                else:
+                    used_models.setdefault(model.lower(), []).append(exp_id)
                 if dataset.lower() not in datasets:
                     errors.append(f"{exp_id}: dataset {dataset!r} is not registered")
+                else:
+                    used_datasets.setdefault(dataset.lower(), []).append(exp_id)
                 key = Registries.pair_key(model, dataset)
                 if key not in profiles:
                     warnings_.append(
@@ -359,6 +369,15 @@ class ExperimentRunner:
                         f"--max-parallel. Measure it with "
                         f"`fugue profile --filter {key}`"
                     )
+
+        for registry, used, params in (
+            (MODELS, used_models, ("n_classes", "in_shape")),
+            (DATASETS, used_datasets, ("root", "download")),
+        ):
+            for name, exp_ids in used.items():
+                if why := registry.why_not_callable(name, *params):
+                    who = ", ".join(dict.fromkeys(exp_ids))
+                    errors.append(f"{who}: {registry.kind} {name!r} {why}")
 
         total = len(Registries.RUNS)
         print(f"\nValidating {total} experiments ...")

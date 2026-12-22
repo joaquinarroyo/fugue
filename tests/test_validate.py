@@ -7,12 +7,14 @@ mistake is actually caught.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from fugue.core.cli import ExperimentRunner
-from fugue.helpers.registries import Registries
+from fugue.helpers.registries import DATASETS, MODELS, Registries
 
 
 def _valid_ensemble() -> dict[str, Any]:
@@ -161,3 +163,65 @@ def test_missing_profile_is_a_warning_not_an_error(
     )
     assert ExperimentRunner.validate_experiments() == 0
     assert "no RAM/VRAM profile" in capsys.readouterr().out
+
+
+# ── The factories behind the names ───────────────────────────────────────────
+
+
+def _one_argument(n_classes: int) -> None:
+    raise AssertionError("validate must not build a model")
+
+
+def _loader(root: Any, download: bool) -> None:
+    raise AssertionError("validate must not load a dataset")
+
+
+@pytest.fixture
+def broken_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """One factory for each way a plugin's can be wrong, one experiment each."""
+    (tmp_path / "plugin_missing_dep.py").write_text("import not_installed_anywhere\n")
+    monkeypatch.syspath_prepend(tmp_path)
+    models = {
+        "typo": "fugue.helpers.models:build_resnet81",
+        "no_import": "plugin_missing_dep:build",
+        "one_arg": _one_argument,
+        "a_string": "fugue.helpers.registry:PLUGINS_ENV",
+    }
+    for name, target in models.items():
+        MODELS.register(name, target)  # type: ignore[arg-type]
+    DATASETS.register("bad_loader", _one_argument)  # type: ignore[arg-type]
+    DATASETS.register("good_loader", _loader)  # type: ignore[arg-type]
+    runs = {f"X_{m}": _valid_ensemble() | {"model": m} for m in models}
+    runs["X_again"] = _valid_ensemble() | {"model": "one_arg"}
+    runs["X_data"] = _valid_ensemble() | {"dataset": "bad_loader"}
+    runs["X_ok"] = _valid_ensemble() | {"dataset": "good_loader"}
+    monkeypatch.setattr(Registries, "_runs", runs)
+    yield
+    for name in models:
+        MODELS.unregister(name)
+    for name in ("bad_loader", "good_loader"):
+        DATASETS.unregister(name)
+
+
+def test_every_factory_that_would_fail_at_run_time_is_reported(
+    broken_plugin: None, capsys
+) -> None:
+    """Registered, so the name check passes; each would only have failed when
+    the first job asked for it. All are reported in one go, nothing is called,
+    and one shared by several experiments is reported once, naming them."""
+    assert ExperimentRunner.validate_experiments() == 1
+    errors = [
+        line.split("❌ ")[1]
+        for line in capsys.readouterr().out.splitlines()
+        if "❌" in line
+    ]
+    assert len(errors) == 5, errors
+    typo, no_import, one_arg, a_string, data = errors
+    assert typo.startswith("X_typo: model 'typo' does not import")
+    assert "fugue.helpers.models:build_resnet81" in typo
+    assert no_import.startswith("X_no_import: model 'no_import' does not import")
+    assert "not_installed_anywhere" in no_import
+    assert one_arg.startswith("X_one_arg, X_again: model 'one_arg' must accept")
+    assert "(n_classes, in_shape)" in one_arg
+    assert a_string.startswith("X_a_string: model 'a_string' is not callable")
+    assert data.startswith("X_data: dataset 'bad_loader' must accept (root, download)")

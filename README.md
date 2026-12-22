@@ -102,7 +102,7 @@ fugue validate                                                   # every experim
 |---|---|
 | `fugue run` | Run experiments: one, a range, or a whole matrix |
 | `fugue list` | List the experiments with their hyperparameters |
-| `fugue validate` | Check a command line and every experiment, without training |
+| `fugue validate` | Check a command line, every experiment, and that the models and datasets they name load, without training |
 | `fugue profile` | Measure VRAM/RAM per (model, dataset) pair, once per GPU |
 | `fugue simulate` | Show the layouts a profile set gives, and what new profiles would change |
 | `fugue prefetch` | Download datasets before measuring |
